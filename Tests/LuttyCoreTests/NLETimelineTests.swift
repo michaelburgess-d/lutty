@@ -52,9 +52,14 @@ struct NLETimelineTests {
         let longFit = NLETimelineGeometry.minPixelsPerSecond(duration: 50_000.0, viewportWidth: 500.0)
         #expect(longFit == NLETimelineGeometry.absoluteMinPixelsPerSecond)
 
-        // Very short duration caps at maxPixelsPerSecond (600)
+        // Short duration fits cleanly without capping at legacy 600 pt/s
+        let oneSecFit = NLETimelineGeometry.fitPixelsPerSecond(duration: 1.0, viewportWidth: 900.0)
+        #expect(abs(oneSecFit - 900.0) < 1e-9)
         let shortFit = NLETimelineGeometry.fitPixelsPerSecond(duration: 0.2, viewportWidth: 800.0)
-        #expect(shortFit == NLETimelineGeometry.maxPixelsPerSecond)
+        #expect(abs(shortFit - 4000.0) < 1e-9)
+        // Ultra-short duration caps at absoluteMaxPixelsPerSecond (100_000)
+        let ultraShortFit = NLETimelineGeometry.fitPixelsPerSecond(duration: 0.001, viewportWidth: 800.0)
+        #expect(ultraShortFit == NLETimelineGeometry.absoluteMaxPixelsPerSecond)
 
         let zoomedIn = NLETimelineGeometry.zoomIn(80.0, duration: 10.0, viewportWidth: 800.0)
         #expect(abs(zoomedIn - 80.0 * 1.35) < 1e-9)
@@ -300,9 +305,15 @@ struct NLETimelineTests {
                 == .transition(id: "join:segA:segB")
         )
 
-        // 2. Leading trim handle on segA (x=4) when canTrim == true
+        // 2. Bottom effect badge strip beats trim handles when point.y is in bottom strip
         #expect(
             NLETimelineGeometry.hitTest(point: CGPoint(x: 4, y: 150), in: snapshot, videoLaneRect: laneRect, pixelsPerSecond: pps)
+                == .effectBadge(itemID: "segA", badgeID: "style.look")
+        )
+
+        // 3. Leading trim handle on segA (x=4, y=120 above bottom strip) when canTrim == true
+        #expect(
+            NLETimelineGeometry.hitTest(point: CGPoint(x: 4, y: 120), in: snapshot, videoLaneRect: laneRect, pixelsPerSecond: pps)
                 == .trimHandle(itemID: "segA", edge: .leading)
         )
 
@@ -312,7 +323,7 @@ struct NLETimelineTests {
                 == .trimHandle(itemID: "segB", edge: .trailing)
         )
 
-        // When canTrim == false, x=4 inside bottom strip falls through to effect badge
+        // When canTrim == false, x=4 inside bottom strip hits effect badge
         #expect(
             NLETimelineGeometry.hitTest(
                 point: CGPoint(x: 4, y: 150),
@@ -705,5 +716,607 @@ struct NLETimelineTests {
         #expect(videoSnap.videoItems.count == 2)
         #expect(videoSnap.videoItems[0].effects.contains { $0.category == .retouch })
         #expect(!videoSnap.videoItems[1].effects.contains { $0.category == .retouch })
+    }
+
+    // MARK: - Adversarial Geometry, Model Sanitization & Hit-Testing Coverage
+
+    @Test func geometryAndModelsSanitizeZeroNegativeNonFiniteAndHugeValues() throws {
+        // Negative start clamps to >= 0
+        let negativeRange = NLETimeRange(start: -5.0, end: 2.0)
+        #expect(negativeRange.start == 0)
+        #expect(negativeRange.end == 2.0)
+        let bothNegative = NLETimeRange(start: -5.0, end: -2.0)
+        #expect(bothNegative == .zero)
+        let hugeRange = NLETimeRange(start: 1e12, end: .greatestFiniteMagnitude)
+        #expect(hugeRange.start.isFinite && hugeRange.end.isFinite)
+
+        // Geometry edge inputs never return NaN/Inf or overflow Double -> Int
+        let extremeValues: [Double] = [0, -1, -1e12, .nan, .infinity, -.infinity, 1e12, .greatestFiniteMagnitude]
+        for v in extremeValues {
+            #expect(NLETimelineGeometry.fitPixelsPerSecond(duration: v, viewportWidth: 800).isFinite)
+            #expect(NLETimelineGeometry.fitPixelsPerSecond(duration: 10, viewportWidth: v).isFinite)
+            #expect(NLETimelineGeometry.maxPixelsPerSecond(duration: v, viewportWidth: 800, frameRate: v).isFinite)
+            #expect(NLETimelineGeometry.clampPixelsPerSecond(v, duration: 10, viewportWidth: 800, frameRate: v).isFinite)
+            #expect(NLETimelineGeometry.zoomIn(v, duration: 10, viewportWidth: 800, factor: v, frameRate: v).isFinite)
+            #expect(NLETimelineGeometry.zoomOut(v, duration: 10, viewportWidth: 800, factor: v, frameRate: v).isFinite)
+            #expect(NLETimelineGeometry.contentWidth(duration: v, pixelsPerSecond: v, viewportWidth: v).isFinite)
+            #expect(NLETimelineGeometry.snapToPixel(v, displayScale: v).isFinite)
+            #expect(NLETimelineGeometry.x(forTime: v, pixelsPerSecond: v, displayScale: v).isFinite)
+            #expect(NLETimelineGeometry.time(forX: v, pixelsPerSecond: v, duration: v).isFinite)
+            let r = NLETimelineGeometry.rect(for: NLETimeRange(start: 0, end: v), pixelsPerSecond: v, height: v, y: v)
+            #expect(r.origin.x.isFinite && r.origin.y.isFinite && r.width.isFinite && r.height.isFinite)
+            #expect(NLETimelineGeometry.scrollOffsetPreservingAnchor(
+                anchorTime: v, viewportAnchorX: v, newPixelsPerSecond: v, contentWidth: v, viewportWidth: v
+            ).isFinite)
+            #expect(NLETimelineGeometry.scrollOffsetToKeepPlayheadVisible(
+                playheadTime: v, currentScrollOffset: v, pixelsPerSecond: v, contentWidth: v, viewportWidth: v, margin: v
+            ).isFinite)
+            let label = NLETimelineGeometry.formatRulerLabel(time: v, step: 0.03, frameRate: v)
+            #expect(!label.isEmpty)
+            let subSecLabel = NLETimelineGeometry.formatRulerLabel(time: v, step: 0.5, frameRate: 30, isFrameStep: false)
+            #expect(!subSecLabel.isEmpty)
+            let secLabel = NLETimelineGeometry.formatRulerLabel(time: v, step: 5.0, frameRate: 30, isFrameStep: false)
+            #expect(!secLabel.isEmpty)
+            let ticks = NLETimelineGeometry.rulerTicks(duration: v, frameRate: v, pixelsPerSecond: 100)
+            #expect(ticks.allSatisfy { $0.time.isFinite && $0.time >= 0 })
+        }
+
+        // Custom init(from:) sanitization for non-conforming / out-of-range decoded values
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "Inf", negativeInfinity: "-Inf", nan: "NaN"
+        )
+
+        let badTick = try decoder.decode(NLERulerTick.self, from: Data(#"{"time":"NaN","isMajor":true,"label":"00:00"}"#.utf8))
+        #expect(badTick.time == 0)
+        let negTick = try decoder.decode(NLERulerTick.self, from: Data(#"{"time":-4.0,"isMajor":false}"#.utf8))
+        #expect(negTick.time == 0)
+
+        let badRamp = try decoder.decode(NLESpeedRampSample.self, from: Data(#"{"sourceFraction":"Inf","rate":"NaN"}"#.utf8))
+        #expect(badRamp.sourceFraction == 0 && badRamp.rate == 1)
+
+        let badOverlay = try decoder.decode(
+            NLEOverlayItem.self,
+            from: Data(#"{"id":"o1","title":"T","timeRange":{"start":-2,"end":3},"anchorTime":"NaN","category":"moment"}"#.utf8)
+        )
+        #expect(badOverlay.timeRange == NLETimeRange(start: 0, end: 3))
+        #expect(badOverlay.anchorTime == nil)
+
+        let badSnap = try decoder.decode(
+            NLETimelineSnapshot.self,
+            from: Data(#"{"totalDuration":"NaN","playheadTime":"Inf","frameRate":-5,"beatGrid":[1.0,"NaN"],"suggestedCutTimes":["Inf",2.0]}"#.utf8)
+        )
+        #expect(badSnap.totalDuration == 0)
+        #expect(badSnap.playheadTime == 0)
+        #expect(badSnap.frameRate == 30)
+        #expect(badSnap.beatGrid == [1.0])
+        #expect(badSnap.suggestedCutTimes == [2.0])
+    }
+
+    @Test func dynamicMaxZoomFrameTicksLowFPSSortingAndLongZoomVisibleRange() {
+        // 1-frame ruler ticks reachable under clamped maxPixelsPerSecond at 24/29.97/30/60 fps
+        for fps in [24.0, 29.97, 30.0, 60.0] {
+            let maxPPS = NLETimelineGeometry.maxPixelsPerSecond(duration: 60.0, viewportWidth: 800.0, frameRate: fps)
+            let clamped = NLETimelineGeometry.clampPixelsPerSecond(1_000_000.0, duration: 60.0, viewportWidth: 800.0, frameRate: fps)
+            #expect(clamped == maxPPS)
+            let frameTicks = NLETimelineGeometry.rulerTicks(
+                duration: 60.0,
+                frameRate: fps,
+                pixelsPerSecond: clamped,
+                visibleRange: NLETimeRange(start: 10.0, end: 10.5)
+            )
+            let majors = frameTicks.filter(\.isMajor)
+            #expect(!majors.isEmpty)
+            #expect(majors.allSatisfy { ($0.label ?? "").split(separator: ":").count == 3 })
+        }
+
+        // < 10 fps candidate sorting: 1/fps (0.25s at 4 fps, 0.5s at 2 fps) sorts above 0.1s
+        for lowFPS in [2.0, 4.0, 5.0] {
+            let ticks = NLETimelineGeometry.rulerTicks(
+                duration: 20.0,
+                frameRate: lowFPS,
+                pixelsPerSecond: 1000.0,
+                visibleRange: NLETimeRange(start: 0.0, end: 2.0)
+            )
+            #expect(!ticks.isEmpty)
+            for idx in 1..<ticks.count {
+                #expect(ticks[idx].time >= ticks[idx - 1].time)
+            }
+            // At 1000 pt/s, 0.1s gives 100 pt spacing (within 70-140 pt), so 0.1s sub-second ticks should be selected
+            let majors = ticks.filter(\.isMajor)
+            #expect(majors.count >= 15)
+        }
+
+        // > 300 s zoomed visibleRange ticks never vanish past 200 s
+        let lateTicks = NLETimelineGeometry.rulerTicks(
+            duration: 600.0,
+            frameRate: 30.0,
+            pixelsPerSecond: 600.0,
+            visibleRange: NLETimeRange(start: 350.0, end: 355.0)
+        )
+        #expect(!lateTicks.isEmpty)
+        #expect(lateTicks.contains { $0.isMajor && $0.time >= 350.0 && $0.time <= 355.0 })
+    }
+
+    @Test func audioWaveformSanitizationAndHitTestGapAndBadgePrecedence() throws {
+        // Non-finite & out-of-range waveform samples sanitize to 0...1
+        let item = NLEAudioItem(
+            id: "a1",
+            title: "Clip Audio",
+            timeRange: NLETimeRange(start: 0, end: 4),
+            waveformSamples: [.nan, .infinity, -.infinity, -0.4, 0.5, 2.2],
+            secondaryWaveformSamples: [.nan, 1.8, -1.0, 0.25],
+            channelCount: 2,
+            isLeftMuted: true,
+            isRightMuted: false
+        )
+        #expect(item.waveformSamples == [0, 0, 0, 0, 0.5, 1.0])
+        #expect(item.secondaryWaveformSamples == [0, 1.0, 0, 0.25])
+        #expect(item.isLeftMuted)
+        #expect(!item.isRightMuted)
+
+        // Codable round-trip & backward compatibility without isLeftMuted/isRightMuted keys
+        let roundTripped = try JSONDecoder().decode(NLEAudioItem.self, from: try JSONEncoder().encode(item))
+        #expect(roundTripped == item)
+
+        let legacyJSON = Data(#"{"id":"legacy","title":"Audio","timeRange":{"start":0,"end":2},"waveformSamples":[-0.5,0.4,3.0],"secondaryWaveformSamples":[],"channelCount":1,"gainEnvelope":[],"fadeIn":-1,"fadeOut":-2,"ducked":false,"isMuted":false,"isRemoved":false,"effects":[]}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(NLEAudioItem.self, from: legacyJSON)
+        #expect(decodedLegacy.waveformSamples == [0, 0.4, 1.0])
+        #expect(decodedLegacy.fadeIn == 0 && decodedLegacy.fadeOut == 0)
+        #expect(!decodedLegacy.isLeftMuted && !decodedLegacy.isRightMuted)
+
+        // .gap exclusion in hitTest + bottom badge strip beats trim handles
+        let badge = NLEEffectBadge(
+            id: "style.look",
+            category: .style,
+            label: "Warm",
+            shortCode: "LUT",
+            detail: "Warm",
+            targetInspectorSection: "styles.layers"
+        )
+        let gapItem = NLEVideoItem(
+            id: "gap1",
+            title: "Gap",
+            timeRange: NLETimeRange(start: 0, end: 2),
+            sourceTimeRange: .zero,
+            kind: .gap
+        )
+        let clipItem = NLEVideoItem(
+            id: "clip1",
+            title: "Clip",
+            timeRange: NLETimeRange(start: 2, end: 4),
+            sourceTimeRange: NLETimeRange(start: 2, end: 4),
+            kind: .clip,
+            effects: [badge]
+        )
+        let snapshot = NLETimelineSnapshot(
+            totalDuration: 4.0,
+            lanes: [NLELane(id: "video", kind: .video, title: "Video", items: [.video(gapItem), .video(clipItem)])],
+            capabilities: .unifyReel
+        )
+        let laneRect = CGRect(x: 0, y: 100, width: 400, height: 60)
+
+        // Gap leading/trailing edges never return .trimHandle
+        #expect(
+            NLETimelineGeometry.hitTest(point: CGPoint(x: 3, y: 120), in: snapshot, videoLaneRect: laneRect, pixelsPerSecond: 100)
+                == .videoItem(id: "gap1")
+        )
+        #expect(
+            NLETimelineGeometry.hitTest(point: CGPoint(x: 197, y: 120), in: snapshot, videoLaneRect: laneRect, pixelsPerSecond: 100)
+                == .videoItem(id: "gap1")
+        )
+        // Clip leading edge in bottom badge strip returns .effectBadge; above strip returns .trimHandle
+        #expect(
+            NLETimelineGeometry.hitTest(point: CGPoint(x: 204, y: 150), in: snapshot, videoLaneRect: laneRect, pixelsPerSecond: 100)
+                == .effectBadge(itemID: "clip1", badgeID: "style.look")
+        )
+        #expect(
+            NLETimelineGeometry.hitTest(point: CGPoint(x: 204, y: 120), in: snapshot, videoLaneRect: laneRect, pixelsPerSecond: 100)
+                == .trimHandle(itemID: "clip1", edge: .leading)
+        )
+    }
+
+    @Test func adapterStyleMasksShotMatchGeometryCropAndBypassInvariant() throws {
+        // 1. technicalLook, natural/zero-strength look, zero-strength & empty adjustment layer, masks
+        var grade = Grade()
+        grade.technicalLook = Cube(stock: .warm)
+        grade.look = Cube(stock: .natural)
+        grade.strength = 0.9
+
+        let zeroCreative = StyleLayerDecision(name: "Zero", styleKey: "warm", strength: 0.0, enabled: true, mask: .smart)
+        let emptyAdj = StyleLayerDecision(name: "Empty Adj", styleKey: nil, strength: 1.0, enabled: true, mask: .whole, adjustments: PictureAdjustments())
+        var effectiveAdjPic = PictureAdjustments()
+        effectiveAdjPic.exposure = 0.4
+        let validAdj = StyleLayerDecision(
+            name: "Brighten",
+            styleKey: nil,
+            strength: 1.0,
+            enabled: true,
+            mask: .brush,
+            strokes: [StyleBrushStroke(points: [StyleMaskPoint(x: 0.5, y: 0.5)], radius: 0.1)],
+            adjustments: effectiveAdjPic
+        )
+        let emptyBrushLayer = StyleLayerDecision(
+            name: "No Strokes",
+            styleKey: "cool",
+            strength: 0.8,
+            enabled: true,
+            mask: .brush,
+            strokes: []
+        )
+        let noContentSmartMask = StyleLayerDecision(
+            name: "Empty Smart",
+            styleKey: nil,
+            strength: 1.0,
+            enabled: true,
+            mask: .smart,
+            smartMask: SmartMaskConfig(kind: .subject)
+        )
+        let bypassedWithMask = StyleLayerDecision(
+            name: "Bypassed Masked",
+            styleKey: "warm",
+            strength: 0.6,
+            enabled: false,
+            mask: .smart,
+            smartMask: SmartMaskConfig(kind: .subject)
+        )
+        grade.styleLayers = [zeroCreative, emptyAdj, validAdj, emptyBrushLayer, noContentSmartMask, bypassedWithMask]
+        grade.crop = .original
+        grade.cropRectangle = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+
+        let snap = SingleClipNLEAdapter.project(
+            SingleClipNLEInput(isVideo: false, grade: grade, sourceDuration: 5.0)
+        )
+        let badges = snap.videoItems[0].effects
+        #expect(badges.contains { $0.id == "style.technical" && $0.shortCode == "IN" })
+        #expect(!badges.contains { $0.id == "style.look" }) // .natural look omitted
+        #expect(!badges.contains { $0.sourceEntityID == zeroCreative.id }) // strength == 0 omitted for both style & mask
+        #expect(!badges.contains { $0.sourceEntityID == emptyAdj.id }) // empty adjustment layer omitted
+        #expect(badges.contains { $0.id == "style.layer.\(validAdj.id.uuidString)" && $0.shortCode == "ADJ" })
+        #expect(badges.contains { $0.id == "mask.\(validAdj.id.uuidString)" && !$0.canToggleBypass })
+        #expect(badges.contains { $0.id == "style.layer.\(emptyBrushLayer.id.uuidString)" })
+        #expect(!badges.contains { $0.id == "mask.\(emptyBrushLayer.id.uuidString)" }) // empty brush strokes omitted
+        #expect(!badges.contains { $0.sourceEntityID == noContentSmartMask.id }) // !hasActiveContent smart mask omitted
+        #expect(badges.contains { $0.id == "style.layer.\(bypassedWithMask.id.uuidString)" && $0.isBypassed && $0.canToggleBypass })
+        #expect(badges.contains { $0.id == "mask.\(bypassedWithMask.id.uuidString)" && $0.isBypassed && !$0.canToggleBypass })
+        #expect(badges.contains { $0.id == "framing.crop" && $0.label == "Crop" })
+
+        // Zero-strength non-natural look is also omitted
+        var zeroLookGrade = Grade()
+        zeroLookGrade.look = Cube(stock: .warm)
+        zeroLookGrade.strength = 0
+        let zeroLookSnap = SingleClipNLEAdapter.project(SingleClipNLEInput(isVideo: false, grade: zeroLookGrade, sourceDuration: 5))
+        #expect(zeroLookSnap.activeEffectSummary.isEmpty)
+
+        // Geometry destination variants: straighten, perspective, lensCorrection
+        var perspGrade = Grade()
+        perspGrade.geometry.vertical = 0.2
+        let perspSnap = SingleClipNLEAdapter.project(SingleClipNLEInput(isVideo: false, grade: perspGrade, sourceDuration: 5))
+        #expect(perspSnap.activeEffectSummary.first { $0.id == "framing.geometry" }?.targetPaletteDestination == "perspective")
+
+        var lensGrade = Grade()
+        lensGrade.geometry.removeVignetting = true
+        let lensSnap = SingleClipNLEAdapter.project(SingleClipNLEInput(isVideo: false, grade: lensGrade, sourceDuration: 5))
+        #expect(lensSnap.activeEffectSummary.first { $0.id == "framing.geometry" }?.targetPaletteDestination == "lensCorrection")
+
+        // Per-shot ShotMatch active and bypassed
+        var shotMatchGrade = Grade()
+        let dur = CMTime(value: 4, timescale: 1)
+        let splitSec2 = shotMatchGrade.splitTimeline(at: CMTime(value: 2, timescale: 1), sourceDuration: dur)
+        let sec2 = try #require(splitSec2)
+        let segs = shotMatchGrade.timeline.segments(sourceDuration: dur)
+        let sec1 = segs[0].sectionID
+        shotMatchGrade.shotGrades.setShotMatch(
+            ShotMatchLayer(
+                reference: ShotMatchReference(sourceSummary: "ShotA"),
+                parameters: ShotMatchParameters(exposureEV: 0.5),
+                options: ShotMatchOptions(enabled: true)
+            ),
+            for: sec1
+        )
+        shotMatchGrade.shotGrades.setShotMatch(
+            ShotMatchLayer(
+                reference: ShotMatchReference(sourceSummary: "ShotB"),
+                parameters: ShotMatchParameters(exposureEV: 0.4),
+                options: ShotMatchOptions(enabled: false)
+            ),
+            for: sec2
+        )
+        let smSnap = SingleClipNLEAdapter.project(SingleClipNLEInput(isVideo: true, grade: shotMatchGrade, sourceDuration: 4.0))
+        let sm1 = try #require(smSnap.videoItems[0].effects.first { $0.id == "style.shotMatch.\(sec1.uuidString)" })
+        #expect(sm1.isActive && !sm1.isBypassed && sm1.canToggleBypass)
+        let sm2 = try #require(smSnap.videoItems[1].effects.first { $0.id == "style.shotMatch.\(sec2.uuidString)" })
+        #expect(!sm2.isActive && sm2.isBypassed && sm2.canToggleBypass)
+
+        // Exhaustive canToggleBypass safety invariant across all generated badges
+        let allowedBypassPrefixes = ["style.layer.", "style.shotMatch"]
+        let allowedBypassIDs: Set<String> = [
+            "style.shotMatch", "stabilise.clip",
+            "audio.removed", "audio.muted", "audio.leftMuted", "audio.rightMuted", "audio.loudness",
+        ]
+        for badge in snap.activeEffectSummary + smSnap.activeEffectSummary {
+            if badge.category == .mask {
+                #expect(!badge.canToggleBypass)
+            }
+            if badge.canToggleBypass {
+                let valid = allowedBypassIDs.contains(badge.id) || allowedBypassPrefixes.contains { badge.id.hasPrefix($0) }
+                #expect(valid, "Unexpected bypassable badge ID: \(badge.id)")
+            }
+        }
+    }
+
+    @Test func adapterSpeedRampConformFreezeShotNumberingAudioMutesGapsRetouchAndMoments() throws {
+        // 1. Speed ramp + 1:1 conform + freeze-split shot numbering + gap/mute audio envelope
+        var rampGrade = Grade()
+        let sourceDur = CMTime(value: 6, timescale: 1)
+        let segsInit = rampGrade.timeline.segments(sourceDuration: sourceDur)
+        let rampApplied = rampGrade.timeline.setSpeedRamp(segmentID: segsInit[0].id, ramp: .easeIn(), audioMode: .mute, sourceDuration: sourceDur)
+        #expect(rampApplied)
+        let rampSnap = SingleClipNLEAdapter.project(SingleClipNLEInput(isVideo: true, grade: rampGrade, sourceDuration: 6.0))
+        let rampSummary = try #require(rampSnap.videoItems[0].speedSummary)
+        #expect(rampSummary.kind == .ramp)
+        #expect(!rampSummary.rampPoints.isEmpty)
+        #expect(rampSnap.videoItems[0].effects.contains { $0.shortCode == "RMP" })
+        if case .audio(let audioItem) = rampSnap.lane(for: .audio)?.items.first {
+            // segment.audioMode == .mute drops gainEnvelope to 0.0
+            #expect(audioItem.gainEnvelope.allSatisfy { abs($0.gainLinear) < 1e-6 })
+        } else {
+            Issue.record("Expected audio item")
+        }
+
+        // 1:1 High-FPS conform
+        var conformGrade = Grade()
+        let conformed = conformGrade.timeline.conform(sourceFPS: 60.0, to: FrameRate(numerator: 30, denominator: 1), sourceDuration: sourceDur)
+        #expect(conformed)
+        let conformSnap = SingleClipNLEAdapter.project(SingleClipNLEInput(isVideo: true, grade: conformGrade, sourceDuration: 6.0, frameRate: 30.0))
+        let conformSummary = try #require(conformSnap.videoItems[0].speedSummary)
+        #expect(conformSummary.kind == .conformed && conformSummary.isConformed)
+        #expect(conformSnap.videoItems[0].effects.contains { $0.shortCode == "CNF" })
+
+        // Freeze-split shot numbering keeps identical Shot N on both sides sharing a sectionID,
+        // while a freeze inserted mid-clip introduces a new sectionID (Shot 2).
+        var freezeGrade = Grade()
+        let freezeID = freezeGrade.insertTimelineFreezeFrame(at: CMTime(value: 2, timescale: 1), duration: CMTime(value: 1, timescale: 1), sourceDuration: sourceDur)
+        #expect(freezeID != nil)
+        let freezeSnap = SingleClipNLEAdapter.project(
+            SingleClipNLEInput(isVideo: true, grade: freezeGrade, sourceDuration: 6.0, showShotIndices: true)
+        )
+        #expect(freezeSnap.videoItems.count == 3)
+        #expect(freezeSnap.videoItems[0].kind == .clip && freezeSnap.videoItems[0].shotIndex == 1 && freezeSnap.videoItems[0].title == "Shot 1")
+        #expect(freezeSnap.videoItems[1].kind == .freeze && freezeSnap.videoItems[1].shotIndex == nil)
+        #expect(freezeSnap.videoItems[2].kind == .clip && freezeSnap.videoItems[2].shotIndex == 2 && freezeSnap.videoItems[2].title == "Shot 2")
+
+        let sharedSection = UUID()
+        let splitSameShotSegments: [TimelineSegment] = [
+            TimelineSegment(
+                id: UUID(),
+                sectionID: sharedSection,
+                kind: .clip,
+                startTime: CMTime(value: 0, timescale: 1),
+                endTime: CMTime(value: 2, timescale: 1),
+                sourceStartTime: CMTime(value: 0, timescale: 1),
+                sourceEndTime: CMTime(value: 2, timescale: 1)
+            ),
+            TimelineSegment(
+                id: UUID(),
+                sectionID: sharedSection,
+                kind: .freeze,
+                startTime: CMTime(value: 2, timescale: 1),
+                endTime: CMTime(value: 3, timescale: 1),
+                sourceStartTime: CMTime(value: 2, timescale: 1),
+                sourceEndTime: CMTime(value: 2, timescale: 1)
+            ),
+            TimelineSegment(
+                id: UUID(),
+                sectionID: sharedSection,
+                kind: .clip,
+                startTime: CMTime(value: 3, timescale: 1),
+                endTime: CMTime(value: 6, timescale: 1),
+                sourceStartTime: CMTime(value: 2, timescale: 1),
+                sourceEndTime: CMTime(value: 5, timescale: 1)
+            ),
+        ]
+        let sharedShotSnap = SingleClipNLEAdapter.project(
+            SingleClipNLEInput(isVideo: true, grade: Grade(), sourceDuration: 5.0, segments: splitSameShotSegments, showShotIndices: true)
+        )
+        #expect(sharedShotSnap.videoItems[0].shotIndex == 1 && sharedShotSnap.videoItems[0].title == "Shot 1")
+        #expect(sharedShotSnap.videoItems[1].kind == .freeze && sharedShotSnap.videoItems[1].shotIndex == nil)
+        #expect(sharedShotSnap.videoItems[2].shotIndex == 1 && sharedShotSnap.videoItems[2].title == "Shot 1")
+
+        // .gap segment drops audio envelope to 0.0
+        var gapGrade = Grade()
+        _ = gapGrade.splitTimeline(at: CMTime(value: 2, timescale: 1), sourceDuration: sourceDur)
+        let gapSegs = gapGrade.timeline.segments(sourceDuration: sourceDur)
+        gapGrade.timeline.rippleDelete = false
+        let gapDeleted = gapGrade.timeline.delete(segmentID: gapSegs[0].id, sourceDuration: 6.0)
+        #expect(gapDeleted)
+        let gapSnap = SingleClipNLEAdapter.project(SingleClipNLEInput(isVideo: true, grade: gapGrade, sourceDuration: 6.0))
+        #expect(gapSnap.videoItems[0].kind == .gap)
+        if case .audio(let gapAudio) = gapSnap.lane(for: .audio)?.items.first {
+            #expect(gapAudio.gainEnvelope.contains { $0.time < 2.0 && abs($0.gainLinear) < 1e-6 })
+            #expect(gapAudio.gainEnvelope.contains { $0.time >= 2.0 && abs($0.gainLinear - 1.0) < 1e-6 })
+        } else {
+            Issue.record("Expected audio item")
+        }
+
+        // 2. audio.removed suppresses all other audio badges; per-channel L/R mute emits L-M / R-M / MUT
+        var removedAudioGrade = Grade()
+        removedAudioGrade.audio.removed = true
+        removedAudioGrade.audio.muted = true
+        removedAudioGrade.audio.leftMuted = true
+        removedAudioGrade.audio.voiceMode = .isolate
+        removedAudioGrade.audio.noiseReduction = 0.5
+        removedAudioGrade.audio.normalizeLoudness = true
+        removedAudioGrade.audio.gainDB = 4.0
+        removedAudioGrade.audio.highPassHz = 80
+        let removedSnap = SingleClipNLEAdapter.project(SingleClipNLEInput(isVideo: true, grade: removedAudioGrade, sourceDuration: 4.0))
+        if case .audio(let remAudio) = removedSnap.lane(for: .audio)?.items.first {
+            #expect(remAudio.effects.map(\.id) == ["audio.removed"])
+        }
+
+        var leftMuteGrade = Grade()
+        leftMuteGrade.audio.leftMuted = true
+        let leftSnap = SingleClipNLEAdapter.project(SingleClipNLEInput(isVideo: true, grade: leftMuteGrade, sourceDuration: 4.0))
+        if case .audio(let leftAudio) = leftSnap.lane(for: .audio)?.items.first {
+            #expect(leftAudio.isLeftMuted && !leftAudio.isRightMuted && !leftAudio.isMuted)
+            #expect(leftAudio.effects.map(\.id) == ["audio.leftMuted"])
+            #expect(leftAudio.effects.first?.shortCode == "L-M")
+            #expect(leftAudio.effects.first?.canToggleBypass == true)
+        }
+
+        var rightMuteGrade = Grade()
+        rightMuteGrade.audio.rightMuted = true
+        let rightSnap = SingleClipNLEAdapter.project(SingleClipNLEInput(isVideo: true, grade: rightMuteGrade, sourceDuration: 4.0))
+        if case .audio(let rightAudio) = rightSnap.lane(for: .audio)?.items.first {
+            #expect(!rightAudio.isLeftMuted && rightAudio.isRightMuted && !rightAudio.isMuted)
+            #expect(rightAudio.effects.map(\.id) == ["audio.rightMuted"])
+            #expect(rightAudio.effects.first?.shortCode == "R-M")
+        }
+
+        var bothChMuteGrade = Grade()
+        bothChMuteGrade.audio.leftMuted = true
+        bothChMuteGrade.audio.rightMuted = true
+        let bothSnap = SingleClipNLEAdapter.project(SingleClipNLEInput(isVideo: true, grade: bothChMuteGrade, sourceDuration: 4.0))
+        if case .audio(let bothAudio) = bothSnap.lane(for: .audio)?.items.first {
+            #expect(bothAudio.isMuted && bothAudio.isLeftMuted && bothAudio.isRightMuted)
+            #expect(bothAudio.effects.map(\.id) == ["audio.muted"])
+        }
+
+        // 3. RetouchOperation (.patch, .spot, opacity==0, boundary-touching, inverted/empty ranges, still timed)
+        var retouchVideoGrade = Grade()
+        _ = retouchVideoGrade.splitTimeline(at: CMTime(value: 2, timescale: 1), sourceDuration: CMTime(value: 4, timescale: 1))
+        let validPatch = try RetouchPatch(
+            contour: [CGPoint(x: 0.2, y: 0.2), CGPoint(x: 0.4, y: 0.2), CGPoint(x: 0.3, y: 0.4)],
+            sourceOffset: CGPoint(x: 0.1, y: 0.0),
+            opacity: 0.8,
+            visible: true,
+            start: 0.5,
+            end: 1.5
+        )
+        let zeroOpacitySpot = try RetouchSpot(
+            center: CGPoint(x: 0.5, y: 0.5),
+            radius: 0.05,
+            opacity: 0.0,
+            sourceOffset: CGPoint(x: 0.1, y: 0.0)
+        )
+        let boundaryTouchingStroke = try RetouchStroke(
+            tool: .dodge,
+            points: [RetouchPoint(x: 0.5, y: 0.5)],
+            opacity: 1.0,
+            visible: true,
+            start: 0.0,
+            end: 2.0
+        )
+        var emptyRangeStroke = try RetouchStroke(
+            tool: .dodge,
+            points: [RetouchPoint(x: 0.5, y: 0.5)],
+            opacity: 1.0,
+            visible: true,
+            start: 2.5,
+            end: 3.0
+        )
+        emptyRangeStroke.end = 2.5
+        var invertedRangeStroke = try RetouchStroke(
+            tool: .dodge,
+            points: [RetouchPoint(x: 0.5, y: 0.5)],
+            opacity: 1.0,
+            visible: true,
+            start: 2.5,
+            end: 3.5
+        )
+        invertedRangeStroke.start = 3.5
+        invertedRangeStroke.end = 2.5
+        retouchVideoGrade.retouchOperations = [
+            .patch(validPatch),
+            .spot(zeroOpacitySpot),
+            .stroke(boundaryTouchingStroke),
+            .stroke(emptyRangeStroke),
+            .stroke(invertedRangeStroke),
+        ]
+        let retouchVideoSnap = SingleClipNLEAdapter.project(
+            SingleClipNLEInput(isVideo: true, grade: retouchVideoGrade, sourceDuration: 4.0)
+        )
+        // Segment 0 (0...2): validPatch + boundaryTouchingStroke => Retouch 2 (zeroOpacitySpot excluded)
+        #expect(retouchVideoSnap.videoItems[0].effects.first { $0.category == .retouch }?.label == "Retouch 2")
+        // Segment 1 (2...4): boundaryTouchingStroke ends at 2.0 (excluded), empty & inverted excluded => no retouch badge!
+        #expect(!retouchVideoSnap.videoItems[1].effects.contains { $0.category == .retouch })
+
+        // Still with timed operation excludes it, while untimed .spot emits badge
+        var retouchStillGrade = Grade()
+        let activeSpotOp = try RetouchSpot(center: CGPoint(x: 0.5, y: 0.5), radius: 0.05, sourceOffset: CGPoint(x: 0.1, y: 0))
+        retouchStillGrade.retouchOperations = [.patch(validPatch), .spot(activeSpotOp)]
+        let retouchStillSnap = SingleClipNLEAdapter.project(
+            SingleClipNLEInput(isVideo: false, grade: retouchStillGrade, sourceDuration: 0)
+        )
+        #expect(retouchStillSnap.videoItems[0].effects.first { $0.category == .retouch }?.label == "Retouch")
+
+        // 4. Moments isClipped parity: intact, one-sided trimmed, split, and cut-point
+        var momentGrade = Grade()
+        let mDur = CMTime(value: 10, timescale: 1)
+        _ = momentGrade.splitTimeline(at: CMTime(value: 3, timescale: 1), sourceDuration: mDur)
+        _ = momentGrade.splitTimeline(at: CMTime(value: 5, timescale: 1), sourceDuration: mDur)
+        let mSegs = momentGrade.timeline.segments(sourceDuration: mDur)
+        // Delete middle [3...5] so source [0...3] and [5...10] remain
+        let mDeleted = momentGrade.timeline.delete(segmentID: mSegs[1].id, sourceDuration: 10.0)
+        #expect(mDeleted)
+
+        let intactMoment = try Moment(
+            sourceTime: CMTime(value: 1, timescale: 1),
+            sourceStart: CMTime(value: 0, timescale: 1),
+            sourceEnd: CMTime(value: 2, timescale: 1),
+            origin: .user,
+            score: 1.0,
+            reasons: [.manual],
+            state: .kept,
+            label: "Intact"
+        )
+        let oneSidedTrimmed = try Moment(
+            sourceTime: CMTime(value: 2, timescale: 1),
+            sourceStart: CMTime(value: 1, timescale: 1),
+            sourceEnd: CMTime(value: 4, timescale: 1), // right side 3...4 cut away!
+            origin: .user,
+            score: 1.0,
+            reasons: [.manual],
+            state: .kept,
+            label: "Trimmed"
+        )
+        let splitMoment = try Moment(
+            sourceTime: CMTime(value: 2, timescale: 1),
+            sourceStart: CMTime(value: 1, timescale: 1),
+            sourceEnd: CMTime(value: 7, timescale: 1), // split across deleted 3...5
+            origin: .user,
+            score: 1.0,
+            reasons: [.manual],
+            state: .kept,
+            label: "Split"
+        )
+        let pointCutMoment = try Moment(
+            sourceTime: CMTime(value: 4, timescale: 1), // anchor point in deleted 3...5
+            sourceStart: CMTime(value: 2, timescale: 1),
+            sourceEnd: CMTime(value: 6, timescale: 1),
+            origin: .user,
+            score: 1.0,
+            reasons: [.manual],
+            state: .kept,
+            label: "PointCut"
+        )
+
+        let mSnap = SingleClipNLEAdapter.project(
+            SingleClipNLEInput(
+                isVideo: true,
+                grade: momentGrade,
+                sourceDuration: 10.0,
+                moments: [intactMoment, oneSidedTrimmed, splitMoment, pointCutMoment]
+            )
+        )
+        let mLane = try #require(mSnap.lane(for: .moments))
+        let projectedMoments: [String: NLEOverlayItem] = Dictionary(uniqueKeysWithValues: mLane.items.compactMap { item in
+            guard case .overlay(let ov) = item else { return nil }
+            return (ov.title, ov)
+        })
+        #expect(projectedMoments["Intact"]?.isClipped == false)
+        #expect(projectedMoments["Trimmed"]?.isClipped == true)
+        #expect(projectedMoments["Split"]?.isClipped == true)
+        #expect(projectedMoments["PointCut"]?.isClipped == true)
     }
 }

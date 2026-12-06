@@ -111,6 +111,7 @@ public enum SingleClipNLEAdapter {
             var items: [NLEVideoItem] = []
             items.reserveCapacity(resolvedSegments.count)
             var shotCounter = 0
+            var shotIndices: [UUID: Int] = [:]
 
             for segment in resolvedSegments {
                 let itemKind: NLEVideoItem.Kind
@@ -163,9 +164,16 @@ public enum SingleClipNLEAdapter {
                 case .clip:
                     itemKind = .clip
                     if input.showShotIndices {
-                        shotCounter += 1
-                        shotIndex = shotCounter
-                        title = "Shot \(shotCounter)"
+                        let resolvedIndex: Int
+                        if let existing = shotIndices[segment.sectionID] {
+                            resolvedIndex = existing
+                        } else {
+                            shotCounter += 1
+                            shotIndices[segment.sectionID] = shotCounter
+                            resolvedIndex = shotCounter
+                        }
+                        shotIndex = resolvedIndex
+                        title = "Shot \(resolvedIndex)"
                     } else {
                         shotIndex = nil
                         title = clipTitle
@@ -351,6 +359,8 @@ public enum SingleClipNLEAdapter {
                 fadeOut: 0,
                 ducked: false,
                 isMuted: grade.audio.muted || (grade.audio.leftMuted && grade.audio.rightMuted),
+                isLeftMuted: grade.audio.leftMuted,
+                isRightMuted: grade.audio.rightMuted,
                 isRemoved: grade.audio.removed,
                 statusMessage: input.audioStatusMessage,
                 effects: audioBadges
@@ -521,6 +531,13 @@ public enum SingleClipNLEAdapter {
 
         // .style — style layers (active or bypassed so bypassed layers stay toggleable)
         for layer in grade.styleLayers where layer.hasActiveContent {
+            if layer.enabled {
+                if layer.isAdjustmentLayer {
+                    guard layer.hasEffectiveAdjustments else { continue }
+                } else {
+                    guard layer.strength.isFinite, layer.strength > 0 else { continue }
+                }
+            }
             let bypassed = !layer.enabled
             let trimmed = layer.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let label = trimmed.isEmpty ? "Style Layer" : trimmed
@@ -669,8 +686,11 @@ public enum SingleClipNLEAdapter {
             )
         }
 
-        // .mask — smart mask or non-empty brush mask on style layers
-        for layer in grade.styleLayers where layer.mask == .smart || (layer.mask.usesBrush && !layer.strokes.isEmpty) {
+        // .mask — smart mask or non-empty brush mask on style layers with active content
+        for layer in grade.styleLayers
+            where layer.hasActiveContent
+            && (!layer.enabled || (layer.strength.isFinite && layer.strength > 0))
+            && (layer.mask == .smart || (layer.mask.usesBrush && !layer.strokes.isEmpty)) {
             let bypassed = !layer.enabled
             let maskLabel = layer.mask == .smart
                 ? (layer.smartMask?.kind.title ?? "Smart Mask")
@@ -686,7 +706,7 @@ public enum SingleClipNLEAdapter {
                     targetPaletteDestination: "styleLayers",
                     isActive: !bypassed,
                     isBypassed: bypassed,
-                    canToggleBypass: true,
+                    canToggleBypass: false,
                     sourceEntityID: layer.id
                 )
             )
@@ -700,7 +720,7 @@ public enum SingleClipNLEAdapter {
             guard op.isTimed else { return true }
             let opStart = op.start ?? 0
             let opEnd = op.end ?? .infinity
-            return opEnd > segment.start && opStart < segment.end
+            return opStart.isFinite && opEnd > opStart && opEnd > segment.start && opStart < segment.end
         }
         let retouchCount = activeSpots + activeOperations
         if retouchCount > 0 {
@@ -876,9 +896,8 @@ public enum SingleClipNLEAdapter {
     }
 
     private static func audioEffectBadges(audio: AudioEdits) -> [NLEEffectBadge] {
-        var badges: [NLEEffectBadge] = []
         if audio.removed {
-            badges.append(
+            return [
                 NLEEffectBadge(
                     id: "audio.removed",
                     category: .audio,
@@ -890,10 +909,12 @@ public enum SingleClipNLEAdapter {
                     isActive: true,
                     isBypassed: false,
                     canToggleBypass: true
-                )
-            )
+                ),
+            ]
         }
-        if audio.muted {
+
+        var badges: [NLEEffectBadge] = []
+        if audio.muted || (audio.leftMuted && audio.rightMuted) {
             badges.append(
                 NLEEffectBadge(
                     id: "audio.muted",
@@ -901,6 +922,36 @@ public enum SingleClipNLEAdapter {
                     label: "Muted",
                     shortCode: "MUT",
                     detail: "Clip audio muted",
+                    targetInspectorSection: "audio.track",
+                    targetPaletteDestination: nil,
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: true
+                )
+            )
+        } else if audio.leftMuted {
+            badges.append(
+                NLEEffectBadge(
+                    id: "audio.leftMuted",
+                    category: .audio,
+                    label: "Left Muted",
+                    shortCode: "L-M",
+                    detail: "Left audio channel muted",
+                    targetInspectorSection: "audio.track",
+                    targetPaletteDestination: nil,
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: true
+                )
+            )
+        } else if audio.rightMuted {
+            badges.append(
+                NLEEffectBadge(
+                    id: "audio.rightMuted",
+                    category: .audio,
+                    label: "Right Muted",
+                    shortCode: "R-M",
+                    detail: "Right audio channel muted",
                     targetInspectorSection: "audio.track",
                     targetPaletteDestination: nil,
                     isActive: true,
@@ -1028,7 +1079,9 @@ public enum SingleClipNLEAdapter {
                 continue
             }
 
-            let isClipped = projection.time == nil || projection.fragments.count > 1
+            let visible = projection.fragments.reduce(0.0) { $0 + max(0.0, $1.upperBound.seconds - $1.lowerBound.seconds) }
+            let sourceDur = max(0.0, (moment.sourceEnd - moment.sourceStart).seconds)
+            let isClipped = projection.time == nil || visible + 0.0005 < sourceDur
             let title: String
             if let label = moment.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
                 title = label

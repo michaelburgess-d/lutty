@@ -331,6 +331,9 @@ extension Workspace {
             beginRetouch()
         } else {
             LuttySectionRegistry.open(sectionID)
+            if sectionID == "picture.depth" {
+                AccessibilityNotification.Announcement("Depth Effects").post()
+            }
         }
     }
 }

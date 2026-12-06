@@ -9412,7 +9412,77 @@ def nle_timeline(cli, root):
         assert expected in effect_categories, (expected, effect_categories, edited_snap["effects"])
 
     kf_lane = next(lane for lane in edited_snap["lanes"] if lane["kind"] == "keyframes")
-    assert len(kf_lane["items"]) == 2, kf_lane
+    # Source 0.2s sits at the 0.1s freeze boundary (holding 0.25s), so timeMap projects it to both
+    # edited 0.1s and 0.35s, plus source 0.9s -> edited 0.85s (matching WorkspaceDepth).
+    kf_times = [item["overlay"]["_0"]["anchorTime"] for item in kf_lane["items"]]
+    assert len(kf_times) == 3, kf_lane
+    assert abs(kf_times[0] - 0.1) < 0.05 and abs(kf_times[1] - 0.35) < 0.05 and abs(kf_times[2] - 0.85) < 0.05, kf_times
+
+    # 4. Byte-for-byte JSON determinism across repeated `timeline inspect` invocations.
+    edited_snap_again = cli.call("timeline", "inspect")
+    assert json.dumps(edited_snap, sort_keys=True) == json.dumps(edited_snap_again, sort_keys=True)
+
+    # 5. Timed video retouch operations overlap only matching segments.
+    cli.call(
+        "picture", "retouch", "add-brush",
+        "--tool", "dodge", "--points", "[[0.5,0.5]]",
+        "--start", "0.0", "--end", "0.25",
+    )
+    retouch_video_snap = cli.call("timeline", "inspect")
+    assert any(b["category"] == "retouch" for b in retouch_video_snap["segments"][0]["effects"]), retouch_video_snap["segments"]
+    assert not any(b["category"] == "retouch" for b in retouch_video_snap["segments"][-1]["effects"]), retouch_video_snap["segments"]
+
+    # 6. audio.removed suppresses all other audio badges.
+    cli.call("audio", "set", json.dumps({"removed": True, "muted": True, "voiceMode": "isolate", "noiseReduction": 0.4, "normalizeLoudness": True}))
+    removed_audio_snap = cli.call("timeline", "inspect")
+    audio_lane = next(lane for lane in removed_audio_snap["lanes"] if lane["kind"] == "audio")
+    audio_badges = audio_lane["items"][0]["audio"]["_0"]["effects"]
+    assert [b["id"] for b in audio_badges] == ["audio.removed"], audio_badges
+
+    # 7. Speed ramp (`timeline ramp`) and gap (`timeline delete --keep-gap`).
+    cli.call("timeline", "reset")
+    cli.call("timeline", "split", "0.6")
+    segs_after_split = cli.call("timeline", "list")["segments"]
+    cli.call("timeline", "ramp", "0", "--preset", "ease-in")
+    cli.call("timeline", "delete", segs_after_split[1]["id"], "--keep-gap")
+    ramp_gap_snap = cli.call("timeline", "inspect")
+    assert ramp_gap_snap["segments"][0]["speedSummary"]["kind"] == "ramp", ramp_gap_snap["segments"]
+    assert len(ramp_gap_snap["segments"][0]["speedSummary"]["rampPoints"]) >= 2, ramp_gap_snap["segments"]
+    assert ramp_gap_snap["segments"][1]["kind"] == "gap", ramp_gap_snap["segments"]
+
+    # 8. High-FPS conformed clip resolves conformed frameRate in `timeline inspect`.
+    hfr_clip = root / "nle-hfr-60.mov"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=60:duration=1.0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(hfr_clip),
+        ],
+        check=True,
+    )
+    cli.call("media", "add", str(hfr_clip))
+    cli.call("media", "select", str(hfr_clip))
+    cli.call("timeline", "conform", "--fps", "30")
+    conformed_snap = cli.call("timeline", "inspect")
+    assert abs(conformed_snap["frameRate"] - 30.0) < 0.05, conformed_snap
+    assert conformed_snap["segments"][0]["speedSummary"]["kind"] == "conformed", conformed_snap["segments"]
+
+    # 9. Error handling: missing workspace item, deleted video/still on disk, and corrupted still file -> E_MEDIA.
+    cli.call("timeline", "inspect", "--file", str(root / "not-in-workspace.mov"), expected=("E_MEDIA", 1))
+
+    corrupt_still = root / "corrupt-still.png"
+    corrupt_still.write_bytes(b"not-a-valid-png")
+    deleted_still = root / "deleted-still.png"
+    write_png(deleted_still)
+    deleted_video = root / "deleted-video.mov"
+    deleted_video.write_bytes(clip.read_bytes())
+    cli.call("media", "add", str(corrupt_still), str(deleted_still), str(deleted_video))
+    deleted_still.unlink()
+    deleted_video.unlink()
+
+    cli.call("timeline", "inspect", "--file", str(corrupt_still), expected=("E_MEDIA", 1))
+    cli.call("timeline", "inspect", "--file", str(deleted_still), expected=("E_MEDIA", 1))
+    cli.call("timeline", "inspect", "--file", str(deleted_video), expected=("E_MEDIA", 1))
 
 
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,

@@ -165,9 +165,11 @@ private struct WorkspaceTrayTimelineStack: View {
                 NLEZoomToolbarControls(
                     state: nleState,
                     duration: workspace.duration,
+                    frameRate: snapshot.frameRate,
                     canZoom: snapshot.capabilities.canZoom,
                     canSnap: snapshot.capabilities.canSnap,
-                    compact: true
+                    compact: true,
+                    anchorTimeProvider: { workspace.playhead }
                 )
                 .frame(width: TimelineLaneLayout.leading, height: rulerHeight, alignment: .leading)
 
@@ -204,17 +206,43 @@ private struct WorkspaceTrayTimelineStack: View {
             // 2. Center synchronized horizontal ScrollView with continuous playhead
             GeometryReader { proxy in
                 let viewportWidth = max(1, proxy.size.width)
-                let pps = nleState.effectivePixelsPerSecond(duration: workspace.duration, viewportWidth: viewportWidth)
-                let contentWidth = nleState.contentWidth(duration: workspace.duration, viewportWidth: viewportWidth)
+                let pps = nleState.effectivePixelsPerSecond(
+                    duration: workspace.duration,
+                    viewportWidth: viewportWidth,
+                    frameRate: snapshot.frameRate
+                )
+                let contentWidth = nleState.contentWidth(
+                    duration: workspace.duration,
+                    viewportWidth: viewportWidth,
+                    frameRate: snapshot.frameRate
+                )
+                let window = nleState.visibleXWindow(
+                    contentWidth: contentWidth,
+                    viewportWidth: viewportWidth,
+                    overscanPoints: 256
+                )
+                let hasVideoBadges = videoItems.contains { !$0.effects.isEmpty }
+                let suggestionHeight = hasVideoBadges
+                    ? max(8, videoHeight - NLETimelineLayout.compactBadgeStripHeight)
+                    : videoHeight
 
                 ScrollView(.horizontal, showsIndicators: !nleState.isFitted) {
                     ZStack(alignment: .topLeading) {
+                        NLEHorizontalScrollBridge(
+                            state: nleState,
+                            pendingScrollOffset: nleState.pendingScrollOffset
+                        )
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+
                         VStack(spacing: 0) {
                             WorkspaceTrayRulerTrack(
                                 workspace: workspace,
                                 frameRate: snapshot.frameRate,
                                 pixelsPerSecond: pps,
                                 contentWidth: contentWidth,
+                                viewportWidth: viewportWidth,
                                 height: rulerHeight,
                                 beatGrid: snapshot.beatGrid,
                                 snapTargets: snapTargets,
@@ -228,6 +256,7 @@ private struct WorkspaceTrayTimelineStack: View {
                                 WorkspaceTrayMomentsTrack(
                                     workspace: workspace,
                                     actions: momentActions,
+                                    pixelsPerSecond: pps,
                                     width: contentWidth,
                                     rowHeight: momentsHeight
                                 )
@@ -252,6 +281,7 @@ private struct WorkspaceTrayTimelineStack: View {
                                 duration: workspace.duration,
                                 pixelsPerSecond: pps,
                                 contentWidth: contentWidth,
+                                viewportWidth: viewportWidth,
                                 height: videoHeight,
                                 capabilities: snapshot.capabilities,
                                 compact: true,
@@ -301,16 +331,31 @@ private struct WorkspaceTrayTimelineStack: View {
                                         let scale = CGFloat(pps)
                                         ZStack(alignment: .topLeading) {
                                             if let coverage = workspace.smartMaskTimelineCoverage {
-                                                SmartMaskTimelineCoverageBar(coverage: coverage, width: contentWidth, scale: scale)
+                                                SmartMaskTimelineCoverageBar(
+                                                    coverage: coverage,
+                                                    width: contentWidth,
+                                                    scale: scale,
+                                                    windowStartX: window.startX,
+                                                    windowWidth: window.width
+                                                )
                                             } else if let depthCoverage = workspace.depthTimelineCoverage, !depthCoverage.spans.isEmpty {
-                                                DepthTimelineCoverageBar(coverage: depthCoverage, width: contentWidth, scale: scale)
+                                                DepthTimelineCoverageBar(
+                                                    coverage: depthCoverage,
+                                                    width: contentWidth,
+                                                    scale: scale,
+                                                    windowStartX: window.startX,
+                                                    windowWidth: window.width
+                                                )
                                             }
                                             if let depthCoverage = workspace.depthTimelineCoverage, !depthCoverage.keyframes.isEmpty {
                                                 DepthFocusKeyframeMarkers(
                                                     keyframes: depthCoverage.keyframes,
                                                     width: contentWidth,
                                                     height: videoHeight,
-                                                    scale: scale
+                                                    scale: scale,
+                                                    bottomInset: hasVideoBadges ? NLETimelineLayout.compactBadgeStripHeight : 0,
+                                                    windowStartX: window.startX,
+                                                    windowWidth: window.width
                                                 )
                                             }
                                         }
@@ -322,7 +367,7 @@ private struct WorkspaceTrayTimelineStack: View {
                                             workspace: workspace,
                                             suggestions: suggestions,
                                             scale: CGFloat(pps),
-                                            height: videoHeight
+                                            height: suggestionHeight
                                         )
                                     }
                                 }
@@ -334,6 +379,7 @@ private struct WorkspaceTrayTimelineStack: View {
                                 duration: workspace.duration,
                                 pixelsPerSecond: pps,
                                 contentWidth: contentWidth,
+                                viewportWidth: viewportWidth,
                                 height: audioHeight,
                                 snapTargets: snapTargets,
                                 snappingEnabled: nleState.snappingEnabled && snapshot.capabilities.canSnap,
@@ -351,6 +397,8 @@ private struct WorkspaceTrayTimelineStack: View {
                             nleState: nleState,
                             pixelsPerSecond: pps,
                             contentWidth: contentWidth,
+                            viewportWidth: viewportWidth,
+                            frameRate: snapshot.frameRate,
                             height: totalHeight
                         )
                     }
@@ -363,7 +411,8 @@ private struct WorkspaceTrayTimelineStack: View {
                             if pinchState.basePPS == nil {
                                 pinchState.basePPS = nleState.effectivePixelsPerSecond(
                                     duration: workspace.duration,
-                                    viewportWidth: viewportWidth
+                                    viewportWidth: viewportWidth,
+                                    frameRate: snapshot.frameRate
                                 )
                             }
                             if let base = pinchState.basePPS {
@@ -371,7 +420,9 @@ private struct WorkspaceTrayTimelineStack: View {
                                     scaleFactor: Double(value),
                                     basePPS: base,
                                     duration: workspace.duration,
-                                    viewportWidth: viewportWidth
+                                    viewportWidth: viewportWidth,
+                                    frameRate: snapshot.frameRate,
+                                    anchorTime: nleState.hoveredTime ?? workspace.playhead
                                 )
                             }
                         }
@@ -412,7 +463,7 @@ private struct WorkspaceTrayTimelineStack: View {
                         .accessibilityLabel(count == 1 ? "1 text overlay" : "\(count) text overlays")
                 }
 
-                TimelineEditorTrailingControls(workspace: workspace)
+                TimelineEditorTrailingControls(workspace: workspace, nleState: nleState)
                     .frame(width: trailingWidth, height: videoHeight, alignment: .trailing)
 
                 AudioTimelineTrailingControls(workspace: workspace, compact: hasOverlays)
@@ -439,6 +490,7 @@ private struct WorkspaceTrayRulerTrack: View {
     let frameRate: Double
     let pixelsPerSecond: Double
     let contentWidth: CGFloat
+    let viewportWidth: CGFloat
     let height: CGFloat
     let beatGrid: [Double]?
     let snapTargets: [NLESnapTarget]
@@ -454,6 +506,7 @@ private struct WorkspaceTrayRulerTrack: View {
             playheadTime: workspace.playhead,
             pixelsPerSecond: pixelsPerSecond,
             contentWidth: contentWidth,
+            viewportWidth: viewportWidth,
             height: height,
             beatGrid: beatGrid,
             snapTargets: snapTargets,
@@ -521,6 +574,7 @@ private struct WorkspaceTrayMomentsTrailing: View {
 private struct WorkspaceTrayMomentsTrack: View {
     @ObservedObject var workspace: Workspace
     let actions: MomentsLaneActions
+    let pixelsPerSecond: Double
     let width: CGFloat
     let rowHeight: CGFloat
 
@@ -534,7 +588,8 @@ private struct WorkspaceTrayMomentsTrack: View {
             allowsAdd: workspace.canAddMoment,
             width: width,
             height: MomentsLaneLayout.trackHeight,
-            showsPlayhead: false
+            showsPlayhead: false,
+            pixelsPerSecond: pixelsPerSecond
         )
         .frame(width: width, height: rowHeight, alignment: .center)
     }
@@ -546,6 +601,8 @@ private struct WorkspaceTrayPlayheadOverlay: View {
     @ObservedObject var nleState: NLETimelineViewState
     let pixelsPerSecond: Double
     let contentWidth: CGFloat
+    let viewportWidth: CGFloat
+    let frameRate: Double
     let height: CGFloat
 
     var body: some View {
@@ -557,5 +614,13 @@ private struct WorkspaceTrayPlayheadOverlay: View {
             height: height,
             snapGuide: nleState.activeSnapGuide
         )
+        .onChange(of: workspace.playhead) { _, nextPlayhead in
+            nleState.followPlayheadIfNeeded(
+                playhead: nextPlayhead,
+                duration: workspace.duration,
+                viewportWidth: viewportWidth,
+                frameRate: frameRate
+            )
+        }
     }
 }

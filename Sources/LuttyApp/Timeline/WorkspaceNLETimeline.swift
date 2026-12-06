@@ -66,28 +66,29 @@ extension Workspace {
     func makeNLETimelineInteraction() -> NLETimelineActionHandler {
         NLETimelineActionHandler(
             onSelectItem: { [weak self] id in
-                MainActor.assumeIsolated {
+                Self.runOnMain {
                     self?.handleNLESelectItem(id: id)
                 }
             },
             onDeleteItem: { [weak self] id in
-                MainActor.assumeIsolated {
+                Self.runOnMain {
                     guard let self, let uuid = UUID(uuidString: id) else { return }
+                    self.nleTimelineState.selectedTransitionID = nil
                     self.deleteTimelineSegment(uuid)
                 }
             },
             onSelectTransition: { [weak self] id in
-                MainActor.assumeIsolated {
+                Self.runOnMain {
                     self?.nleTimelineState.selectedTransitionID = id
                 }
             },
             onSelectEffectBadge: { [weak self] itemID, badge, toggleBypass in
-                MainActor.assumeIsolated {
+                Self.runOnMain {
                     self?.handleNLESelectEffectBadge(itemID: itemID, badge: badge, toggleBypass: toggleBypass)
                 }
             },
             onScrub: { [weak self] time, phase in
-                MainActor.assumeIsolated {
+                Self.runOnMain {
                     guard let self else { return }
                     switch phase {
                     case .began:
@@ -102,17 +103,17 @@ extension Workspace {
                 }
             },
             onSplitAtPlayhead: { [weak self] in
-                MainActor.assumeIsolated {
+                Self.runOnMain {
                     self?.splitTimeline()
                 }
             },
             onSplitAtTime: { [weak self] time in
-                MainActor.assumeIsolated {
+                Self.runOnMain {
                     self?.splitTimeline(at: time)
                 }
             },
             onSelectSuggestedCut: { [weak self] time in
-                MainActor.assumeIsolated {
+                Self.runOnMain {
                     guard let self else { return }
                     if let nearest = self.visibleShotSuggestions.min(by: {
                         abs($0.editedTime - time) < abs($1.editedTime - time)
@@ -124,16 +125,36 @@ extension Workspace {
         )
     }
 
+    private nonisolated static func runOnMain(_ work: @MainActor @Sendable @escaping () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(work)
+        } else {
+            Task { @MainActor in
+                work()
+            }
+        }
+    }
+
     // MARK: - View Control Convenience
 
     func zoomInTimeline() {
         guard canUseNLETimelineControls else { return }
-        nleTimelineState.zoomIn(duration: duration, viewportWidth: nleTimelineState.lastViewportWidth)
+        nleTimelineState.zoomIn(
+            duration: duration,
+            viewportWidth: nleTimelineState.lastViewportWidth,
+            frameRate: effectiveTimelineFPS,
+            anchorTime: nleTimelineState.hoveredTime ?? playhead
+        )
     }
 
     func zoomOutTimeline() {
         guard canUseNLETimelineControls else { return }
-        nleTimelineState.zoomOut(duration: duration, viewportWidth: nleTimelineState.lastViewportWidth)
+        nleTimelineState.zoomOut(
+            duration: duration,
+            viewportWidth: nleTimelineState.lastViewportWidth,
+            frameRate: effectiveTimelineFPS,
+            anchorTime: nleTimelineState.hoveredTime ?? playhead
+        )
     }
 
     func fitTimeline() {
@@ -149,6 +170,7 @@ extension Workspace {
     // MARK: - Private Routing Helpers
 
     private func handleNLESelectItem(id: String?) {
+        nleTimelineState.selectedTransitionID = nil
         guard let id else {
             selectedTimelineSegment = nil
             return
@@ -188,6 +210,8 @@ extension Workspace {
     }
 
     private func handleNLESelectEffectBadge(itemID: String, badge: NLEEffectBadge, toggleBypass: Bool) {
+        nleTimelineState.selectedTransitionID = nil
+
         if toggleBypass && badge.canToggleBypass {
             if toggleNLEEffectBypass(badge: badge) {
                 return
@@ -201,8 +225,28 @@ extension Workspace {
             selectTimelineSegment(segment)
         }
 
+        // Align inspector edit scope / active layer context with the clicked badge.
+        if badge.id.hasPrefix("colour.shotGrade.") || badge.id.hasPrefix("style.shotMatch.") {
+            if showsShotPictureScope {
+                pictureEditScope = .shot
+            }
+        } else if badge.id == "colour.picture" || badge.id == "colour.tonalRGB" {
+            if isEditingAdjustmentLayer {
+                selectWholeImageTarget()
+            }
+            if pictureEditScope != .clip {
+                pictureEditScope = .clip
+            }
+        } else if (badge.id.hasPrefix("style.layer.") || badge.id.hasPrefix("mask.")),
+                  let layerID = badge.sourceEntityID,
+                  grade.styleLayers.contains(where: { $0.id == layerID }) {
+            selectedStyleLayer = layerID
+        }
+
         if badge.category == .retime {
-            showingSegmentSpeedPopover = true
+            if speedTarget != nil || selectedFreezeFrame != nil {
+                showingSegmentSpeedPopover = true
+            }
             return
         }
 
@@ -228,7 +272,7 @@ extension Workspace {
     }
 
     private func toggleNLEEffectBypass(badge: NLEEffectBadge) -> Bool {
-        if (badge.id.hasPrefix("style.layer.") || badge.id.hasPrefix("mask.")),
+        if badge.id.hasPrefix("style.layer."),
            let layerID = badge.sourceEntityID,
            let idx = grade.styleLayers.firstIndex(where: { $0.id == layerID }) {
             var next = grade
@@ -273,8 +317,30 @@ extension Workspace {
 
         if badge.id == "audio.muted" {
             var next = grade
-            next.audio.muted.toggle()
-            edit(next.audio.muted ? "Mute Audio" : "Unmute Audio", scope: .audio, grade: next)
+            if next.audio.muted {
+                next.audio.muted = false
+            } else if next.audio.leftMuted && next.audio.rightMuted {
+                next.audio.leftMuted = false
+                next.audio.rightMuted = false
+            } else {
+                next.audio.muted = true
+            }
+            let nowMuted = next.audio.muted || (next.audio.leftMuted && next.audio.rightMuted)
+            edit(nowMuted ? "Mute Audio" : "Unmute Audio", scope: .audio, grade: next)
+            return true
+        }
+
+        if badge.id == "audio.leftMuted" {
+            var next = grade
+            next.audio.leftMuted.toggle()
+            edit(next.audio.leftMuted ? "Mute Left Audio Channel" : "Unmute Left Audio Channel", scope: .audio, grade: next)
+            return true
+        }
+
+        if badge.id == "audio.rightMuted" {
+            var next = grade
+            next.audio.rightMuted.toggle()
+            edit(next.audio.rightMuted ? "Mute Right Audio Channel" : "Unmute Right Audio Channel", scope: .audio, grade: next)
             return true
         }
 

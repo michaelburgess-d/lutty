@@ -252,6 +252,9 @@ struct MomentsLane: View {
         .font(LuttyTheme.secondaryFont)
         .padding(.horizontal, TimelineLaneLayout.inset)
         .frame(height: MomentsLaneLayout.height)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Moments")
+        .accessibilityIdentifier("lutty.tray.moments")
     }
 }
 
@@ -341,6 +344,8 @@ struct MomentsLaneTrack: View {
     let width: CGFloat
     let height: CGFloat
     var showsPlayhead = true
+    var pixelsPerSecond: Double? = nil
+    var accessibilityIdentifier: String? = "lutty.tray.moments.track"
 
     /// Range bounds while an end is being dragged. Committed once on release.
     @StateObject private var dragState = DragState()
@@ -365,18 +370,23 @@ struct MomentsLaneTrack: View {
     }
 
     var body: some View {
-        track(width: width, height: height)
+        let base = track(width: width, height: height)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Moments")
-            .accessibilityIdentifier("lutty.tray.moments")
             .onChange(of: focusedMomentID) { _, id in actions.markerFocusChanged?(id != nil) }
             .onDisappear { actions.markerFocusChanged?(false) }
+        if let accessibilityIdentifier {
+            base.accessibilityIdentifier(accessibilityIdentifier)
+        } else {
+            base
+        }
     }
 
     // MARK: Track
 
     private func track(width: CGFloat, height: CGFloat) -> some View {
-        let scale = duration > 0 && width > 0 ? width / CGFloat(duration) : 0
+        let scale: CGFloat = pixelsPerSecond.map { CGFloat($0) }
+            ?? (duration > 0 && width > 0 ? width / CGFloat(duration) : 0)
         let placement = MomentsLanePlacement(entries: visible, selectedID: selectedID, scale: scale,
                                              fragments: displayedFragments)
         return ZStack(alignment: .topLeading) {

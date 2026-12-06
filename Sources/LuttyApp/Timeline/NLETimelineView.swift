@@ -2,6 +2,162 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
+// MARK: - NLETimelineLayout & Horizontal Scroll Bridge
+
+enum NLETimelineLayout {
+    static let compactBadgeStripHeight: CGFloat = 14
+    static let standardBadgeStripHeight: CGFloat = 18
+}
+
+/// Bridges an enclosing AppKit `NSScrollView` inside a SwiftUI horizontal `ScrollView` with
+/// `NLETimelineViewState` so zoom anchoring, playhead auto-follow, and windowed canvas rendering
+/// stay synchronized on macOS 14+ without feedback loops.
+struct NLEHorizontalScrollBridge: NSViewRepresentable {
+    let state: NLETimelineViewState
+    let pendingScrollOffset: CGFloat?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(state: state)
+    }
+
+    func makeNSView(context: Context) -> BridgeView {
+        let view = BridgeView()
+        view.onAttach = { [weak coordinator = context.coordinator] attached in
+            coordinator?.attachIfNeeded(from: attached)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: BridgeView, context: Context) {
+        context.coordinator.state = state
+        context.coordinator.attachIfNeeded(from: nsView)
+        context.coordinator.applyPendingScrollIfNeeded(targetOffset: pendingScrollOffset)
+    }
+
+    static func dismantleNSView(_ nsView: BridgeView, coordinator: Coordinator) {
+        coordinator.detachObservers()
+    }
+
+    final class BridgeView: NSView {
+        var onAttach: ((NSView) -> Void)?
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            onAttach?(self)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onAttach?(self)
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        weak var state: NLETimelineViewState?
+        private weak var scrollView: NSScrollView?
+        private var isProgrammaticScroll = false
+
+        init(state: NLETimelineViewState) {
+            self.state = state
+        }
+
+        func attachIfNeeded(from view: NSView) {
+            guard let found = findEnclosingScrollView(from: view) else { return }
+            if scrollView === found { return }
+            detachObservers()
+            scrollView = found
+            found.contentView.postsBoundsChangedNotifications = true
+
+            let center = NotificationCenter.default
+            center.addObserver(
+                self,
+                selector: #selector(boundsDidChange(_:)),
+                name: NSView.boundsDidChangeNotification,
+                object: found.contentView
+            )
+            center.addObserver(
+                self,
+                selector: #selector(willStartLiveScroll(_:)),
+                name: NSScrollView.willStartLiveScrollNotification,
+                object: found
+            )
+            center.addObserver(
+                self,
+                selector: #selector(didEndLiveScroll(_:)),
+                name: NSScrollView.didEndLiveScrollNotification,
+                object: found
+            )
+
+            handleBoundsDidChange()
+        }
+
+        @objc private func boundsDidChange(_ notification: Notification) {
+            handleBoundsDidChange()
+        }
+
+        @objc private func willStartLiveScroll(_ notification: Notification) {
+            state?.isUserScrolling = true
+        }
+
+        @objc private func didEndLiveScroll(_ notification: Notification) {
+            state?.isUserScrolling = false
+            handleBoundsDidChange()
+        }
+
+        func applyPendingScrollIfNeeded(targetOffset: CGFloat?) {
+            guard let targetOffset, let scrollView else { return }
+            let docWidth = scrollView.documentView?.bounds.width ?? 0
+            let clipWidth = scrollView.contentView.bounds.width
+            let maxOffset = max(0, docWidth - clipWidth)
+            let clamped = min(maxOffset, max(0, targetOffset))
+            let currentOrigin = scrollView.contentView.bounds.origin
+
+            isProgrammaticScroll = true
+            scrollView.contentView.setBoundsOrigin(NSPoint(x: clamped, y: currentOrigin.y))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            isProgrammaticScroll = false
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let state = self.state else { return }
+                if abs(state.scrollOffset - clamped) > 0.5 {
+                    state.scrollOffset = clamped
+                }
+                if state.pendingScrollOffset == targetOffset {
+                    state.pendingScrollOffset = nil
+                }
+            }
+        }
+
+        private func handleBoundsDidChange() {
+            guard !isProgrammaticScroll, let scrollView, let state else { return }
+            let x = max(0, scrollView.contentView.bounds.origin.x)
+            guard abs(state.scrollOffset - x) > 0.5 else { return }
+            DispatchQueue.main.async { [weak state] in
+                guard let state else { return }
+                if abs(state.scrollOffset - x) > 0.5 {
+                    state.scrollOffset = x
+                }
+            }
+        }
+
+        private func findEnclosingScrollView(from view: NSView) -> NSScrollView? {
+            if let direct = view.enclosingScrollView { return direct }
+            var cursor = view.superview
+            while let current = cursor {
+                if let sv = current as? NSScrollView { return sv }
+                cursor = current.superview
+            }
+            return nil
+        }
+
+        func detachObservers() {
+            NotificationCenter.default.removeObserver(self)
+            scrollView = nil
+        }
+    }
+}
+
 // MARK: - NLETimelineView
 
 /// Tab-agnostic, reusable visual NLE timeline component shared across single-clip editing,
@@ -80,11 +236,27 @@ struct NLETimelineView: View {
                 // Synchronized horizontal scroll track stack
                 GeometryReader { proxy in
                     let viewportWidth = max(1, proxy.size.width)
-                    let pps = state.effectivePixelsPerSecond(duration: snapshot.totalDuration, viewportWidth: viewportWidth)
-                    let contentWidth = state.contentWidth(duration: snapshot.totalDuration, viewportWidth: viewportWidth)
+                    let pps = state.effectivePixelsPerSecond(
+                        duration: snapshot.totalDuration,
+                        viewportWidth: viewportWidth,
+                        frameRate: snapshot.frameRate
+                    )
+                    let contentWidth = state.contentWidth(
+                        duration: snapshot.totalDuration,
+                        viewportWidth: viewportWidth,
+                        frameRate: snapshot.frameRate
+                    )
 
                     ScrollView(.horizontal, showsIndicators: !state.isFitted) {
                         ZStack(alignment: .topLeading) {
+                            NLEHorizontalScrollBridge(
+                                state: state,
+                                pendingScrollOffset: state.pendingScrollOffset
+                            )
+                            .frame(width: 0, height: 0)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+
                             VStack(spacing: 0) {
                                 NLETimelineRuler(
                                     duration: snapshot.totalDuration,
@@ -92,6 +264,7 @@ struct NLETimelineView: View {
                                     playheadTime: snapshot.playheadTime,
                                     pixelsPerSecond: pps,
                                     contentWidth: contentWidth,
+                                    viewportWidth: viewportWidth,
                                     height: rulerHeight,
                                     beatGrid: snapshot.beatGrid,
                                     snapTargets: snapTargets,
@@ -111,6 +284,7 @@ struct NLETimelineView: View {
                                         height: h,
                                         pps: pps,
                                         contentWidth: contentWidth,
+                                        viewportWidth: viewportWidth,
                                         snapTargets: snapTargets,
                                         compact: isCompact
                                     )
@@ -137,7 +311,8 @@ struct NLETimelineView: View {
                                 if pinchState.basePPS == nil {
                                     pinchState.basePPS = state.effectivePixelsPerSecond(
                                         duration: snapshot.totalDuration,
-                                        viewportWidth: viewportWidth
+                                        viewportWidth: viewportWidth,
+                                        frameRate: snapshot.frameRate
                                     )
                                 }
                                 if let base = pinchState.basePPS {
@@ -145,7 +320,9 @@ struct NLETimelineView: View {
                                         scaleFactor: Double(value),
                                         basePPS: base,
                                         duration: snapshot.totalDuration,
-                                        viewportWidth: viewportWidth
+                                        viewportWidth: viewportWidth,
+                                        frameRate: snapshot.frameRate,
+                                        anchorTime: state.hoveredTime ?? snapshot.playheadTime
                                     )
                                 }
                             }
@@ -162,6 +339,14 @@ struct NLETimelineView: View {
                         if abs(state.lastViewportWidth - nextWidth) > 0.5 {
                             state.lastViewportWidth = nextWidth
                         }
+                    }
+                    .onChange(of: snapshot.playheadTime) { _, nextTime in
+                        state.followPlayheadIfNeeded(
+                            playhead: nextTime,
+                            duration: snapshot.totalDuration,
+                            viewportWidth: viewportWidth,
+                            frameRate: snapshot.frameRate
+                        )
                     }
                 }
                 .frame(height: totalTracksHeight)
@@ -180,9 +365,11 @@ struct NLETimelineView: View {
             NLEZoomToolbarControls(
                 state: state,
                 duration: snapshot.totalDuration,
+                frameRate: snapshot.frameRate,
                 canZoom: snapshot.capabilities.canZoom,
                 canSnap: snapshot.capabilities.canSnap,
-                compact: false
+                compact: false,
+                anchorTimeProvider: { snapshot.playheadTime }
             )
 
             Spacer(minLength: 8)
@@ -218,6 +405,7 @@ struct NLETimelineView: View {
         height: CGFloat,
         pps: Double,
         contentWidth: CGFloat,
+        viewportWidth: CGFloat,
         snapTargets: [NLESnapTarget],
         compact: Bool
     ) -> some View {
@@ -233,6 +421,7 @@ struct NLETimelineView: View {
                 duration: snapshot.totalDuration,
                 pixelsPerSecond: pps,
                 contentWidth: contentWidth,
+                viewportWidth: viewportWidth,
                 height: height,
                 capabilities: snapshot.capabilities,
                 compact: compact,
@@ -250,6 +439,7 @@ struct NLETimelineView: View {
                 duration: snapshot.totalDuration,
                 pixelsPerSecond: pps,
                 contentWidth: contentWidth,
+                viewportWidth: viewportWidth,
                 height: height,
                 snapTargets: snapTargets,
                 snappingEnabled: state.snappingEnabled && snapshot.capabilities.canSnap,
@@ -338,12 +528,19 @@ struct NLETimelineView: View {
 struct NLEZoomToolbarControls: View {
     @ObservedObject var state: NLETimelineViewState
     let duration: Double
+    var frameRate: Double = 30.0
     var canZoom: Bool = true
     var canSnap: Bool = true
     var compact: Bool = false
+    var anchorTimeProvider: (() -> Double)? = nil
 
     var body: some View {
         let zoomEnabled = canZoom && duration > 0
+        let canZoomIn = zoomEnabled && state.canZoomIn(
+            duration: duration,
+            viewportWidth: state.lastViewportWidth,
+            frameRate: frameRate
+        )
         let snapEnabled = canSnap && duration > 0
         let buttonHeight: CGFloat = compact ? 15 : 22
         let iconWidth: CGFloat = compact ? 16 : 22
@@ -357,7 +554,12 @@ struct NLEZoomToolbarControls: View {
 
         HStack(spacing: compact ? 2 : 4) {
             Button {
-                state.zoomOut(duration: duration, viewportWidth: state.lastViewportWidth)
+                state.zoomOut(
+                    duration: duration,
+                    viewportWidth: state.lastViewportWidth,
+                    frameRate: frameRate,
+                    anchorTime: state.hoveredTime ?? anchorTimeProvider?()
+                )
             } label: {
                 Image(systemName: "minus")
                     .font(iconFont)
@@ -375,7 +577,7 @@ struct NLEZoomToolbarControls: View {
             Button {
                 state.fitToView()
             } label: {
-                Text(state.zoomLabel(duration: duration, viewportWidth: state.lastViewportWidth))
+                Text(state.zoomLabel(duration: duration, viewportWidth: state.lastViewportWidth, frameRate: frameRate))
                     .font(labelFont)
                     .monospacedDigit()
                     .foregroundStyle(state.isFitted ? LuttyTheme.accent : LuttyTheme.primary)
@@ -389,11 +591,16 @@ struct NLEZoomToolbarControls: View {
             .disabled(!zoomEnabled)
             .opacity(zoomEnabled ? 1 : 0.42)
             .accessibilityLabel("Fit Timeline to View")
-            .accessibilityValue(state.zoomLabel(duration: duration, viewportWidth: state.lastViewportWidth))
+            .accessibilityValue(state.zoomLabel(duration: duration, viewportWidth: state.lastViewportWidth, frameRate: frameRate))
             .optionTooltip("Fit Timeline", detail: "Fit the full edited timeline to the available width.")
 
             Button {
-                state.zoomIn(duration: duration, viewportWidth: state.lastViewportWidth)
+                state.zoomIn(
+                    duration: duration,
+                    viewportWidth: state.lastViewportWidth,
+                    frameRate: frameRate,
+                    anchorTime: state.hoveredTime ?? anchorTimeProvider?()
+                )
             } label: {
                 Image(systemName: "plus")
                     .font(iconFont)
@@ -403,8 +610,8 @@ struct NLEZoomToolbarControls: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!zoomEnabled)
-            .opacity(zoomEnabled ? 1 : 0.42)
+            .disabled(!canZoomIn)
+            .opacity(canZoomIn ? 1 : 0.42)
             .accessibilityLabel("Zoom In Timeline")
             .optionTooltip("Zoom In Timeline", detail: "Magnify the timeline for frame-accurate inspection.")
 
@@ -443,6 +650,7 @@ struct NLETimelineRuler: View {
     let playheadTime: Double
     let pixelsPerSecond: Double
     let contentWidth: CGFloat
+    var viewportWidth: CGFloat = 0
     let height: CGFloat
     let beatGrid: [Double]?
     let snapTargets: [NLESnapTarget]
@@ -454,91 +662,80 @@ struct NLETimelineRuler: View {
 
     @Environment(\.displayScale) private var displayScale
     @StateObject private var scrubState = NLEScrubGestureState()
+    @GestureState private var isDraggingScrub = false
 
     var body: some View {
         let scale = Double(max(1, displayScale))
-        Canvas { context, size in
+        let effectiveViewport = viewportWidth > 0 ? viewportWidth : state.lastViewportWidth
+        let visibleRange = state.visibleTimeRange(
+            duration: duration,
+            viewportWidth: effectiveViewport,
+            frameRate: frameRate,
+            overscanPoints: 256
+        )
+        let window = state.visibleXWindow(
+            contentWidth: contentWidth,
+            viewportWidth: effectiveViewport,
+            overscanPoints: 256
+        )
+        let capHalf: CGFloat = compact ? 3.5 : 4.5
+        let capHeight: CGFloat = compact ? 5 : 6.5
+
+        ZStack(alignment: .topLeading) {
             // Subtle ruler background & bottom hairline
-            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black.opacity(0.20)))
-            let bottomLine = Path { path in
-                let y = size.height - 0.5
-                path.move(to: CGPoint(x: 0, y: y))
-                path.addLine(to: CGPoint(x: size.width, y: y))
-            }
-            context.stroke(bottomLine, with: .color(LuttyTheme.divider.opacity(0.75)), lineWidth: 1)
+            Rectangle()
+                .fill(Color.black.opacity(0.20))
+                .frame(width: contentWidth, height: height)
+                .allowsHitTesting(false)
+            Rectangle()
+                .fill(LuttyTheme.divider.opacity(0.75))
+                .frame(width: contentWidth, height: 1)
+                .offset(y: max(0, height - 1))
+                .allowsHitTesting(false)
 
-            guard duration > 0, pixelsPerSecond > 0 else { return }
-
-            let ticks = NLETimelineGeometry.rulerTicks(
-                duration: duration,
-                frameRate: frameRate,
-                pixelsPerSecond: pixelsPerSecond
-            )
-
-            let majorTickHeight: CGFloat = compact ? 6 : 8
-            let minorTickHeight: CGFloat = compact ? 3 : 4
-            let labelFontSize: CGFloat = compact ? 8.5 : 9.5
-
-            for tick in ticks {
-                let tx = CGFloat(NLETimelineGeometry.x(forTime: tick.time, pixelsPerSecond: pixelsPerSecond, displayScale: scale))
-                guard tx >= -1, tx <= size.width + 1 else { continue }
-                let tickH = tick.isMajor ? majorTickHeight : minorTickHeight
-                var line = Path()
-                line.move(to: CGPoint(x: tx, y: size.height - tickH))
-                line.addLine(to: CGPoint(x: tx, y: size.height))
-                context.stroke(
-                    line,
-                    with: .color(tick.isMajor ? LuttyTheme.secondary.opacity(0.75) : LuttyTheme.secondary.opacity(0.32)),
-                    lineWidth: 1
+            // Windowed static ticks Canvas (never invalidated by 60 fps playhead or hover moves)
+            if window.width > 0 {
+                NLETimelineRulerTicksCanvas(
+                    duration: duration,
+                    frameRate: frameRate,
+                    pixelsPerSecond: pixelsPerSecond,
+                    visibleRange: visibleRange,
+                    windowStartX: window.startX,
+                    windowWidth: window.width,
+                    totalContentWidth: contentWidth,
+                    height: height,
+                    beatGrid: beatGrid,
+                    compact: compact,
+                    displayScale: scale
                 )
-                if tick.isMajor, let label = tick.label, tx < size.width - 28 {
-                    let text = Text(label)
-                        .font(.system(size: labelFontSize, weight: .medium, design: .monospaced))
-                        .foregroundStyle(LuttyTheme.secondary.opacity(0.9))
-                    context.draw(
-                        text,
-                        at: CGPoint(x: tx + 3, y: compact ? 1 : 2),
-                        anchor: .topLeading
-                    )
-                }
+                .offset(x: window.startX)
+                .allowsHitTesting(false)
             }
 
-            // Optional beat grid ticks
-            if let beats = beatGrid, !beats.isEmpty {
-                for beat in beats where beat >= 0 && beat <= duration {
-                    let bx = CGFloat(NLETimelineGeometry.x(forTime: beat, pixelsPerSecond: pixelsPerSecond, displayScale: scale))
-                    guard bx >= 0, bx <= size.width else { continue }
-                    var beatLine = Path()
-                    beatLine.move(to: CGPoint(x: bx, y: size.height - (compact ? 4 : 6)))
-                    beatLine.addLine(to: CGPoint(x: bx, y: size.height))
-                    context.stroke(beatLine, with: .color(Color.mint.opacity(0.7)), lineWidth: 1.25)
-                }
-            }
-
-            // Hover indicator
-            if let hovered = state.hoveredTime, hovered >= 0, hovered <= duration {
+            // Lightweight hover hairline overlay
+            if let hovered = state.hoveredTime, duration > 0, pixelsPerSecond > 0, hovered >= 0, hovered <= duration {
                 let hx = CGFloat(NLETimelineGeometry.x(forTime: hovered, pixelsPerSecond: pixelsPerSecond, displayScale: scale))
-                var hoverLine = Path()
-                hoverLine.move(to: CGPoint(x: hx, y: 0))
-                hoverLine.addLine(to: CGPoint(x: hx, y: size.height))
-                context.stroke(hoverLine, with: .color(LuttyTheme.accent.opacity(0.75)), lineWidth: 1)
+                Rectangle()
+                    .fill(LuttyTheme.accent.opacity(0.75))
+                    .frame(width: 1, height: height)
+                    .offset(x: hx)
+                    .allowsHitTesting(false)
             }
 
-            // Playhead cap triangle
-            let px = min(
-                max(0, size.width - 1),
-                CGFloat(NLETimelineGeometry.x(forTime: playheadTime, pixelsPerSecond: pixelsPerSecond, displayScale: scale))
-            )
-            let capHalf: CGFloat = compact ? 3.5 : 4.5
-            let capHeight: CGFloat = compact ? 5 : 6.5
-            var cap = Path()
-            cap.move(to: CGPoint(x: px - capHalf, y: size.height - capHeight))
-            cap.addLine(to: CGPoint(x: px + capHalf, y: size.height - capHeight))
-            cap.addLine(to: CGPoint(x: px, y: size.height))
-            cap.closeSubpath()
-            context.fill(cap, with: .color(.white))
+            // Lightweight moving playhead cap triangle overlay
+            if duration > 0, pixelsPerSecond > 0 {
+                let px = min(
+                    max(0, contentWidth - 1),
+                    CGFloat(NLETimelineGeometry.x(forTime: playheadTime, pixelsPerSecond: pixelsPerSecond, displayScale: scale))
+                )
+                NLEPlayheadCapShape()
+                    .fill(Color.white)
+                    .frame(width: capHalf * 2, height: capHeight)
+                    .offset(x: px - capHalf, y: height - capHeight)
+                    .allowsHitTesting(false)
+            }
         }
-        .frame(width: contentWidth, height: height)
+        .frame(width: contentWidth, height: height, alignment: .topLeading)
         .contentShape(Rectangle())
         .onContinuousHover { phase in
             guard duration > 0, pixelsPerSecond > 0 else {
@@ -558,6 +755,9 @@ struct NLETimelineRuler: View {
         }
         .gesture(
             DragGesture(minimumDistance: 0)
+                .updating($isDraggingScrub) { _, dragging, _ in
+                    dragging = true
+                }
                 .onChanged { value in
                     guard canScrub, duration > 0, pixelsPerSecond > 0 else { return }
                     let rawTime = NLETimelineGeometry.time(
@@ -574,6 +774,7 @@ struct NLETimelineRuler: View {
                     )
                     state.activeSnapGuide = snap
                     let resolvedTime = snap?.snappedTime ?? rawTime
+                    scrubState.lastTime = resolvedTime
                     if !scrubState.isScrubbing {
                         scrubState.isScrubbing = true
                         onScrub(resolvedTime, .began)
@@ -596,15 +797,118 @@ struct NLETimelineRuler: View {
                         excludingKinds: [.playhead]
                     )
                     let resolvedTime = snap?.snappedTime ?? rawTime
+                    scrubState.lastTime = resolvedTime
                     scrubState.isScrubbing = false
                     state.activeSnapGuide = nil
                     onScrub(resolvedTime, .ended)
                 }
         )
+        .onChange(of: isDraggingScrub) { wasDragging, nowDragging in
+            if wasDragging && !nowDragging && scrubState.isScrubbing {
+                scrubState.isScrubbing = false
+                state.activeSnapGuide = nil
+                onScrub(scrubState.lastTime, .ended)
+            }
+        }
+        .onDisappear {
+            if scrubState.isScrubbing {
+                scrubState.isScrubbing = false
+                state.activeSnapGuide = nil
+                onScrub(scrubState.lastTime, .ended)
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Timeline ruler")
         .accessibilityValue(NLETimelineView.formatTimecode(playheadTime))
         .help("Click or drag along the ruler to scrub.")
+    }
+}
+
+private struct NLETimelineRulerTicksCanvas: View {
+    let duration: Double
+    let frameRate: Double
+    let pixelsPerSecond: Double
+    let visibleRange: NLETimeRange
+    let windowStartX: CGFloat
+    let windowWidth: CGFloat
+    let totalContentWidth: CGFloat
+    let height: CGFloat
+    let beatGrid: [Double]?
+    let compact: Bool
+    let displayScale: Double
+
+    var body: some View {
+        Canvas { context, size in
+            guard duration > 0, pixelsPerSecond > 0 else { return }
+
+            let ticks = NLETimelineGeometry.rulerTicks(
+                duration: duration,
+                frameRate: frameRate,
+                pixelsPerSecond: pixelsPerSecond,
+                visibleRange: visibleRange
+            )
+
+            let majorTickHeight: CGFloat = compact ? 6 : 8
+            let minorTickHeight: CGFloat = compact ? 3 : 4
+            let labelFontSize: CGFloat = compact ? 8.5 : 9.5
+
+            for tick in ticks {
+                let globalX = CGFloat(NLETimelineGeometry.x(
+                    forTime: tick.time,
+                    pixelsPerSecond: pixelsPerSecond,
+                    displayScale: displayScale
+                ))
+                let tx = globalX - windowStartX
+                guard tx >= -2, tx <= size.width + 2 else { continue }
+                let tickH = tick.isMajor ? majorTickHeight : minorTickHeight
+                var line = Path()
+                line.move(to: CGPoint(x: tx, y: size.height - tickH))
+                line.addLine(to: CGPoint(x: tx, y: size.height))
+                context.stroke(
+                    line,
+                    with: .color(tick.isMajor ? LuttyTheme.secondary.opacity(0.75) : LuttyTheme.secondary.opacity(0.32)),
+                    lineWidth: 1
+                )
+                if tick.isMajor, let label = tick.label, globalX < totalContentWidth - 28 {
+                    let text = Text(label)
+                        .font(.system(size: labelFontSize, weight: .medium, design: .monospaced))
+                        .foregroundStyle(LuttyTheme.secondary.opacity(0.9))
+                    context.draw(
+                        text,
+                        at: CGPoint(x: tx + 3, y: compact ? 1 : 2),
+                        anchor: .topLeading
+                    )
+                }
+            }
+
+            if let beats = beatGrid, !beats.isEmpty {
+                for beat in beats where beat >= visibleRange.start && beat <= visibleRange.end {
+                    let globalX = CGFloat(NLETimelineGeometry.x(
+                        forTime: beat,
+                        pixelsPerSecond: pixelsPerSecond,
+                        displayScale: displayScale
+                    ))
+                    let bx = globalX - windowStartX
+                    guard bx >= -1, bx <= size.width + 1 else { continue }
+                    var beatLine = Path()
+                    beatLine.move(to: CGPoint(x: bx, y: size.height - (compact ? 4 : 6)))
+                    beatLine.addLine(to: CGPoint(x: bx, y: size.height))
+                    context.stroke(beatLine, with: .color(Color.mint.opacity(0.7)), lineWidth: 1.25)
+                }
+            }
+        }
+        .frame(width: windowWidth, height: height)
+    }
+}
+
+private struct NLEPlayheadCapShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+        path.closeSubpath()
+        return path
     }
 }
 
@@ -619,6 +923,7 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
     let duration: Double
     let pixelsPerSecond: Double
     let contentWidth: CGFloat
+    var viewportWidth: CGFloat = 0
     let height: CGFloat
     let capabilities: NLETimelineCapabilities
     var compact: Bool = false
@@ -642,6 +947,7 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
         duration: Double,
         pixelsPerSecond: Double,
         contentWidth: CGFloat,
+        viewportWidth: CGFloat = 0,
         height: CGFloat,
         capabilities: NLETimelineCapabilities,
         compact: Bool = false,
@@ -660,6 +966,7 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
         self.duration = duration
         self.pixelsPerSecond = pixelsPerSecond
         self.contentWidth = contentWidth
+        self.viewportWidth = viewportWidth
         self.height = height
         self.capabilities = capabilities
         self.compact = compact
@@ -674,14 +981,29 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
         self.suggestedCutsOverlay = suggestedCutsOverlay
     }
 
-    private var badgeStripHeight: CGFloat { compact ? 14 : 18 }
+    private var badgeStripHeight: CGFloat {
+        compact ? NLETimelineLayout.compactBadgeStripHeight : NLETimelineLayout.standardBadgeStripHeight
+    }
     private var tileWidth: CGFloat { max(24, min(64, height * 1.45)) }
 
     var body: some View {
         let scale = Double(max(1, displayScale))
         let emphasise = differentiateWithoutColor || contrast == .increased
-        let requests = computeTileRequests()
+        let effectiveViewport = viewportWidth > 0 ? viewportWidth : state.lastViewportWidth
+        let window = state.visibleXWindow(
+            contentWidth: contentWidth,
+            viewportWidth: effectiveViewport,
+            overscanPoints: 256
+        )
+        let visibleRange = state.visibleTimeRange(
+            duration: duration,
+            viewportWidth: effectiveViewport,
+            overscanPoints: 256
+        )
+        let requests = computeTileRequests(visibleRange: visibleRange)
         let requestSig = tileSignature(for: requests)
+        let hasAnyBadges = items.contains { !$0.effects.isEmpty }
+        let joinHitHeight = hasAnyBadges ? max(8, height - badgeStripHeight) : height
 
         ZStack(alignment: .topLeading) {
             // 1. Base lane background
@@ -689,7 +1011,7 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
                 .fill(.black.opacity(0.24))
                 .frame(width: contentWidth, height: height)
 
-            // 2. Proportional video items (visuals + upper-body EditorClicks, badges strictly above)
+            // 2. Proportional video items (visuals + inset upper-body EditorClicks, badges strictly above)
             ForEach(items) { item in
                 let rect = NLETimelineGeometry.rect(
                     for: item.timeRange,
@@ -702,25 +1024,40 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
                 let effectiveBadgeHeight: CGFloat = showBadges ? badgeStripHeight : 0
                 let upperBodyHeight = max(8, height - effectiveBadgeHeight)
                 let a11yLabel = itemAccessibilityLabel?(item) ?? defaultAccessibilityLabel(for: item)
+                let hasTrimHandles = capabilities.canTrim
+                    && Double(itemWidth) >= NLETimelineGeometry.defaultMinimumTrimItemWidth
+                    && item.kind != .gap
+                let leadingInset = max(hasTrimHandles ? CGFloat(8) : CGFloat(0), joinInset(forEdgeOf: item, isLeading: true))
+                let trailingInset = max(hasTrimHandles ? CGFloat(8) : CGFloat(0), joinInset(forEdgeOf: item, isLeading: false))
+                let gestureWidth = max(0, itemWidth - leadingInset - trailingInset)
 
                 ZStack(alignment: .topLeading) {
                     // Decorative visual body (never swallows clicks)
-                    videoItemBody(item: item, width: itemWidth, emphasise: emphasise)
-                        .allowsHitTesting(false)
-
-                    // Upper-body interactive gesture region (strictly above/outside bottom badge strip!)
-                    itemBodyGestureSurface(
+                    videoItemBody(
                         item: item,
-                        itemStartX: rect.minX,
+                        itemMinX: rect.minX,
                         width: itemWidth,
-                        bodyHeight: upperBodyHeight,
-                        accessibilityLabel: a11yLabel
+                        windowStartX: window.startX,
+                        windowEndX: window.startX + window.width,
+                        emphasise: emphasise
                     )
+                    .allowsHitTesting(false)
+
+                    // Upper-body interactive gesture region inset away from trim handles and joins
+                    // so EditorClicks (NSView) never intercepts NLETrimHandleView or NLETransitionJoinView.
+                    if gestureWidth > 0 {
+                        itemBodyGestureSurface(
+                            item: item,
+                            itemStartX: rect.minX + leadingInset,
+                            width: gestureWidth,
+                            bodyHeight: upperBodyHeight,
+                            accessibilityLabel: a11yLabel
+                        )
+                        .offset(x: leadingInset)
+                    }
 
                     // Trim handles (when trimming is supported and bar is wide enough)
-                    if capabilities.canTrim,
-                       Double(itemWidth) >= NLETimelineGeometry.defaultMinimumTrimItemWidth,
-                       item.kind != .gap {
+                    if hasTrimHandles {
                         NLETrimHandleView(
                             itemID: item.id,
                             edge: .leading,
@@ -778,6 +1115,7 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
                     join: join,
                     pixelsPerSecond: pixelsPerSecond,
                     laneHeight: height,
+                    hitHeight: joinHitHeight,
                     compact: compact,
                     canEdit: join.isEditable && capabilities.canEditTransitions,
                     isSelected: join.isSelected || state.selectedTransitionID == join.id,
@@ -798,6 +1136,21 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
         .onChange(of: requestSig) { _, _ in
             filmstripLoader.updateVisibleTiles(requests, sourceSignature: sourceSignature)
         }
+    }
+
+    private func joinInset(forEdgeOf item: NLEVideoItem, isLeading: Bool) -> CGFloat {
+        for join in joins {
+            let touches = isLeading ? (join.beforeItemID == item.id) : (join.afterItemID == item.id)
+            guard touches else { continue }
+            let interactive = (join.isEditable && capabilities.canEditTransitions) || join.duration > 0
+            guard interactive else { continue }
+            if join.kind == .cut && join.duration <= 0 {
+                return 8
+            }
+            let chipWidth = max(compact ? 22 : 28, CGFloat(join.duration * pixelsPerSecond))
+            return max(6, chipWidth * 0.5)
+        }
+        return 0
     }
 
     @ViewBuilder
@@ -859,7 +1212,14 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
     }
 
     @ViewBuilder
-    private func videoItemBody(item: NLEVideoItem, width: CGFloat, emphasise: Bool) -> some View {
+    private func videoItemBody(
+        item: NLEVideoItem,
+        itemMinX: CGFloat,
+        width: CGFloat,
+        windowStartX: CGFloat,
+        windowEndX: CGFloat,
+        emphasise: Bool
+    ) -> some View {
         let gapInset: CGFloat = width > 3 ? 1 : 0
         let drawWidth = max(1, width - gapInset)
         let showBadges = !item.effects.isEmpty && width >= 22
@@ -869,16 +1229,25 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
             RoundedRectangle(cornerRadius: 3)
                 .fill(fillColor(for: item))
 
-            // Tiled filmstrip Canvas
+            // Windowed tiled filmstrip Canvas
             if capabilities.supportsFilmstripThumbnails,
                let req = item.thumbnailRequest,
                let url = req.sourceURL,
                item.kind != .gap,
                item.kind != .chapterCard,
                drawWidth >= 10 {
-                filmstripCanvas(item: item, request: req, url: url, width: drawWidth, height: height)
-                    .clipShape(RoundedRectangle(cornerRadius: 3))
-                    .opacity(item.isSelected ? 0.82 : 0.65)
+                filmstripCanvas(
+                    item: item,
+                    request: req,
+                    url: url,
+                    itemMinX: itemMinX,
+                    width: drawWidth,
+                    windowStartX: windowStartX,
+                    windowEndX: windowEndX,
+                    height: height
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 3))
+                .opacity(item.isSelected ? 0.82 : 0.65)
                 // Dark readability scrim so titles & bottom badges remain crisp over bright footage
                 LinearGradient(
                     colors: [
@@ -981,46 +1350,61 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
         .frame(width: drawWidth, height: height, alignment: .topLeading)
     }
 
+    @ViewBuilder
     private func filmstripCanvas(
         item: NLEVideoItem,
         request: NLEThumbnailRequest,
         url: URL,
+        itemMinX: CGFloat,
         width: CGFloat,
+        windowStartX: CGFloat,
+        windowEndX: CGFloat,
         height: CGFloat
     ) -> some View {
-        let tiles = tileTimes(for: item, request: request, itemWidth: width)
-        let loaded = filmstripLoader.thumbnails
-        return Canvas { context, size in
-            guard !tiles.isEmpty, size.width > 0, size.height > 0 else { return }
-            let stepW = size.width / CGFloat(tiles.count)
-            for (index, sampleTime) in tiles.enumerated() {
-                let key = NLEFilmstripCache.Key(url: url, timeSeconds: sampleTime, isStill: request.isStill)
-                guard let cgImage = loaded[key] else { continue }
-                let tileRect = CGRect(
-                    x: CGFloat(index) * stepW,
-                    y: 0,
-                    width: stepW + 0.5,
-                    height: size.height
-                )
-                let resolved = context.resolve(Image(decorative: cgImage, scale: 1))
-                // Aspect-fill into tileRect
-                let imgSize = CGSize(width: cgImage.width, height: cgImage.height)
-                guard imgSize.width > 0, imgSize.height > 0 else { continue }
-                let scaleFactor = max(tileRect.width / imgSize.width, tileRect.height / imgSize.height)
-                let drawSize = CGSize(width: imgSize.width * scaleFactor, height: imgSize.height * scaleFactor)
-                let drawRect = CGRect(
-                    x: tileRect.midX - drawSize.width * 0.5,
-                    y: tileRect.midY - drawSize.height * 0.5,
-                    width: drawSize.width,
-                    height: drawSize.height
-                )
-                context.drawLayer { layerCtx in
-                    layerCtx.clip(to: Path(tileRect))
-                    layerCtx.draw(resolved, in: drawRect)
+        let localStartX = max(0, windowStartX - itemMinX)
+        let localEndX = min(width, windowEndX - itemMinX)
+        let visibleWidth = min(3584, max(0, localEndX - localStartX))
+
+        if visibleWidth > 0 {
+            let tiles = tileTimes(for: item, request: request, itemWidth: width)
+            let loaded = filmstripLoader.thumbnails
+            Canvas { context, size in
+                guard !tiles.isEmpty, width > 0, size.width > 0, size.height > 0 else { return }
+                let stepW = width / CGFloat(tiles.count)
+                let firstIdx = max(0, Int(floor(localStartX / stepW)))
+                let lastIdx = min(tiles.count - 1, Int(ceil((localStartX + size.width) / stepW)))
+                guard firstIdx <= lastIdx else { return }
+                for index in firstIdx...lastIdx {
+                    let sampleTime = tiles[index]
+                    let key = NLEFilmstripCache.Key(url: url, timeSeconds: sampleTime, isStill: request.isStill)
+                    guard let cgImage = loaded[key] else { continue }
+                    let tileRect = CGRect(
+                        x: CGFloat(index) * stepW - localStartX,
+                        y: 0,
+                        width: stepW + 0.5,
+                        height: size.height
+                    )
+                    let resolved = context.resolve(Image(decorative: cgImage, scale: 1))
+                    let imgSize = CGSize(width: cgImage.width, height: cgImage.height)
+                    guard imgSize.width > 0, imgSize.height > 0 else { continue }
+                    let scaleFactor = max(tileRect.width / imgSize.width, tileRect.height / imgSize.height)
+                    let drawSize = CGSize(width: imgSize.width * scaleFactor, height: imgSize.height * scaleFactor)
+                    let drawRect = CGRect(
+                        x: tileRect.midX - drawSize.width * 0.5,
+                        y: tileRect.midY - drawSize.height * 0.5,
+                        width: drawSize.width,
+                        height: drawSize.height
+                    )
+                    context.drawLayer { layerCtx in
+                        layerCtx.clip(to: Path(tileRect))
+                        layerCtx.draw(resolved, in: drawRect)
+                    }
                 }
             }
+            .frame(width: visibleWidth, height: height)
+            .offset(x: localStartX)
+            .frame(width: width, height: height, alignment: .topLeading)
         }
-        .frame(width: width, height: height)
     }
 
     private func tileTimes(for item: NLEVideoItem, request: NLEThumbnailRequest, itemWidth: CGFloat) -> [Double?] {
@@ -1032,7 +1416,7 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
             let count = max(1, min(12, Int(ceil(itemWidth / tileWidth))))
             return Array(repeating: t, count: count)
         }
-        let count = max(1, min(28, Int(ceil(itemWidth / tileWidth))))
+        let count = max(1, min(256, Int(ceil(itemWidth / tileWidth))))
         let start = request.sourceTimeRange.start
         let span = request.sourceTimeRange.duration
         guard span > 0, count > 1 else {
@@ -1045,10 +1429,12 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
     }
 
     private var sourceSignature: String {
-        items.compactMap { $0.thumbnailRequest?.sourceURL?.standardizedFileURL.path }.joined(separator: "|")
+        Set(items.compactMap { $0.thumbnailRequest?.sourceURL?.standardizedFileURL.path })
+            .sorted()
+            .joined(separator: "|")
     }
 
-    private func computeTileRequests() -> [NLEFilmstripLoader.TileRequest] {
+    private func computeTileRequests(visibleRange: NLETimeRange) -> [NLEFilmstripLoader.TileRequest] {
         guard capabilities.supportsFilmstripThumbnails else { return [] }
         let scale = Double(max(1, displayScale))
         var seen: Set<NLEFilmstripCache.Key> = []
@@ -1058,6 +1444,10 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
                   item.kind != .chapterCard,
                   let req = item.thumbnailRequest,
                   let url = req.sourceURL else { continue }
+            if !visibleRange.isEmpty && !item.timeRange.isEmpty,
+               item.timeRange.intersection(with: visibleRange) == nil {
+                continue
+            }
             let rect = NLETimelineGeometry.rect(
                 for: item.timeRange,
                 pixelsPerSecond: pixelsPerSecond,
@@ -1066,7 +1456,17 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
             )
             let w = max(2, rect.width)
             guard w >= 10 else { continue }
-            for sampleTime in tileTimes(for: item, request: req, itemWidth: w) {
+            let samples = tileTimes(for: item, request: req, itemWidth: w)
+            let itemSpan = item.timeRange.duration
+            let count = samples.count
+            for (idx, sampleTime) in samples.enumerated() {
+                if !visibleRange.isEmpty, itemSpan > 0, count > 1 {
+                    let tileStart = item.timeRange.start + itemSpan * (Double(idx) / Double(count))
+                    let tileEnd = item.timeRange.start + itemSpan * (Double(idx + 1) / Double(count))
+                    if tileEnd < visibleRange.start || tileStart > visibleRange.end {
+                        continue
+                    }
+                }
                 let tileReq = NLEFilmstripLoader.TileRequest(url: url, timeSeconds: sampleTime, isStill: req.isStill)
                 if seen.insert(tileReq.key).inserted {
                     requests.append(tileReq)
@@ -1123,6 +1523,7 @@ extension NLEVideoLaneView where CoverageOverlay == EmptyView, SuggestedCutsOver
         duration: Double,
         pixelsPerSecond: Double,
         contentWidth: CGFloat,
+        viewportWidth: CGFloat = 0,
         height: CGFloat,
         capabilities: NLETimelineCapabilities,
         compact: Bool = false,
@@ -1137,6 +1538,7 @@ extension NLEVideoLaneView where CoverageOverlay == EmptyView, SuggestedCutsOver
             duration: duration,
             pixelsPerSecond: pixelsPerSecond,
             contentWidth: contentWidth,
+            viewportWidth: viewportWidth,
             height: height,
             capabilities: capabilities,
             compact: compact,
@@ -1200,6 +1602,17 @@ private struct NLETrimHandleView: View {
     private final class HandleState: ObservableObject {
         @Published var isHovered = false
         @Published var isDragging = false
+        private var cursorPushed = false
+
+        func setCursorPushed(_ pushed: Bool) {
+            if pushed && !cursorPushed {
+                NSCursor.resizeLeftRight.push()
+                cursorPushed = true
+            } else if !pushed && cursorPushed {
+                NSCursor.pop()
+                cursorPushed = false
+            }
+        }
     }
 
     var body: some View {
@@ -1213,7 +1626,11 @@ private struct NLETrimHandleView: View {
             }
             .onHover { inside in
                 handleState.isHovered = inside
-                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                handleState.setCursorPushed(inside)
+            }
+            .onDisappear {
+                handleState.isHovered = false
+                handleState.setCursorPushed(false)
             }
             .gesture(
                 DragGesture(minimumDistance: 2)
@@ -1241,6 +1658,7 @@ struct NLETransitionJoinView: View {
     let join: NLETransitionItem
     let pixelsPerSecond: Double
     let laneHeight: CGFloat
+    var hitHeight: CGFloat? = nil
     var compact: Bool = false
     let canEdit: Bool
     let isSelected: Bool
@@ -1256,6 +1674,21 @@ struct NLETransitionJoinView: View {
     private final class JoinState: ObservableObject {
         @Published var isHovered = false
         var dragStartDuration: Double?
+        private var cursorPushed = false
+
+        func setCursorPushed(_ pushed: Bool) {
+            if pushed && !cursorPushed {
+                NSCursor.resizeLeftRight.push()
+                cursorPushed = true
+            } else if !pushed && cursorPushed {
+                NSCursor.pop()
+                cursorPushed = false
+            }
+        }
+    }
+
+    private var effectiveHitHeight: CGFloat {
+        min(laneHeight, max(8, hitHeight ?? laneHeight))
     }
 
     var body: some View {
@@ -1271,7 +1704,15 @@ struct NLETransitionJoinView: View {
                 durationJoinView(joinX: joinX, emphasise: emphasise)
             }
         }
-        .onHover { joinState.isHovered = $0 }
+        .onHover { inside in
+            if canEdit || !isCut {
+                joinState.isHovered = inside
+            }
+        }
+        .onDisappear {
+            joinState.isHovered = false
+            joinState.setCursorPushed(false)
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(join.kindTitle) transition")
         .accessibilityValue(join.duration > 0 ? NLETimelineView.formatDurationShort(join.duration) : "Instant cut")
@@ -1282,39 +1723,49 @@ struct NLETransitionJoinView: View {
               : join.kindTitle)
     }
 
+    @ViewBuilder
     private func cutJoinView(joinX: CGFloat) -> some View {
-        let hovered = joinState.isHovered
-        let hitWidth: CGFloat = (hovered || isSelected) ? 16 : 10
-        let lineColor = isSelected ? Color.white : Color.white.opacity(hovered ? 0.85 : 0.45)
-        return Button(action: onSelect) {
-            ZStack {
-                Rectangle()
-                    .fill(lineColor)
-                    .frame(width: isSelected ? 2 : 1, height: laneHeight)
-                if hovered || isSelected {
-                    Image(systemName: join.icon)
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 15, height: 15)
-                        .background(LuttyTheme.raised.opacity(0.95), in: Circle())
-                        .overlay {
-                            Circle().strokeBorder(isSelected ? Color.white : LuttyTheme.accent, lineWidth: 1)
-                        }
+        if !canEdit {
+            Rectangle()
+                .fill(Color.white.opacity(0.45))
+                .frame(width: 1, height: laneHeight)
+                .offset(x: joinX - 0.5)
+                .allowsHitTesting(false)
+        } else {
+            let hovered = joinState.isHovered
+            let hitWidth: CGFloat = (hovered || isSelected) ? 16 : 10
+            let lineColor = isSelected ? Color.white : Color.white.opacity(hovered ? 0.85 : 0.45)
+            Button(action: onSelect) {
+                ZStack {
+                    Rectangle()
+                        .fill(lineColor)
+                        .frame(width: isSelected ? 2 : 1, height: effectiveHitHeight)
+                    if hovered || isSelected {
+                        Image(systemName: join.icon)
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 15, height: 15)
+                            .background(LuttyTheme.raised.opacity(0.95), in: Circle())
+                            .overlay {
+                                Circle().strokeBorder(isSelected ? Color.white : LuttyTheme.accent, lineWidth: 1)
+                            }
+                    }
                 }
+                .frame(width: hitWidth, height: effectiveHitHeight)
+                .contentShape(Rectangle())
             }
-            .frame(width: hitWidth, height: laneHeight)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .offset(x: joinX - hitWidth * 0.5)
         }
-        .buttonStyle(.plain)
-        .offset(x: joinX - hitWidth * 0.5)
     }
 
     private func durationJoinView(joinX: CGFloat, emphasise: Bool) -> some View {
         let hovered = joinState.isHovered
         let durationWidth = CGFloat(join.duration * pixelsPerSecond)
         let chipWidth: CGFloat = max(compact ? 22 : 28, durationWidth)
-        let chipHeight: CGFloat = compact ? min(20, laneHeight - 4) : min(26, laneHeight - 8)
-        let yOffset = max(1, (laneHeight - chipHeight) * 0.35)
+        let boundedHeight = effectiveHitHeight
+        let chipHeight: CGFloat = compact ? min(20, max(8, boundedHeight - 4)) : min(26, max(10, boundedHeight - 8))
+        let yOffset = max(1, (boundedHeight - chipHeight) * 0.35)
         let strokeColor: Color = isSelected ? Color.white : (emphasise ? LuttyTheme.primary : transitionTint)
         let strokeWidth: CGFloat = isSelected ? (emphasise ? 2.2 : 1.5) : 1
 
@@ -1348,7 +1799,10 @@ struct NLETransitionJoinView: View {
                     .frame(width: 6, height: chipHeight)
                     .contentShape(Rectangle())
                     .onHover { inside in
-                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                        joinState.setCursorPushed(inside)
+                    }
+                    .onDisappear {
+                        joinState.setCursorPushed(false)
                     }
                     .gesture(
                         DragGesture(minimumDistance: 2)
@@ -1472,6 +1926,7 @@ struct NLEEffectBadgeStrip: View {
             }
         }
         .frame(maxWidth: availableWidth, alignment: .leading)
+        .clipped()
     }
 
     private func badgePill(_ badge: NLEEffectBadge, useFullLabel: Bool, emphasise: Bool) -> some View {
@@ -1594,7 +2049,7 @@ struct NLEEffectBadgeStrip: View {
             return LayoutResult(visible: badges, overflowCount: 0, useFullLabels: useFull)
         }
         let maxWithOverflow = max(0, Int(floor((availableWidth - overflowReserve) / estimatedPillWidth)))
-        let shownCount = min(badges.count, max(1, maxWithOverflow))
+        let shownCount = min(badges.count, maxWithOverflow)
         return LayoutResult(
             visible: Array(badges.prefix(shownCount)),
             overflowCount: max(0, badges.count - shownCount),
@@ -1775,6 +2230,7 @@ struct NLEAudioLaneView: View {
     let duration: Double
     let pixelsPerSecond: Double
     let contentWidth: CGFloat
+    var viewportWidth: CGFloat = 0
     let height: CGFloat
     let snapTargets: [NLESnapTarget]
     let snappingEnabled: Bool
@@ -1786,6 +2242,7 @@ struct NLEAudioLaneView: View {
 
     @Environment(\.displayScale) private var displayScale
     @StateObject private var scrubState = NLEScrubGestureState()
+    @GestureState private var isDraggingScrub = false
 
     private var badgeStripHeight: CGFloat { compact ? 13 : 16 }
 
@@ -1793,6 +2250,12 @@ struct NLEAudioLaneView: View {
         let scale = Double(max(1, displayScale))
         let verticalInset: CGFloat = compact ? 2 : 3
         let drawHeight = max(8, height - verticalInset * 2)
+        let effectiveViewport = viewportWidth > 0 ? viewportWidth : state.lastViewportWidth
+        let window = state.visibleXWindow(
+            contentWidth: contentWidth,
+            viewportWidth: effectiveViewport,
+            overscanPoints: 256
+        )
 
         ZStack(alignment: .topLeading) {
             // 1. Waveform + gain envelope Canvas + scrub gesture
@@ -1814,8 +2277,15 @@ struct NLEAudioLaneView: View {
                             displayScale: scale
                         )
                         let w = max(2, rect.width)
-                        audioItemCanvas(item: item, width: w, height: drawHeight)
-                            .offset(x: rect.minX)
+                        audioItemCanvas(
+                            item: item,
+                            itemMinX: rect.minX,
+                            width: w,
+                            windowStartX: window.startX,
+                            windowEndX: window.startX + window.width,
+                            height: drawHeight
+                        )
+                        .offset(x: rect.minX)
                     }
                 }
             }
@@ -1824,6 +2294,9 @@ struct NLEAudioLaneView: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($isDraggingScrub) { _, dragging, _ in
+                        dragging = true
+                    }
                     .onChanged { value in
                         guard canScrub, duration > 0, pixelsPerSecond > 0 else { return }
                         let rawTime = NLETimelineGeometry.time(
@@ -1840,6 +2313,7 @@ struct NLEAudioLaneView: View {
                         )
                         state.activeSnapGuide = snap
                         let resolved = snap?.snappedTime ?? rawTime
+                        scrubState.lastTime = resolved
                         if !scrubState.isScrubbing {
                             scrubState.isScrubbing = true
                             interaction.scrub(to: resolved, phase: .began)
@@ -1862,11 +2336,26 @@ struct NLEAudioLaneView: View {
                             excludingKinds: [.playhead]
                         )
                         let resolved = snap?.snappedTime ?? rawTime
+                        scrubState.lastTime = resolved
                         scrubState.isScrubbing = false
                         state.activeSnapGuide = nil
                         interaction.scrub(to: resolved, phase: .ended)
                     }
             )
+            .onChange(of: isDraggingScrub) { wasDragging, nowDragging in
+                if wasDragging && !nowDragging && scrubState.isScrubbing {
+                    scrubState.isScrubbing = false
+                    state.activeSnapGuide = nil
+                    interaction.scrub(to: scrubState.lastTime, phase: .ended)
+                }
+            }
+            .onDisappear {
+                if scrubState.isScrubbing {
+                    scrubState.isScrubbing = false
+                    state.activeSnapGuide = nil
+                    interaction.scrub(to: scrubState.lastTime, phase: .ended)
+                }
+            }
             .offset(y: verticalInset)
 
             // 2. Active-only audio effect badges strictly ABOVE scrub gesture
@@ -1908,86 +2397,110 @@ struct NLEAudioLaneView: View {
     }
 
     @ViewBuilder
-    private func audioItemCanvas(item: NLEAudioItem, width: CGFloat, height: CGFloat) -> some View {
+    private func audioItemCanvas(
+        item: NLEAudioItem,
+        itemMinX: CGFloat,
+        width: CGFloat,
+        windowStartX: CGFloat,
+        windowEndX: CGFloat,
+        height: CGFloat
+    ) -> some View {
         let hasWaveform = !item.waveformSamples.isEmpty && !item.isRemoved
         let isStereo = hasWaveform && item.channelCount > 1 && !item.secondaryWaveformSamples.isEmpty
+        let localStartX = max(0, windowStartX - itemMinX)
+        let localEndX = min(width, windowEndX - itemMinX)
+        let visibleWidth = min(3584, max(0, localEndX - localStartX))
 
         ZStack(alignment: .topLeading) {
             if hasWaveform {
-                Canvas { context, size in
-                    if item.ducked {
-                        context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color.orange.opacity(0.10)))
-                    }
-                    if isStereo {
-                        let half = (size.height - 1) * 0.5
-                        drawChannel(
-                            samples: item.waveformSamples,
-                            in: CGRect(x: 0, y: 0, width: size.width, height: half),
-                            muted: item.isMuted,
-                            context: &context
-                        )
-                        drawChannel(
-                            samples: item.secondaryWaveformSamples,
-                            in: CGRect(x: 0, y: half + 1, width: size.width, height: half),
-                            muted: item.isMuted,
-                            context: &context
-                        )
-                    } else {
-                        drawChannel(
-                            samples: item.waveformSamples,
-                            in: CGRect(origin: .zero, size: size),
-                            muted: item.isMuted,
-                            context: &context
-                        )
-                    }
-
-                    // Fade-in & fade-out ramp wedges
-                    let itemDuration = max(0.001, item.timeRange.duration)
-                    if item.fadeIn > 0 {
-                        let fw = min(size.width * 0.5, size.width * CGFloat(item.fadeIn / itemDuration))
-                        var fade = Path()
-                        fade.move(to: CGPoint(x: 0, y: 0))
-                        fade.addLine(to: CGPoint(x: fw, y: 0))
-                        fade.addLine(to: CGPoint(x: 0, y: size.height))
-                        fade.closeSubpath()
-                        context.fill(fade, with: .color(.black.opacity(0.45)))
-                    }
-                    if item.fadeOut > 0 {
-                        let fw = min(size.width * 0.5, size.width * CGFloat(item.fadeOut / itemDuration))
-                        var fade = Path()
-                        fade.move(to: CGPoint(x: size.width, y: 0))
-                        fade.addLine(to: CGPoint(x: size.width - fw, y: 0))
-                        fade.addLine(to: CGPoint(x: size.width, y: size.height))
-                        fade.closeSubpath()
-                        context.fill(fade, with: .color(.black.opacity(0.45)))
-                    }
-
-                    // Passive gain envelope curve
-                    if item.gainEnvelope.count >= 2 {
-                        let hasVariation = item.gainEnvelope.contains { abs($0.gainLinear - 1.0) > 0.01 }
-                        if hasVariation {
-                            var envPath = Path()
-                            for (index, pt) in item.gainEnvelope.enumerated() {
-                                let rel = (pt.time - item.timeRange.start) / itemDuration
-                                let x = CGFloat(min(1, max(0, rel))) * size.width
-                                // Map gainLinear 0.0 -> bottom, 1.0 -> mid, 2.0 -> top
-                                let norm = min(1.0, max(0.0, pt.gainLinear / 2.0))
-                                let y = size.height - 2 - CGFloat(norm) * max(1, size.height - 4)
-                                if index == 0 {
-                                    envPath.move(to: CGPoint(x: x, y: y))
-                                } else {
-                                    envPath.addLine(to: CGPoint(x: x, y: y))
-                                }
-                            }
-                            context.stroke(
-                                envPath,
-                                with: .color(Color.yellow.opacity(item.isMuted ? 0.35 : 0.85)),
-                                lineWidth: 1.25
+                if visibleWidth > 0 {
+                    Canvas { context, size in
+                        if item.ducked {
+                            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color.orange.opacity(0.10)))
+                        }
+                        let leftMuted = item.isMuted || item.isLeftMuted
+                        let rightMuted = item.isMuted || item.isRightMuted
+                        if isStereo {
+                            let half = (size.height - 1) * 0.5
+                            drawChannel(
+                                samples: item.waveformSamples,
+                                in: CGRect(x: 0, y: 0, width: size.width, height: half),
+                                totalWidth: width,
+                                windowOffsetX: localStartX,
+                                muted: leftMuted,
+                                context: &context
+                            )
+                            drawChannel(
+                                samples: item.secondaryWaveformSamples,
+                                in: CGRect(x: 0, y: half + 1, width: size.width, height: half),
+                                totalWidth: width,
+                                windowOffsetX: localStartX,
+                                muted: rightMuted,
+                                context: &context
+                            )
+                        } else {
+                            drawChannel(
+                                samples: item.waveformSamples,
+                                in: CGRect(origin: .zero, size: size),
+                                totalWidth: width,
+                                windowOffsetX: localStartX,
+                                muted: item.isMuted || item.isLeftMuted || item.isRightMuted,
+                                context: &context
                             )
                         }
+
+                        // Fade-in & fade-out ramp wedges (translated into window coordinates)
+                        let itemDuration = max(0.001, item.timeRange.duration)
+                        if item.fadeIn > 0 {
+                            let fw = min(width * 0.5, width * CGFloat(item.fadeIn / itemDuration))
+                            if fw > localStartX {
+                                var fade = Path()
+                                fade.move(to: CGPoint(x: -localStartX, y: 0))
+                                fade.addLine(to: CGPoint(x: fw - localStartX, y: 0))
+                                fade.addLine(to: CGPoint(x: -localStartX, y: size.height))
+                                fade.closeSubpath()
+                                context.fill(fade, with: .color(.black.opacity(0.45)))
+                            }
+                        }
+                        if item.fadeOut > 0 {
+                            let fw = min(width * 0.5, width * CGFloat(item.fadeOut / itemDuration))
+                            if width - fw < localStartX + size.width {
+                                var fade = Path()
+                                fade.move(to: CGPoint(x: width - localStartX, y: 0))
+                                fade.addLine(to: CGPoint(x: width - fw - localStartX, y: 0))
+                                fade.addLine(to: CGPoint(x: width - localStartX, y: size.height))
+                                fade.closeSubpath()
+                                context.fill(fade, with: .color(.black.opacity(0.45)))
+                            }
+                        }
+
+                        // Passive gain envelope curve scaled across dB (-24 dB ... +12 dB, 0 dB at 60% height)
+                        if item.gainEnvelope.count >= 2 {
+                            let hasVariation = item.gainEnvelope.contains { abs($0.gainLinear - 1.0) > 0.01 }
+                            if hasVariation {
+                                var envPath = Path()
+                                for (index, pt) in item.gainEnvelope.enumerated() {
+                                    let rel = (pt.time - item.timeRange.start) / itemDuration
+                                    let x = CGFloat(min(1, max(0, rel))) * width - localStartX
+                                    let norm = Self.normalizedGainHeight(gainLinear: pt.gainLinear)
+                                    let y = size.height - 2 - CGFloat(norm) * max(1, size.height - 4)
+                                    if index == 0 {
+                                        envPath.move(to: CGPoint(x: x, y: y))
+                                    } else {
+                                        envPath.addLine(to: CGPoint(x: x, y: y))
+                                    }
+                                }
+                                context.stroke(
+                                    envPath,
+                                    with: .color(Color.yellow.opacity(item.isMuted ? 0.35 : 0.85)),
+                                    lineWidth: 1.25
+                                )
+                            }
+                        }
                     }
+                    .frame(width: visibleWidth, height: height)
+                    .offset(x: localStartX)
                 }
-                .frame(width: width, height: height)
 
                 // Channel labels (L/R or M)
                 if width >= 28 {
@@ -2020,6 +2533,15 @@ struct NLEAudioLaneView: View {
         .frame(width: width, height: height, alignment: .topLeading)
     }
 
+    private static func normalizedGainHeight(gainLinear: Double) -> Double {
+        guard gainLinear.isFinite, gainLinear > 1e-4 else { return 0.0 }
+        let db = 20.0 * log10(gainLinear)
+        if db <= 0 {
+            return max(0.0, (db + 24.0) / 24.0) * 0.60
+        }
+        return 0.60 + min(1.0, db / 12.0) * 0.40
+    }
+
     private func channelTag(_ label: String) -> some View {
         Text(label)
             .font(.system(size: compact ? 8 : 9.5, weight: .semibold, design: .monospaced))
@@ -2032,12 +2554,14 @@ struct NLEAudioLaneView: View {
     private func drawChannel(
         samples: [Float],
         in rect: CGRect,
+        totalWidth: CGFloat,
+        windowOffsetX: CGFloat,
         muted: Bool,
         context: inout GraphicsContext
     ) {
-        guard !samples.isEmpty, rect.width > 0, rect.height > 1 else { return }
+        guard !samples.isEmpty, totalWidth > 0, rect.width > 0, rect.height > 1 else { return }
         let centerY = rect.midY
-        let stepX = rect.width / CGFloat(samples.count)
+        let stepX = totalWidth / CGFloat(samples.count)
         var baseline = Path()
         baseline.move(to: CGPoint(x: rect.minX, y: centerY))
         baseline.addLine(to: CGPoint(x: rect.maxX, y: centerY))
@@ -2045,11 +2569,18 @@ struct NLEAudioLaneView: View {
 
         var peaks = Path()
         let maxHalf = max(1, rect.height * 0.5 - 1)
-        for (index, sample) in samples.enumerated() where sample > 0 {
-            let x = rect.minX + (CGFloat(index) + 0.5) * stepX
-            let halfH = min(1, CGFloat(sample)) * maxHalf
-            peaks.move(to: CGPoint(x: x, y: centerY - halfH))
-            peaks.addLine(to: CGPoint(x: x, y: centerY + halfH))
+        let firstIndex = max(0, Int(floor(windowOffsetX / stepX)) - 1)
+        let lastIndex = min(samples.count - 1, Int(ceil((windowOffsetX + rect.width) / stepX)) + 1)
+        if firstIndex <= lastIndex {
+            for index in firstIndex...lastIndex {
+                let sample = samples[index]
+                guard sample > 0 else { continue }
+                let x = rect.minX + (CGFloat(index) + 0.5) * stepX - windowOffsetX
+                guard x >= rect.minX - 2, x <= rect.maxX + 2 else { continue }
+                let halfH = min(1, CGFloat(sample)) * maxHalf
+                peaks.move(to: CGPoint(x: x, y: centerY - halfH))
+                peaks.addLine(to: CGPoint(x: x, y: centerY + halfH))
+            }
         }
         context.stroke(
             peaks,
@@ -2113,4 +2644,5 @@ final class NLEPinchGestureState: ObservableObject {
 @MainActor
 private final class NLEScrubGestureState: ObservableObject {
     var isScrubbing = false
+    var lastTime: Double = 0
 }

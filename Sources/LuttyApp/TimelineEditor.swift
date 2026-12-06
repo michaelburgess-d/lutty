@@ -115,7 +115,7 @@ struct TimelineEditor: View {
                       : "Click an amber tick to review a suggested cut. Accept it from Timeline Sections.")
             }
             .frame(height: 29)
-            TimelineEditorTrailingControls(workspace: workspace)
+            TimelineEditorTrailingControls(workspace: workspace, nleState: workspace.nleTimelineState)
                 .frame(width: TimelineLaneLayout.trailingWidth(showingConformChip: workspace.isHighFPSConformEligible),
                        alignment: .trailing)
         }
@@ -200,11 +200,16 @@ struct TimelineEditorLeadingControls: View {
 /// `TimelineEditor` and `WorkspaceTray`.
 struct TimelineEditorTrailingControls: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject var nleState: NLETimelineViewState
 
     var body: some View {
         let segments = workspace.timelineSegments
         let suggestions = workspace.visibleShotSuggestions
-        let nleState = workspace.nleTimelineState
+        let canZoomIn = workspace.canUseNLETimelineControls && nleState.canZoomIn(
+            duration: workspace.duration,
+            viewportWidth: nleState.lastViewportWidth,
+            frameRate: workspace.effectiveTimelineFPS
+        )
         HStack(spacing: 6) {
             if workspace.isHighFPSConformEligible {
                 HighFPSConformChip(workspace: workspace)
@@ -234,7 +239,7 @@ struct TimelineEditorTrailingControls: View {
                 freezeItems
                 Divider()
                 Button("Zoom In Timeline") { workspace.zoomInTimeline() }
-                    .disabled(!workspace.canUseNLETimelineControls)
+                    .disabled(!canZoomIn)
                 Button("Zoom Out Timeline") { workspace.zoomOutTimeline() }
                     .disabled(!workspace.canUseNLETimelineControls || nleState.isFitted)
                 Button("Fit Timeline") { workspace.fitTimeline() }
@@ -488,36 +493,50 @@ struct SmartMaskTimelineCoverageBar: View {
     let coverage: SmartMaskTimelineCoverage
     let width: CGFloat
     let scale: CGFloat
+    var windowStartX: CGFloat = 0
+    var windowWidth: CGFloat? = nil
 
     private static let barHeight: CGFloat = 4
 
     var body: some View {
-        Canvas { canvas, size in
-            for span in coverage.spans {
-                let x = CGFloat(span.start) * scale
-                let w = max(1, CGFloat(span.end - span.start) * scale)
-                let rect = CGRect(x: x, y: 0, width: w, height: size.height)
-                if span.tracked {
-                    canvas.fill(Path(rect), with: .color(LuttyTheme.accent))
-                } else {
-                    canvas.fill(Path(rect), with: .color(Color.white.opacity(0.14)))
-                    var dashLine = Path()
-                    dashLine.move(to: CGPoint(x: rect.minX, y: size.height * 0.5))
-                    dashLine.addLine(to: CGPoint(x: rect.maxX, y: size.height * 0.5))
-                    canvas.stroke(
-                        dashLine,
-                        with: .color(Color.white.opacity(0.30)),
-                        style: StrokeStyle(lineWidth: 1.5, dash: [3, 3])
-                    )
+        let drawWidth = min(3584, max(0, windowWidth ?? width))
+        let startX = windowWidth == nil ? CGFloat(0) : windowStartX
+
+        ZStack(alignment: .topLeading) {
+            if drawWidth > 0 {
+                Canvas { canvas, size in
+                    for span in coverage.spans {
+                        let x = CGFloat(span.start) * scale - startX
+                        let w = max(1, CGFloat(span.end - span.start) * scale)
+                        guard x + w >= -2, x <= size.width + 2 else { continue }
+                        let rect = CGRect(x: x, y: 0, width: w, height: size.height)
+                        if span.tracked {
+                            canvas.fill(Path(rect), with: .color(LuttyTheme.accent))
+                        } else {
+                            canvas.fill(Path(rect), with: .color(Color.white.opacity(0.14)))
+                            var dashLine = Path()
+                            dashLine.move(to: CGPoint(x: rect.minX, y: size.height * 0.5))
+                            dashLine.addLine(to: CGPoint(x: rect.maxX, y: size.height * 0.5))
+                            canvas.stroke(
+                                dashLine,
+                                with: .color(Color.white.opacity(0.30)),
+                                style: StrokeStyle(lineWidth: 1.5, dash: [3, 3])
+                            )
+                        }
+                    }
+                    for cut in coverage.cuts {
+                        let globalX = min(width - 1.5, max(0, CGFloat(cut) * scale - 0.75))
+                        let cx = globalX - startX
+                        guard cx >= -2, cx <= size.width + 2 else { continue }
+                        let tick = CGRect(x: cx, y: 0, width: 1.5, height: size.height)
+                        canvas.fill(Path(tick), with: .color(.orange))
+                    }
                 }
-            }
-            for cut in coverage.cuts {
-                let cx = min(size.width - 1.5, max(0, CGFloat(cut) * scale - 0.75))
-                let tick = CGRect(x: cx, y: 0, width: 1.5, height: size.height)
-                canvas.fill(Path(tick), with: .color(.orange))
+                .frame(width: drawWidth, height: Self.barHeight)
+                .offset(x: startX)
             }
         }
-        .frame(width: width, height: Self.barHeight)
+        .frame(width: width, height: Self.barHeight, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: 1.5))
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
@@ -532,36 +551,50 @@ struct DepthTimelineCoverageBar: View {
     let coverage: DepthTimelineCoverage
     let width: CGFloat
     let scale: CGFloat
+    var windowStartX: CGFloat = 0
+    var windowWidth: CGFloat? = nil
 
     private static let barHeight: CGFloat = 4
 
     var body: some View {
-        Canvas { canvas, size in
-            for span in coverage.spans {
-                let x = CGFloat(span.start) * scale
-                let w = max(1, CGFloat(span.end - span.start) * scale)
-                let rect = CGRect(x: x, y: 0, width: w, height: size.height)
-                if span.analyzed {
-                    canvas.fill(Path(rect), with: .color(Color.cyan.opacity(0.85)))
-                } else {
-                    canvas.fill(Path(rect), with: .color(Color.white.opacity(0.14)))
-                    var dashLine = Path()
-                    dashLine.move(to: CGPoint(x: rect.minX, y: size.height * 0.5))
-                    dashLine.addLine(to: CGPoint(x: rect.maxX, y: size.height * 0.5))
-                    canvas.stroke(
-                        dashLine,
-                        with: .color(Color.white.opacity(0.30)),
-                        style: StrokeStyle(lineWidth: 1.5, dash: [3, 3])
-                    )
+        let drawWidth = min(3584, max(0, windowWidth ?? width))
+        let startX = windowWidth == nil ? CGFloat(0) : windowStartX
+
+        ZStack(alignment: .topLeading) {
+            if drawWidth > 0 {
+                Canvas { canvas, size in
+                    for span in coverage.spans {
+                        let x = CGFloat(span.start) * scale - startX
+                        let w = max(1, CGFloat(span.end - span.start) * scale)
+                        guard x + w >= -2, x <= size.width + 2 else { continue }
+                        let rect = CGRect(x: x, y: 0, width: w, height: size.height)
+                        if span.analyzed {
+                            canvas.fill(Path(rect), with: .color(Color.cyan.opacity(0.85)))
+                        } else {
+                            canvas.fill(Path(rect), with: .color(Color.white.opacity(0.14)))
+                            var dashLine = Path()
+                            dashLine.move(to: CGPoint(x: rect.minX, y: size.height * 0.5))
+                            dashLine.addLine(to: CGPoint(x: rect.maxX, y: size.height * 0.5))
+                            canvas.stroke(
+                                dashLine,
+                                with: .color(Color.white.opacity(0.30)),
+                                style: StrokeStyle(lineWidth: 1.5, dash: [3, 3])
+                            )
+                        }
+                    }
+                    for boundary in coverage.shotBoundaries {
+                        let globalX = min(width - 1.5, max(0, CGFloat(boundary) * scale - 0.75))
+                        let bx = globalX - startX
+                        guard bx >= -2, bx <= size.width + 2 else { continue }
+                        let tick = CGRect(x: bx, y: 0, width: 1.5, height: size.height)
+                        canvas.fill(Path(tick), with: .color(.white.opacity(0.85)))
+                    }
                 }
-            }
-            for boundary in coverage.shotBoundaries {
-                let bx = min(size.width - 1.5, max(0, CGFloat(boundary) * scale - 0.75))
-                let tick = CGRect(x: bx, y: 0, width: 1.5, height: size.height)
-                canvas.fill(Path(tick), with: .color(.white.opacity(0.85)))
+                .frame(width: drawWidth, height: Self.barHeight)
+                .offset(x: startX)
             }
         }
-        .frame(width: width, height: Self.barHeight)
+        .frame(width: width, height: Self.barHeight, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: 1.5))
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
@@ -576,24 +609,38 @@ struct DepthFocusKeyframeMarkers: View {
     let width: CGFloat
     let height: CGFloat
     let scale: CGFloat
+    var bottomInset: CGFloat = 0
+    var windowStartX: CGFloat = 0
+    var windowWidth: CGFloat? = nil
 
     var body: some View {
-        Canvas { canvas, size in
-            let r: CGFloat = 4
-            let cy = size.height - 6
-            for marker in keyframes {
-                let cx = min(size.width - r, max(r, CGFloat(marker.editedTime) * scale))
-                var diamond = Path()
-                diamond.move(to: CGPoint(x: cx, y: cy - r))
-                diamond.addLine(to: CGPoint(x: cx + r, y: cy))
-                diamond.addLine(to: CGPoint(x: cx, y: cy + r))
-                diamond.addLine(to: CGPoint(x: cx - r, y: cy))
-                diamond.closeSubpath()
-                canvas.fill(diamond, with: .color(.cyan))
-                canvas.stroke(diamond, with: .color(.black.opacity(0.8)), lineWidth: 1)
+        let drawWidth = min(3584, max(0, windowWidth ?? width))
+        let startX = windowWidth == nil ? CGFloat(0) : windowStartX
+
+        ZStack(alignment: .topLeading) {
+            if drawWidth > 0 {
+                Canvas { canvas, size in
+                    let r: CGFloat = 4
+                    let cy = max(5, size.height - bottomInset - 6)
+                    for marker in keyframes {
+                        let globalX = min(width - r, max(r, CGFloat(marker.editedTime) * scale))
+                        let cx = globalX - startX
+                        guard cx >= -r - 2, cx <= size.width + r + 2 else { continue }
+                        var diamond = Path()
+                        diamond.move(to: CGPoint(x: cx, y: cy - r))
+                        diamond.addLine(to: CGPoint(x: cx + r, y: cy))
+                        diamond.addLine(to: CGPoint(x: cx, y: cy + r))
+                        diamond.addLine(to: CGPoint(x: cx - r, y: cy))
+                        diamond.closeSubpath()
+                        canvas.fill(diamond, with: .color(.cyan))
+                        canvas.stroke(diamond, with: .color(.black.opacity(0.8)), lineWidth: 1)
+                    }
+                }
+                .frame(width: drawWidth, height: height)
+                .offset(x: startX)
             }
         }
-        .frame(width: width, height: height)
+        .frame(width: width, height: height, alignment: .topLeading)
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Focus rack keyframes")

@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import ImageIO
 import LuttyCore
 
 extension WorkspaceOperation {
@@ -60,10 +61,19 @@ extension WorkspaceOperation {
 
         let snapshot: NLETimelineSnapshot
         if isVideo {
-            let frames = try await VideoFrameTimeline.load(from: url)
+            guard FileManager.default.fileExists(atPath: file) else {
+                throw CLIError.failed("E_MEDIA", "The media file could not be read.")
+            }
+            let frames: VideoFrameTimeline
+            do {
+                frames = try await VideoFrameTimeline.load(from: url)
+            } catch {
+                throw CLIError.failed("E_MEDIA", "The media file could not be read.")
+            }
             let sourceTime = await frames.durationTime
             let sourceDuration = sourceTime.seconds
-            let fps = await frames.fps
+            let rawFPS = await frames.fps
+            let fps = grade.timeline.conformedFrameRate?.value ?? rawFPS
             let resolvedSegments: [TimelineSegment]
             if grade.timeline.hasRetimeEdits {
                 resolvedSegments = try await frames.retimedSegments(for: grade.timeline)
@@ -72,20 +82,27 @@ extension WorkspaceOperation {
             } else {
                 resolvedSegments = grade.timeline.segments(sourceDuration: sourceTime)
             }
+            let totalEditedDuration = resolvedSegments.last?.end ?? sourceDuration
             let moments = state.moments(for: file).moments
             let waveform = try? await AudioEditing.waveform(from: url, timeline: grade.timeline, bins: 64)
             let channelCount = waveform?.channelCount ?? 0
-            let focusKeyframes: [NLEFocusKeyframeInput] = (grade.picture.depth?.blur.keyframes ?? []).compactMap { keyframe in
-                let sourceCM = TimelineEdits.roundedTime(keyframe.sourceTime)
-                let edited = grade.timeline.editedTime(forSourceTime: sourceCM, sourceDuration: sourceTime)?.seconds
-                    ?? grade.timeline.editedTime(forSourceTime: keyframe.sourceTime, sourceDuration: sourceDuration)
-                guard let edited else { return nil }
-                return NLEFocusKeyframeInput(
-                    sourceTime: keyframe.sourceTime,
-                    editedTime: edited,
-                    focusDepth: keyframe.focusDepth
-                )
-            }
+            let timeMap = grade.timeline.timeMap(sourceDuration: sourceTime)
+            let focusKeyframes: [NLEFocusKeyframeInput] = (grade.picture.depth?.blur.keyframes ?? [])
+                .sorted(by: { $0.sourceTime < $1.sourceTime })
+                .flatMap { keyframe -> [NLEFocusKeyframeInput] in
+                    guard keyframe.sourceTime.isFinite else { return [] }
+                    let cm = CMTime(seconds: max(0, keyframe.sourceTime), preferredTimescale: 600_000)
+                    return timeMap.editedTimes(forSourceTime: cm).compactMap { ed in
+                        guard ed.isNumeric else { return nil }
+                        let s = ed.seconds
+                        guard s.isFinite, s >= 0, s <= totalEditedDuration + 1e-6 else { return nil }
+                        return NLEFocusKeyframeInput(
+                            sourceTime: keyframe.sourceTime,
+                            editedTime: min(totalEditedDuration, s),
+                            focusDepth: keyframe.focusDepth
+                        )
+                    }
+                }
             snapshot = SingleClipNLEAdapter.project(
                 SingleClipNLEInput(
                     sourceURL: url,
@@ -102,6 +119,11 @@ extension WorkspaceOperation {
                 )
             )
         } else {
+            guard FileManager.default.fileExists(atPath: file),
+                  let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  CGImageSourceGetCount(imageSource) > 0 else {
+                throw CLIError.failed("E_MEDIA", "The media file could not be read.")
+            }
             snapshot = SingleClipNLEAdapter.project(
                 SingleClipNLEInput(
                     sourceURL: url,
@@ -380,7 +402,41 @@ private struct TimelineInspectPayload: Encodable {
         self.playheadTime = snapshot.playheadTime
         self.frameRate = snapshot.frameRate
         self.capabilities = snapshot.capabilities
-        self.lanes = snapshot.lanes
+        self.lanes = snapshot.lanes.map { lane in
+            guard lane.kind == .audio || lane.kind == .music else { return lane }
+            let quantizedItems: [NLETimelineItem] = lane.items.map { item in
+                guard case .audio(let audio) = item else { return item }
+                return .audio(
+                    NLEAudioItem(
+                        id: audio.id,
+                        title: audio.title,
+                        timeRange: audio.timeRange,
+                        waveformSamples: audio.waveformSamples.map { ($0 * 256).rounded() / 256 },
+                        secondaryWaveformSamples: audio.secondaryWaveformSamples.map { ($0 * 256).rounded() / 256 },
+                        channelCount: audio.channelCount,
+                        gainEnvelope: audio.gainEnvelope,
+                        fadeIn: audio.fadeIn,
+                        fadeOut: audio.fadeOut,
+                        ducked: audio.ducked,
+                        isMuted: audio.isMuted,
+                        isLeftMuted: audio.isLeftMuted,
+                        isRightMuted: audio.isRightMuted,
+                        isRemoved: audio.isRemoved,
+                        statusMessage: audio.statusMessage,
+                        effects: audio.effects
+                    )
+                )
+            }
+            return NLELane(
+                id: lane.id,
+                kind: lane.kind,
+                title: lane.title,
+                heightClass: lane.heightClass,
+                items: quantizedItems,
+                joins: lane.joins,
+                isVisible: lane.isVisible
+            )
+        }
         self.segments = snapshot.videoItems
         self.transitions = snapshot.transitions
         self.effects = snapshot.activeEffectSummary

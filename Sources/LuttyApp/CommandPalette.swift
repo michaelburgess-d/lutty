@@ -512,8 +512,23 @@ extension Workspace {
             return FileManager.default.fileExists(atPath: url.path) ? nil : "The folder cannot be found"
         case .control(let destination):
             return paletteControlUnavailableReason(destination)
-        case .nleTimeline:
-            return canUseNLETimelineControls ? nil : "Needs a video with visible timeline lanes"
+        case .nleTimeline(let nleCommand):
+            guard canUseNLETimelineControls else {
+                return "Needs a video with visible timeline lanes"
+            }
+            switch nleCommand {
+            case .zoomIn:
+                let canZoomIn = nleTimelineState.canZoomIn(
+                    duration: duration,
+                    viewportWidth: nleTimelineState.lastViewportWidth,
+                    frameRate: effectiveTimelineFPS
+                )
+                return canZoomIn ? nil : "Timeline is already at maximum zoom"
+            case .zoomOut, .fit:
+                return nleTimelineState.isFitted ? "Timeline is already fitted to view" : nil
+            case .toggleSnapping:
+                return nil
+            }
         }
     }
 

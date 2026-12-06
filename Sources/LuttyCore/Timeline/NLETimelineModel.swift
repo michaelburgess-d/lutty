@@ -11,8 +11,8 @@ public struct NLETimeRange: Codable, Equatable, Hashable, Sendable {
     public static let zero = NLETimeRange(start: 0, end: 0)
 
     public init(start: Double, end: Double) {
-        let safeStart = start.isFinite ? start : 0
-        let safeEnd = end.isFinite ? end : 0
+        let safeStart = start.isFinite ? max(0, start) : 0
+        let safeEnd = end.isFinite ? max(0, end) : 0
         self.start = safeStart
         self.end = max(safeStart, safeEnd)
     }
@@ -205,6 +205,17 @@ public struct NLESpeedRampSample: Codable, Equatable, Hashable, Sendable {
     public init(sourceFraction: Double, rate: Double) {
         self.sourceFraction = sourceFraction.isFinite ? min(1, max(0, sourceFraction)) : 0
         self.rate = rate.isFinite ? max(0, rate) : 1
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let sourceFraction = try container.decode(Double.self, forKey: .sourceFraction)
+        let rate = try container.decode(Double.self, forKey: .rate)
+        self.init(sourceFraction: sourceFraction, rate: rate)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sourceFraction, rate
     }
 }
 
@@ -426,6 +437,28 @@ public struct NLEOverlayItem: Identifiable, Codable, Equatable, Hashable, Sendab
         self.isClipped = isClipped
         self.isEnabled = isEnabled
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try container.decode(String.self, forKey: .id),
+            entityUUID: try container.decodeIfPresent(UUID.self, forKey: .entityUUID),
+            title: try container.decode(String.self, forKey: .title),
+            detail: try container.decodeIfPresent(String.self, forKey: .detail),
+            timeRange: try container.decode(NLETimeRange.self, forKey: .timeRange),
+            anchorTime: try container.decodeIfPresent(Double.self, forKey: .anchorTime),
+            category: try container.decode(Category.self, forKey: .category),
+            isSelected: try container.decodeIfPresent(Bool.self, forKey: .isSelected) ?? false,
+            isSuggested: try container.decodeIfPresent(Bool.self, forKey: .isSuggested) ?? false,
+            isClipped: try container.decodeIfPresent(Bool.self, forKey: .isClipped) ?? false,
+            isEnabled: try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, entityUUID, title, detail, timeRange, anchorTime, category
+        case isSelected, isSuggested, isClipped, isEnabled
+    }
 }
 
 public struct NLEAudioEnvelopePoint: Codable, Equatable, Hashable, Sendable {
@@ -450,6 +483,8 @@ public struct NLEAudioItem: Identifiable, Codable, Equatable, Hashable, Sendable
     public let fadeOut: Double
     public let ducked: Bool
     public let isMuted: Bool
+    public let isLeftMuted: Bool
+    public let isRightMuted: Bool
     public let isRemoved: Bool
     public let statusMessage: String?
     public let effects: [NLEEffectBadge]
@@ -466,6 +501,8 @@ public struct NLEAudioItem: Identifiable, Codable, Equatable, Hashable, Sendable
         fadeOut: Double = 0,
         ducked: Bool = false,
         isMuted: Bool = false,
+        isLeftMuted: Bool = false,
+        isRightMuted: Bool = false,
         isRemoved: Bool = false,
         statusMessage: String? = nil,
         effects: [NLEEffectBadge] = []
@@ -473,17 +510,47 @@ public struct NLEAudioItem: Identifiable, Codable, Equatable, Hashable, Sendable
         self.id = id
         self.title = title
         self.timeRange = timeRange
-        self.waveformSamples = waveformSamples
-        self.secondaryWaveformSamples = secondaryWaveformSamples
+        self.waveformSamples = waveformSamples.map { $0.isFinite ? min(1, max(0, $0)) : 0 }
+        self.secondaryWaveformSamples = secondaryWaveformSamples.map { $0.isFinite ? min(1, max(0, $0)) : 0 }
         self.channelCount = max(0, channelCount)
         self.gainEnvelope = gainEnvelope
         self.fadeIn = fadeIn.isFinite ? max(0, fadeIn) : 0
         self.fadeOut = fadeOut.isFinite ? max(0, fadeOut) : 0
         self.ducked = ducked
         self.isMuted = isMuted
+        self.isLeftMuted = isLeftMuted
+        self.isRightMuted = isRightMuted
         self.isRemoved = isRemoved
         self.statusMessage = statusMessage
         self.effects = effects
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try container.decode(String.self, forKey: .id),
+            title: try container.decode(String.self, forKey: .title),
+            timeRange: try container.decode(NLETimeRange.self, forKey: .timeRange),
+            waveformSamples: try container.decodeIfPresent([Float].self, forKey: .waveformSamples) ?? [],
+            secondaryWaveformSamples: try container.decodeIfPresent([Float].self, forKey: .secondaryWaveformSamples) ?? [],
+            channelCount: try container.decodeIfPresent(Int.self, forKey: .channelCount) ?? 0,
+            gainEnvelope: try container.decodeIfPresent([NLEAudioEnvelopePoint].self, forKey: .gainEnvelope) ?? [],
+            fadeIn: try container.decodeIfPresent(Double.self, forKey: .fadeIn) ?? 0,
+            fadeOut: try container.decodeIfPresent(Double.self, forKey: .fadeOut) ?? 0,
+            ducked: try container.decodeIfPresent(Bool.self, forKey: .ducked) ?? false,
+            isMuted: try container.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false,
+            isLeftMuted: try container.decodeIfPresent(Bool.self, forKey: .isLeftMuted) ?? false,
+            isRightMuted: try container.decodeIfPresent(Bool.self, forKey: .isRightMuted) ?? false,
+            isRemoved: try container.decodeIfPresent(Bool.self, forKey: .isRemoved) ?? false,
+            statusMessage: try container.decodeIfPresent(String.self, forKey: .statusMessage),
+            effects: try container.decodeIfPresent([NLEEffectBadge].self, forKey: .effects) ?? []
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, timeRange, waveformSamples, secondaryWaveformSamples, channelCount
+        case gainEnvelope, fadeIn, fadeOut, ducked, isMuted, isLeftMuted, isRightMuted
+        case isRemoved, statusMessage, effects
     }
 }
 
@@ -593,6 +660,27 @@ public struct NLETimelineSnapshot: Codable, Equatable, Hashable, Sendable {
         self.capabilities = capabilities
         self.suggestedCutTimes = suggestedCutTimes.filter(\.isFinite)
         self.activeEffectSummary = activeEffectSummary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            schemaVersion: try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion,
+            version: try container.decodeIfPresent(Int.self, forKey: .version) ?? 1,
+            totalDuration: try container.decode(Double.self, forKey: .totalDuration),
+            playheadTime: try container.decodeIfPresent(Double.self, forKey: .playheadTime) ?? 0,
+            frameRate: try container.decodeIfPresent(Double.self, forKey: .frameRate) ?? 30,
+            beatGrid: try container.decodeIfPresent([Double].self, forKey: .beatGrid),
+            lanes: try container.decodeIfPresent([NLELane].self, forKey: .lanes) ?? [],
+            capabilities: try container.decodeIfPresent(NLETimelineCapabilities.self, forKey: .capabilities) ?? .singleClipVideo,
+            suggestedCutTimes: try container.decodeIfPresent([Double].self, forKey: .suggestedCutTimes) ?? [],
+            activeEffectSummary: try container.decodeIfPresent([NLEEffectBadge].self, forKey: .activeEffectSummary) ?? []
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, version, totalDuration, playheadTime, frameRate
+        case beatGrid, lanes, capabilities, suggestedCutTimes, activeEffectSummary
     }
 
     public var videoItems: [NLEVideoItem] {
@@ -767,6 +855,19 @@ public struct NLERulerTick: Codable, Equatable, Hashable, Sendable {
         self.isMajor = isMajor
         self.label = label
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            time: try container.decode(Double.self, forKey: .time),
+            isMajor: try container.decode(Bool.self, forKey: .isMajor),
+            label: try container.decodeIfPresent(String.self, forKey: .label)
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case time, isMajor, label
+    }
 }
 
 public struct NLESnapTarget: Codable, Equatable, Hashable, Sendable {
@@ -815,9 +916,11 @@ public enum NLEHitTarget: Equatable, Hashable, Sendable {
 public enum NLETimelineGeometry {
     public static let absoluteMinPixelsPerSecond: Double = 0.1
     public static let maxPixelsPerSecond: Double = 600.0
+    public static let absoluteMaxPixelsPerSecond: Double = 100_000.0
     public static let defaultZoomFactor: Double = 1.35
     public static let defaultSnapThresholdPoints: Double = 8.0
     public static let defaultMinimumTrimItemWidth: Double = 28.0
+    private static let maxRulerSeconds: Double = 86_400.0 * 365.0
 
     // MARK: Zoom Bounds
 
@@ -825,46 +928,91 @@ public enum NLETimelineGeometry {
         guard duration.isFinite, duration > 0, viewportWidth.isFinite, viewportWidth > 0 else {
             return absoluteMinPixelsPerSecond
         }
-        return min(maxPixelsPerSecond, max(absoluteMinPixelsPerSecond, viewportWidth / duration))
+        let raw = viewportWidth / duration
+        guard raw.isFinite else { return absoluteMaxPixelsPerSecond }
+        return min(absoluteMaxPixelsPerSecond, max(absoluteMinPixelsPerSecond, raw))
     }
 
     public static func minPixelsPerSecond(duration: Double, viewportWidth: Double) -> Double {
         fitPixelsPerSecond(duration: duration, viewportWidth: viewportWidth)
     }
 
-    public static func clampPixelsPerSecond(_ value: Double, duration: Double, viewportWidth: Double) -> Double {
+    public static func maxPixelsPerSecond(
+        duration: Double,
+        viewportWidth: Double,
+        frameRate: Double = 30.0
+    ) -> Double {
+        let safeFPS = frameRate.isFinite && frameRate > 0 ? frameRate : 30.0
+        let fit = fitPixelsPerSecond(duration: duration, viewportWidth: viewportWidth)
+        let fitBound = (fit * 64.0).isFinite ? fit * 64.0 : absoluteMaxPixelsPerSecond
+        let frameBound = (safeFPS * 80.0).isFinite ? safeFPS * 80.0 : absoluteMaxPixelsPerSecond
+        return min(absoluteMaxPixelsPerSecond, max(maxPixelsPerSecond, max(fitBound, frameBound)))
+    }
+
+    public static func clampPixelsPerSecond(
+        _ value: Double,
+        duration: Double,
+        viewportWidth: Double,
+        frameRate: Double = 30.0
+    ) -> Double {
         let lower = minPixelsPerSecond(duration: duration, viewportWidth: viewportWidth)
+        let upper = max(lower, maxPixelsPerSecond(duration: duration, viewportWidth: viewportWidth, frameRate: frameRate))
         guard value.isFinite else { return lower }
-        return min(maxPixelsPerSecond, max(lower, value))
+        return min(upper, max(lower, value))
     }
 
     public static func zoomIn(
         _ pixelsPerSecond: Double,
         duration: Double,
         viewportWidth: Double,
-        factor: Double = defaultZoomFactor
+        factor: Double = defaultZoomFactor,
+        frameRate: Double = 30.0
     ) -> Double {
         let safeFactor = factor.isFinite && factor > 1 ? factor : defaultZoomFactor
-        let base = clampPixelsPerSecond(pixelsPerSecond, duration: duration, viewportWidth: viewportWidth)
-        return clampPixelsPerSecond(base * safeFactor, duration: duration, viewportWidth: viewportWidth)
+        let base = clampPixelsPerSecond(
+            pixelsPerSecond,
+            duration: duration,
+            viewportWidth: viewportWidth,
+            frameRate: frameRate
+        )
+        let scaled = (base * safeFactor).isFinite ? base * safeFactor : absoluteMaxPixelsPerSecond
+        return clampPixelsPerSecond(
+            scaled,
+            duration: duration,
+            viewportWidth: viewportWidth,
+            frameRate: frameRate
+        )
     }
 
     public static func zoomOut(
         _ pixelsPerSecond: Double,
         duration: Double,
         viewportWidth: Double,
-        factor: Double = defaultZoomFactor
+        factor: Double = defaultZoomFactor,
+        frameRate: Double = 30.0
     ) -> Double {
         let safeFactor = factor.isFinite && factor > 1 ? factor : defaultZoomFactor
-        let base = clampPixelsPerSecond(pixelsPerSecond, duration: duration, viewportWidth: viewportWidth)
-        return clampPixelsPerSecond(base / safeFactor, duration: duration, viewportWidth: viewportWidth)
+        let base = clampPixelsPerSecond(
+            pixelsPerSecond,
+            duration: duration,
+            viewportWidth: viewportWidth,
+            frameRate: frameRate
+        )
+        return clampPixelsPerSecond(
+            base / safeFactor,
+            duration: duration,
+            viewportWidth: viewportWidth,
+            frameRate: frameRate
+        )
     }
 
     public static func contentWidth(duration: Double, pixelsPerSecond: Double, viewportWidth: Double) -> Double {
         let safeViewport = viewportWidth.isFinite && viewportWidth > 0 ? viewportWidth : 0
         let safeDuration = duration.isFinite && duration > 0 ? duration : 0
         let safePPS = pixelsPerSecond.isFinite && pixelsPerSecond > 0 ? pixelsPerSecond : 0
-        return max(safeViewport, safeDuration * safePPS)
+        let product = safeDuration * safePPS
+        guard product.isFinite else { return max(safeViewport, Double.greatestFiniteMagnitude) }
+        return max(safeViewport, product)
     }
 
     // MARK: Time <-> Pixel Math
@@ -872,19 +1020,25 @@ public enum NLETimelineGeometry {
     public static func snapToPixel(_ value: Double, displayScale: Double = 2.0) -> Double {
         guard value.isFinite else { return 0 }
         let scale = displayScale.isFinite && displayScale >= 1 ? displayScale : 1.0
-        return (value * scale).rounded() / scale
+        let scaled = value * scale
+        guard scaled.isFinite else { return value }
+        return scaled.rounded() / scale
     }
 
     public static func x(forTime time: Double, pixelsPerSecond: Double, displayScale: Double = 2.0) -> Double {
         let safeTime = time.isFinite ? max(0, time) : 0
         let safePPS = pixelsPerSecond.isFinite && pixelsPerSecond > 0 ? pixelsPerSecond : 0
-        return snapToPixel(safeTime * safePPS, displayScale: displayScale)
+        let product = safeTime * safePPS
+        guard product.isFinite else { return 0 }
+        return snapToPixel(product, displayScale: displayScale)
     }
 
     public static func time(forX x: Double, pixelsPerSecond: Double, duration: Double) -> Double {
         guard x.isFinite, pixelsPerSecond.isFinite, pixelsPerSecond > 0 else { return 0 }
         let safeDuration = duration.isFinite && duration > 0 ? duration : 0
-        return min(safeDuration, max(0, x / pixelsPerSecond))
+        let raw = x / pixelsPerSecond
+        guard raw.isFinite else { return x > 0 ? safeDuration : 0 }
+        return min(safeDuration, max(0, raw))
     }
 
     public static func rect(
@@ -915,7 +1069,10 @@ public enum NLETimelineGeometry {
         let safeContent = contentWidth.isFinite ? max(0, contentWidth) : 0
         let safeViewport = viewportWidth.isFinite ? max(0, viewportWidth) : 0
         let maxOffset = max(0, safeContent - safeViewport)
-        let desired = max(0, anchorTime) * newPixelsPerSecond - viewportAnchorX
+        let scaled = max(0, anchorTime) * newPixelsPerSecond
+        guard scaled.isFinite else { return maxOffset }
+        let desired = scaled - viewportAnchorX
+        guard desired.isFinite else { return desired > 0 ? maxOffset : 0 }
         return min(maxOffset, max(0, desired))
     }
 
@@ -936,6 +1093,7 @@ public enum NLETimelineGeometry {
         }
         let safeMargin = margin.isFinite ? min(safeViewport * 0.4, max(0, margin)) : 0
         let playheadX = max(0, playheadTime) * pixelsPerSecond
+        guard playheadX.isFinite else { return maxOffset }
         let visibleMin = clampedCurrent + safeMargin
         let visibleMax = clampedCurrent + safeViewport - safeMargin
         if playheadX < visibleMin {
@@ -964,7 +1122,8 @@ public enum NLETimelineGeometry {
         guard duration.isFinite, duration > 0, pixelsPerSecond.isFinite, pixelsPerSecond > 0 else {
             return []
         }
-        let fps = frameRate.isFinite && frameRate > 0 ? frameRate : 30.0
+        let boundedDuration = min(duration, Self.maxRulerSeconds)
+        let fps = frameRate.isFinite && frameRate > 0 ? min(1_000_000.0, max(1e-4, frameRate)) : 30.0
         let frameStep = 1.0 / fps
         let candidates: [RulerCandidate] = [
             RulerCandidate(step: frameStep, minorSubdivisions: 1, isFrameStep: true),
@@ -978,7 +1137,10 @@ public enum NLETimelineGeometry {
             RulerCandidate(step: 30.0, minorSubdivisions: 6, isFrameStep: false),
             RulerCandidate(step: 60.0, minorSubdivisions: 6, isFrameStep: false),
             RulerCandidate(step: 300.0, minorSubdivisions: 5, isFrameStep: false),
-        ]
+        ].sorted { lhs, rhs in
+            if abs(lhs.step - rhs.step) > 1e-12 { return lhs.step < rhs.step }
+            return lhs.isFrameStep && !rhs.isFrameStep
+        }
 
         // Target ~70-140 pt major tick spacing.
         var chosen = candidates.last!
@@ -999,7 +1161,7 @@ public enum NLETimelineGeometry {
             }
         }
 
-        let bounds = NLETimeRange(start: 0, end: duration)
+        let bounds = NLETimeRange(start: 0, end: boundedDuration)
         let activeRange = visibleRange?.clamped(to: bounds) ?? bounds
         let subdivisions: Int
         if chosen.minorSubdivisions > 1,
@@ -1011,8 +1173,12 @@ public enum NLETimelineGeometry {
         let minorStep = chosen.step / Double(subdivisions)
         guard minorStep.isFinite, minorStep > 0 else { return [] }
 
-        let firstIndex = max(0, Int(floor((activeRange.start - 1e-9) / minorStep)))
-        let lastIndex = max(firstIndex, Int(ceil((activeRange.end + 1e-9) / minorStep)))
+        let maxIndex = Double(Int.max / 4)
+        let rawFirst = floor((activeRange.start - 1e-9) / minorStep)
+        let rawLast = ceil((activeRange.end + 1e-9) / minorStep)
+        guard rawFirst.isFinite, rawLast.isFinite else { return [] }
+        let firstIndex = Int(min(maxIndex, max(0, rawFirst)))
+        let lastIndex = max(firstIndex, Int(min(maxIndex, max(0, rawLast))))
         let maxTicks = 4_000
         let boundedLast = min(lastIndex, firstIndex + maxTicks)
 
@@ -1021,7 +1187,7 @@ public enum NLETimelineGeometry {
         for index in firstIndex...boundedLast {
             let time = Double(index) * minorStep
             guard time >= activeRange.start - 1e-9, time <= activeRange.end + 1e-9 else { continue }
-            let clampedTime = min(duration, max(0, time))
+            let clampedTime = min(boundedDuration, max(0, time))
             let isMajor = (index % subdivisions) == 0
             let label = isMajor ? formatRulerLabel(time: clampedTime, step: chosen.step, frameRate: fps, isFrameStep: chosen.isFrameStep) : nil
             ticks.append(NLERulerTick(time: clampedTime, isMajor: isMajor, label: label))
@@ -1035,29 +1201,32 @@ public enum NLETimelineGeometry {
         frameRate: Double = 30.0,
         isFrameStep: Bool? = nil
     ) -> String {
-        let safeTime = time.isFinite ? max(0, time) : 0
-        let fps = frameRate.isFinite && frameRate > 0 ? frameRate : 30.0
+        let safeTime = time.isFinite ? min(Self.maxRulerSeconds, max(0, time)) : 0
+        let fps = frameRate.isFinite && frameRate > 0 ? min(1_000_000.0, max(1e-4, frameRate)) : 30.0
         let frameStep = 1.0 / fps
-        let frameMode = isFrameStep ?? (step <= frameStep + 1e-6)
+        let frameMode = isFrameStep ?? (step.isFinite && step <= frameStep + 1e-6)
         let posix = Locale(identifier: "en_US_POSIX")
         if frameMode {
             let fpsInt = max(1, Int(fps.rounded()))
-            let totalFrames = Int((safeTime * fps).rounded())
+            let rawFrames = (safeTime * fps).rounded()
+            let totalFrames = rawFrames.isFinite ? Int(min(Double(Int.max / 2), max(0, rawFrames))) : 0
             let frame = totalFrames % fpsInt
             let totalSeconds = totalFrames / fpsInt
             let minutes = totalSeconds / 60
             let seconds = totalSeconds % 60
             return String(format: "%02d:%02d:%02d", locale: posix, minutes, seconds, frame)
         }
-        if step < 1.0 {
-            let totalCentiseconds = Int((safeTime * 100.0).rounded())
+        if step.isFinite, step < 1.0 {
+            let rawCentiseconds = (safeTime * 100.0).rounded()
+            let totalCentiseconds = rawCentiseconds.isFinite ? Int(min(Double(Int.max / 2), max(0, rawCentiseconds))) : 0
             let centiseconds = totalCentiseconds % 100
             let totalSeconds = totalCentiseconds / 100
             let minutes = totalSeconds / 60
             let seconds = totalSeconds % 60
             return String(format: "%02d:%02d.%02d", locale: posix, minutes, seconds, centiseconds)
         }
-        let totalSeconds = Int(safeTime.rounded())
+        let rawSeconds = safeTime.rounded()
+        let totalSeconds = rawSeconds.isFinite ? Int(min(Double(Int.max / 2), max(0, rawSeconds))) : 0
         let minutes = totalSeconds / 60
         let seconds = totalSeconds % 60
         return String(format: "%02d:%02d", locale: posix, minutes, seconds)
@@ -1196,7 +1365,7 @@ public enum NLETimelineGeometry {
     // MARK: Deterministic Hit Testing
 
     /// Hit-tests `point` inside `videoLaneRect` with deterministic priority:
-    /// transition join zone -> trim handles -> bottom effect badge strip -> video item body -> background.
+    /// transition join zone -> bottom effect badge strip -> trim handles -> video item body -> background.
     public static func hitTest(
         point: CGPoint,
         in snapshot: NLETimelineSnapshot,
@@ -1217,10 +1386,11 @@ public enum NLETimelineGeometry {
         let localX = Double(point.x - videoLaneRect.minX)
 
         // 1. Transition join zone (highest priority).
-        if transitionHitWidth > 0 {
+        if transitionHitWidth.isFinite, transitionHitWidth > 0 {
             var bestTransition: (id: String, distance: Double)?
             for transition in snapshot.transitions {
                 let joinX = transition.joinTime * pixelsPerSecond
+                guard joinX.isFinite else { continue }
                 let halfWidth = max(transitionHitWidth * 0.5, transition.duration * pixelsPerSecond * 0.5)
                 let distance = abs(localX - joinX)
                 if distance <= halfWidth {
@@ -1239,6 +1409,7 @@ public enum NLETimelineGeometry {
         guard let item = snapshot.videoItems.first(where: { candidate in
             let startX = candidate.timeRange.start * pixelsPerSecond
             let endX = candidate.timeRange.end * pixelsPerSecond
+            guard startX.isFinite, endX.isFinite else { return false }
             return localX >= startX - 1e-9 && localX <= endX + 1e-9
         }) else {
             return .background
@@ -1248,10 +1419,24 @@ public enum NLETimelineGeometry {
         let itemEndX = item.timeRange.end * pixelsPerSecond
         let itemWidth = max(0, itemEndX - itemStartX)
 
-        // 2. Trim handles (when trimming is enabled and item is wide enough).
+        // 2. Bottom effect badge strip (checked before trim handles to match NLEVideoLaneView 1:1).
+        let safeBadgeStrip = bottomBadgeStripHeight.isFinite ? max(0, bottomBadgeStripHeight) : 0
+        if !item.effects.isEmpty,
+           safeBadgeStrip > 0,
+           Double(point.y) >= Double(videoLaneRect.maxY) - safeBadgeStrip {
+            let count = item.effects.count
+            let slotWidth = itemWidth / Double(count)
+            let rawSlot = (slotWidth.isFinite && slotWidth > 0) ? floor((localX - itemStartX) / slotWidth) : 0
+            let rawIndex = rawSlot.isFinite ? Int(min(Double(count - 1), max(0, rawSlot))) : 0
+            let index = min(count - 1, max(0, rawIndex))
+            return .effectBadge(itemID: item.id, badgeID: item.effects[index].id)
+        }
+
+        // 3. Trim handles (when trimming is enabled, item is not a gap, and item is wide enough).
         if effectiveCapabilities.canTrim,
+           item.kind != .gap,
            itemWidth >= defaultMinimumTrimItemWidth,
-           trimHandleWidth > 0 {
+           trimHandleWidth.isFinite, trimHandleWidth > 0 {
             let effectiveHandle = min(trimHandleWidth, itemWidth * 0.35)
             if localX - itemStartX <= effectiveHandle {
                 return .trimHandle(itemID: item.id, edge: .leading)
@@ -1259,18 +1444,6 @@ public enum NLETimelineGeometry {
             if itemEndX - localX <= effectiveHandle {
                 return .trimHandle(itemID: item.id, edge: .trailing)
             }
-        }
-
-        // 3. Bottom effect badge strip.
-        let safeBadgeStrip = bottomBadgeStripHeight.isFinite ? max(0, bottomBadgeStripHeight) : 0
-        if !item.effects.isEmpty,
-           safeBadgeStrip > 0,
-           Double(point.y) >= Double(videoLaneRect.maxY) - safeBadgeStrip {
-            let count = item.effects.count
-            let slotWidth = itemWidth / Double(count)
-            let rawIndex = slotWidth > 0 ? Int(floor((localX - itemStartX) / slotWidth)) : 0
-            let index = min(count - 1, max(0, rawIndex))
-            return .effectBadge(itemID: item.id, badgeID: item.effects[index].id)
         }
 
         // 4. Video item body.
