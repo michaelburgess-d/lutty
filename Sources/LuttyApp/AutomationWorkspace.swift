@@ -1,6 +1,36 @@
+import CoreGraphics
 import Foundation
 import LuttyCore
 import SwiftUI
+
+enum WorkflowViewMode: String, CaseIterable, Sendable {
+    case list
+    case graph
+
+    var title: String {
+        switch self {
+        case .list: "List"
+        case .graph: "Graph"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .list: "list.bullet"
+        case .graph: "point.3.connected.trianglepath.dotted"
+        }
+    }
+}
+
+struct WorkflowNodeMiniPreview: @unchecked Sendable {
+    let workflowID: UUID
+    let nodeID: UUID
+    let nodeTitle: String
+    let source: URL
+    let image: CGImage?
+    let statusLabel: String
+    let detail: String?
+}
 
 enum EnhanceRecording: Sendable {
     case run([EnhanceStep], AudioEdits.LoudnessTarget)
@@ -45,9 +75,51 @@ final class AutomationWorkspace: ObservableObject {
             if oldValue != batchWorkflowID {
                 report = []
                 message = nil
+                selectedBatchNodeID = nil
+                if dryRunWorkflowID != batchWorkflowID {
+                    dryRunReport = nil
+                    dryRunWorkflowID = nil
+                    dryRunTargetCount = 0
+                    dryRunRunning = false
+                }
+                inspectedNodePreview = nil
+                onInvalidateDryRun?()
             }
         }
     }
+    @Published var viewMode: WorkflowViewMode = .list
+    @Published var batchViewMode: WorkflowViewMode = .list
+    @Published var selectedNodeID: UUID? {
+        didSet {
+            if selectedNodeID != nil {
+                selectedEdgeID = nil
+            }
+        }
+    }
+    @Published var selectedEdgeID: UUID? {
+        didSet {
+            if selectedEdgeID != nil {
+                selectedNodeID = nil
+            }
+        }
+    }
+    @Published var selectedBatchNodeID: UUID?
+    @Published var showMiniPreview: Bool = true
+    @Published private(set) var dryRunReport: WorkflowDryRunReport?
+    @Published private(set) var dryRunWorkflowID: UUID?
+    @Published private(set) var dryRunTargetCount: Int = 0
+    @Published private(set) var dryRunRunning: Bool = false
+    @Published private(set) var graphError: String?
+    @Published private(set) var graphUndo = WorkflowGraphUndoStack()
+    @Published var inspectedNodePreview: WorkflowNodeMiniPreview?
+
+    /// Invoked whenever draft/batch graph state changes so `Workspace` cancels in-flight dry-run/preview tasks.
+    var onInvalidateDryRun: (() -> Void)?
+
+    var canUndoGraph: Bool { canEdit && !running && graphUndo.canUndo }
+    var canRedoGraph: Bool { canEdit && !running && graphUndo.canRedo }
+    var undoGraphTitle: String? { graphUndo.undoLabel.map { "Undo \($0)" } }
+    var redoGraphTitle: String? { graphUndo.redoLabel.map { "Redo \($0)" } }
 
     private let library: URL
     private var loading = false
@@ -116,6 +188,7 @@ final class AutomationWorkspace: ObservableObject {
         }
         report = []
         message = nil
+        resetGraphSessionState(clearDryRun: true)
     }
 
     func rename(_ title: String) {
@@ -165,7 +238,7 @@ final class AutomationWorkspace: ObservableObject {
     /// Records a committed Composite step while Composite or workflow recording is active.
     func captureComposite(_ step: AutomationCompositeStep) {
         guard recordingComposite || recordingAsset != nil else { return }
-        guard draft.stepCount < AutomationWorkflow.stepLimit else {
+        guard totalRecordedStepCount < AutomationWorkflow.stepLimit else {
             message = "This workflow has reached its step limit."
             recordingComposite = false
             return
@@ -176,9 +249,15 @@ final class AutomationWorkspace: ObservableObject {
             message = error.localizedDescription
             return
         }
+        let before = makeDraftSnapshot()
         let at = recordingComposite ? min(compositeInsertAt, draft.composite.count) : draft.composite.count
         draft.composite.insert(step, at: at)
         if recordingComposite { compositeInsertAt = at + 1 }
+        if draft.hasBranchingGraph {
+            ensureSetNodeInBranchingGraph(.composite, before: before, label: "Record \(step.title)")
+        } else {
+            syncLinearGraphIfPresent(before: before, recordingLabel: "Record \(step.title)")
+        }
         unsaved = true
     }
 
@@ -223,14 +302,20 @@ final class AutomationWorkspace: ObservableObject {
         pendingUnify = nil
         let steps = AutomationUnifyStep.capture(before: capture.before, after: capture.after, title: capture.title)
         guard !steps.isEmpty else { return }
-        guard draft.stepCount + steps.count <= AutomationWorkflow.stepLimit else {
+        guard totalRecordedStepCount + steps.count <= AutomationWorkflow.stepLimit else {
             showStatus("This workflow has reached its step limit.")
             recordingUnify = false
             return
         }
+        let before = makeDraftSnapshot()
         let at = min(unifyInsertAt, draft.unify.count)
         draft.unify.insert(contentsOf: steps, at: at)
         unifyInsertAt = at + steps.count
+        if draft.hasBranchingGraph {
+            ensureSetNodeInBranchingGraph(.unify, before: before, label: "Record \(capture.title)")
+        } else {
+            syncLinearGraphIfPresent(before: before, recordingLabel: "Record \(capture.title)")
+        }
         unsaved = true
         LuttySectionRegistry.open("workflows.workflow")
     }
@@ -297,6 +382,7 @@ final class AutomationWorkspace: ObservableObject {
               let run = draft.steps[index].enhance else { return false }
         var requested = Set(run.steps)
         if enabled { requested.insert(step) } else { requested.remove(step) }
+        let before = makeDraftSnapshot()
         if requested.isEmpty {
             draft.steps.remove(at: index)
             insertAt -= 1
@@ -307,6 +393,7 @@ final class AutomationWorkspace: ObservableObject {
                                                                  steps: EnhanceStep.allCases.filter(requested.contains),
                                                                  automaticLoudnessTarget: run.automaticLoudnessTarget)
         }
+        syncLinearGraphIfPresent(before: before, recordingLabel: "Edit Enhance Step")
         unsaved = true
         return true
     }
@@ -330,7 +417,7 @@ final class AutomationWorkspace: ObservableObject {
                 do {
                     if case .toggle(let step, let enabled) = capture.enhance,
                        try self.amendEnhance(step, enabled: enabled) { continue }
-                    guard self.draft.stepCount < AutomationWorkflow.stepLimit else {
+                    guard self.totalRecordedStepCount < AutomationWorkflow.stepLimit else {
                         throw LuttyError.message("This workflow has reached its step limit.")
                     }
                     let step = try await Task.detached(priority: .utility) { () throws -> AutomationStep? in
@@ -361,10 +448,17 @@ final class AutomationWorkspace: ObservableObject {
                                                           moments: capture.moments)
                     }.value
                     if let step {
-                        self.draft.steps.insert(step, at: self.insertAt)
-                        self.amendableEnhanceID = step.enhance == nil ? nil : step.id
-                        self.insertAt += 1
-                        self.unsaved = true
+                        if self.draft.hasBranchingGraph {
+                            self.appendRecordedStepToBranchingGraph(step)
+                        } else {
+                            let before = self.makeDraftSnapshot()
+                            let safeIndex = min(self.insertAt, self.draft.steps.count)
+                            self.draft.steps.insert(step, at: safeIndex)
+                            self.amendableEnhanceID = step.enhance == nil ? nil : step.id
+                            self.insertAt = safeIndex + 1
+                            self.syncLinearGraphIfPresent(before: before, recordingLabel: "Record \(step.title)")
+                            self.unsaved = true
+                        }
                         LuttySectionRegistry.open("workflows.workflow")
                     }
                 } catch {
@@ -383,13 +477,19 @@ final class AutomationWorkspace: ObservableObject {
     /// to the matching clips without measuring or solving again.
     func captureAudioMatch(transaction: BatchAudioMatch.Transaction, title: String = BatchAudioMatch.historyLabel) {
         guard recordingAsset != nil else { return }
-        guard draft.stepCount < AutomationWorkflow.stepLimit else {
+        guard totalRecordedStepCount < AutomationWorkflow.stepLimit else {
             showStatus("This workflow has reached its step limit.")
             return
         }
         do {
             let step = try AutomationAudioMatchStep.capture(from: transaction, title: title)
+            let before = makeDraftSnapshot()
             draft.audioMatch.append(step)
+            if draft.hasBranchingGraph {
+                ensureSetNodeInBranchingGraph(.audioMatch, before: before, label: "Record \(title)")
+            } else {
+                syncLinearGraphIfPresent(before: before, recordingLabel: "Record \(title)")
+            }
             unsaved = true
             LuttySectionRegistry.open("workflows.workflow")
         } catch {
@@ -408,6 +508,7 @@ final class AutomationWorkspace: ObservableObject {
     /// Move a grade, Unify or Match Audio step within its own list.
     func move(_ id: UUID, by offset: Int) {
         guard canEdit else { return }
+        let before = makeDraftSnapshot()
         if let index = draft.steps.firstIndex(where: { $0.id == id }) {
             guard draft.steps.indices.contains(index + offset) else { return }
             draft.steps.swapAt(index, index + offset)
@@ -423,21 +524,57 @@ final class AutomationWorkspace: ObservableObject {
         } else {
             return
         }
+        syncLinearGraphIfPresent(before: before, recordingLabel: "Reorder Step")
         unsaved = true
     }
 
     func remove(_ id: UUID) {
         guard canEdit else { return }
+        if draft.hasBranchingGraph,
+           let node = draft.graph?.nodes.first(where: {
+               if case .step(let step) = $0.kind { return step.id == id }
+               return false
+           }) {
+            deleteGraphNode(node.id, healConnections: true)
+            return
+        }
+        let before = makeDraftSnapshot()
+        var removedSetKind: WorkflowNode.Kind? = nil
         if let index = draft.steps.firstIndex(where: { $0.id == id }) {
             draft.steps.remove(at: index)
         } else if let index = draft.unify.firstIndex(where: { $0.id == id }) {
             draft.unify.remove(at: index)
+            if draft.unify.isEmpty { removedSetKind = .unify }
         } else if let index = draft.audioMatch.firstIndex(where: { $0.id == id }) {
             draft.audioMatch.remove(at: index)
+            if draft.audioMatch.isEmpty { removedSetKind = .audioMatch }
         } else if let index = draft.composite.firstIndex(where: { $0.id == id }) {
             draft.composite.remove(at: index)
+            if draft.composite.isEmpty { removedSetKind = .composite }
         } else {
             return
+        }
+        if draft.hasBranchingGraph {
+            if let removedSetKind {
+                var next = draft.effectiveGraph
+                let matchingIDs = next.nodes.filter { $0.kind == removedSetKind }.map(\.id)
+                for nodeID in matchingIDs {
+                    try? next.deleteNode(nodeID, healConnections: true)
+                }
+                if (try? next.validate()) != nil {
+                    draft.setGraph(next)
+                    if let selectedNodeID, next.node(id: selectedNodeID) == nil {
+                        self.selectedNodeID = nil
+                    }
+                    if let selectedEdgeID, !next.edges.contains(where: { $0.id == selectedEdgeID }) {
+                        self.selectedEdgeID = nil
+                    }
+                }
+            }
+            graphUndo.record(before: before, label: "Delete Step")
+            invalidateDraftDryRunIfNeeded()
+        } else {
+            syncLinearGraphIfPresent(before: before, recordingLabel: "Delete Step")
         }
         unsaved = true
     }
@@ -448,6 +585,7 @@ final class AutomationWorkspace: ObservableObject {
         unsaved = false
         report = []
         message = nil
+        resetGraphSessionState(clearDryRun: true)
     }
 
     /// Saves the draft to the library. `onSaved` runs once the library is written.
@@ -461,6 +599,11 @@ final class AutomationWorkspace: ObservableObject {
         write(next, validating: entry) { [self] in
             draft = entry
             unsaved = false
+            graphError = nil
+            inspectedNodePreview = nil
+            if let selectedNodeID, entry.effectiveGraph.node(id: selectedNodeID) == nil {
+                self.selectedNodeID = nil
+            }
             showStatus("Saved “\(entry.name)”.")
             onSaved?()
         }
@@ -482,7 +625,9 @@ final class AutomationWorkspace: ObservableObject {
         do {
             let imported = try AutomationWorkflow.load(from: url)
             draft = AutomationWorkflow(name: imported.name, steps: imported.steps, unify: imported.unify,
-                                       audioMatch: imported.audioMatch, composite: imported.composite)
+                                       audioMatch: imported.audioMatch, composite: imported.composite,
+                                       graph: imported.graph)
+            resetGraphSessionState(clearDryRun: true)
             unsaved = true
             save()
         } catch { showStatus(error.localizedDescription) }
@@ -567,11 +712,617 @@ final class AutomationWorkspace: ObservableObject {
         message = text
         LuttySectionRegistry.open("workflows.lastRun")
     }
+
+    // MARK: - Graph Mutations, Undo & Dry-Run State
+
+    private var totalRecordedStepCount: Int {
+        draft.allSteps.count + draft.unify.count + draft.audioMatch.count + draft.composite.count
+    }
+
+    private func makeDraftSnapshot() -> WorkflowDraftSnapshot {
+        WorkflowDraftSnapshot(
+            graph: draft.effectiveGraph,
+            unify: draft.unify,
+            audioMatch: draft.audioMatch,
+            composite: draft.composite
+        )
+    }
+
+    private func syncSetArraysWithGraph(_ graph: WorkflowGraph) {
+        if !graph.nodes.contains(where: { if case .audioMatch = $0.kind { return true }; return false }) {
+            draft.audioMatch = []
+        }
+        if !graph.nodes.contains(where: { if case .unify = $0.kind { return true }; return false }) {
+            draft.unify = []
+        }
+        if !graph.nodes.contains(where: { if case .composite = $0.kind { return true }; return false }) {
+            draft.composite = []
+        }
+    }
+
+    private func ensureSetNodeInBranchingGraph(
+        _ kind: WorkflowNode.Kind,
+        before: WorkflowDraftSnapshot,
+        label: String
+    ) {
+        var next = draft.effectiveGraph
+        if !next.nodes.contains(where: { $0.kind == kind }) {
+            let source = preferredAutoConnectSource(in: next)
+            let position = suggestedPosition(in: next, connectingFrom: source)
+            let node = WorkflowNode(kind: kind, position: position)
+            do {
+                try next.addNode(node)
+                if let source {
+                    try next.connect(from: source.nodeID, port: source.port, to: node.id, replaceExistingFromPort: false)
+                }
+                try next.validate()
+                draft.setGraph(next)
+                selectedNodeID = node.id
+            } catch {
+                graphError = error.localizedDescription
+            }
+        }
+        graphUndo.record(before: before, label: label)
+        graphError = nil
+        invalidateDraftDryRunIfNeeded()
+    }
+
+    private func resetGraphSessionState(clearDryRun: Bool) {
+        graphUndo.clear()
+        graphError = nil
+        inspectedNodePreview = nil
+        selectedNodeID = nil
+        selectedEdgeID = nil
+        if clearDryRun {
+            dryRunReport = nil
+            dryRunWorkflowID = nil
+            dryRunTargetCount = 0
+            dryRunRunning = false
+            onInvalidateDryRun?()
+        }
+    }
+
+    private func invalidateDraftDryRunIfNeeded() {
+        if dryRunWorkflowID == draft.id {
+            dryRunReport = nil
+            dryRunWorkflowID = nil
+            dryRunTargetCount = 0
+            dryRunRunning = false
+        }
+        inspectedNodePreview = nil
+        onInvalidateDryRun?()
+    }
+
+    private func syncLinearGraphIfPresent(before: WorkflowDraftSnapshot, recordingLabel: String) {
+        guard draft.graph != nil, !draft.hasBranchingGraph else { return }
+        var rebuilt = WorkflowGraph.fromLinear(
+            steps: draft.steps,
+            unify: draft.unify,
+            audioMatch: draft.audioMatch,
+            composite: draft.composite
+        )
+        let previousByID = Dictionary(before.graph.nodes.map { ($0.id, $0.position) }, uniquingKeysWith: { first, _ in first })
+        var previousByStepID: [UUID: WorkflowPoint] = [:]
+        for node in before.graph.nodes {
+            if case .step(let step) = node.kind, previousByStepID[step.id] == nil {
+                previousByStepID[step.id] = node.position
+            }
+        }
+        for index in rebuilt.nodes.indices {
+            let node = rebuilt.nodes[index]
+            if let pos = previousByID[node.id] {
+                rebuilt.nodes[index].position = pos
+            } else if case .step(let step) = node.kind, let pos = previousByStepID[step.id] {
+                rebuilt.nodes[index].position = pos
+            }
+        }
+        graphUndo.record(before: before, label: recordingLabel)
+        draft.setGraph(rebuilt)
+        invalidateDraftDryRunIfNeeded()
+    }
+
+    private func appendRecordedStepToBranchingGraph(_ step: AutomationStep) {
+        let before = makeDraftSnapshot()
+        var next = before.graph
+        let source = preferredAutoConnectSource(in: next)
+        let position = suggestedPosition(in: next, connectingFrom: source)
+        let node = WorkflowNode(kind: .step(step), position: position)
+        do {
+            try next.addNode(node)
+            if let source {
+                try next.connect(from: source.nodeID, port: source.port, to: node.id, replaceExistingFromPort: false)
+            }
+            try next.validate()
+            graphUndo.record(before: before, label: "Record \(step.title)")
+            draft.setGraph(next)
+            selectedNodeID = node.id
+            unsaved = true
+            graphError = nil
+            invalidateDraftDryRunIfNeeded()
+        } catch {
+            graphError = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func applyGraphMutation(
+        label: String,
+        coalesceKey: String? = nil,
+        _ mutate: (inout WorkflowGraph) throws -> Void
+    ) -> Bool {
+        guard canEdit, !running else { return false }
+        let before = makeDraftSnapshot()
+        var next = before.graph
+        do {
+            try mutate(&next)
+            try next.validate()
+        } catch {
+            graphError = error.localizedDescription
+            return false
+        }
+        graphUndo.record(before: before, label: label, coalesceKey: coalesceKey)
+        draft.setGraph(next)
+        syncSetArraysWithGraph(next)
+        if let selectedEdgeID, !next.edges.contains(where: { $0.id == selectedEdgeID }) {
+            self.selectedEdgeID = nil
+        }
+        unsaved = true
+        graphError = nil
+        invalidateDraftDryRunIfNeeded()
+        return true
+    }
+
+    func undoGraph() {
+        guard canEdit, !running else { return }
+        guard let restored = graphUndo.undo(current: makeDraftSnapshot()) else { return }
+        draft.unify = restored.unify
+        draft.audioMatch = restored.audioMatch
+        draft.composite = restored.composite
+        draft.setGraph(restored.graph)
+        unsaved = true
+        graphError = nil
+        invalidateDraftDryRunIfNeeded()
+        if let selectedNodeID, restored.graph.node(id: selectedNodeID) == nil {
+            self.selectedNodeID = nil
+        }
+        if let selectedEdgeID, !restored.graph.edges.contains(where: { $0.id == selectedEdgeID }) {
+            self.selectedEdgeID = nil
+        }
+    }
+
+    func redoGraph() {
+        guard canEdit, !running else { return }
+        guard let restored = graphUndo.redo(current: makeDraftSnapshot()) else { return }
+        draft.unify = restored.unify
+        draft.audioMatch = restored.audioMatch
+        draft.composite = restored.composite
+        draft.setGraph(restored.graph)
+        unsaved = true
+        graphError = nil
+        invalidateDraftDryRunIfNeeded()
+        if let selectedNodeID, restored.graph.node(id: selectedNodeID) == nil {
+            self.selectedNodeID = nil
+        }
+        if let selectedEdgeID, !restored.graph.edges.contains(where: { $0.id == selectedEdgeID }) {
+            self.selectedEdgeID = nil
+        }
+    }
+
+    @discardableResult
+    func addGraphNode(
+        _ kind: WorkflowNode.Kind,
+        title: String? = nil,
+        at position: WorkflowPoint? = nil,
+        connectingFrom source: (UUID, WorkflowPort)? = nil
+    ) -> UUID? {
+        guard canEdit, !running else { return nil }
+        let current = draft.effectiveGraph
+        let autoSource: (nodeID: UUID, port: WorkflowPort)?
+        let replaceExisting: Bool
+        if let source {
+            autoSource = (source.0, source.1)
+            replaceExisting = true
+        } else {
+            autoSource = preferredAutoConnectSource(in: current)
+            replaceExisting = false
+        }
+        let resolvedPosition = position ?? suggestedPosition(in: current, connectingFrom: autoSource)
+        let node = WorkflowNode(kind: kind, title: title, enabled: true, position: resolvedPosition)
+        let ok = applyGraphMutation(label: "Add \(node.displayTitle)") { graph in
+            try graph.addNode(node)
+            if let autoSource {
+                try graph.connect(
+                    from: autoSource.nodeID,
+                    port: autoSource.port,
+                    to: node.id,
+                    replaceExistingFromPort: replaceExisting
+                )
+            }
+        }
+        guard ok else { return nil }
+        selectedNodeID = node.id
+        return node.id
+    }
+
+    func commitMoveGraphNode(_ id: UUID, to position: WorkflowPoint) {
+        guard canEdit, !running, position.isFinite else { return }
+        let before = makeDraftSnapshot()
+        guard let original = before.graph.node(id: id)?.position else { return }
+        if abs(original.x - position.x) < 0.5, abs(original.y - position.y) < 0.5 {
+            return
+        }
+        var next = before.graph
+        do {
+            try next.moveNode(id, to: position)
+            try next.validate()
+        } catch {
+            graphError = error.localizedDescription
+            return
+        }
+        graphUndo.record(before: before, label: "Move Node")
+        draft.setGraph(next)
+        unsaved = true
+        graphError = nil
+    }
+
+    func connectGraphPort(from: UUID, port: WorkflowPort, to: UUID) {
+        applyGraphMutation(label: "Connect Nodes") { graph in
+            try graph.connect(from: from, port: port, to: to, replaceExistingFromPort: true)
+        }
+    }
+
+    func disconnectGraphEdge(_ edgeID: UUID) {
+        let ok = applyGraphMutation(label: "Disconnect Wire") { graph in
+            graph.disconnect(edgeID: edgeID)
+        }
+        if ok, selectedEdgeID == edgeID {
+            selectedEdgeID = nil
+        }
+    }
+
+    @discardableResult
+    func insertNewGraphNodeOntoEdge(
+        _ kind: WorkflowNode.Kind,
+        title: String? = nil,
+        ontoEdge edgeID: UUID,
+        at position: WorkflowPoint? = nil
+    ) -> UUID? {
+        guard canEdit, !running else { return nil }
+        let current = draft.effectiveGraph
+        let midpoint: WorkflowPoint
+        if let position, position.isFinite {
+            midpoint = position
+        } else if let edge = current.edges.first(where: { $0.id == edgeID }),
+                  let source = current.node(id: edge.fromNode),
+                  let target = current.node(id: edge.toNode) {
+            let p0 = WorkflowCanvasGeometry.outputPortPosition(for: source, port: edge.fromPort)
+            let p3 = WorkflowCanvasGeometry.inputPortPosition(for: target)
+            let mid = WorkflowCanvasGeometry.bezierMidpoint(from: p0, to: p3)
+            midpoint = WorkflowPoint(
+                x: mid.x - WorkflowCanvasGeometry.nodeWidth / 2.0,
+                y: mid.y - WorkflowCanvasGeometry.nodeBaseHeight / 2.0
+            )
+        } else {
+            midpoint = suggestedPosition(in: current, connectingFrom: nil)
+        }
+        let node = WorkflowNode(kind: kind, title: title, enabled: true, position: midpoint)
+        let ok = applyGraphMutation(label: "Insert \(node.displayTitle)") { graph in
+            try graph.insertNode(node, ontoEdge: edgeID)
+        }
+        guard ok else { return nil }
+        selectedNodeID = node.id
+        return node.id
+    }
+
+    func spliceExistingGraphNodeOntoEdge(
+        _ nodeID: UUID,
+        ontoEdge edgeID: UUID,
+        position: WorkflowPoint? = nil
+    ) {
+        guard canEdit, !running else { return }
+        let before = makeDraftSnapshot()
+        let base = before.graph
+        var next = base
+        do {
+            try next.spliceExistingNode(nodeID, ontoEdge: edgeID)
+            if let position, position.isFinite {
+                try next.moveNode(nodeID, to: position)
+            } else if let edge = base.edges.first(where: { $0.id == edgeID }),
+                      let source = base.node(id: edge.fromNode),
+                      let target = base.node(id: edge.toNode),
+                      let node = next.node(id: nodeID) {
+                let p0 = WorkflowCanvasGeometry.outputPortPosition(for: source, port: edge.fromPort)
+                let p3 = WorkflowCanvasGeometry.inputPortPosition(for: target)
+                let mid = WorkflowCanvasGeometry.bezierMidpoint(from: p0, to: p3)
+                try next.moveNode(
+                    nodeID,
+                    to: WorkflowPoint(
+                        x: mid.x - WorkflowCanvasGeometry.nodeWidth / 2.0,
+                        y: mid.y - WorkflowCanvasGeometry.nodeHeight(for: node) / 2.0
+                    )
+                )
+            }
+            try next.validate()
+        } catch {
+            graphError = error.localizedDescription
+            return
+        }
+        graphUndo.record(before: before, label: "Insert Node on Wire")
+        draft.setGraph(next)
+        if let selectedEdgeID, !next.edges.contains(where: { $0.id == selectedEdgeID }) {
+            self.selectedEdgeID = nil
+        }
+        unsaved = true
+        graphError = nil
+        invalidateDraftDryRunIfNeeded()
+    }
+
+    func toggleGraphNodeEnabled(_ id: UUID) {
+        guard let node = draft.effectiveGraph.node(id: id), !node.isInput else { return }
+        let nextEnabled = !node.enabled
+        applyGraphMutation(label: nextEnabled ? "Enable Node" : "Bypass Node") { graph in
+            try graph.setEnabled(nextEnabled, forNode: id)
+        }
+    }
+
+    func duplicateGraphNode(_ id: UUID) {
+        var duplicatedID: UUID?
+        let ok = applyGraphMutation(label: "Duplicate Node") { graph in
+            let dup = try graph.duplicateNode(id)
+            duplicatedID = dup.id
+        }
+        if ok, let duplicatedID {
+            selectedNodeID = duplicatedID
+        }
+    }
+
+    func deleteGraphNode(_ id: UUID, healConnections: Bool = true) {
+        let ok = applyGraphMutation(label: "Delete Node") { graph in
+            try graph.deleteNode(id, healConnections: healConnections)
+        }
+        if ok, selectedNodeID == id {
+            selectedNodeID = nil
+        }
+    }
+
+    func updateGraphNodeTitle(_ id: UUID, title: String?) {
+        let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (trimmed?.isEmpty == true) ? nil : title
+        guard let existing = draft.effectiveGraph.node(id: id), existing.title != normalized else { return }
+        applyGraphMutation(label: "Rename Node", coalesceKey: "title:\(id.uuidString)") { graph in
+            guard var node = graph.node(id: id) else {
+                throw LuttyError.message("The node to update does not exist.")
+            }
+            node.title = normalized
+            try graph.updateNode(node)
+        }
+    }
+
+    func updateGraphNodeCondition(_ id: UUID, condition: WorkflowCondition) {
+        applyGraphMutation(label: "Edit Condition", coalesceKey: nil) { graph in
+            guard var node = graph.node(id: id) else {
+                throw LuttyError.message("The node to update does not exist.")
+            }
+            switch node.kind {
+            case .ifElse:
+                node.kind = .ifElse(condition)
+            case .filter:
+                node.kind = .filter(condition)
+            default:
+                return
+            }
+            try graph.updateNode(node)
+        }
+    }
+
+    func updateGraphNodeSwitchCases(
+        _ id: UUID,
+        cases: [WorkflowRouteCase],
+        label: String = "Edit Switch Cases",
+        coalesceKey: String? = nil
+    ) {
+        applyGraphMutation(label: label, coalesceKey: coalesceKey) { graph in
+            try graph.updateSwitchCases(nodeID: id, cases: cases)
+        }
+    }
+
+    func addSwitchCase(_ nodeID: UUID) {
+        guard let node = draft.effectiveGraph.node(id: nodeID),
+              case .switchRoute(var cases) = node.kind,
+              cases.count < WorkflowGraph.maxSwitchCases else { return }
+        cases.append(WorkflowRouteCase(
+            label: "Case \(cases.count + 1)",
+            condition: .predicate(.mediaKind(.equals, .photo))
+        ))
+        updateGraphNodeSwitchCases(nodeID, cases: cases, label: "Add Switch Case", coalesceKey: nil)
+    }
+
+    func deleteSwitchCase(_ nodeID: UUID, caseID: UUID) {
+        guard let node = draft.effectiveGraph.node(id: nodeID),
+              case .switchRoute(var cases) = node.kind,
+              cases.count > 1,
+              let index = cases.firstIndex(where: { $0.id == caseID }) else { return }
+        cases.remove(at: index)
+        updateGraphNodeSwitchCases(nodeID, cases: cases, label: "Delete Switch Case", coalesceKey: nil)
+    }
+
+    func moveSwitchCase(_ nodeID: UUID, caseID: UUID, by offset: Int) {
+        guard let node = draft.effectiveGraph.node(id: nodeID),
+              case .switchRoute(var cases) = node.kind,
+              let index = cases.firstIndex(where: { $0.id == caseID }),
+              cases.indices.contains(index + offset) else { return }
+        cases.swapAt(index, index + offset)
+        updateGraphNodeSwitchCases(nodeID, cases: cases, label: "Reorder Switch Cases", coalesceKey: nil)
+    }
+
+    func updateSwitchCaseLabel(_ nodeID: UUID, caseID: UUID, label: String) {
+        guard let node = draft.effectiveGraph.node(id: nodeID),
+              case .switchRoute(var cases) = node.kind,
+              let index = cases.firstIndex(where: { $0.id == caseID }),
+              cases[index].label != label else { return }
+        cases[index].label = label
+        updateGraphNodeSwitchCases(
+            nodeID,
+            cases: cases,
+            label: "Rename Switch Case",
+            coalesceKey: "caseLabel:\(caseID.uuidString)"
+        )
+    }
+
+    func updateSwitchCaseCondition(_ nodeID: UUID, caseID: UUID, condition: WorkflowCondition) {
+        guard let node = draft.effectiveGraph.node(id: nodeID),
+              case .switchRoute(var cases) = node.kind,
+              let index = cases.firstIndex(where: { $0.id == caseID }),
+              cases[index].condition != condition else { return }
+        cases[index].condition = condition
+        updateGraphNodeSwitchCases(nodeID, cases: cases, label: "Edit Switch Case", coalesceKey: nil)
+    }
+
+    func updateGraphNodeExportTarget(_ id: UUID, target: WorkflowExportTarget, coalesceKey: String? = nil) {
+        applyGraphMutation(label: "Edit Export Target", coalesceKey: coalesceKey) { graph in
+            guard var node = graph.node(id: id), case .exportPreset = node.kind else {
+                throw LuttyError.message("The export node to update does not exist.")
+            }
+            node.kind = .exportPreset(target)
+            try graph.updateNode(node)
+        }
+    }
+
+    func updateGraphNodeStepTitle(_ id: UUID, title: String) {
+        applyGraphMutation(label: "Rename Step", coalesceKey: "stepTitle:\(id.uuidString)") { graph in
+            guard var node = graph.node(id: id), case .step(var step) = node.kind else {
+                throw LuttyError.message("The step node to update does not exist.")
+            }
+            step.title = title
+            node.kind = .step(step)
+            try graph.updateNode(node)
+        }
+    }
+
+    func tidyGraphLayout() {
+        applyGraphMutation(label: "Tidy Layout") { graph in
+            graph.tidyLayout()
+        }
+    }
+
+    func createFromTemplate(_ template: AutomationWorkflow) {
+        guard canEdit, !unsaved, !running else { return }
+        draft = AutomationWorkflow(
+            id: UUID(),
+            name: template.name,
+            steps: template.steps,
+            unify: template.unify,
+            audioMatch: template.audioMatch,
+            composite: template.composite,
+            graph: template.graph
+        )
+        report = []
+        message = nil
+        resetGraphSessionState(clearDryRun: true)
+        unsaved = true
+        viewMode = .graph
+        let graph = draft.effectiveGraph
+        selectedNodeID = graph.nodes.first(where: { node in
+            switch node.kind {
+            case .ifElse, .switchRoute, .filter: true
+            default: false
+            }
+        })?.id ?? graph.nodes.first(where: { !$0.isInput })?.id
+        LuttySectionRegistry.open("workflows.workflow")
+    }
+
+    func clearGraphError() {
+        graphError = nil
+    }
+
+    func beginDryRun(workflowID: UUID, targetCount: Int) {
+        dryRunWorkflowID = workflowID
+        dryRunTargetCount = targetCount
+        dryRunRunning = true
+        dryRunReport = nil
+    }
+
+    func updateDryRunProgress(workflowID: UUID, report: WorkflowDryRunReport) {
+        guard dryRunWorkflowID == workflowID else { return }
+        dryRunReport = report
+    }
+
+    func finishDryRun(workflowID: UUID, report: WorkflowDryRunReport?) {
+        if let report {
+            guard dryRunWorkflowID == workflowID else { return }
+            dryRunReport = report
+            dryRunRunning = false
+        } else {
+            dryRunReport = nil
+            dryRunWorkflowID = nil
+            dryRunTargetCount = 0
+            dryRunRunning = false
+        }
+    }
+
+    func setDryRunError(_ errorMessage: String) {
+        dryRunReport = nil
+        dryRunWorkflowID = nil
+        dryRunTargetCount = 0
+        dryRunRunning = false
+        graphError = errorMessage
+    }
+
+    private func freeOutgoingPort(for node: WorkflowNode, in graph: WorkflowGraph) -> WorkflowPort? {
+        let used = Set(graph.edges.filter { $0.fromNode == node.id }.map(\.fromPort))
+        return node.allowedOutgoingPorts.first { !used.contains($0) }
+    }
+
+    private func preferredAutoConnectSource(in graph: WorkflowGraph) -> (nodeID: UUID, port: WorkflowPort)? {
+        if let selectedNodeID,
+           let selected = graph.node(id: selectedNodeID),
+           let port = freeOutgoingPort(for: selected, in: graph) {
+            return (selected.id, port)
+        }
+        let ordered = (try? graph.topologicalOrder()) ?? graph.nodes
+        for node in ordered.reversed() where !node.isInput {
+            if case .exportPreset = node.kind { continue }
+            if let port = freeOutgoingPort(for: node, in: graph) {
+                return (node.id, port)
+            }
+        }
+        if let input = graph.inputNode, let port = freeOutgoingPort(for: input, in: graph) {
+            return (input.id, port)
+        }
+        return nil
+    }
+
+    private func suggestedPosition(
+        in graph: WorkflowGraph,
+        connectingFrom source: (nodeID: UUID, port: WorkflowPort)?
+    ) -> WorkflowPoint {
+        var candidate: WorkflowPoint
+        if let source, let sourceNode = graph.node(id: source.nodeID) {
+            let yOffset: Double = switch source.port {
+            case .trueBranch: -70
+            case .falseBranch: 70
+            case .elseBranch: 120
+            case .route(let index): Double(index) * 90 - 45
+            case .out, .in: 0
+            }
+            candidate = WorkflowPoint(x: sourceNode.position.x + 260, y: sourceNode.position.y + yOffset)
+        } else {
+            let maxX = graph.nodes.map(\.position.x).max() ?? 0
+            candidate = WorkflowPoint(x: maxX + 260, y: 0)
+        }
+        while graph.nodes.contains(where: { abs($0.position.x - candidate.x) < 48 && abs($0.position.y - candidate.y) < 48 }) {
+            candidate.y += 120
+        }
+        return candidate
+    }
 }
 
 struct AutomationRunItem: Identifiable, Sendable {
     let id: URL
     let error: String?
+    var filteredOut: Bool = false
+    var routeSummary: String? = nil
+    var scheduledExports: [String] = []
 }
 
 /// What the app-wide record command does now. The menu bar uses it, so recording can start or pause on any tab.

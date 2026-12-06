@@ -113,18 +113,17 @@ extension Workspace {
     }
 
     /// What Undo and Redo change on the current tab: the reel on Unify, the Composite project in
-    /// Record › Composite, the Capture Layout Studio in Record › Capture (while idle), and the selected media's edits elsewhere.
+    /// Record › Composite / Stream, the Capture Layout Studio in Record › Capture (while idle), and the selected media's edits elsewhere.
     /// The rail arrows, the Edit menu and the keyboard shortcuts all route through this.
     var historyDocument: HistoryDocument {
-        if page == .record, let rec = RecordWorkspace.loaded {
-            if rec.section == .composite {
-                return .composite
-            }
-            if rec.section == .capture && rec.phase == .idle {
-                return .recordCapture
-            }
+        if page == .automation, automation.viewMode == .graph {
+            return .workflowGraph
         }
-        return page.surface.historyDocument
+        return WorkspaceSurface.historyDocument(
+            page: page.automationName,
+            recordSection: page == .record ? (loadedRecord?.section ?? .capture) : nil,
+            recordPhase: page == .record ? (loadedRecord?.phase.kind ?? .idle) : nil
+        )
     }
 
     /// Undo or redo on the current tab's history. The labelled history browser still applies edits explicitly.
@@ -136,6 +135,8 @@ extension Workspace {
             if direction == .undo { record.composite.undo() } else { record.composite.redo() }
         case .recordCapture:
             if direction == .undo { record.undoLayout() } else { record.redoLayout() }
+        case .workflowGraph:
+            if direction == .undo { automation.undoGraph() } else { automation.redoGraph() }
         case .edits:
             applyHistory(direction)
         }
@@ -356,12 +357,13 @@ extension Workspace {
     private func runAutomationPrepared(_ workflow: AutomationWorkflow, on urls: [URL], purpose: AutomationRunPurpose) {
         guard !urls.isEmpty, !automation.running, automation.canEdit else { return }
         let usesMoments = workflow.hasMomentSteps
-        let usesEnhance = workflow.steps.contains { $0.enhance != nil }
+        let usesEnhance = workflow.allSteps.contains { $0.enhance != nil }
         let checkSourceRevisions = (usesMoments || usesEnhance || workflow.hasRetouchSteps) && purpose == .apply
         let originals = urls.map {
             ($0, resolvedGrade(for: $0), usesMoments ? clipMoments(for: $0) : ClipMoments(),
-             usesEnhance ? enhanceDeclined(for: $0) : [])
+             usesEnhance ? enhanceDeclined(for: $0) : [], self.workflow.mark(for: $0))
         }
+        let savedPlaceNames = placeNames.savedNames
         let styles = importedLayerStyles
         var savedRefGrades: [URL: Grade] = [:]
         for path in workflow.shotMatchReferencePaths {
@@ -389,10 +391,25 @@ extension Workspace {
             var moments: [URL: ClipMoments] = [:]
             var skippedMoments = 0
             var sourceRevisions: [URL: UnifyFileFingerprint] = [:]
+            var filteredOutURLs: Set<URL> = []
+            var audioMatchEligibleURLs: [URL] = []
+
+            let graphContexts: [URL: WorkflowMediaContext]
+            if workflow.hasGraph {
+                let contextInputs = originals.map { (url: $0.0, grade: $0.1, moments: $0.2, mark: $0.4) }
+                graphContexts = await WorkflowMediaContext.inspectBatch(
+                    contextInputs,
+                    savedPlaceNames: savedPlaceNames,
+                    namedLibraryFilters: [:]
+                )
+            } else {
+                graphContexts = [:]
+            }
+
             let interval = max(1, originals.count / 100)
             for (offset, entry) in originals.enumerated() {
                 try Task.checkCancellation()
-                let (url, grade, originalMoments, declines) = entry
+                let (url, grade, originalMoments, declines, mark) = entry
                 do {
                     guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
                           FileManager.default.isReadableFile(atPath: url.path) else {
@@ -405,10 +422,71 @@ extension Workspace {
                         sourceRevisions[url] = revision
                     }
                     let video = GradeEngine.isVideo(url)
-                    guard video || !workflow.requiresVideo else {
-                        throw LuttyError.message("This workflow requires video.")
+                    if !workflow.hasBranchingGraph {
+                        guard video || !workflow.requiresVideo else {
+                            throw LuttyError.message("This workflow requires video.")
+                        }
                     }
-                    if usesMoments {
+                    if workflow.hasGraph {
+                        let context = graphContexts[url] ?? WorkflowMediaContext(
+                            url: url,
+                            grade: grade,
+                            moments: originalMoments,
+                            mark: mark,
+                            namedLibraryFilters: [:]
+                        )
+                        var sourceDuration: Double? = nil
+                        var exactSourceDuration: CMTime? = nil
+                        if workflow.requiresSourceDuration && video {
+                            if workflow.requiresExactSourceDuration {
+                                let exact = try await GradeEngine.videoDuration(url)
+                                exactSourceDuration = exact
+                                sourceDuration = exact.seconds
+                            } else {
+                                sourceDuration = try await GradeEngine.videoInfo(url).duration
+                            }
+                        }
+                        let result = try await prepared.applyGraph(
+                            to: context,
+                            sourceDuration: sourceDuration,
+                            exactSourceDuration: exactSourceDuration,
+                            enhanceDeclined: declines,
+                            referenceGrade: refGradeLookup
+                        )
+                        if result.filteredOut {
+                            filteredOutURLs.insert(url)
+                            assessments.append(.init(id: url, error: nil, filteredOut: true, routeSummary: "Filtered out"))
+                        } else {
+                            grades[url] = result.grade
+                            moments[url] = result.moments
+                            skippedMoments += result.skippedMomentOperations
+                            if result.trace.ranEnabledAudioMatch {
+                                audioMatchEligibleURLs.append(url)
+                            }
+                            let branchNotes: [String] = result.trace.nodeTraces.compactMap { trace in
+                                guard !trace.bypassed, let port = trace.chosenPort else { return nil }
+                                switch port {
+                                case .trueBranch: return "\(trace.title): True"
+                                case .falseBranch: return "\(trace.title): False"
+                                case .elseBranch: return "\(trace.title): Else"
+                                case .route(let idx):
+                                    let observed = trace.evaluation?.observedValue ?? "Case \(idx + 1)"
+                                    return "\(trace.title): \(observed)"
+                                case .out, .in:
+                                    return nil
+                                }
+                            }
+                            let routeSummary = branchNotes.isEmpty ? "Completed" : branchNotes.joined(separator: " → ")
+                            let scheduledExports = result.scheduledExports.map(\.target.presetID)
+                            assessments.append(.init(
+                                id: url,
+                                error: nil,
+                                filteredOut: false,
+                                routeSummary: routeSummary,
+                                scheduledExports: scheduledExports
+                            ))
+                        }
+                    } else if usesMoments {
                         let duration = workflow.requiresSourceDuration && video ? try await GradeEngine.videoDuration(url) : nil
                         let result = try await prepared.apply(to: grade, moments: originalMoments, source: url,
                                                               sourceDuration: duration, enhanceDeclined: declines,
@@ -416,13 +494,14 @@ extension Workspace {
                         grades[url] = result.grade
                         moments[url] = result.moments
                         skippedMoments += result.skippedMomentOperations
+                        assessments.append(.init(id: url, error: nil))
                     } else {
                         let duration = workflow.requiresSourceDuration && video ? try await GradeEngine.videoInfo(url).duration : nil
                         grades[url] = try await prepared.apply(to: grade, source: url, sourceDuration: duration,
                                                                enhanceDeclined: declines,
                                                                referenceGrade: refGradeLookup)
+                        assessments.append(.init(id: url, error: nil))
                     }
-                    assessments.append(.init(id: url, error: nil))
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
@@ -434,10 +513,18 @@ extension Workspace {
                 }
             }
             // Set-level Match Audio steps replay their recorded audio settings across the files; nothing is measured.
-            try Workspace.applyAudioMatchSteps(workflow, to: &grades, orderedURLs: urls, assessments: &assessments,
-                                               purpose: purpose)
+            if workflow.hasGraph {
+                if !audioMatchEligibleURLs.isEmpty {
+                    try Workspace.applyAudioMatchSteps(workflow, to: &grades, orderedURLs: audioMatchEligibleURLs,
+                                                       assessments: &assessments, purpose: purpose)
+                }
+            } else {
+                try Workspace.applyAudioMatchSteps(workflow, to: &grades, orderedURLs: urls, assessments: &assessments,
+                                                   purpose: purpose)
+            }
             return (items: assessments, grades: grades, moments: moments,
-                    skippedMoments: skippedMoments, sourceRevisions: sourceRevisions)
+                    skippedMoments: skippedMoments, sourceRevisions: sourceRevisions,
+                    filteredOutURLs: filteredOutURLs)
         }
         monitor.setCancellation(job) { work.cancel() }
         Task { [weak self] in
@@ -446,14 +533,16 @@ extension Workspace {
                 let evaluated = try await work.value
                 var (items, grades) = (evaluated.items, evaluated.grades)
                 let (moments, skippedMoments) = (evaluated.moments, evaluated.skippedMoments)
+                let filteredOutCount = evaluated.filteredOutURLs.count
                 if work.isCancelled { throw CancellationError() }
+                var committedEditChanges = false
                 if purpose == .apply {
                     let currentMedia = Set(self.media)
                     var changes: [EditHistoryChange] = []
                     var changedGrades: [URL: Grade] = [:]
                     var changedMoments: [URL: ClipMoments] = [:]
                     for (index, entry) in originals.enumerated() {
-                        let (url, original, originalMoments, declines) = entry
+                        let (url, original, originalMoments, declines, _) = entry
                         guard var next = grades[url] else { continue }
                         let current = self.resolvedGrade(for: url)
                         guard currentMedia.contains(url),
@@ -481,36 +570,71 @@ extension Workspace {
                         changes.append(.init(media: url, before: current, after: next,
                                              beforeMoments: originalMoments, afterMoments: afterMoments))
                     }
-                    if grades.count == originals.count {
-                        if workflow.steps.contains(where: { $0.momentsAction != nil }) {
+                    let failedAfterValidation = items.count(where: { $0.error != nil })
+                    if failedAfterValidation == 0 && grades.count + filteredOutCount == originals.count && !grades.isEmpty {
+                        if workflow.allSteps.contains(where: { $0.momentsAction != nil }) {
                             self.moments.loadWarmCache(for: urls, forceReload: true)
                         }
-                        let oldTimeline = self.grade.timeline
-                        let oldTime = oldTimeline.sourceTime(at: self.playhead, sourceDuration: self.sourceDuration)
-                        self.applyGradeChanges(changes, grades: changedGrades, label: "Apply " + workflow.name,
-                                               scope: .batch, moments: changedMoments)
-                        if let selected = self.selection, changedGrades[selected] != nil,
-                           self.isVideo, oldTimeline != self.grade.timeline {
-                            let time = oldTime.flatMap {
-                                self.grade.timeline.editedTime(forSourceTime: $0, sourceDuration: self.sourceDuration)
+                        if !changedGrades.isEmpty || !changedMoments.isEmpty {
+                            committedEditChanges = true
+                            let oldTimeline = self.grade.timeline
+                            let oldTime = oldTimeline.sourceTime(at: self.playhead, sourceDuration: self.sourceDuration)
+                            self.applyGradeChanges(changes, grades: changedGrades, label: "Apply " + workflow.name,
+                                                   scope: .batch, moments: changedMoments)
+                            if let selected = self.selection, changedGrades[selected] != nil,
+                               self.isVideo, oldTimeline != self.grade.timeline {
+                                let time = oldTime.flatMap {
+                                    self.grade.timeline.editedTime(forSourceTime: $0, sourceDuration: self.sourceDuration)
+                                }
+                                self.reloadTimeline(selected, at: time ?? self.playhead)
                             }
-                            self.reloadTimeline(selected, at: time ?? self.playhead)
                         }
                     }
                 }
                 let total = urls.count
-                var message = "\(grades.count) of \(total) \(total == 1 ? "file" : "files") can run this workflow. "
-                    + "Nothing was changed."
-                var failed = grades.isEmpty
+                let failedCount = items.count(where: { $0.error != nil })
+                let routedExportCount = items.reduce(0) { $0 + $1.scheduledExports.count }
+                var message: String
+                var failed: Bool
                 if purpose == .apply {
                     // Apply is all or nothing, so one Undo always restores every file.
-                    failed = grades.count != total
-                    let refused = total - grades.count
-                    message = failed
-                        ? "Nothing was changed: \(refused) of \(total) \(total == 1 ? "file" : "files") can’t run this "
+                    failed = failedCount > 0 || (grades.count + filteredOutCount != total)
+                    let refused = total - grades.count - filteredOutCount
+                    let exportSuffix = routedExportCount > 0
+                        ? " (routed \(routedExportCount) export \(routedExportCount == 1 ? "target" : "targets"))"
+                        : ""
+                    if failed {
+                        message = "Nothing was changed: \(refused) of \(total) \(total == 1 ? "file" : "files") can’t run this "
                             + "workflow. Deselect \(refused == 1 ? "it" : "them") and apply again."
-                        : "Applied \(workflow.name) to \(total) \(total == 1 ? "file" : "files"). "
+                    } else if grades.isEmpty {
+                        message = "No files modified: all \(total) \(total == 1 ? "file was" : "files were") filtered out by \(workflow.name)."
+                    } else if !committedEditChanges {
+                        if routedExportCount > 0 {
+                            message = "Evaluated \(workflow.name) across \(total) \(total == 1 ? "file" : "files") "
+                                + "(no edit changes; routed \(routedExportCount) export \(routedExportCount == 1 ? "target" : "targets") for Batch Export/CLI)."
+                        } else {
+                            message = "Evaluated \(workflow.name) across \(total) \(total == 1 ? "file" : "files") (no edit changes)."
+                        }
+                    } else if filteredOutCount > 0 {
+                        message = "Applied \(workflow.name) to \(grades.count) of \(total) \(total == 1 ? "file" : "files") "
+                            + "(\(filteredOutCount) filtered out)\(exportSuffix). Undo restores \(grades.count == 1 ? "it" : "them all")."
+                    } else {
+                        message = "Applied \(workflow.name) to \(total) \(total == 1 ? "file" : "files")\(exportSuffix). "
                             + "Undo restores \(total == 1 ? "it" : "them all")."
+                    }
+                } else {
+                    failed = grades.isEmpty && filteredOutCount == 0
+                    let failedSuffix = failedCount > 0 ? ", \(failedCount) failed" : ""
+                    if filteredOutCount > 0 {
+                        message = "\(grades.count) of \(total) \(total == 1 ? "file" : "files") matched "
+                            + "(\(filteredOutCount) filtered out\(failedSuffix)). Nothing was changed."
+                    } else if failedCount > 0 {
+                        message = "\(grades.count) of \(total) \(total == 1 ? "file" : "files") can run this workflow "
+                            + "(\(failedCount) failed). Nothing was changed."
+                    } else {
+                        message = "\(grades.count) of \(total) \(total == 1 ? "file" : "files") can run this workflow. "
+                            + "Nothing was changed."
+                    }
                 }
                 // The app no longer applies a workflow at export time: Batch applies it, then exports committed
                 // edits. The CLI's `export batch --workflow` keeps its headless pipeline.

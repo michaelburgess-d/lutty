@@ -1181,6 +1181,7 @@ def command_palette(cli, root):
     for query, expected_id in (
         ("ai generation jobs", "control:generationJobs"),
         ("workflow steps", "control:workflowSteps"),
+        ("workflow graph", "control:workflowGraph"),
         ("workflow last run", "control:workflowLastRun"),
     ):
         found = cli.call("palette", "search", query, "--limit", "1", without_workspace=True)
@@ -7035,13 +7036,13 @@ def updates_cli(cli, root):
 
     listing = cli.call("updates", "list", without_workspace=True)
     releases = listing["releases"]
-    assert releases and any(r["version"] == "v0.9.0" for r in releases), releases
+    assert releases and any(r["version"] == "v0.10.0" for r in releases), releases
 
     latest = cli.call("updates", "show", "latest", without_workspace=True)
-    assert latest["version"] == "v0.9.0" and not latest["isUnreleased"]
-    assert len(latest["changes"]) == next(r["changeCount"] for r in releases if r["version"] == "v0.9.0")
+    assert latest["version"] == "v0.10.0" and not latest["isUnreleased"]
+    assert len(latest["changes"]) == next(r["changeCount"] for r in releases if r["version"] == "v0.10.0")
 
-    explicit = cli.call("updates", "show", "0.9.0", without_workspace=True)
+    explicit = cli.call("updates", "show", "0.10.0", without_workspace=True)
     assert explicit == latest
 
     cli.call("updates", "show", "v99.0.0", without_workspace=True, expected=("E_USAGE", 2))
@@ -9834,6 +9835,120 @@ def automation_workflow_graph(cli, root):
                              "--saved", "--library", saved_library, "--scope", "all", "--dry-run")
     assert saved_run_dry["graphSummary"]["visitedItems"] == 3 and len(saved_run_dry["jobs"]) == 2, saved_run_dry
 
+    # 14. Linear v18 workflow (`hasGraph == true, hasBranchingGraph == false`) with `.audioMatch` node present vs removed.
+    am_clip = media_dir / "d-audio-clip.mov"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=30:duration=1.0",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(am_clip),
+        ],
+        check=True,
+    )
+    cli.call("media", "add", str(am_clip))
+
+    def make_audio_edits(gain_db):
+        return {
+            "muted": False,
+            "removed": False,
+            "leftMuted": False,
+            "rightMuted": False,
+            "normalizeLoudness": False,
+            "gainDB": gain_db,
+            "bassDB": 0.0,
+            "midDB": 0.0,
+            "trebleDB": 0.0,
+            "noiseReduction": 0.0,
+            "voiceMode": "off",
+        }
+
+    am_step_payload = [{
+        "id": uid(),
+        "title": "Match Audio",
+        "mode": "levels",
+        "missingTargetPolicy": "fail",
+        "entries": [{
+            "target": {
+                "sourcePath": str(am_clip.resolve()),
+                "relativePath": am_clip.name,
+                "fileName": am_clip.name,
+            },
+            "clipClass": "ambience",
+            "disposition": "matched",
+            "isReference": False,
+            "before": make_audio_edits(0.0),
+            "after": make_audio_edits(3.5),
+        }],
+    }]
+
+    lin_in, lin_step_node, lin_am_node = uid(), uid(), uid()
+    lin_step_obj = {
+        "id": uid(),
+        "title": "Lift Exposure",
+        "dependencyNames": {},
+        "picture": {"exposure": 0.25},
+    }
+
+    # Case A: linear v18 WITH `.audioMatch` node present -> dry-run visits `.audioMatch` and apply runs audioMatch.
+    lin_with_am = root / "linear-v18-with-am.json"
+    lin_with_am.write_text(json.dumps({
+        "id": uid(),
+        "version": 18,
+        "name": "Linear V18 With AudioMatch",
+        "steps": [lin_step_obj],
+        "audioMatch": am_step_payload,
+        "graph": {
+            "nodes": [
+                {"id": lin_in, "kind": {"kind": "input"}, "enabled": True, "position": {"x": 0, "y": 0}},
+                {"id": lin_step_node, "kind": {"kind": "step", "step": lin_step_obj}, "enabled": True, "position": {"x": 260, "y": 0}},
+                {"id": lin_am_node, "kind": {"kind": "audioMatch"}, "enabled": True, "position": {"x": 520, "y": 0}},
+            ],
+            "edges": [
+                {"id": uid(), "fromNode": lin_in, "fromPort": "out", "toNode": lin_step_node, "toPort": "in"},
+                {"id": uid(), "fromNode": lin_step_node, "fromPort": "out", "toNode": lin_am_node, "toPort": "in"},
+            ],
+        },
+    }))
+    insp_with_am = cli.call("automation", "graph", "inspect", lin_with_am, without_workspace=True)
+    assert insp_with_am["hasExplicitGraph"] is True and insp_with_am["hasBranchingGraph"] is False, insp_with_am
+    dry_with_am = cli.call("automation", "dry-run", lin_with_am, "--file", am_clip)
+    assert dry_with_am["nodeCounts"].get(lin_am_node) == 1, dry_with_am
+    applied_with_am = cli.call("automation", "apply", lin_with_am, "--file", am_clip)
+    assert applied_with_am.get("audioMatch") is not None, applied_with_am
+    assert str(am_clip.resolve()) in applied_with_am["audioMatch"]["changedTargets"], applied_with_am
+    assert cli.call("audio", "show", "--file", am_clip)["gainDB"] == 3.5
+    cli.call("history", "undo")
+    assert cli.call("audio", "show", "--file", am_clip).get("gainDB", 0.0) == 0.0
+
+    # Case B: linear v18 WITH `.audioMatch` node REMOVED -> dry-run has no `.audioMatch` node and apply skips audioMatch.
+    lin_no_am = root / "linear-v18-without-am.json"
+    lin_no_am.write_text(json.dumps({
+        "id": uid(),
+        "version": 18,
+        "name": "Linear V18 Without AudioMatch",
+        "steps": [lin_step_obj],
+        "audioMatch": am_step_payload,
+        "graph": {
+            "nodes": [
+                {"id": lin_in, "kind": {"kind": "input"}, "enabled": True, "position": {"x": 0, "y": 0}},
+                {"id": lin_step_node, "kind": {"kind": "step", "step": lin_step_obj}, "enabled": True, "position": {"x": 260, "y": 0}},
+            ],
+            "edges": [
+                {"id": uid(), "fromNode": lin_in, "fromPort": "out", "toNode": lin_step_node, "toPort": "in"},
+            ],
+        },
+    }))
+    insp_no_am = cli.call("automation", "graph", "inspect", lin_no_am, without_workspace=True)
+    assert insp_no_am["hasExplicitGraph"] is True and insp_no_am["hasBranchingGraph"] is False, insp_no_am
+    assert insp_no_am["workflow"]["requiresVideo"] is False, insp_no_am
+    dry_no_am = cli.call("automation", "dry-run", lin_no_am, "--file", am_clip)
+    assert lin_am_node not in dry_no_am["nodeCounts"], dry_no_am
+    applied_no_am = cli.call("automation", "apply", lin_no_am, "--file", am_clip)
+    assert applied_no_am.get("audioMatch") is None, applied_no_am
+    assert cli.call("audio", "show", "--file", am_clip).get("gainDB", 0.0) == 0.0
+    cli.call("history", "undo")
+
 
 def nle_timeline(cli, root):
     def write_png(path, width=64, height=36):
@@ -10557,12 +10672,372 @@ FileHandle.standardOutput.write(data)
     cli.call("export", "preset", "My Display Name", without_workspace=True, expected=("E_EXPORT", 1), env_overrides=v2_env)
 
 
+def record_tray_integration(cli, root):
+    import math
+    import zlib
+
+    assert shutil.which("ffmpeg"), "ffmpeg is required to generate tiny record_tray_integration fixtures."
+
+    def write_solid_png(path, width, height, rgb):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        raw = b"".join(b"\x00" + bytes(rgb) * width for _ in range(height))
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+    def write_tone_wav(path, duration=0.3, freq=440.0, sample_rate=48000):
+        count = int(duration * sample_rate)
+        samples = [0.2 * math.sin(2.0 * math.pi * freq * i / sample_rate) for i in range(count)]
+        pcm = struct.pack(f"<{count}f", *samples)
+        riff_size = 36 + len(pcm)
+        wav = (
+            b"RIFF" + struct.pack("<I", riff_size) + b"WAVE"
+            + b"fmt " + struct.pack("<IHHIIHH", 16, 3, 1, sample_rate, sample_rate * 4, 4, 32)
+            + b"data" + struct.pack("<I", len(pcm)) + pcm
+        )
+        path.write_bytes(wav)
+
+    def make_video(path, color_hex, duration=0.5):
+        subprocess.run(
+            [
+                "ffmpeg", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", f"color=c={color_hex}:s=64x36:r=24:d={duration}",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path),
+            ],
+            check=True,
+            timeout=30,
+        )
+
+    screen_clip = root / "screen.mp4"
+    cam_clip = root / "camera.mp4"
+    bg_png = root / "background.png"
+    slides_png = root / "slides.png"
+    overlay_png = root / "overlay.png"
+    voice_wav = root / "voice.wav"
+
+    make_video(screen_clip, "0x3366CC", duration=0.5)
+    make_video(cam_clip, "0xCC3333", duration=0.5)
+    write_solid_png(bg_png, 64, 36, (24, 28, 36))
+    write_solid_png(slides_png, 64, 36, (240, 240, 240))
+    write_solid_png(overlay_png, 64, 36, (220, 120, 40))
+    write_tone_wav(voice_wav, duration=0.3)
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", screen_clip, cam_clip, bg_png, slides_png, overlay_png)
+    cli.call("media", "select", screen_clip)
+    cli.call("media", "moments", "add", "0.2", "--start", "0.1", "--end", "0.3")
+
+    # 1. Record › Capture (idle, countdown, recording, finalising)
+    capture_default = cli.call("view", "layout", "--width", 840, "--height", 700, "--page", "record", "--record-section", "capture")
+    assert capture_default["page"] == "record"
+    assert capture_default["recordSection"] == "capture"
+    assert capture_default["recordPhase"] == "idle"
+    assert capture_default["trayTransport"] == "none"
+    assert capture_default["selectorRole"] == "recordAttachments"
+    assert capture_default["traySelector"] == "recordAttachments"
+    assert capture_default["lanesHeight"] == 0
+    assert capture_default["showsLanes"] is False
+    assert capture_default["showsPreviewControls"] is False
+    for key in ("timelineTop", "audioLaneTop", "momentsLaneTop"):
+        assert key not in capture_default, (key, capture_default)
+
+    for phase in ("idle", "countdown", "recording", "finalising"):
+        lay = cli.call("view", "layout", "--width", 840, "--height", 700,
+                       "--page", "record", "--record-section", "capture", "--record-phase", phase)
+        assert lay["recordPhase"] == phase
+        assert lay["trayTransport"] == "none", phase
+        assert lay["selectorRole"] == "recordAttachments", phase
+        assert lay["traySelector"] == "recordAttachments", phase
+        assert lay["lanesHeight"] == 0, phase
+        assert lay["showsPreviewControls"] is False, phase
+
+    # 2. Record › Capture › Review
+    review_on = cli.call("view", "layout", "--width", 840, "--height", 700,
+                         "--page", "record", "--record-section", "capture", "--record-phase", "review")
+    assert review_on["trayTransport"] == "recordReview", review_on
+    assert review_on["selectorRole"] == "recordAttachments", review_on
+    assert review_on["traySelector"] == "recordAttachments", review_on
+    assert review_on["showsLanes"] is True and review_on["lanesHeight"] == 44, review_on
+    assert review_on["showsPreviewControls"] is False, review_on
+
+    cli.call("view", "lanes", "off")
+    review_off = cli.call("view", "layout", "--width", 840, "--height", 700,
+                          "--page", "record", "--record-section", "capture", "--record-phase", "review")
+    assert review_off["trayTransport"] == "recordReview", review_off
+    assert review_off["showsLanes"] is False and review_off["lanesHeight"] == 0, review_off
+    assert review_off["lanesCollapsed"] is True, review_off
+    cli.call("view", "lanes", "on")
+
+    # 3. Record › Composite (video clip with moment selected -> still zero duplicate clip lanes)
+    comp_on = cli.call("view", "layout", "--width", 840, "--height", 700,
+                       "--page", "record", "--record-section", "composite")
+    assert comp_on["trayTransport"] == "composite", comp_on
+    assert comp_on["selectorRole"] == "compositeSources", comp_on
+    assert comp_on["traySelector"] == "compositeSources", comp_on
+    assert comp_on["showsLanes"] is True and comp_on["lanesHeight"] == 122, comp_on
+    assert comp_on["showsPreviewControls"] is False, comp_on
+    for key in ("timelineTop", "audioLaneTop", "momentsLaneTop"):
+        assert key not in comp_on, (key, comp_on)
+
+    cli.call("view", "lanes", "off")
+    comp_off = cli.call("view", "layout", "--width", 840, "--height", 700,
+                        "--page", "record", "--record-section", "composite")
+    assert comp_off["trayTransport"] == "composite", comp_off
+    assert comp_off["showsLanes"] is False and comp_off["lanesHeight"] == 0, comp_off
+    assert comp_off["lanesCollapsed"] is True, comp_off
+    cli.call("view", "lanes", "on")
+
+    # 4. Record › Stream
+    stream_lay = cli.call("view", "layout", "--width", 840, "--height", 700,
+                          "--page", "record", "--record-section", "stream")
+    assert stream_lay["trayTransport"] == "none", stream_lay
+    assert stream_lay["selectorRole"] == "recordAttachments", stream_lay
+    assert stream_lay["traySelector"] == "recordAttachments", stream_lay
+    assert stream_lay["lanesHeight"] == 0 and stream_lay["showsLanes"] is False, stream_lay
+    assert stream_lay["showsPreviewControls"] is False, stream_lay
+
+    # 5. Usage error when --record-section or --record-phase passed on non-record page
+    cli.call("view", "layout", "--page", "media", "--record-section", "capture", expected=("E_USAGE", 2))
+    cli.call("view", "layout", "--page", "media", "--record-phase", "review", expected=("E_USAGE", 2))
+
+    # Active record page inherits recordSection without --page override
+    cli.call("view", "page", "record", "--section", "composite")
+    inherited_comp = cli.call("view", "layout", "--width", 840, "--height", 700)
+    assert inherited_comp["page"] == "record" and inherited_comp["recordSection"] == "composite"
+    assert inherited_comp["trayTransport"] == "composite" and inherited_comp["selectorRole"] == "compositeSources"
+    cli.call("view", "page", "media")
+
+    # 6. composite sources add-selection (workspace-backed): role inference, starter layout, duplicates, undo/redo
+    cli.call("media", "select", screen_clip, cam_clip, bg_png, slides_png)
+    ws_add = cli.call("composite", "sources", "add-selection", "--fit-layout")
+    assert ws_add["historyRecorded"] is True, ws_add
+    assert ws_add["skippedDuplicates"] == [], ws_add
+    assert ws_add["layoutID"] == "presenter-thumbnail", ws_add
+    assert [s["role"] for s in ws_add["addedSources"]] == ["screen", "camera", "background", "content"], ws_add["addedSources"]
+    assert "projectPath" not in ws_add, ws_add
+
+    ws_dup = cli.call("composite", "sources", "add-selection")
+    assert ws_dup["addedSources"] == [] and len(ws_dup["skippedDuplicates"]) == 4, ws_dup
+    assert ws_dup["historyRecorded"] is False, ws_dup
+
+    cli.call("history", "undo")
+    ws_after_undo = cli.call("workspace", "status")
+    assert ws_after_undo.get("compositeProject") is None, ws_after_undo.get("compositeProject")
+
+    cli.call("history", "redo")
+    ws_after_redo = cli.call("workspace", "status")
+    assert len(ws_after_redo["compositeProject"]["sources"]) == 4, ws_after_redo["compositeProject"]
+    assert ws_after_redo["compositeProject"]["scenes"][0]["layoutID"] == "presenter-thumbnail", ws_after_redo["compositeProject"]
+
+    # 7. composite sources add-selection (file-backed PROJECT.json) including audio-only role inference & undo/redo
+    proj_path = root / "tray-selection.composite.json"
+    cli.call("media", "select", screen_clip, bg_png)
+    stored = json.loads(cli.workspace.read_text())
+    stored["state"]["selected"].append(str(voice_wav.resolve()))
+    cli.workspace.write_text(json.dumps(stored))
+
+    file_add_1 = cli.call("composite", "sources", "add-selection", proj_path, "--fit-layout")
+    assert file_add_1["historyRecorded"] is True, file_add_1
+    assert file_add_1["projectPath"] == str(proj_path.resolve()), file_add_1
+    assert [s["role"] for s in file_add_1["addedSources"]] == ["screen", "background", "voice"], file_add_1["addedSources"]
+    assert file_add_1["layoutID"] == "screen", file_add_1
+    assert proj_path.is_file()
+
+    cli.call("media", "select", cam_clip, slides_png)
+    file_add_2 = cli.call("composite", "sources", "add-selection", "--project", proj_path, "--fit-layout")
+    assert file_add_2["historyRecorded"] is True, file_add_2
+    assert [s["role"] for s in file_add_2["addedSources"]] == ["camera", "content"], file_add_2["addedSources"]
+    assert file_add_2["layoutID"] == "presenter-thumbnail", file_add_2
+    assert len(file_add_2["sources"]) == 5, file_add_2
+
+    # Conflicting positional and --project raises usage error
+    cli.call("composite", "sources", "add-selection", proj_path, "--project", root / "other.json", expected=("E_USAGE", 2))
+
+    # Undo restores BOTH workspace state AND PROJECT.json on disk
+    cli.call("history", "undo")
+    on_disk_undo = json.loads(proj_path.read_text())
+    ws_file_undo = cli.call("workspace", "status")["compositeProject"]
+    assert len(on_disk_undo["sources"]) == 3 and on_disk_undo["scenes"][0]["layoutID"] == "screen", on_disk_undo
+    assert len(ws_file_undo["sources"]) == 3 and ws_file_undo["scenes"][0]["layoutID"] == "screen", ws_file_undo
+
+    # Redo restores BOTH workspace state AND PROJECT.json on disk
+    cli.call("history", "redo")
+    on_disk_redo = json.loads(proj_path.read_text())
+    ws_file_redo = cli.call("workspace", "status")["compositeProject"]
+    assert len(on_disk_redo["sources"]) == 5 and on_disk_redo["scenes"][0]["layoutID"] == "presenter-thumbnail", on_disk_redo
+    assert len(ws_file_redo["sources"]) == 5 and ws_file_redo["scenes"][0]["layoutID"] == "presenter-thumbnail", ws_file_redo
+
+    # 8. record attach: background, content (content1 then content2), overlay, fallback to current, clear, undo/redo
+    att_bg = cli.call("record", "attach", "--slot", "background", "--file", bg_png)
+    assert att_bg["slot"] == "background" and att_bg["historyRecorded"] is True, att_bg
+    assert att_bg["attachments"]["background"] == str(bg_png.resolve()), att_bg
+
+    # Fallback to selected current media when --file omitted
+    cli.call("media", "select", screen_clip)
+    att_c1 = cli.call("record", "attach", "--slot", "content")
+    assert att_c1["file"] == str(screen_clip.resolve()) and att_c1["historyRecorded"] is True, att_c1
+    assert att_c1["attachments"]["content1"] == str(screen_clip.resolve()), att_c1
+    assert att_c1["attachments"]["content2"] is None, att_c1
+
+    # Second --slot content fills content2
+    att_c2 = cli.call("record", "attach", "--slot", "content", "--file", cam_clip)
+    assert att_c2["historyRecorded"] is True, att_c2
+    assert att_c2["attachments"]["content1"] == str(screen_clip.resolve()), att_c2
+    assert att_c2["attachments"]["content2"] == str(cam_clip.resolve()), att_c2
+
+    # Overlay attach & idempotent duplicate
+    att_ov = cli.call("record", "attach", "--slot", "overlay", "--file", overlay_png)
+    assert att_ov["historyRecorded"] is True and att_ov["attachments"]["overlays"] == [str(overlay_png.resolve())], att_ov
+    att_ov_dup = cli.call("record", "attach", "--slot", "overlay", "--file", overlay_png)
+    assert att_ov_dup["historyRecorded"] is False, att_ov_dup
+
+    # Clear single slot (--slot background --clear) and verify undo/redo
+    clr_bg = cli.call("record", "attach", "--slot", "background", "--clear")
+    assert clr_bg["historyRecorded"] is True and clr_bg["attachments"]["background"] is None, clr_bg
+    assert clr_bg["attachments"]["content1"] == str(screen_clip.resolve()), clr_bg
+    assert clr_bg["attachments"]["content2"] == str(cam_clip.resolve()), clr_bg
+    assert clr_bg["attachments"]["overlays"] == [str(overlay_png.resolve())], clr_bg
+
+    cli.call("history", "undo")
+    ws_bg_restored = cli.call("workspace", "status")["recordAttachments"]
+    assert ws_bg_restored["background"] == str(bg_png.resolve()), ws_bg_restored
+
+    cli.call("history", "redo")
+    ws_bg_cleared = cli.call("workspace", "status")["recordAttachments"]
+    assert ws_bg_cleared.get("background") is None, ws_bg_cleared
+
+    # Clear all slots (--slot clear) and verify undo/redo
+    clr_all = cli.call("record", "attach", "--slot", "clear")
+    assert clr_all["historyRecorded"] is True, clr_all
+    assert clr_all["attachments"] == {"background": None, "content1": None, "content2": None, "overlays": []}, clr_all
+
+    cli.call("history", "undo")
+    ws_all_restored = cli.call("workspace", "status")["recordAttachments"]
+    assert ws_all_restored["content1"] == str(screen_clip.resolve()), ws_all_restored
+    assert ws_all_restored["content2"] == str(cam_clip.resolve()), ws_all_restored
+    assert ws_all_restored["overlays"] == [str(overlay_png.resolve())], ws_all_restored
+
+    cli.call("history", "redo")
+    assert cli.call("workspace", "status").get("recordAttachments") is None
+
+    # Error cases for record attach
+    cli.call("record", "attach", "--slot", "clear", "--file", bg_png, expected=("E_USAGE", 2))
+    cli.call("record", "attach", "--slot", "background", "--file", root / "missing.png", expected=("E_MEDIA", 1))
+    cli.call("record", "attach", "--slot", "background", "--file", voice_wav, expected=("E_MEDIA", 1))
+    cli.call("record", "attach", "--slot", "overlay", "--file", screen_clip, expected=("E_MEDIA", 1))
+
+    # 9. record attach additional combinations: explicit content1/content2, --slot content --clear,
+    #    --slot overlay --clear --file, and E_MEDIA when neither --file nor state.current is set
+    overlay_2 = root / "overlay-2.png"
+    write_solid_png(overlay_2, 64, 36, (40, 180, 90))
+    cli.call("record", "attach", "--slot", "background", "--file", bg_png)
+    att_exp_1 = cli.call("record", "attach", "--slot", "content1", "--file", screen_clip)
+    assert att_exp_1["attachments"]["content1"] == str(screen_clip.resolve()), att_exp_1
+    att_exp_2 = cli.call("record", "attach", "--slot", "content2", "--file", cam_clip)
+    assert att_exp_2["attachments"]["content2"] == str(cam_clip.resolve()), att_exp_2
+    cli.call("record", "attach", "--slot", "overlay", "--file", overlay_png)
+    cli.call("record", "attach", "--slot", "overlay", "--file", overlay_2)
+
+    clr_content = cli.call("record", "attach", "--slot", "content", "--clear")
+    assert clr_content["attachments"]["content1"] is None and clr_content["attachments"]["content2"] is None, clr_content
+    assert clr_content["attachments"]["background"] == str(bg_png.resolve()), clr_content
+    assert len(clr_content["attachments"]["overlays"]) == 2, clr_content
+
+    clr_one_ov = cli.call("record", "attach", "--slot", "overlay", "--clear", "--file", overlay_png)
+    assert clr_one_ov["attachments"]["overlays"] == [str(overlay_2.resolve())], clr_one_ov
+
+    # Neither --file nor state.current set -> E_MEDIA
+    stored = json.loads(cli.workspace.read_text())
+    stored["state"]["current"] = None
+    stored["state"]["selected"] = []
+    cli.workspace.write_text(json.dumps(stored))
+    cli.call("record", "attach", "--slot", "background", expected=("E_MEDIA", 1))
+
+    # 10. composite sources add-selection error paths: empty selection (E_USAGE) & missing file (E_MEDIA)
+    cli.call("composite", "sources", "add-selection", expected=("E_USAGE", 2))
+    ghost = root / "ghost-deleted.png"
+    write_solid_png(ghost, 64, 36, (10, 10, 10))
+    cli.call("media", "add", ghost)
+    cli.call("media", "select", ghost)
+    ghost.unlink()
+    cli.call("composite", "sources", "add-selection", expected=("E_MEDIA", 1))
+
+    # 11. Initial creation undo/redo on a brand-new --project file starting from nil workspace.compositeProject
+    fresh_ws = root / "fresh-composite-ws.lutty.json"
+    fresh_cli = CLI(cli.binary, fresh_ws)
+    fresh_cli.call("workspace", "init")
+    fresh_cli.call("media", "add", screen_clip, cam_clip)
+    fresh_cli.call("media", "select", screen_clip)
+    created_proj = root / "initial-created.composite.json"
+    assert not created_proj.exists()
+    init_add = fresh_cli.call("composite", "sources", "add-selection", "--project", created_proj, "--fit-layout")
+    assert init_add["historyRecorded"] is True and created_proj.is_file(), init_add
+
+    # Undo initial creation: removes the newly created file from disk AND restores state.compositeProject to nil
+    fresh_cli.call("history", "undo")
+    assert not created_proj.exists(), "Undoing initial creation must delete newly created project file"
+    assert fresh_cli.call("workspace", "status").get("compositeProject") is None
+
+    # Redo recreates the project file on disk AND restores state.compositeProject
+    fresh_cli.call("history", "redo")
+    assert created_proj.is_file(), "Redoing initial creation must recreate project file"
+    assert len(json.loads(created_proj.read_text())["sources"]) == 1
+    assert len(fresh_cli.call("workspace", "status")["compositeProject"]["sources"]) == 1
+
+    # 12. Multi-step `history undo --to` failure atomicity: external .composite.json stays untouched on E_HISTORY
+    fresh_cli.call("media", "mark", "pick")
+    hist_after_mark = fresh_cli.call("history", "list")["undo"]
+    mark_seq = next(item["sequence"] for item in hist_after_mark if item["command"] == "media mark")
+    fresh_cli.call("media", "select", cam_clip)
+    fresh_cli.call("composite", "sources", "add-selection", "--project", created_proj, "--fit-layout")
+    before_fail_bytes = created_proj.read_bytes()
+    assert len(json.loads(before_fail_bytes)["sources"]) == 2
+
+    # Corrupt the saved mark out-of-band so the earlier entry in `--to mark_seq` fails validation with E_HISTORY
+    fresh_json = json.loads(fresh_ws.read_text())
+    fresh_json["state"]["marks"][str(screen_clip.resolve())] = "reject"
+    fresh_ws.write_text(json.dumps(fresh_json))
+
+    fresh_cli.call("history", "undo", "--to", str(mark_seq), expected=("E_HISTORY", 1))
+    assert created_proj.read_bytes() == before_fail_bytes, "External project file must remain untouched when multi-step undo fails"
+
+    # 13. Headless `ui action key` on Record › Composite (Space / K / B) and `.toggleTimelineLanes` gating
+    fresh_cli.call("view", "page", "record", "--section", "composite")
+    play_state = fresh_cli.call("ui", "action", "key", "--value", '{"key":"space"}')["state"]
+    assert play_state["shortcutAction"] == "playPause" and play_state["playing"] is True, play_state
+
+    seq_stop = fresh_cli.call(
+        "ui", "action", "sequence", "--value",
+        json.dumps([
+            {"action": "key", "value": {"key": "space"}},
+            {"action": "key", "value": {"key": "k"}},
+        ]),
+    )["state"]
+    assert seq_stop["shortcutAction"] == "stop" and seq_stop["playing"] is False, seq_stop
+
+    cut_key = fresh_cli.call("ui", "action", "key", "--value", '{"key":"b"}')["state"]
+    assert cut_key["shortcutAction"] == "compositeCutScene", cut_key
+
+    # `.toggleTimelineLanes` disabled on Capture setup & Stream with exact palette reasons
+    fresh_cli.call("view", "page", "record", "--section", "capture")
+    lanes_capture = fresh_cli.call("ui", "action", "key", "--value", '{"key":"l","command":true,"option":true}')["state"]
+    assert lanes_capture.get("shortcutAction") is None and lanes_capture["lanes"] is True, lanes_capture
+    cap_pal = [r for r in fresh_cli.call("palette", "search", "Timeline Lanes", "--limit", "5") if r["id"] == "action:toggleTimelineLanes"]
+    assert cap_pal and not cap_pal[0]["enabled"] and cap_pal[0]["disabledReason"] == "Not used while setting up Capture.", cap_pal
+
+    fresh_cli.call("view", "page", "record", "--section", "stream")
+    lanes_stream = fresh_cli.call("ui", "action", "key", "--value", '{"key":"l","command":true,"option":true}')["state"]
+    assert lanes_stream.get("shortcutAction") is None and lanes_stream["lanes"] is True, lanes_stream
+    stream_pal = [r for r in fresh_cli.call("palette", "search", "Timeline Lanes", "--limit", "5") if r["id"] == "action:toggleTimelineLanes"]
+    assert stream_pal and not stream_pal[0]["enabled"] and stream_pal[0]["disabledReason"] == "Not used while streaming.", stream_pal
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, automation_workflow_graph, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets, photo_export_presets,
-             cull, record_cli, composite_cli, composite_regions_cli, record_layout_studio_cli, stream_cli, models_store, text_tokens, smart_masks, depth_effects, settings, instagram_workflow,
+             cull, record_cli, record_tray_integration, composite_cli, composite_regions_cli, record_layout_studio_cli, stream_cli, models_store, text_tokens, smart_masks, depth_effects, settings, instagram_workflow,
              instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli, media_missing, stabilization, retouch_brushes, nle_timeline]
 
 
@@ -10598,12 +11073,12 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_quick", "export_sets", "photo_export_presets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "stream_cli", "speed_ramps_conform", "depth_effects", "composite_regions_cli", "retouch_brushes", "automation_workflow_graph", "nle_timeline"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_quick", "export_sets", "photo_export_presets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "record_tray_integration", "stream_cli", "speed_ramps_conform", "depth_effects", "composite_regions_cli", "retouch_brushes", "automation_workflow_graph", "nle_timeline"}
     no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open", "record_layout_studio_cli", "stream_cli", "depth_effects", "retouch_brushes", "automation_workflow_graph"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)
-    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "export_sets", "photo_export_presets", "auto_moments", "speed_ramps_conform", "composite_regions_cli", "nle_timeline"} for name, _ in cases)
+    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "export_sets", "photo_export_presets", "auto_moments", "speed_ramps_conform", "composite_regions_cli", "record_tray_integration", "nle_timeline"} for name, _ in cases)
     if (needs_ffprobe and not shutil.which("ffprobe")) or (needs_ffmpeg and not shutil.which("ffmpeg")):
         parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the required fixtures.")
     failures = pending = 0

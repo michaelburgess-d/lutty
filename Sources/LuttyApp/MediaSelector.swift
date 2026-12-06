@@ -29,6 +29,8 @@ struct MediaSelector: View {
     /// Redraws the Unify badges. It tracks Unify only while that tab is open, because `Workspace.unify` loads
     /// Unify on first use.
     @StateObject private var unifyChanges = UnifyChanges()
+    /// Redraws Record & Composite badges while on the Record tab without eagerly creating `RecordWorkspace`.
+    @StateObject private var recordChanges = RecordChanges()
     /// Overlay scrollers draw over the content and legacy ones take their own band; both need the same height.
     @StateObject private var scroller = ScrollerStyle()
     /// The filter popover and the grid's resize drag. The app avoids `@State`, whose macro needs Xcode's plugins.
@@ -57,6 +59,28 @@ struct MediaSelector: View {
         workspace.traySelectorRole == .storyboardMembership ? workspace.unify : nil
     }
 
+    /// The Record workspace while the selector acts in Record modes; nil on every other tab.
+    private var record: RecordWorkspace? {
+        let role = workspace.traySelectorRole
+        guard role == .compositeSources || role == .recordAttachments else { return nil }
+        return workspace.record
+    }
+
+    /// Standardized URL of the currently focused Composite source when on `Record › Composite`.
+    private var compositeFocusedURL: URL? {
+        workspace.traySelectorRole == .compositeSources ? record?.composite.focusedSourceURL : nil
+    }
+
+    private func selectedCompositeSlotRole() -> CompositeSlotRole? {
+        guard let composite = record?.composite,
+              let partID = composite.selectedStudioPartID else { return nil }
+        let aspect = CompositeAspectClass.classify(
+            width: Double(max(2, composite.project.output.width)),
+            height: Double(max(2, composite.project.output.height))
+        )
+        return composite.activeEditableLayout.slot(id: partID, aspectClass: aspect)?.role
+    }
+
     var body: some View {
         let role = workspace.traySelectorRole
         let size = workspace.layout.selector
@@ -83,7 +107,12 @@ struct MediaSelector: View {
         // The whole tray is the `select` or `reelAdd` step's target. A background marker keeps the tray's identity,
         // and its scroll position, when the step starts and ends.
         .background { Color.clear.tutorialTarget(tutorialTarget(role)) }
-        .onChange(of: role, initial: true) { unifyChanges.track(unify) }
+        .onChange(of: role, initial: true) {
+            unifyChanges.track(unify)
+            recordChanges.track(record, trayState: (role == .compositeSources || role == .recordAttachments) ? workspace.recordTrayState : nil)
+            interaction.compositeRolePopoverURL = nil
+            interaction.attachmentPopoverURL = nil
+        }
         .onChange(of: size) { _, _ in interaction.showsFilters = false }
         .onChange(of: workspace.searchFocusRequest, initial: true) { _, request in focusSearch(request) }
     }
@@ -187,7 +216,7 @@ struct MediaSelector: View {
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if media.count > 1 && role != .storyboardMembership {
+            if media.count > 1 && role == .choose {
                 arrow("Previous media", detail: "Show the previous file in the preview. The selection does not change.",
                       icon: "chevron.left", enabled: (index ?? 0) > 0) {
                     if let index, index > 0 { workspace.chooseMedia(media[index - 1], modifiers: []) }
@@ -208,7 +237,12 @@ struct MediaSelector: View {
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .onChange(of: workspace.selection, initial: true) { _, selection in
-                    if let selection { proxy.scrollTo(selection, anchor: .center) }
+                    if role == .choose, let selection { proxy.scrollTo(selection, anchor: .center) }
+                }
+                .onChange(of: compositeFocusedURL) { _, focused in
+                    guard role == .compositeSources, let focused,
+                          let match = media.first(where: { $0.standardizedFileURL == focused }) else { return }
+                    proxy.scrollTo(match, anchor: .center)
                 }
                 .onChange(of: tutorials.expected, initial: true) { _, _ in
                     revealTutorialSample(in: media, role: role, proxy: proxy)
@@ -216,7 +250,7 @@ struct MediaSelector: View {
                 .onChange(of: role) { _, role in revealTutorialSample(in: media, role: role, proxy: proxy) }
             }
             .frame(height: height + clearance)
-            if media.count > 1 && role != .storyboardMembership {
+            if media.count > 1 && role == .choose {
                 arrow("Next media", detail: "Show the next file in the preview. The selection does not change.",
                       icon: "chevron.right", enabled: (index ?? -1) + 1 < media.count) {
                     let next = (index ?? -1) + 1
@@ -312,98 +346,119 @@ struct MediaSelector: View {
         let video = GradeEngine.isVideo(url)
         let mark = workspace.workflow.mark(for: url)
         let dimReject = role == .choose && workspace.cullActive && mark == .reject
-        // The highlight shows the selection, or Unify membership; an outline marks the file in the preview.
-        let current = workspace.selection == url
+        // The highlight shows the selection, Unify membership, or Record/Composite assignment;
+        // an outline marks the file in the preview (`.choose`) or the focused source (`.compositeSources`).
+        let current = role == .choose
+            ? (workspace.selection == url)
+            : (role == .compositeSources && compositeFocusedURL == url.standardizedFileURL)
         // A tutorial sample the current step asks for carries an accent ring, as Media's guided example does.
         let guided = isGuided(url, role: role)
-        return Button { activate(url, role: role, shown: shown) } label: {
-            VStack(alignment: .leading, spacing: compact ? 3 : 2) {
-                ZStack {
-                    Color.black
-                    thumbnail(url, video: video)
-                        .opacity(dimReject ? 0.55 : 1)
-                }
-                .frame(width: size.width, height: size.height)
-                .clipped()
-                .overlay(alignment: .bottom) {
-                    if compact {
-                        // The rows' duration sits at the end of the name band, so it never covers the badges at
-                        // the top corners; the name truncates in the middle to make room.
-                        HStack(spacing: 2) {
-                            if role == .choose && mark != .unmarked {
-                                Image(systemName: mark.icon)
-                                    .font(.system(size: 8, weight: .semibold))
-                                    .foregroundStyle(mark == .pick ? Color.green : Color.red)
-                                    .accessibilityHidden(true)
+        return ZStack(alignment: .topTrailing) {
+            Button { activate(url, role: role, shown: shown) } label: {
+                VStack(alignment: .leading, spacing: compact ? 3 : 2) {
+                    ZStack {
+                        Color.black
+                        thumbnail(url, video: video)
+                            .opacity(dimReject ? 0.55 : 1)
+                    }
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+                    .overlay(alignment: .bottom) {
+                        if compact {
+                            // The rows' duration sits at the end of the name band, so it never covers the badges at
+                            // the top corners; the name truncates in the middle to make room.
+                            HStack(spacing: 2) {
+                                if role == .choose && mark != .unmarked {
+                                    Image(systemName: mark.icon)
+                                        .font(.system(size: 8, weight: .semibold))
+                                        .foregroundStyle(mark == .pick ? Color.green : Color.red)
+                                        .accessibilityHidden(true)
+                                }
+                                Text(title).font(.system(size: 10)).lineLimit(1).truncationMode(.middle)
+                                    .opacity(dimReject ? 0.7 : 1)
+                                Spacer(minLength: 0)
+                                if video {
+                                    MediaDurationBadge(catalog: workspace.mediaCatalog, url: url, fontSize: 9, inset: 0)
+                                }
                             }
-                            Text(title).font(.system(size: 10)).lineLimit(1).truncationMode(.middle)
-                                .opacity(dimReject ? 0.7 : 1)
-                            Spacer(minLength: 0)
-                            if video {
-                                MediaDurationBadge(catalog: workspace.mediaCatalog, url: url, fontSize: 9, inset: 0)
-                            }
+                            .padding(.horizontal, 2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.black.opacity(0.82))
                         }
-                        .padding(.horizontal, 2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.black.opacity(0.82))
+                    }
+                    .overlay(alignment: .bottomLeading) {
+                        if !compact && role == .choose && mark != .unmarked {
+                            cornerGlyph(mark.icon, color: mark == .pick ? .green : .red)
+                        }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if !compact && video { MediaDurationBadge(catalog: workspace.mediaCatalog, url: url) }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if role == .choose && !compact && video,
+                           let bins = moments.interest(for: url, committed: workspace.clipMoments(for: url))?.heatBins,
+                           !bins.isEmpty {
+                            MomentHeatStripView(bins: bins)
+                        }
+                    }
+                    .overlay(alignment: .topLeading) {
+                        if role == .choose {
+                            CullQualityBadges(analysis: cull.analyses[url], isBest: cull.isBest(url), compact: true)
+                                .padding(3)
+                        } else if role == .compositeSources || role == .recordAttachments {
+                            recordRoleBadges(url, role: role, compact: true)
+                                .padding(3)
+                        } else {
+                            issueGlyph(url, role: role)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    if !compact {
+                        // Middle truncation keeps the end of similar names, such as "-Demo" or "-2", visible.
+                        Text(title).font(LuttyTheme.secondaryFont).lineLimit(1).truncationMode(.middle)
+                            .opacity(dimReject ? 0.7 : 1)
+                            .frame(width: size.width, alignment: .leading)
                     }
                 }
-                .overlay(alignment: .bottomLeading) {
-                    if !compact && role == .choose && mark != .unmarked {
-                        cornerGlyph(mark.icon, color: mark == .pick ? .green : .red)
+                .padding(compact ? EdgeInsets(top: 2, leading: 2, bottom: 2, trailing: 2)
+                         : EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4))
+                .background { LuttyTheme.optionSurface(selected: selected) }
+                .overlay {
+                    if current {
+                        RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.7), lineWidth: 1)
                     }
                 }
-                .overlay(alignment: .bottomTrailing) {
-                    if !compact && video { MediaDurationBadge(catalog: workspace.mediaCatalog, url: url) }
-                }
-                .overlay(alignment: .bottom) {
-                    if role == .choose && !compact && video,
-                       let bins = moments.interest(for: url, committed: workspace.clipMoments(for: url))?.heatBins,
-                       !bins.isEmpty {
-                        MomentHeatStripView(bins: bins)
-                    }
-                }
-                .overlay(alignment: .topTrailing) {
-                    badge(url, role: role, selected: selected, large: false, shown: shown)
-                }
-                .overlay(alignment: .topLeading) {
-                    if role == .choose {
-                        CullQualityBadges(analysis: cull.analyses[url], isBest: cull.isBest(url), compact: true)
-                            .padding(3)
-                    } else {
-                        issueGlyph(url, role: role)
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 4))
-                if !compact {
-                    // Middle truncation keeps the end of similar names, such as "-Demo" or "-2", visible.
-                    Text(title).font(LuttyTheme.secondaryFont).lineLimit(1).truncationMode(.middle)
-                        .opacity(dimReject ? 0.7 : 1)
-                        .frame(width: size.width, alignment: .leading)
-                }
+                .overlay { guideRing(guided) }
+                .contentShape(Rectangle())
             }
-            .padding(compact ? EdgeInsets(top: 2, leading: 2, bottom: 2, trailing: 2)
-                     : EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4))
-            .background { LuttyTheme.optionSurface(selected: selected) }
-            .overlay {
-                if current {
-                    RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.7), lineWidth: 1)
-                }
+            .buttonStyle(.plain)
+            .onDrag { NSItemProvider(object: url as NSURL) }
+            .popover(isPresented: Binding(
+                get: { role == .compositeSources && interaction.compositeRolePopoverURL == url },
+                set: { if !$0, interaction.compositeRolePopoverURL == url { interaction.compositeRolePopoverURL = nil } }
+            ), arrowEdge: .top) {
+                compositeRolePopover(for: url)
             }
-            .overlay { guideRing(guided) }
-            .contentShape(Rectangle())
+            .popover(isPresented: Binding(
+                get: { role == .recordAttachments && interaction.attachmentPopoverURL == url },
+                set: { if !$0, interaction.attachmentPopoverURL == url { interaction.attachmentPopoverURL = nil } }
+            ), arrowEdge: .top) {
+                recordAttachmentPopover(for: url)
+            }
+            .contextMenu { tileMenu(url, role: role, selected: selected, current: current) }
+            .accessibilityLabel(title)
+            .accessibilityHint(accessibilityHint(url, role: role, selected: selected))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, placeNames: workspace.placeNames,
+                                        moments: role == .choose ? moments : nil,
+                                        committedMoments: role == .choose ? workspace.clipMoments(for: url) : ClipMoments(),
+                                        url: url, title: title,
+                                        detail: tooltip(url, origin: origin, role: role, selected: selected),
+                                        value: accessibilityValue(url, role: role, origin: origin, guided: guided)))
+            badge(url, role: role, selected: selected, large: false, shown: shown)
+                .padding(.top, compact ? 2 : 3)
+                .padding(.trailing, compact ? 2 : 4)
         }
-        .buttonStyle(.plain)
-        .contextMenu { tileMenu(url, role: role, selected: selected, current: current) }
-        .accessibilityLabel(title)
-        .accessibilityHint(accessibilityHint(url, role: role, selected: selected))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, placeNames: workspace.placeNames,
-                                    moments: role == .choose ? moments : nil,
-                                    committedMoments: role == .choose ? workspace.clipMoments(for: url) : ClipMoments(),
-                                    url: url, title: title,
-                                    detail: tooltip(url, origin: origin, role: role, selected: selected),
-                                    value: accessibilityValue(url, role: role, origin: origin, guided: guided)))
         .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
     }
 
@@ -468,7 +523,14 @@ struct MediaSelector: View {
                             .scrollBounceBehavior(.basedOnSize)
                             .onChange(of: workspace.selection, initial: true) { _, selection in
                                 // No anchor: the grid scrolls only when the current file is out of view.
-                                if let selection, displayedMedia.contains(selection) { proxy.scrollTo(selection) }
+                                if role == .choose, let selection, displayedMedia.contains(selection) {
+                                    proxy.scrollTo(selection)
+                                }
+                            }
+                            .onChange(of: compositeFocusedURL) { _, focused in
+                                guard role == .compositeSources, let focused,
+                                      let match = displayedMedia.first(where: { $0.standardizedFileURL == focused }) else { return }
+                                proxy.scrollTo(match)
                             }
                             .onChange(of: tutorials.expected, initial: true) { _, _ in
                                 revealTutorialSample(in: media, role: role, proxy: proxy, anchor: nil)
@@ -523,6 +585,57 @@ struct MediaSelector: View {
                                     action: workspace.clearAllMediaFilters)
                         .accessibilityIdentifier("lutty.tray.filtered")
                 }
+                if role == .compositeSources || role == .recordAttachments {
+                    Picker("Scope", selection: Binding(
+                        get: { workspace.recordTrayState.scope },
+                        set: { workspace.setTrayMediaScope($0) }
+                    )) {
+                        ForEach(TrayMediaScope.allCases) { scope in
+                            Text(scope.rawValue).tag(scope)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .fixedSize()
+                    .accessibilityLabel("Media scope")
+                    .help("Switch between your Library folder and recorded Session Takes.")
+                }
+                if role == .compositeSources {
+                    Toggle(isOn: Binding(
+                        get: { workspace.recordTrayState.filterInCompositeOnly },
+                        set: { workspace.recordTrayState.filterInCompositeOnly = $0 }
+                    )) {
+                        Text("In Composite")
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                    }
+                    .toggleStyle(.button)
+                    .controlSize(.small)
+                    .help("Show only files currently participating in Composite.")
+
+                    Button {
+                        workspace.composeSelectedInComposite()
+                    } label: {
+                        Label("Add Selected", systemImage: "plus.rectangle.on.rectangle")
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                    }
+                    .buttonStyle(LuttyButtonStyle())
+                    .disabled(workspace.batchSelection.isEmpty)
+                    .help("Add your selected library files to Composite with smart roles.")
+
+                    let singleRegionVideoURL = singleVideoForRegions()
+                    Button {
+                        if let videoURL = singleRegionVideoURL {
+                            workspace.openInComposite(videoURL)
+                        }
+                    } label: {
+                        Label("Open Regions…", systemImage: "viewfinder.rectangular")
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                    }
+                    .buttonStyle(LuttyButtonStyle())
+                    .disabled(singleRegionVideoURL == nil)
+                    .help("Carve Screen & Camera regions from one selected video.")
+                }
                 if role == .choose {
                     LuttyIconButton(title: "Select Shown", systemImage: "checklist",
                                     detail: "Add every file shown to the selection.", shortcut: .selectVisible,
@@ -549,10 +662,30 @@ struct MediaSelector: View {
     private func summary(visible: [URL], role: TraySelectorRole) -> String {
         switch role {
         case .choose:
-            "\(visible.count) shown · " + (workspace.batchSelection.isEmpty ? "none selected" : workspace.selectionSummary)
+            return "\(visible.count) shown · " + (workspace.batchSelection.isEmpty ? "none selected" : workspace.selectionSummary)
         case .storyboardMembership:
-            "\(visible.count) shown · \(unify?.selection.count ?? 0) in the video"
+            return "\(visible.count) shown · \(unify?.selection.count ?? 0) in the video"
+        case .compositeSources:
+            let compositeCount = record?.composite.project.sources.count ?? 0
+            return "\(visible.count) shown · \(compositeCount) in Composite"
+        case .recordAttachments:
+            let attachedCount = record?.attachedURLCount ?? 0
+            return "\(visible.count) shown · \(attachedCount) attached"
         }
+    }
+
+    private func singleVideoForRegions() -> URL? {
+        if workspace.batchSelection.count == 1,
+           let only = workspace.batchSelection.first,
+           MediaFormats.isVideo(only) {
+            return only
+        }
+        if workspace.batchSelection.isEmpty,
+           let focused = compositeFocusedURL,
+           MediaFormats.isVideo(focused) {
+            return focused
+        }
+        return nil
     }
 
     private var noMatches: some View {
@@ -693,8 +826,10 @@ struct MediaSelector: View {
         let title = workspace.mediaTitle(url)
         let origin = EditorLabels.mediaOrigin(url, isExample: isExample)
         let selected = isSelected(url, role: role)
-        // Current marks the file in the preview, where a click shows it; on Unify a click edits the reel instead.
-        let current = role == .choose && workspace.selection == url
+        // Current marks the file in the preview (`.choose`) or the focused source (`.compositeSources`).
+        let current = role == .choose
+            ? (workspace.selection == url)
+            : (role == .compositeSources && compositeFocusedURL == url.standardizedFileURL)
         let mark = workspace.workflow.mark(for: url)
         let dimReject = role == .choose && workspace.cullActive && mark == .reject
         let video = GradeEngine.isVideo(url)
@@ -713,11 +848,15 @@ struct MediaSelector: View {
                         }
                         .overlay(alignment: .topLeading) {
                             HStack(spacing: 0) {
-                                if current { currentTag } else { issueGlyph(url, role: role) }
-                                // Cull's cached ★ Best and issue pills, on every tab that chooses files (Batch too).
                                 if role == .choose {
+                                    if current { currentTag }
                                     CullQualityBadges(analysis: cull.analyses[url], isBest: !stackHead && cull.isBest(url))
                                         .padding(4)
+                                } else if role == .compositeSources || role == .recordAttachments {
+                                    recordRoleBadges(url, role: role, compact: false)
+                                        .padding(4)
+                                } else {
+                                    issueGlyph(url, role: role)
                                 }
                             }
                         }
@@ -767,6 +906,19 @@ struct MediaSelector: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .onDrag { NSItemProvider(object: url as NSURL) }
+            .popover(isPresented: Binding(
+                get: { role == .compositeSources && interaction.compositeRolePopoverURL == url },
+                set: { if !$0, interaction.compositeRolePopoverURL == url { interaction.compositeRolePopoverURL = nil } }
+            ), arrowEdge: .top) {
+                compositeRolePopover(for: url)
+            }
+            .popover(isPresented: Binding(
+                get: { role == .recordAttachments && interaction.attachmentPopoverURL == url },
+                set: { if !$0, interaction.attachmentPopoverURL == url { interaction.attachmentPopoverURL = nil } }
+            ), arrowEdge: .top) {
+                recordAttachmentPopover(for: url)
+            }
             .contextMenu { tileMenu(url, role: role, selected: selected, current: current) }
             .accessibilityLabel(title)
             .accessibilityHint(accessibilityHint(url, role: role, selected: selected))
@@ -839,6 +991,8 @@ struct MediaSelector: View {
         return switch role {
         case .choose: "Media selector, \(size)"
         case .storyboardMembership: "Media selector, Unify sources, \(size)"
+        case .compositeSources: "Media selector, Composite sources, \(size)"
+        case .recordAttachments: "Media selector, Record attachments, \(size)"
         }
     }
 
@@ -871,8 +1025,14 @@ struct MediaSelector: View {
 
     private func isSelected(_ url: URL, role: TraySelectorRole) -> Bool {
         switch role {
-        case .choose: workspace.batchSelection.contains(url)
-        case .storyboardMembership: unify?.contains(url) ?? false
+        case .choose:
+            workspace.batchSelection.contains(url)
+        case .storyboardMembership:
+            unify?.contains(url) ?? false
+        case .compositeSources:
+            !(record?.composite.sources(matching: url).isEmpty ?? true)
+        case .recordAttachments:
+            record?.attachmentBadge(for: url) != nil
         }
     }
 
@@ -890,20 +1050,240 @@ struct MediaSelector: View {
             }
         case .storyboardMembership:
             unify?.toggle(url)
+        case .compositeSources:
+            let composite = workspace.record.composite
+            let modifiers = MediaTileClick.modifiers()
+            if modifiers.contains(.option) {
+                interaction.compositeRolePopoverURL = url
+                return
+            }
+            let existing = composite.sources(matching: url)
+            if modifiers.contains(.command) {
+                if !existing.isEmpty {
+                    composite.removeSources(matching: url)
+                } else {
+                    composite.addSourceURL(url)
+                }
+            } else if let first = existing.first {
+                composite.selectedSourceID = first.id
+            } else {
+                composite.addSourceURL(url)
+            }
+        case .recordAttachments:
+            let rec = workspace.record
+            if rec.phase == .idle, let armed = rec.armedAttachmentTarget {
+                rec.setAttachment(url, for: armed)
+                rec.armedAttachmentTarget = nil
+            } else {
+                interaction.attachmentPopoverURL = url
+            }
         }
     }
 
     @ViewBuilder
+    private func recordRoleBadges(_ url: URL, role: TraySelectorRole, compact: Bool) -> some View {
+        let primaryLabel: String? = switch role {
+        case .compositeSources: record?.composite.primaryRoleBadge(for: url)
+        case .recordAttachments: record?.attachmentBadge(for: url)
+        default: nil
+        }
+        let isTake = record?.isSessionTakeURL(url) ?? false
+        if primaryLabel != nil || isTake {
+            HStack(spacing: 3) {
+                if let primaryLabel {
+                    Text(primaryLabel)
+                        .font(.system(size: compact ? 8.5 : 9.5, weight: .bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, compact ? 4 : 5)
+                        .padding(.vertical, compact ? 1 : 2)
+                        .background(LuttyTheme.accent, in: Capsule())
+                }
+                if isTake {
+                    Text("Take")
+                        .font(.system(size: compact ? 8 : 9, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, compact ? 4 : 5)
+                        .padding(.vertical, compact ? 1 : 2)
+                        .background(Color.black.opacity(0.72), in: Capsule())
+                }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func compositeRolePopover(for url: URL) -> some View {
+        let composite = workspace.record.composite
+        let existing = composite.sources(matching: url)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(workspace.mediaTitle(url))
+                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Divider()
+            ForEach(CompositeSourceRole.allCases, id: \.self) { sourceRole in
+                Button {
+                    if let first = existing.first {
+                        composite.setSourceRole(id: first.id, role: sourceRole)
+                    } else {
+                        composite.addSourceURL(url, preferredRole: sourceRole)
+                    }
+                    interaction.compositeRolePopoverURL = nil
+                } label: {
+                    HStack {
+                        Image(systemName: CompositeWorkspace.roleSymbol(sourceRole))
+                            .frame(width: 16)
+                        Text(existing.isEmpty ? "Add as \(CompositeWorkspace.roleTitle(sourceRole))" : CompositeWorkspace.roleTitle(sourceRole))
+                        Spacer(minLength: 8)
+                        if existing.first?.role == sourceRole {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            if MediaFormats.isStill(url) {
+                Button {
+                    composite.addStudioImagePart(from: url)
+                    interaction.compositeRolePopoverURL = nil
+                } label: {
+                    HStack {
+                        Image(systemName: "photo.badge.plus").frame(width: 16)
+                        Text("Add as Image Overlay")
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            if !existing.isEmpty {
+                Divider()
+                Button(role: .destructive) {
+                    composite.removeSources(matching: url)
+                    interaction.compositeRolePopoverURL = nil
+                } label: {
+                    HStack {
+                        Image(systemName: "trash").frame(width: 16)
+                        Text("Remove from Composite")
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .frame(width: 210)
+    }
+
+    private func recordAttachmentPopover(for url: URL) -> some View {
+        let rec = workspace.record
+        let canEditAttachments = rec.phase == .idle
+        let isStill = MediaFormats.isStill(url)
+        let takeDir = rec.takeDirectory(containing: url)
+        let attached = rec.attachmentBadge(for: url) != nil
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(workspace.mediaTitle(url))
+                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Divider()
+            Button {
+                rec.setAttachment(url, for: .background)
+                interaction.attachmentPopoverURL = nil
+            } label: {
+                Label("Set as Background", systemImage: "photo")
+            }
+            .buttonStyle(.plain)
+            .disabled(!canEditAttachments)
+
+            Button {
+                rec.setContentAttachment(url)
+                interaction.attachmentPopoverURL = nil
+            } label: {
+                Label("Set as Content", systemImage: "film")
+            }
+            .buttonStyle(.plain)
+            .disabled(!canEditAttachments)
+
+            Button {
+                rec.setAttachment(url, for: .content1)
+                interaction.attachmentPopoverURL = nil
+            } label: {
+                Label("Set as Content 1", systemImage: "1.square")
+            }
+            .buttonStyle(.plain)
+            .disabled(!canEditAttachments)
+
+            Button {
+                rec.setAttachment(url, for: .content2)
+                interaction.attachmentPopoverURL = nil
+            } label: {
+                Label("Set as Content 2", systemImage: "2.square")
+            }
+            .buttonStyle(.plain)
+            .disabled(!canEditAttachments)
+
+            if isStill {
+                Button {
+                    rec.addImageOverlayAttachment(url)
+                    interaction.attachmentPopoverURL = nil
+                } label: {
+                    Label("Add as Image Overlay", systemImage: "photo.badge.plus")
+                }
+                .buttonStyle(.plain)
+                .disabled(!canEditAttachments)
+            }
+
+            Divider()
+
+            if let takeDir {
+                Button {
+                    rec.openTakeInReview(takeDirectory: takeDir)
+                    interaction.attachmentPopoverURL = nil
+                } label: {
+                    Label("Open Take in Review", systemImage: "play.rectangle")
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                rec.section = .composite
+                rec.composite.addSourceURL(url)
+                interaction.attachmentPopoverURL = nil
+            } label: {
+                Label("Open in Composite", systemImage: "rectangle.3.group")
+            }
+            .buttonStyle(.plain)
+
+            if attached {
+                Divider()
+                Button(role: .destructive) {
+                    rec.clearAttachment(for: url)
+                    interaction.attachmentPopoverURL = nil
+                } label: {
+                    Label("Remove Attachment", systemImage: "trash")
+                }
+                .buttonStyle(.plain)
+                .disabled(!canEditAttachments)
+            }
+        }
+        .padding(10)
+        .frame(width: 220)
+    }
+
+    @ViewBuilder
     private func tileMenu(_ url: URL, role: TraySelectorRole, selected: Bool, current: Bool) -> some View {
-        if role == .choose {
+        switch role {
+        case .choose:
             Button(selected ? "Deselect" : "Select") { workspace.toggleSelection(url, extends: false) }
             if !current {
                 Button("Show in Preview") { workspace.chooseMedia(url, modifiers: []) }
             }
             Button("Make Reel from Selection") { workspace.makeReelFromSelection() }
                 .disabled(workspace.batchSelection.isEmpty)
+            if workspace.batchSelection.count >= 2 {
+                Button("Compose Selected in Record › Composite…") {
+                    workspace.composeSelectedInComposite()
+                }
+            }
             if MediaFormats.isVideo(url) {
-                Button("Open in Composite") { workspace.openInComposite(url) }
+                Button("Open in Composite (Regions…)") { workspace.openInComposite(url) }
             }
             Divider()
             MediaMarkMenu(current: workspace.workflow.mark(for: url), enabled: workspace.libraryMarksLoaded) { workspace.markMedia($0, urls: [url]) }
@@ -915,6 +1295,72 @@ struct MediaSelector: View {
             EditClipboardMenuItems(workspace: workspace, source: url, targets: workspace.editPasteTargets(clicked: url))
             Divider()
             ShotMatchTileMenuItems(workspace: workspace, url: url)
+        case .storyboardMembership:
+            EmptyView()
+        case .compositeSources:
+            let composite = workspace.record.composite
+            let inComposite = !composite.sources(matching: url).isEmpty
+            Menu("Add to Composite as") {
+                Button("Camera") { composite.addSourceURL(url, preferredRole: .camera) }
+                Button("Screen") { composite.addSourceURL(url, preferredRole: .screen) }
+                Button("Slides") { composite.addSourceURL(url, preferredRole: .content) }
+                Button("Background") { composite.addSourceURL(url, preferredRole: .background) }
+                Button("Voice") { composite.addSourceURL(url, preferredRole: .voice) }
+                Button("Music") { composite.addSourceURL(url, preferredRole: .music) }
+                if MediaFormats.isStill(url) {
+                    Divider()
+                    Button("Image Overlay") { composite.addStudioImagePart(from: url) }
+                }
+            }
+            if let slotRole = selectedCompositeSlotRole() {
+                Button("Assign to Selected Layout Slot") {
+                    composite.addSourceURL(url, assignToSlotRole: slotRole)
+                }
+            }
+            if MediaFormats.isVideo(url) {
+                Button("Open as Single-Recording Composite (Regions…)") {
+                    workspace.openInComposite(url)
+                }
+            }
+            if inComposite {
+                Button("Remove from Composite", role: .destructive) {
+                    composite.removeSources(matching: url)
+                }
+            }
+            if MediaFormats.isVideo(url) || MediaFormats.isStill(url) {
+                Divider()
+                Button("Grade / Trim Source in Editor…") {
+                    workspace.openSourceInEditorFromComposite(url)
+                }
+            }
+        case .recordAttachments:
+            let rec = workspace.record
+            let canEditAttachments = rec.phase == .idle
+            Button("Set as Background") { rec.setAttachment(url, for: .background) }
+                .disabled(!canEditAttachments)
+            Button("Set as Content") { rec.setContentAttachment(url) }
+                .disabled(!canEditAttachments)
+            Button("Set as Content 1") { rec.setAttachment(url, for: .content1) }
+                .disabled(!canEditAttachments)
+            Button("Set as Content 2") { rec.setAttachment(url, for: .content2) }
+                .disabled(!canEditAttachments)
+            if MediaFormats.isStill(url) {
+                Button("Add as Image Overlay") { rec.addImageOverlayAttachment(url) }
+                    .disabled(!canEditAttachments)
+            }
+            Divider()
+            if let takeDir = rec.takeDirectory(containing: url) {
+                Button("Open Take in Review") { rec.openTakeInReview(takeDirectory: takeDir) }
+            }
+            Button("Open in Composite") {
+                rec.section = .composite
+                rec.composite.addSourceURL(url)
+            }
+            if rec.attachmentBadge(for: url) != nil {
+                Divider()
+                Button("Remove Attachment", role: .destructive) { rec.clearAttachment(for: url) }
+                    .disabled(!canEditAttachments)
+            }
         }
     }
 
@@ -951,6 +1397,66 @@ struct MediaSelector: View {
             .padding(3)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+        case .compositeSources:
+            let composite = workspace.record.composite
+            let existing = composite.sources(matching: url)
+            Menu {
+                if !existing.isEmpty {
+                    Section("Change Role") {
+                        ForEach(CompositeSourceRole.allCases, id: \.self) { sourceRole in
+                            Button {
+                                if let first = existing.first {
+                                    composite.setSourceRole(id: first.id, role: sourceRole)
+                                }
+                            } label: {
+                                if existing.first?.role == sourceRole {
+                                    Label(CompositeWorkspace.roleTitle(sourceRole), systemImage: "checkmark")
+                                } else {
+                                    Text(CompositeWorkspace.roleTitle(sourceRole))
+                                }
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("Remove from Composite", role: .destructive) {
+                        composite.removeSources(matching: url)
+                    }
+                } else {
+                    Section("Add as") {
+                        ForEach(CompositeSourceRole.allCases, id: \.self) { sourceRole in
+                            Button(CompositeWorkspace.roleTitle(sourceRole)) {
+                                composite.addSourceURL(url, preferredRole: sourceRole)
+                            }
+                        }
+                        if MediaFormats.isStill(url) {
+                            Divider()
+                            Button("Image Overlay") {
+                                composite.addStudioImagePart(from: url)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: !existing.isEmpty ? "checkmark.circle.fill" : "plus.circle.fill")
+                    .font(.system(size: large ? 15 : 13, weight: .semibold))
+                    .foregroundStyle(!existing.isEmpty ? LuttyTheme.accent : .white)
+                    .background(Color.black.opacity(0.68), in: Circle())
+                    .padding(large ? 4 : 3)
+            }
+            .menuIndicator(.hidden)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .accessibilityLabel(!existing.isEmpty ? "Change Composite role or remove: \(workspace.mediaTitle(url))" : "Add to Composite: \(workspace.mediaTitle(url))")
+        case .recordAttachments:
+            if selected {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: large ? 15 : 13, weight: .semibold))
+                    .foregroundStyle(LuttyTheme.accent)
+                    .background(Color.black.opacity(0.65), in: Circle())
+                    .padding(3)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -966,6 +1472,18 @@ struct MediaSelector: View {
         case .storyboardMembership:
             let count = unify?.selection.count ?? 0
             state = [unify?.position(of: url).map { "Source \($0) of \(count) in the video" } ?? "Not in the video"]
+        case .compositeSources:
+            if let badge = record?.composite.primaryRoleBadge(for: url) {
+                state = ["In Composite as \(badge)"]
+            } else {
+                state = ["Not in Composite"]
+            }
+        case .recordAttachments:
+            if let badge = record?.attachmentBadge(for: url) {
+                state = ["Attached as \(badge)"]
+            } else {
+                state = ["Not attached"]
+            }
         }
         return (state + [origin, guided ? "Tutorial sample" : ""]).filter { !$0.isEmpty }.joined(separator: ", ")
     }
@@ -975,6 +1493,13 @@ struct MediaSelector: View {
         case .choose: "Shows it in the preview. Command-click selects or deselects it."
         case .storyboardMembership:
             unify?.issues[url] ?? (selected ? "Removes it from the video." : "Adds it to the end of the video.")
+        case .compositeSources:
+            selected ? "Selects this source in Composite. Command-click removes it; Option-click picks a role."
+                : "Adds this file to Composite with smart role inference. Option-click chooses a role."
+        case .recordAttachments:
+            record?.armedAttachmentTarget != nil
+                ? "Assigns this file to the armed slot."
+                : "Opens slot assignment options for Capture and Stream."
         }
     }
 
@@ -987,6 +1512,15 @@ struct MediaSelector: View {
             let action = unify?.position(of: url).map { "Source \($0) of \(count). Click to remove it from the video." }
                 ?? "Click to add it to the end of the video."
             return [origin, action, unify?.issues[url]].compactMap { $0 }.joined(separator: "\n")
+        case .compositeSources:
+            let action = selected
+                ? "Click to focus in Composite. ⌘-click removes; ⌥-click changes role; drag onto a canvas slot."
+                : "Click to add to Composite. ⌥-click chooses role; drag directly onto a canvas slot."
+            return [origin, action].joined(separator: "\n")
+        case .recordAttachments:
+            let action = record?.armedAttachmentTarget.map { "Click to assign to \($0.title)." }
+                ?? "Click to assign as Background, Content, or Image Overlay, or drag onto a layout slot."
+            return [origin, action].joined(separator: "\n")
         }
     }
 }
@@ -1040,6 +1574,25 @@ private struct SelectorFilterPopover: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Filter Media").font(LuttyTheme.bodyFont.weight(.semibold))
             VStack(alignment: .leading, spacing: 8) {
+                if workspace.traySelectorRole == .compositeSources || workspace.traySelectorRole == .recordAttachments {
+                    Picker("Scope", selection: Binding(
+                        get: { workspace.recordTrayState.scope },
+                        set: { workspace.setTrayMediaScope($0) }
+                    )) {
+                        ForEach(TrayMediaScope.allCases) { scope in
+                            Text(scope.rawValue).tag(scope)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                }
+                if workspace.traySelectorRole == .compositeSources {
+                    Toggle("In Composite only", isOn: Binding(
+                        get: { workspace.recordTrayState.filterInCompositeOnly },
+                        set: { workspace.recordTrayState.filterInCompositeOnly = $0 }
+                    ))
+                    .controlSize(.small)
+                }
                 SelectorFilterFields(workspace: workspace, searchFocus: $searchFocused,
                                      expands: true, showOrderControls: workspace.traySelectorRole == .choose)
             }
@@ -1091,10 +1644,12 @@ struct MediaSelectorCommands: View {
     }
 }
 
-/// The selector's own view state: whether the filter popover is open and the grid's resize drag in progress.
+/// The selector's own view state: whether the filter popover is open, tile popovers, and the grid's resize drag.
 @MainActor
 private final class SelectorInteraction: ObservableObject {
     @Published var showsFilters = false
+    @Published var compositeRolePopoverURL: URL? = nil
+    @Published var attachmentPopoverURL: URL? = nil
     /// The grid's height when a drag on its top edge began.
     var dragStartHeight: CGFloat?
     var resizeCursorShown = false
@@ -1125,5 +1680,34 @@ private final class UnifyChanges: ObservableObject {
         guard unify !== self.unify else { return }
         self.unify = unify
         subscription = unify?.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+}
+
+/// Forwards changes from `RecordWorkspace`, `CompositeWorkspace`, and `RecordTrayState` only while the selector
+/// is in `.compositeSources` or `.recordAttachments` mode.
+@MainActor
+private final class RecordChanges: ObservableObject {
+    private weak var record: RecordWorkspace?
+    private weak var trayState: RecordTrayState?
+    private var cancellables: Set<AnyCancellable> = []
+
+    func track(_ record: RecordWorkspace?, trayState: RecordTrayState?) {
+        guard record !== self.record || trayState !== self.trayState else { return }
+        self.record = record
+        self.trayState = trayState
+        cancellables.removeAll()
+        if let record {
+            record.objectWillChange
+                .sink { [weak self] _ in self?.objectWillChange.send() }
+                .store(in: &cancellables)
+            record.composite.objectWillChange
+                .sink { [weak self] _ in self?.objectWillChange.send() }
+                .store(in: &cancellables)
+        }
+        if let trayState {
+            trayState.objectWillChange
+                .sink { [weak self] _ in self?.objectWillChange.send() }
+                .store(in: &cancellables)
+        }
     }
 }

@@ -146,24 +146,32 @@ struct LayoutPreferencesTests {
         // A still or no media on a preview tab has its own controls row; a clip's controls share its transport row.
         let row = controls && transport == .none ? PreviewLayout.transportHeight : 0
         #expect(layout.controlsRowHeight == row, "\(label)")
-        #expect(layout.showsPreviewControls == (controls && transport != .storyboard), "\(label)")
+        let hasPreviewControls = controls && (transport == .none || transport == .clip)
+        #expect(layout.showsPreviewControls == hasPreviewControls, "\(label)")
         #expect(abs(layout.canvasHeight + row + layout.styleCarouselHeight + layout.trayHeight - size.height) < 0.001,
                 "\(label)")
         #expect(layout.trayTop == layout.canvasHeight + row + layout.styleCarouselHeight, "\(label)")
         #expect(layout.styleCarouselTop == layout.canvasHeight + row, "\(label)")
         #expect(abs(layout.mediaSelectorTop + layout.filmstripHeight - size.height) < 0.001, "\(label)")
         #expect(layout.selector == selector)
-        #expect(layout.showsLanes == (transport == .clip && lanes), "\(label)")
-        #expect(layout.lanesCollapsed == (transport == .clip && !lanes), "\(label)")
+        #expect(layout.showsLanes == (transport.supportsLanes && lanes), "\(label)")
+        #expect(layout.lanesCollapsed == (transport.supportsLanes && !lanes), "\(label)")
         #expect(layout.selectorCollapsed == (selector == .hidden && mode == .editor), "\(label)")
         let slot: CGFloat = switch transport {
         case .none: 0
         case .storyboard: PreviewLayout.transportHeight
         case .clip: lanes ? PreviewLayout.videoShelfHeight + (moments ? PreviewLayout.momentLaneHeight : 0)
             : PreviewLayout.transportHeight
+        case .composite: lanes ? PreviewLayout.transportHeight + PreviewLayout.compositeLanesHeight
+            : PreviewLayout.transportHeight
+        case .recordReview: lanes ? PreviewLayout.transportHeight + PreviewLayout.reviewCueStripHeight
+            : PreviewLayout.transportHeight
         }
         #expect(layout.videoControlsHeight == slot, "\(label)")
-        if !lanes || transport != .clip { #expect(layout.momentsLaneHeight == 0 && layout.lanesTop == nil, "\(label)") }
+        if !lanes || !transport.supportsLanes { #expect(layout.momentsLaneHeight == 0 && layout.lanesTop == nil, "\(label)") }
+        if transport != .clip {
+            #expect(layout.momentsLaneHeight == 0 && layout.timelineTop == nil && layout.audioLaneTop == nil, "\(label)")
+        }
         guard mode == .editor else {
             #expect(layout.filmstripHeight == 0 && layout.styleCarouselHeight == 0, "\(label)")
             return
@@ -678,12 +686,13 @@ struct LayoutPreferencesTests {
                                         #expect(layout.maximumGridHeight == layout.filmstripHeight + layout.canvasHeight
                                                 - PreviewLayout.minimumCanvasHeightWithGrid, "\(label)")
 
-                                        // Controls placement rule (derived from explicit stage-page list, not production helpers).
-                                        let expectedPlacement: PreviewControlsPlacement = if stagePages.contains(page) {
-                                            media == .video ? .clipTransport : .standaloneRow
-                                        } else {
-                                            .none
-                                        }
+        // Controls placement rule (derived from explicit stage-page list, not production helpers).
+        // Record draws its own stage and never mounts the shared preview controls row.
+        let expectedPlacement: PreviewControlsPlacement = if stagePages.contains(page) && page != "record" {
+            media == .video ? .clipTransport : .standaloneRow
+        } else {
+            .none
+        }
                                         #expect(layout.controlsPlacement == expectedPlacement, "\(label)")
 
                                         // Lanes heights and vertical offsets.

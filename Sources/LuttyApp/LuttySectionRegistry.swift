@@ -214,6 +214,8 @@ enum LuttySectionRegistry {
 
     private static let workflows: [LuttySectionEntry] = [
         .section("workflows.workflow", .page(.automation)),
+        .section("workflows.nodeInspector", .page(.automation)),
+        .section("workflows.nodePalette", .page(.automation)),
         .section("workflows.lastRun", .page(.automation)),
         .section("workflows.library", .page(.automation)),
         .section("workflows.record", .page(.automation)),

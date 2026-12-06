@@ -128,6 +128,8 @@ final class Workspace: ObservableObject {
     /// Set once `unify` exists, so quitting can ask about its work without creating it.
     var unifyLoaded = false
     private var _record: RecordWorkspace?
+    /// The Record workspace if already instantiated, without triggering lazy creation.
+    var loadedRecord: RecordWorkspace? { _record }
     /// The Record tab (plan 82), created when first opened. Quitting reads `RecordWorkspace.loaded` instead.
     var record: RecordWorkspace {
         if let existing = _record { return existing }
@@ -138,6 +140,10 @@ final class Workspace: ObservableObject {
         configureCompositeBridge(model)
         return model
     }
+    /// Session-only Record tray scope & Composite filter state (WorkspaceRecordTray.swift).
+    let recordTrayState = RecordTrayState()
+    /// Active `"← Back to Composite"` round-trip return state (WorkspaceRecordTray.swift).
+    let compositeReturn = CompositeReturnState()
     let tutorials = GuidedTutorials()
     /// The ⌘K palette's search, results and local usage counts (CommandPalette.swift).
     let commandPalette = CommandPaletteModel()
@@ -177,6 +183,9 @@ final class Workspace: ObservableObject {
     private var brushDefaultsObserver: AnyCancellable?
     private var lastObservedBrushDefaults = LuttySettings.shared.brushDefaults
     var recordSectionObserver: AnyCancellable?
+    var recordStatusObserver: AnyCancellable?
+    private var recordTrayObserver: AnyCancellable?
+    private var compositeReturnObserver: AnyCancellable?
     /// The Multi preview's page, from 0. Not saved: it follows the selection.
     var multiPreviewPage: Int {
         get { layoutStore.multiPreviewPage }
@@ -268,6 +277,8 @@ final class Workspace: ObservableObject {
     var columnLayoutInputs: LuttyCore.PreviewLayout.Inputs {
         let media = PreviewMediaKind(url: selection)
         let durationReady = media == .video && isSourceDurationReady
+        let activeRecordSection: RecordSection? = page == .record ? (loadedRecord?.section ?? .capture) : nil
+        let activeRecordPhase: RecordPhaseKind? = page == .record ? (loadedRecord?.phase.kind ?? .idle) : nil
         return LuttyCore.PreviewLayout.Inputs(
             page: page.automationName,
             preferences: layout,
@@ -275,7 +286,9 @@ final class Workspace: ObservableObject {
             media: media,
             hasLibraryMedia: showsTraySelector,
             hasStoredMoments: durationReady && hasStoredVisibleMoments,
-            durationReady: durationReady
+            durationReady: durationReady,
+            recordSection: activeRecordSection,
+            recordPhase: activeRecordPhase
         )
     }
 
@@ -292,32 +305,52 @@ final class Workspace: ObservableObject {
     /// `pictureAnchor`), so `Viewer.draw(in:)` never touches moment lookup. The viewer, the crop, brush, text and
     /// Retouch overlays and the Export frame all read it.
     var pictureAnchor: PictureAnchor {
-        LuttyCore.PreviewLayout.resolve(LuttyCore.PreviewLayout.Inputs(
+        let activeRecordSection: RecordSection? = page == .record ? (loadedRecord?.section ?? .capture) : nil
+        let activeRecordPhase: RecordPhaseKind? = page == .record ? (loadedRecord?.phase.kind ?? .idle) : nil
+        return LuttyCore.PreviewLayout.resolve(LuttyCore.PreviewLayout.Inputs(
             page: page.automationName,
             preferences: layout,
             mode: previewMode,
             media: PreviewMediaKind(url: selection),
-            hasLibraryMedia: showsTraySelector
+            hasLibraryMedia: showsTraySelector,
+            recordSection: activeRecordSection,
+            recordPhase: activeRecordPhase
         )).pictureAnchor
     }
 
     /// What a click in the shared media selector does on the current tab.
-    var traySelectorRole: TraySelectorRole { TraySelectorRole(page: page.automationName) }
+    var traySelectorRole: TraySelectorRole {
+        TraySelectorRole(
+            page: page.automationName,
+            recordSection: page == .record ? (loadedRecord?.section ?? .capture) : nil
+        )
+    }
 
-    /// The selector strip is shown whenever the library has media (or Unify has visible bundled examples),
-    /// whatever the current tab's filters, so it keeps its place; a tab whose filters match nothing shows an empty
-    /// strip.
+    /// The selector strip is shown whenever the library has media (or Unify has visible bundled examples,
+    /// or Record has discovered session takes), whatever the current tab's filters, so it keeps its place;
+    /// a tab whose filters match nothing shows an empty strip.
     var showsTraySelector: Bool {
         if !media.isEmpty { return true }
+        if page == .record && !(loadedRecord?.sessionTakeMediaURLs.isEmpty ?? true) { return true }
         return page == .unify && showExamples && !workflow.visibleMarkedMedia(visibleExamples).isEmpty
     }
 
     /// The media the shared selector lists on the current tab, in order: the library filter's files everywhere but
-    /// Unify, whose browser keeps its own filters.
+    /// Unify (whose browser keeps its own filters) and Record (which supports Library | Takes and In Composite filtering).
     var trayMedia: [URL] {
         switch traySelectorRole {
-        case .choose: visibleMedia
-        case .storyboardMembership: unifyVisibleMedia
+        case .choose:
+            return visibleMedia
+        case .storyboardMembership:
+            return unifyVisibleMedia
+        case .compositeSources:
+            let pool = recordTrayState.scope == .takes ? filteredSessionTakes : visibleMedia
+            guard recordTrayState.filterInCompositeOnly, let composite = loadedRecord?.composite else {
+                return pool
+            }
+            return pool.filter { !composite.sources(matching: $0).isEmpty }
+        case .recordAttachments:
+            return recordTrayState.scope == .takes ? filteredSessionTakes : visibleMedia
         }
     }
 
@@ -1029,6 +1062,11 @@ final class Workspace: ObservableObject {
     /// What Batch's Apply section commits to the selection. Choosing a Batch workflow elsewhere shows Workflow.
     @Published var batchApplyKind = BatchApplyKind.enhance
     var batchWorkflowWatch: AnyCancellable?
+    var workflowGraphWatch: AnyCancellable?
+    var workflowDryRunTask: Task<Void, Never>?
+    var workflowDryRunToken = 0
+    var workflowNodePreviewTask: Task<Void, Never>?
+    var workflowNodePreviewToken = 0
     @Published var batchTarget = ExportTarget.custom
     @Published var batchConformHighFPS = HighFPSConform.BatchOption.off
     @Published var batchCustomExport = CustomExportSettings()
@@ -1245,13 +1283,27 @@ final class Workspace: ObservableObject {
             if oldValue == .picture, cropEditing { finishCrop() }
             if oldValue == .looks || oldValue == .media { cancelStylePreview() }
             if page == .picture { beginCrop() }
-            // The tray drives the clip on every tab but Unify, whose tray transport plays the storyboard.
-            if !page.surface.keepsPlayback, playing {
+            // The tray drives the clip on every tab except Unify and Record; silence hidden clip playback when entering either.
+            if !WorkspaceSurface.keepsPlayback(
+                for: page.automationName,
+                recordSection: page == .record ? loadedRecord?.section : nil
+            ), playing {
                 stopTransport()
                 invalidateNavigation()
             }
             if oldValue == .unify { unify.pausePlayback() }
             if page == .unify { unify.refresh() }
+            if oldValue == .record && page != .record {
+                loadedRecord?.composite.pause()
+                loadedRecord?.pauseReviewPlayback()
+            }
+            if page == .record {
+                loadedRecord?.refreshSessionTakes()
+                if loadedRecord?.section == .composite {
+                    dismissCompositeReturnBanner()
+                    loadedRecord?.composite.refreshSourceEditsAndInvalidateIfNeeded()
+                }
+            }
         }
     }
     @Published var grade = Grade() {
@@ -1531,6 +1583,10 @@ final class Workspace: ObservableObject {
     init() {
         layoutStore.onLayoutChanged = { [weak self] in self?.requestViewerRedraw() }
         stylePreviewStore.onHoverChanged = { [weak self] in self?.requestViewerRedraw() }
+        recordTrayObserver = recordTrayState.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+        compositeReturnObserver = compositeReturn.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
         cropGuideObserver = LuttySettings.shared.$cropGuide.dropFirst().removeDuplicates()
             .sink { [weak self] next in
                 MainActor.assumeIsolated {
@@ -1595,6 +1651,23 @@ final class Workspace: ObservableObject {
                 guard id != nil else { return }
                 MainActor.assumeIsolated { self?.batchApplyKind = .workflow }
             }
+        workflowGraphWatch = Publishers.Merge3(
+            automation.$viewMode.dropFirst().map { _ in () },
+            automation.$batchViewMode.dropFirst().map { _ in () },
+            automation.$graphUndo.dropFirst().map { _ in () }
+        )
+        .sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.objectWillChange.send() }
+        }
+        automation.onInvalidateDryRun = { [weak self] in
+            guard let self else { return }
+            self.workflowDryRunTask?.cancel()
+            self.workflowDryRunTask = nil
+            self.workflowDryRunToken += 1
+            self.workflowNodePreviewTask?.cancel()
+            self.workflowNodePreviewTask = nil
+            self.workflowNodePreviewToken += 1
+        }
         profileTabRequest = LuttyProfiler.active?.begin("tab.request", page: page.automationName, outcome: "launch")
         profilePreviewRequest = profileTabRequest
         playerRateObservation = player.observe(\.rate, options: [.new]) { [weak self] _, _ in

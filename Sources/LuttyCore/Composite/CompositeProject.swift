@@ -2074,6 +2074,78 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
 
     // MARK: - Lookup & Default Source Selection Helpers
 
+    /// Infers an initial `CompositeSourceRole` for `url` given the roles already present in `existingSources`.
+    public static func inferSourceRole(for url: URL, existingSources: [CompositeSource]) -> CompositeSourceRole {
+        if MediaFormats.isStill(url) {
+            return existingSources.contains(where: { $0.role == .background }) ? .content : .background
+        }
+        if !MediaFormats.isVideo(url) {
+            return existingSources.contains(where: { $0.role == .voice }) ? .music : .voice
+        }
+        if !existingSources.contains(where: { $0.role == .screen }) {
+            return .screen
+        }
+        if !existingSources.contains(where: { $0.role == .camera }) {
+            return .camera
+        }
+        return .content
+    }
+
+    /// Selects the best built-in starter layout ID (`CompositeLayout.builtIn`) for the roles present in `sources`.
+    public static func recommendedStarterLayoutID(for sources: [CompositeSource]) -> String {
+        let roles = Set(sources.map(\.role))
+        let hasScreen = roles.contains(.screen)
+        let hasCamera = roles.contains(.camera)
+        let hasContent = roles.contains(.content)
+
+        if hasScreen && hasCamera && hasContent {
+            return "presenter-thumbnail"
+        }
+        if hasScreen && hasCamera {
+            return "presenter"
+        }
+        if hasScreen && hasContent {
+            return "two-up"
+        }
+        if hasCamera && hasContent {
+            return "side-by-side"
+        }
+        if hasCamera {
+            return "camera"
+        }
+        if hasScreen || hasContent {
+            return "screen"
+        }
+        return "presenter"
+    }
+
+    /// Compact pill label displayed on `MediaSelector` tiles and badges for a Composite source role.
+    public static func badgeTitle(for role: CompositeSourceRole, hasRegion: Bool = false) -> String {
+        if hasRegion {
+            return "Region"
+        }
+        switch role {
+        case .camera: return "Cam"
+        case .screen: return "Screen"
+        case .content: return "Slides"
+        case .background: return "BG"
+        case .voice, .music: return "Audio"
+        }
+    }
+
+    /// Deterministic unique source identifier for `role` avoiding collisions with `existing`.
+    public static func uniqueSourceID(for role: CompositeSourceRole, existing: Set<String>) -> String {
+        let base = role.rawValue
+        if !existing.contains(base) {
+            return base
+        }
+        var n = 2
+        while existing.contains("\(base)-\(n)") {
+            n += 1
+        }
+        return "\(base)-\(n)"
+    }
+
     /// Converts a master-timeline timestamp to source-native seconds accounting for `offsetSeconds` and `trimStartSeconds`.
     public static func nativeTime(for source: CompositeSource, atMasterSeconds masterSeconds: Double) -> Double {
         (masterSeconds - source.offsetSeconds) + (source.trimStartSeconds ?? 0)

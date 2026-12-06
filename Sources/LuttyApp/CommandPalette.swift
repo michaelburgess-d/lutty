@@ -450,6 +450,9 @@ extension Workspace {
         if destination == .recordStream {
             record.section = .stream
         }
+        if destination == .workflowGraph {
+            automation.viewMode = .graph
+        }
         let plan = WorkspaceNavigationReducer.paletteJumpPlan(
             currentPage: page.automationName,
             targetPage: target.automationName,
@@ -529,18 +532,30 @@ extension Workspace {
             return paletteControlUnavailableReason(destination)
         case .nleTimeline(let nleCommand):
             guard canUseNLETimelineControls else {
-                return "Needs a video with visible timeline lanes"
+                return "Needs a video or Composite timeline with visible lanes"
+            }
+            let activeState: NLETimelineViewState
+            let activeDuration: Double
+            let activeFPS: Double
+            if columnRegions.transport == .composite, let composite = loadedRecord?.composite {
+                activeState = compositeNLETimelineState
+                activeDuration = composite.duration
+                activeFPS = composite.project.output.frameRate.value
+            } else {
+                activeState = nleTimelineState
+                activeDuration = duration
+                activeFPS = effectiveTimelineFPS
             }
             switch nleCommand {
             case .zoomIn:
-                let canZoomIn = nleTimelineState.canZoomIn(
-                    duration: duration,
-                    viewportWidth: nleTimelineState.lastViewportWidth,
-                    frameRate: effectiveTimelineFPS
+                let canZoomIn = activeState.canZoomIn(
+                    duration: activeDuration,
+                    viewportWidth: activeState.lastViewportWidth,
+                    frameRate: activeFPS
                 )
                 return canZoomIn ? nil : "Timeline is already at maximum zoom"
             case .zoomOut, .fit:
-                return nleTimelineState.isFitted ? "Timeline is already fitted to view" : nil
+                return activeState.isFitted ? "Timeline is already fitted to view" : nil
             case .toggleSnapping:
                 return nil
             }

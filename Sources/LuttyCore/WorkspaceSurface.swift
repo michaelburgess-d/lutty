@@ -40,17 +40,66 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
     public var showsTray: Bool { true }
     /// The shared preview canvas is on screen, with its controls below it (`PreviewLayout.showsPreviewControls`).
     public var showsStage: Bool { self == .stage }
-    /// The tray's transport drives the selected clip everywhere except Unify, where it drives the storyboard.
-    /// Clip playback therefore continues across every other tab.
+    /// Legacy surface-level playback flag. Callers that know the active page should use
+    /// `WorkspaceSurface.keepsPlayback(for:recordSection:)` so entering `record` also pauses
+    /// background library clip playback (Record has its own stage and transports).
     public var keepsPlayback: Bool { self != .storyboard }
+
+    /// Whether switching to `page` (and optional `recordSection`) should preserve background library clip playback.
+    /// Entering `unify` or `record` pauses the hidden library clip player so audio never leaks behind Record or Storyboard.
+    public static func keepsPlayback(for page: String, recordSection: RecordSection? = nil) -> Bool {
+        page != "unify" && page != "record"
+    }
+
+    /// Instance helper delegating to `WorkspaceSurface.keepsPlayback(for:recordSection:)`.
+    public func keepsPlayback(page: String, recordSection: RecordSection? = nil) -> Bool {
+        Self.keepsPlayback(for: page, recordSection: recordSection)
+    }
+
     /// What Undo and Redo change on this surface. The rail arrows, the Edit menu and the keyboard all follow it.
     public var historyDocument: HistoryDocument { self == .storyboard ? .reel : .edits }
 
-    /// What the tray's transport slot shows for this surface.
-    public func transport(video: Bool) -> TrayTransport {
+    /// Resolves the active Undo/Redo history document for `page`, `recordSection`, and `recordPhase`.
+    public static func historyDocument(
+        page: String,
+        recordSection: RecordSection? = nil,
+        recordPhase: RecordPhaseKind? = nil
+    ) -> HistoryDocument {
+        switch page {
+        case "unify":
+            return .reel
+        case "record":
+            switch recordSection {
+            case .composite:
+                return .composite
+            case .capture, .stream, nil:
+                return (recordPhase == nil || recordPhase == .idle) ? .recordCapture : .edits
+            }
+        default:
+            return .edits
+        }
+    }
+
+    /// What the tray's transport slot shows for this surface, accounting for Record subtabs and phase when `page` is supplied.
+    public func transport(
+        video: Bool,
+        page: String? = nil,
+        recordSection: RecordSection? = nil,
+        recordPhase: RecordPhaseKind? = nil
+    ) -> TrayTransport {
+        if page == "record" {
+            switch recordSection {
+            case .composite:
+                return .composite
+            case .stream:
+                return .none
+            case .capture, nil:
+                return recordPhase == .review ? .recordReview : .none
+            }
+        }
         switch self {
-        case .storyboard: .storyboard
-        case .stage, .page: video ? .clip : .none
+        case .storyboard: return .storyboard
+        case .stage, .page: return video ? .clip : .none
         }
     }
 
@@ -75,23 +124,47 @@ public enum HistoryDocument: String, Codable, CaseIterable, Sendable {
     case composite
     /// Record › Capture Layout Studio: slot/part moves, resizes, styles, and template switches.
     case recordCapture
+    /// Workflows › Node Graph: node edits, moves, wiring, bypasses, and condition changes.
+    case workflowGraph
+}
+
+/// Subtabs inside the Record tab (`Capture`, `Composite`, `Stream`).
+public enum RecordSection: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
+    case capture, composite, stream
+    public var id: Self { self }
+}
+
+/// Pure lifecycle phase of a Capture session shared by `PreviewLayout`, `ShortcutContext`, and CLI layout reports.
+public enum RecordPhaseKind: String, Codable, CaseIterable, Hashable, Sendable {
+    case idle, countdown, recording, finalising, review
 }
 
 /// What the shared tray's transport slot controls.
 public enum TrayTransport: String, Codable, CaseIterable, Sendable {
-    /// A still or no media: the slot is empty and the canvas or page takes the room. On the tabs that show the
-    /// preview, its controls take a row of their own below the canvas (`PreviewLayout.controlsRowHeight`).
+    /// A still, no media, Capture setup/live recording, or Stream: the slot is empty and the canvas or page takes the room.
+    /// On the tabs that show the shared preview, its controls take a row of their own below the canvas (`PreviewLayout.controlsRowHeight`).
     case none
     /// The selected clip: transport row, video lane and audio lane.
     case clip
     /// The Unify storyboard: one transport row for the planned video. Clip lanes are hidden.
     case storyboard
+    /// Record › Composite: unified Composite transport row plus collapsible Composite timeline lanes.
+    case composite
+    /// Record › Capture › Review: unified review transport row plus optional collapsible mark/cue strip.
+    case recordReview
+
+    /// Whether this transport mode has a collapsible lanes/cue region below its transport row.
+    public var supportsLanes: Bool {
+        self == .clip || self == .composite || self == .recordReview
+    }
 
     public var height: CGFloat {
         switch self {
         case .none: 0
         case .clip: PreviewLayout.videoShelfHeight
         case .storyboard: PreviewLayout.transportHeight
+        case .composite: PreviewLayout.transportHeight + PreviewLayout.compositeLanesHeight
+        case .recordReview: PreviewLayout.transportHeight + PreviewLayout.reviewCueStripHeight
         }
     }
 }
@@ -99,13 +172,24 @@ public enum TrayTransport: String, Codable, CaseIterable, Sendable {
 /// What a click in the shared media selector does on a tab. The selector always lists the same library, so it
 /// keeps its place; only the action and badges change.
 public enum TraySelectorRole: String, Codable, CaseIterable, Sendable {
-    /// Every tab but Unify: a click shows the media in the preview and never changes the selection. The check
+    /// Editing and utility tabs: a click shows the media in the preview and never changes the selection. The check
     /// badge and command-click add or remove it from the one selection; shift-click adds a range.
     case choose
     /// Unify: add the media to the end of the Unify video, or remove it.
     case storyboardMembership
+    /// Record › Composite: add or select sources participating in the Composite project.
+    case compositeSources
+    /// Record › Capture & Stream: attach media to layout slots or open takes in Review/Composite without mutating off-screen selection.
+    case recordAttachments
 
-    public init(page: String) {
-        self = page == "unify" ? .storyboardMembership : .choose
+    public init(page: String, recordSection: RecordSection? = nil) {
+        switch page {
+        case "unify":
+            self = .storyboardMembership
+        case "record":
+            self = (recordSection == .composite) ? .compositeSources : .recordAttachments
+        default:
+            self = .choose
+        }
     }
 }

@@ -1,6 +1,7 @@
 import AppKit
 import LuttyCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Stream Stage
 
@@ -139,13 +140,22 @@ struct StreamStage: View {
                     active: record.screen != .none
                 )
                 contentSourceRow(index: 0, title: "Content 1", url: record.content1)
+                    .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                        handleAttachmentDrop(providers, slot: .content1)
+                    }
                 contentSourceRow(index: 1, title: "Content 2", url: record.content2)
+                    .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                        handleAttachmentDrop(providers, slot: .content2)
+                    }
                 sourceRow(
                     symbol: "photo",
                     title: "Background",
                     detail: record.background?.lastPathComponent,
                     active: record.background != nil
                 )
+                .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                    handleAttachmentDrop(providers, slot: .background)
+                }
             }
 
             Spacer(minLength: 8)
@@ -298,6 +308,46 @@ struct StreamStage: View {
             }
         }
         .padding(16)
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            handleAttachmentDrop(providers, slot: nil)
+        }
+    }
+
+    private func handleAttachmentDrop(_ providers: [NSItemProvider], slot: RecordAttachmentSlot?) -> Bool {
+        guard record.phase == .idle else { return false }
+        let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard let provider = matching.first else { return false }
+        let rec = record
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            let url: URL?
+            if let data = item as? Data {
+                url = URL(dataRepresentation: data, relativeTo: nil)
+            } else if let direct = item as? URL {
+                url = direct
+            } else {
+                url = nil
+            }
+            guard let url, url.isFileURL else { return }
+            let standardized = url.standardizedFileURL
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: standardized.path, isDirectory: &isDir),
+                  !isDir.boolValue else { return }
+            let isStill = MediaFormats.isStill(standardized)
+            let isVideo = MediaFormats.isVideo(standardized)
+            guard isStill || isVideo else { return }
+            if slot == .overlay && !isStill { return }
+            Task { @MainActor in
+                guard rec.phase == .idle else { return }
+                if let slot {
+                    rec.setAttachment(standardized, for: slot)
+                } else if isStill && rec.background == nil {
+                    rec.setAttachment(standardized, for: .background)
+                } else {
+                    rec.setContentAttachment(standardized)
+                }
+            }
+        }
+        return true
     }
 
     private static func fitSize(in available: CGSize, aspect: CGFloat) -> CGSize {

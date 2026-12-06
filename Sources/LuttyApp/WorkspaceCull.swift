@@ -83,15 +83,19 @@ extension Workspace {
 
     var pickCount: Int { cull.summary.picks }
 
-    /// Whether any filter hides files in the current view, including Cull's filter while in Cull mode.
+    /// Whether any filter hides files in the current view, including Cull's filter while in Cull mode
+    /// and Record › Composite's "In Composite only" filter.
     var activeFiltersIncludeCull: Bool {
-        libraryFiltersActive || (cullActive && cull.filter != .all)
+        libraryFiltersActive
+            || (cullActive && cull.filter != .all)
+            || (traySelectorRole == .compositeSources && recordTrayState.filterInCompositeOnly)
     }
 
-    /// Clears library filters and, in Cull mode, resets the Cull filter to All.
+    /// Clears library filters and, in Cull mode, resets the Cull filter to All, plus Record › Composite's filter.
     func clearAllMediaFilters() {
         clearLibraryFilters()
         if cullActive && cull.filter != .all { cull.filter = .all }
+        if recordTrayState.filterInCompositeOnly { recordTrayState.filterInCompositeOnly = false }
     }
 
     /// The files currently shown in the active media view: Cull's active tiles (including expanded stack members)

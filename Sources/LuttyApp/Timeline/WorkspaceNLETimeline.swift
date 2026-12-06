@@ -16,9 +16,18 @@ extension Workspace {
         return created
     }
 
-    /// True when the single-clip NLE timeline view controls (zoom, fit, snap) are active for the current video.
+    /// True when NLE timeline view controls (zoom, fit, snap) are active for the current video or Composite timeline.
     var canUseNLETimelineControls: Bool {
-        isVideo && duration > 0 && columnRegions.showsLanes
+        let regions = columnRegions
+        guard regions.showsLanes else { return false }
+        switch regions.transport {
+        case .clip:
+            return isVideo && duration > 0
+        case .composite:
+            return (loadedRecord?.composite.duration ?? 0) > 0
+        default:
+            return false
+        }
     }
 
     /// Projects the currently selected clip or still into an immutable `NLETimelineSnapshot`.
@@ -139,6 +148,16 @@ extension Workspace {
 
     func zoomInTimeline() {
         guard canUseNLETimelineControls else { return }
+        if columnRegions.transport == .composite, let composite = loadedRecord?.composite {
+            let state = compositeNLETimelineState
+            state.zoomIn(
+                duration: composite.duration,
+                viewportWidth: state.lastViewportWidth,
+                frameRate: composite.project.output.frameRate.value,
+                anchorTime: state.hoveredTime ?? composite.currentTime
+            )
+            return
+        }
         nleTimelineState.zoomIn(
             duration: duration,
             viewportWidth: nleTimelineState.lastViewportWidth,
@@ -149,6 +168,16 @@ extension Workspace {
 
     func zoomOutTimeline() {
         guard canUseNLETimelineControls else { return }
+        if columnRegions.transport == .composite, let composite = loadedRecord?.composite {
+            let state = compositeNLETimelineState
+            state.zoomOut(
+                duration: composite.duration,
+                viewportWidth: state.lastViewportWidth,
+                frameRate: composite.project.output.frameRate.value,
+                anchorTime: state.hoveredTime ?? composite.currentTime
+            )
+            return
+        }
         nleTimelineState.zoomOut(
             duration: duration,
             viewportWidth: nleTimelineState.lastViewportWidth,
@@ -159,11 +188,19 @@ extension Workspace {
 
     func fitTimeline() {
         guard canUseNLETimelineControls else { return }
+        if columnRegions.transport == .composite {
+            compositeNLETimelineState.fitToView()
+            return
+        }
         nleTimelineState.fitToView()
     }
 
     func toggleTimelineSnapping() {
         guard canUseNLETimelineControls else { return }
+        if columnRegions.transport == .composite {
+            compositeNLETimelineState.toggleSnapping()
+            return
+        }
         nleTimelineState.toggleSnapping()
     }
 

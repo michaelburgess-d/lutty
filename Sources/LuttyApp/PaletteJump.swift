@@ -68,6 +68,7 @@ extension PaletteDestination {
         case .batchExport: "batch.export"
         case .generationJobs: "generation.jobs"
         case .workflowSteps: "workflows.workflow"
+        case .workflowGraph: "workflows.workflow"
         case .workflowLastRun: "workflows.lastRun"
         // Enhance's settings, which Enhance's own link opens through this jump.
         case .toolSettings: "settings.editing.enhance"

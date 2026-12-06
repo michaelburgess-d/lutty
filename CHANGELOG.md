@@ -4,9 +4,12 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+## v0.10.0 — 2026-12-06
+
+- **Record, Composite & Stream Shared Tray & Timeline** — Unified Record Capture, Review, Composite, and Stream with the shared bottom tray, Plan 62 zoomable Composite timeline, Media Selector role badges, `Library | Takes` scope, drag-to-slot assignment, round-trip `Grade / Trim Source…` editing, unified transport shortcuts, and CLI parity (`view layout`, `composite sources add-selection`, `record attach`).
 - **Photo & Video Export Split and Photo Presets** — Split Export and Batch › Export into Photo and Video views with 18 curated Photo presets (Social, Web, 300 DPI auto-oriented Print, Transparent PNG, Archival TIFF, 10-bit HDR HEIF), DPI and EXIF/GPS privacy controls, mixed-batch routing, and reusable saved export presets.
 - **Visual NLE Timeline** — Zoomable multi-lane timeline with async filmstrip thumbnails, magnetic snapping, active-only effect badges with click-to-jump and ⌥-click bypass, and `timeline inspect` CLI output.
-- **Workflow Graphs & Conditional Branching** — Build DAG workflows with If/Else, Switch, Filter, Merge, and per-branch Export routing, dry-run flow tracing, and starter templates via CLI (v18).
+- **Workflow Graphs & Visual Node Editor** — Switch Workflows or Batch › Workflow between List and an interactive Graph node canvas (`WorkflowNodeCanvas`) with If/Else, Switch, Filter, Merge, and per-branch Export routing, a visual 36-predicate condition builder, snap alignment, drop-on-wire insertion, live Preview Flow wire counts, mini-map, starter templates, dedicated graph Undo/Redo, and full CLI parity (v18).
 - **Per-Subheading Inspector Resets** — Added compact reset buttons to collapsible subheadings across Styles, Picture, Audio, Text, Media, Record, Export, Batch, AI Generation, and Settings to restore just each section's edits or controls.
 - **Stabilisation at End of Picture** — Moved Stabilisation to the bottom of Picture and kept it visible and greyed out for still photos.
 - **Three-Zone Status Bar with Undo/Redo** — Grouped Show/Hide toggles on the far left, centred status and progress in the middle, and placed Resets, Jobs, History, and live Undo/Redo on the far right.

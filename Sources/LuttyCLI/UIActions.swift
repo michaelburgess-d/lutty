@@ -367,6 +367,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var recordSelectedPartID: String?
     private var recordPreviewPaused = false
     private var recordStudioActive = false
+    private var compositeReturnTarget = false
+    private var recordTrayShowsTakes = false
     /// Tracks whether a `stream.*` action has run in this headless session.
     private var streamTouched = false
     /// Cull mode session state (plan 51), matching `CullController` defaults.
@@ -406,8 +408,17 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         let preferences = state.view.layoutPreferences
         let multi = multiPreview
         let onUnify = state.view.page == "unify"
+        let activeRecordSection: RecordSection? = state.view.page == "record"
+            ? (RecordSection(rawValue: state.view.recordSection ?? "capture") ?? .capture)
+            : nil
+        let activeRecordPhase: RecordPhaseKind? = state.view.page == "record" ? .idle : nil
+        let activeHistoryDocument = WorkspaceSurface.historyDocument(
+            page: state.view.page,
+            recordSection: activeRecordSection,
+            recordPhase: activeRecordPhase
+        )
         let historyTray: WorkspaceInteractionSnapshot.HistoryTraySnapshot = if onUnify {
-            .init(open: nav.historyTrayOpen, document: "reel",
+            .init(open: nav.historyTrayOpen, document: activeHistoryDocument.rawValue,
                   canUndo: !reel.snapshot.undo.isEmpty, canRedo: !reel.snapshot.redo.isEmpty,
                   undoLabel: reel.snapshot.undo.first, redoLabel: reel.snapshot.redo.first,
                   entryCount: edits.entries.count)
@@ -415,7 +426,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             {
                 let undo = edits.history.availability(.undo)
                 let redo = edits.history.availability(.redo)
-                return .init(open: nav.historyTrayOpen, document: "edits",
+                return .init(open: nav.historyTrayOpen, document: activeHistoryDocument.rawValue,
                              canUndo: undo.canApply, canRedo: redo.canApply,
                              undoLabel: undo.entry?.label, redoLabel: redo.entry?.label,
                              entryCount: edits.entries.count)
@@ -530,6 +541,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             edits.moments(for: $0, in: state).moments.contains { $0.state != .dismissed }
         } ?? false
         let multiActive = multiPreview != nil
+        let recordSection: RecordSection? = state.view.page == "record"
+            ? (RecordSection(rawValue: state.view.recordSection ?? "capture") ?? .capture)
+            : nil
+        let recordPhase: RecordPhaseKind? = state.view.page == "record" ? .idle : nil
         return ShortcutContext(
             page: state.view.page,
             hasSelection: state.current != nil,
@@ -557,7 +572,12 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 && state.view.page != "export" && state.view.page != "text" && state.current != nil,
             shotMatchRunning: false,
             canEditActiveShotMatch: state.current != nil,
-            hasCaption: state.current.map { !state.postNotes(for: $0).caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+            hasCaption: state.current.map { !state.postNotes(for: $0).caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false,
+            recordSection: recordSection,
+            recordPhase: recordPhase,
+            compositeHasDuration: state.compositeProject?.sources.isEmpty == false,
+            hasBatchSelection: !state.selected.isEmpty,
+            hasCompositeReturnTarget: compositeReturnTarget
         )
     }
 
@@ -944,12 +964,21 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         }
         let context = shortcutContext
         let scopes = context.activeScopes()
-        let matched = event.chords.compactMap { chord in
+        var matched = event.chords.compactMap { chord in
             shortcuts.matching(chord, in: scopes) { action in
                 guard context.canPerformHeadlessShortcut(action) else { return false }
                 return event.editingText != true || (chord.modifiers.contains(.command) && action.worksWhileTyping)
             }
         }.first
+        if matched == nil, state.view.page == "record", state.view.recordSection == "composite" {
+            matched = event.chords.compactMap { chord -> ShortcutAction? in
+                ShortcutContext.orderedTransportActions.first { action in
+                    guard shortcuts.bindings(for: action).contains(chord),
+                          context.canPerformHeadlessShortcut(action) else { return false }
+                    return event.editingText != true || (chord.modifiers.contains(.command) && action.worksWhileTyping)
+                }
+            }.first
+        }
         guard let matched, event.isRepeat != true || matched.repeats else { return }
         try await runShortcut(matched, event: event)
     }
@@ -1151,6 +1180,56 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if state.view.page == "record" { state.view.recordSection = "composite" }
         case .recordStreamTab:
             if state.view.page == "record" { state.view.recordSection = "stream" }
+        case .addSelectionToComposite:
+            guard !state.selected.isEmpty else { return }
+            var project = state.compositeProject ?? CompositeProject(
+                name: "Untitled Composite",
+                sources: [],
+                customLayouts: [],
+                scenes: [CompositeScene(id: "scene-1", startSeconds: 0, layoutID: "presenter")]
+            )
+            let wasEmpty = project.sources.isEmpty
+            var existingPaths = Set(project.sources.map { $0.resolvedURL().standardizedFileURL.path })
+            var existingIDs = Set(project.sources.map(\.id))
+            for rawPath in state.selected {
+                let url = URL(fileURLWithPath: WorkspaceState.path(rawPath)).standardizedFileURL
+                guard !existingPaths.contains(url.path) else { continue }
+                let role = CompositeProject.inferSourceRole(for: url, existingSources: project.sources)
+                let sourceID = CompositeProject.uniqueSourceID(for: role, existing: existingIDs)
+                existingIDs.insert(sourceID)
+                existingPaths.insert(url.path)
+                let isStill = MediaFormats.isStill(url)
+                project.sources.append(CompositeSource(
+                    id: sourceID,
+                    path: url.path,
+                    role: role,
+                    label: url.deletingPathExtension().lastPathComponent,
+                    isStillImage: isStill,
+                    hasAudio: !isStill
+                ))
+            }
+            if wasEmpty && !project.sources.isEmpty {
+                let layoutID = CompositeProject.recommendedStarterLayoutID(for: project.sources)
+                if project.scenes.isEmpty {
+                    project.scenes = [CompositeScene(id: "scene-1", startSeconds: 0, layoutID: layoutID)]
+                } else {
+                    project.scenes[0].layoutID = layoutID
+                }
+            }
+            state.compositeProject = project
+            try await applyNavigation(.navigate(page: "record"))
+            state.view.recordSection = "composite"
+            try await applyNavigation(.stopPlayback)
+        case .returnToComposite:
+            guard compositeReturnTarget && state.view.page != "record" else { return }
+            compositeReturnTarget = false
+            try await applyNavigation(.navigate(page: "record"))
+            state.view.recordSection = "composite"
+            try await applyNavigation(.stopPlayback)
+        case .switchTrayToTakes:
+            if state.view.page == "record" {
+                recordTrayShowsTakes.toggle()
+            }
         case .toggleStabilisation:
             try edits.toggleStabilisation(in: state)
         default: break

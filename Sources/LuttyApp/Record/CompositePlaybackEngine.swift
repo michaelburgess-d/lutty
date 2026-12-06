@@ -24,6 +24,7 @@ final class CompositePlaybackEngine: ObservableObject {
     @Published private(set) var currentTime: Double = 0
     @Published private(set) var duration: Double = 0
     @Published private(set) var isPlaying = false
+    @Published private(set) var playbackRate: Double = 1.0
     @Published private(set) var isLoading = false
     @Published private(set) var loadError: String?
     @Published private(set) var halfScaleActive = false
@@ -529,6 +530,8 @@ final class CompositePlaybackEngine: ObservableObject {
 
     // MARK: - Transport Controls
 
+    static let speedSteps: [Double] = [0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0]
+
     func togglePlayback() {
         if isPlaying {
             pause()
@@ -539,14 +542,23 @@ final class CompositePlaybackEngine: ObservableObject {
 
     func play() {
         guard let plan, duration > 0 else { return }
-        if currentTime >= duration - 1e-3 {
+        if playbackRate == 0 || !playbackRate.isFinite {
+            playbackRate = 1.0
+        }
+        if playbackRate > 0 && currentTime >= duration - 1e-3 {
             currentTime = 0
+        } else if playbackRate < 0 && currentTime <= 1e-3 {
+            currentTime = duration
         }
         isPlaying = true
         halfScaleActive = plan.project.output.halfScalePreview
         playAnchorHostTime = CACurrentMediaTime()
         playAnchorMasterTime = currentTime
-        syncPlayersDuringPlayback(at: currentTime, forceSeek: true)
+        if playbackRate > 0 {
+            syncPlayersDuringPlayback(at: currentTime, forceSeek: true)
+        } else {
+            syncPlayersForReverseShuttle(at: currentTime)
+        }
         startTimer()
         requestRedraw()
     }
@@ -562,6 +574,80 @@ final class CompositePlaybackEngine: ObservableObject {
         }
         // Switch back to full-resolution paused frame immediately (Plan 80 line 207).
         syncPlayersForScrub(at: currentTime)
+        requestRedraw()
+    }
+
+    func stop() {
+        pause()
+        if playbackRate != 1.0 {
+            playbackRate = 1.0
+        }
+    }
+
+    func changeSpeed(by steps: Int) {
+        let currentAbs = abs(playbackRate)
+        let closestIndex = Self.speedSteps.enumerated().min {
+            abs($0.element - currentAbs) < abs($1.element - currentAbs)
+        }?.offset ?? 2
+        let nextIndex = min(Self.speedSteps.count - 1, max(0, closestIndex + steps))
+        let sign = playbackRate < 0 ? -1.0 : 1.0
+        let nextRate = sign * Self.speedSteps[nextIndex]
+        playbackRate = nextRate
+        if isPlaying {
+            playAnchorHostTime = CACurrentMediaTime()
+            playAnchorMasterTime = currentTime
+            if nextRate > 0 {
+                syncPlayersDuringPlayback(at: currentTime, forceSeek: true)
+            } else {
+                syncPlayersForReverseShuttle(at: currentTime)
+            }
+        }
+    }
+
+    func shuttle(direction: Double, fast: Bool) {
+        guard duration > 0 else { return }
+        let rates = fast ? [4.0, 8.0] : [1.0, 1.5, 2.0, 3.0]
+        let current = isPlaying ? (playbackRate * direction) : 0
+        let nextMagnitude = rates.first { $0 > current + 0.01 } ?? rates[0]
+        let nextRate = direction * nextMagnitude
+        playbackRate = nextRate
+        if isPlaying {
+            playAnchorHostTime = CACurrentMediaTime()
+            playAnchorMasterTime = currentTime
+            if nextRate > 0 {
+                syncPlayersDuringPlayback(at: currentTime, forceSeek: true)
+            } else {
+                syncPlayersForReverseShuttle(at: currentTime)
+            }
+        } else {
+            play()
+        }
+    }
+
+    /// Invalidates cached stills, layout thumbnails, and last decoded video frames so per-file edits made
+    /// in Styles/Picture/Audio appear immediately upon returning to `Record › Composite`.
+    func invalidateSourceCaches(for urls: Set<URL>? = nil) {
+        let targetPaths: Set<String>? = urls.map { Set($0.map { $0.standardizedFileURL.path }) }
+        if let targetPaths {
+            for key in Array(stillImages.keys) where targetPaths.contains(key.canonicalPath) {
+                stillImages.removeValue(forKey: key)
+            }
+            for channel in channels.values where targetPaths.contains(channel.key.canonicalPath) {
+                channel.lastNormalizedImage = nil
+                channel.lastFetchedSourceTime = nil
+            }
+        } else {
+            stillImages.removeAll(keepingCapacity: true)
+            for channel in channels.values {
+                channel.lastNormalizedImage = nil
+                channel.lastFetchedSourceTime = nil
+            }
+        }
+        layoutThumbnailCache.removeAll(keepingCapacity: true)
+        bumpThumbnailRevision()
+        if !isPlaying {
+            syncPlayersForScrub(at: currentTime)
+        }
         requestRedraw()
     }
 
@@ -1052,17 +1138,52 @@ final class CompositePlaybackEngine: ObservableObject {
     private func playbackTick() {
         guard isPlaying, let plan else { return }
         let now = CACurrentMediaTime()
-        let nextTime = playAnchorMasterTime + (now - playAnchorHostTime)
-        if duration > 0 && nextTime >= duration {
+        let rate = playbackRate.isFinite && playbackRate != 0 ? playbackRate : 1.0
+        let nextTime = playAnchorMasterTime + (now - playAnchorHostTime) * rate
+        if rate > 0 && duration > 0 && nextTime >= duration {
             currentTime = duration
             pause()
             return
         }
-        currentTime = max(0, nextTime)
+        if rate < 0 && nextTime <= 0 {
+            currentTime = 0
+            pause()
+            return
+        }
+        currentTime = min(max(0, duration), max(0, nextTime))
         updateActiveSceneID(for: currentTime, in: plan)
         halfScaleActive = plan.project.output.halfScalePreview
-        syncPlayersDuringPlayback(at: currentTime)
+        if rate > 0 {
+            syncPlayersDuringPlayback(at: currentTime)
+        } else {
+            syncPlayersForReverseShuttle(at: currentTime)
+        }
         requestRedraw()
+    }
+
+    private func syncPlayersForReverseShuttle(at masterSeconds: Double) {
+        guard let plan else { return }
+        let masterTime = TimelineEdits.roundedTime(masterSeconds)
+        let tolerance = CMTime(seconds: 0.04, preferredTimescale: 600)
+        for (channelKey, channel) in channels {
+            if channel.player.rate != 0 {
+                channel.player.pause()
+            }
+            channel.player.isMuted = true
+            guard let sample = sampleTime(for: channel, in: plan, at: masterTime) else { continue }
+            let targetTime = sample.sourceTime
+            let currentSec = channel.player.currentTime().seconds
+            if !currentSec.isFinite || abs(currentSec - targetTime.seconds) > 0.025 {
+                let key = channelKey
+                channel.player.seek(to: targetTime, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
+                    guard finished else { return }
+                    Task { @MainActor [weak self] in
+                        self?.channels[key]?.lastNormalizedImage = nil
+                        self?.requestRedraw()
+                    }
+                }
+            }
+        }
     }
 
     private func updateActiveSceneID(for masterSeconds: Double, in plan: CompositePlan) {
@@ -1152,7 +1273,8 @@ final class CompositePlaybackEngine: ObservableObject {
             if forceSeek || drift > 0.14 {
                 channel.player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero)
             }
-            let targetRate = Float(sample.instantaneousRate)
+            let effectivePlaybackRate = playbackRate.isFinite && playbackRate > 0 ? playbackRate : 1.0
+            let targetRate = Float(sample.instantaneousRate * effectivePlaybackRate)
             if abs(channel.player.rate - targetRate) > 0.01 {
                 channel.player.rate = targetRate
             }

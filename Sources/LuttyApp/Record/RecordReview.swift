@@ -46,13 +46,13 @@ struct RecordReviewStage: View {
     }
 }
 
-/// AVKit's player with its own inline controls: the review plays one file on its own, apart from the tray.
+/// AVKit's player without inline controls: playback transport and mark/cue scrubbing live in the shared `WorkspaceTray`.
 private struct RecordReviewPlayer: NSViewRepresentable {
     let player: AVPlayer
 
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
-        view.controlsStyle = .inline
+        view.controlsStyle = .none
         view.showsFullScreenToggleButton = false
         view.allowsPictureInPicturePlayback = false
         view.videoGravity = .resizeAspect
@@ -67,6 +67,247 @@ private struct RecordReviewPlayer: NSViewRepresentable {
     static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
         view.player?.pause()
         view.player = nil
+    }
+}
+
+/// Shared-tray transport bar (`PreviewLayout.transportHeight` = 34 pt) for `Record › Capture › Review`.
+struct RecordReviewTransportBar: View {
+    @ObservedObject var record: RecordWorkspace
+    @ObservedObject var controller: RecordReviewPlaybackController
+
+    private var effectiveDuration: Double {
+        if controller.duration > 0 { return controller.duration }
+        return record.review?.duration ?? 0
+    }
+
+    private var speedLabel: String {
+        let absRate = abs(controller.playbackRate)
+        let prefix = controller.playbackRate < 0 ? "-" : ""
+        if absRate == absRate.rounded() {
+            return "\(prefix)\(Int(absRate))×"
+        }
+        return String(format: "%@%.2g×", prefix, absRate)
+    }
+
+    var body: some View {
+        let dur = effectiveDuration
+        let videos = record.review?.files.filter(\.hasVideo) ?? []
+
+        HStack(spacing: 8) {
+            Button {
+                controller.stepFrames(-1)
+            } label: {
+                Image(systemName: "backward.frame")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(LuttyButtonStyle())
+            .disabled(!controller.isLoaded)
+            .help("Previous frame")
+
+            Button {
+                controller.togglePlayback()
+            } label: {
+                Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(LuttyButtonStyle(prominent: controller.isPlaying))
+            .disabled(!controller.isLoaded)
+            .help("Play or pause take review (Space).")
+            .accessibilityLabel(controller.isPlaying ? "Pause Review" : "Play Review")
+
+            Button {
+                controller.stepFrames(1)
+            } label: {
+                Image(systemName: "forward.frame")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(LuttyButtonStyle())
+            .disabled(!controller.isLoaded)
+            .help("Next frame")
+
+            Slider(
+                value: Binding(
+                    get: { min(max(0, controller.currentTime), max(0.01, dur)) },
+                    set: { controller.seek(to: $0) }
+                ),
+                in: 0...max(0.01, dur)
+            )
+            .controlSize(.small)
+            .disabled(!controller.isLoaded || dur <= 0)
+            .accessibilityLabel("Take review scrub position")
+
+            Text("\(RecordWorkspace.timeText(controller.currentTime)) / \(RecordWorkspace.timeText(dur))")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(LuttyTheme.primary)
+                .lineLimit(1)
+                .fixedSize()
+
+            Menu {
+                ForEach(RecordReviewPlaybackController.speedSteps, id: \.self) { rate in
+                    Button {
+                        controller.setSpeed(rate)
+                    } label: {
+                        let label = rate == rate.rounded() ? "\(Int(rate))×" : String(format: "%.2g×", rate)
+                        if abs(controller.playbackRate - rate) < 0.01 {
+                            Label(label, systemImage: "checkmark")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                }
+            } label: {
+                Text(speedLabel)
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(abs(controller.playbackRate - 1.0) > 0.01 ? LuttyTheme.accent : LuttyTheme.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background { LuttyTheme.optionSurface(selected: abs(controller.playbackRate - 1.0) > 0.01, cornerRadius: 4) }
+            }
+            .menuIndicator(.hidden)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .fixedSize()
+            .disabled(!controller.isLoaded)
+            .help("Review playback speed")
+
+            if videos.count > 1 {
+                Divider().frame(height: 14)
+                HStack(spacing: 2) {
+                    ForEach(videos) { file in
+                        let selected = record.reviewFile?.id == file.id
+                        Button {
+                            record.selectReviewFile(file)
+                        } label: {
+                            Text(RecordWorkspace.streamName(file.kind))
+                                .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: 4) }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: LuttyCore.PreviewLayout.transportHeight)
+        .frame(maxWidth: .infinity)
+        .background(LuttyTheme.rail)
+        .overlay(alignment: .top) {
+            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.record.review.transport")
+    }
+}
+
+/// Collapsible mark & cue timeline strip (`PreviewLayout.reviewCueStripHeight` = 44 pt) hosted in `WorkspaceTray`
+/// while reviewing a take.
+struct RecordReviewCueStrip: View {
+    @ObservedObject var record: RecordWorkspace
+    @ObservedObject var controller: RecordReviewPlaybackController
+
+    private var effectiveDuration: Double {
+        if controller.duration > 0 { return controller.duration }
+        return record.review?.duration ?? 0
+    }
+
+    var body: some View {
+        let review = record.review
+        let dur = max(effectiveDuration, 0.01)
+        let marks = review?.marks ?? []
+
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Marks & Cues")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+                HStack(spacing: 6) {
+                    if !marks.isEmpty {
+                        Label("\(marks.count)", systemImage: "bookmark.fill")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.yellow)
+                    }
+                    if let redoCount = review?.redoCueCount, redoCount > 0 {
+                        Label("\(redoCount) redo", systemImage: "arrow.uturn.backward.circle.fill")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.orange)
+                    }
+                    if let layoutCount = review?.layoutCueCount, layoutCount > 0 {
+                        Label("\(layoutCount) layout", systemImage: "rectangle.3.group")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
+                    if marks.isEmpty && (review?.totalCueCount ?? 0) == 0 {
+                        Text("No marks")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
+                }
+            }
+            .frame(width: 118, alignment: .leading)
+
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                let playheadX = CGFloat(min(1, max(0, controller.currentTime / dur))) * width
+
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(LuttyTheme.canvas)
+                        .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(LuttyTheme.divider) }
+
+                    // Yellow mark ticks — clickable to seek directly to each mark
+                    ForEach(marks) { mark in
+                        let mx = CGFloat(min(1, max(0, mark.elapsed / dur))) * width
+                        Button {
+                            controller.seek(to: mark.elapsed)
+                        } label: {
+                            VStack(spacing: 0) {
+                                Image(systemName: "bookmark.fill")
+                                    .font(.system(size: 8))
+                                    .foregroundStyle(.yellow)
+                                Rectangle()
+                                    .fill(Color.yellow)
+                                    .frame(width: 1.5, height: 14)
+                            }
+                            .frame(width: 14, height: 24)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .offset(x: min(max(0, mx - 7), max(0, width - 14)))
+                        .help("Mark at \(RecordWorkspace.timeText(mark.elapsed)) — click to seek.")
+                    }
+
+                    // Playhead line
+                    Rectangle()
+                        .fill(LuttyTheme.accent)
+                        .frame(width: 2, height: 26)
+                        .offset(x: min(max(0, playheadX - 1), max(0, width - 2)))
+                        .allowsHitTesting(false)
+                }
+                .frame(width: width, height: 26)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let frac = min(1, max(0, Double(value.location.x / width)))
+                            controller.seek(to: frac * dur)
+                        }
+                )
+                .frame(maxHeight: .infinity, alignment: .center)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: LuttyCore.PreviewLayout.reviewCueStripHeight)
+        .frame(maxWidth: .infinity)
+        .background(LuttyTheme.rail)
+        .overlay(alignment: .top) {
+            Rectangle().fill(LuttyTheme.divider.opacity(0.65)).frame(height: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.record.review.cueStrip")
     }
 }
 

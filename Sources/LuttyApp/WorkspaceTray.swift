@@ -55,6 +55,48 @@ struct WorkspaceTray: View {
                 UnifyTransport(unify: workspace.unify)
                     .accessibilityIdentifier("lutty.tray.transport")
                     .devLabel("UnifyTransport", row: 1)
+            case .composite:
+                CompositeTransportBar(
+                    composite: workspace.record.composite,
+                    playback: workspace.record.composite.playback
+                )
+                .frame(height: LuttyCore.PreviewLayout.transportHeight)
+                .frame(maxWidth: .infinity)
+                .background(LuttyTheme.rail)
+                .accessibilityIdentifier("lutty.tray.transport")
+                .devLabel("CompositeTransportBar", row: 1)
+                if layout.showsLanes {
+                    CompositeTimeline(
+                        composite: workspace.record.composite,
+                        nleState: workspace.compositeNLETimelineState
+                    )
+                    .frame(height: layout.lanesHeight, alignment: .top)
+                    .clipped()
+                    .background(LuttyTheme.rail)
+                    .accessibilityIdentifier("lutty.tray.timeline")
+                    .devLabel("CompositeTimeline", row: 1)
+                }
+            case .recordReview:
+                RecordReviewTransportBar(
+                    record: workspace.record,
+                    controller: workspace.record.reviewPlayback
+                )
+                .frame(height: LuttyCore.PreviewLayout.transportHeight)
+                .frame(maxWidth: .infinity)
+                .background(LuttyTheme.rail)
+                .accessibilityIdentifier("lutty.tray.transport")
+                .devLabel("RecordReviewTransportBar", row: 1)
+                if layout.showsLanes {
+                    RecordReviewCueStrip(
+                        record: workspace.record,
+                        controller: workspace.record.reviewPlayback
+                    )
+                    .frame(height: layout.lanesHeight, alignment: .top)
+                    .clipped()
+                    .background(LuttyTheme.rail)
+                    .accessibilityIdentifier("lutty.tray.timeline")
+                    .devLabel("RecordReviewCueStrip", row: 1)
+                }
             case .none:
                 EmptyView()
             }

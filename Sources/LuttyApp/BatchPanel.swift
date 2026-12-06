@@ -128,7 +128,7 @@ struct BatchPanel: View {
                             action: workspace.cullFolder)
                 .accessibilityIdentifier("lutty.batch.cullFolder")
         }
-        // The section's one hand-off, so it is last and carries its title.
+        // The section's hand-offs to Unify and Record › Composite.
         LuttyIconButton(title: "Make Reel from Selection", systemImage: Page.unify.icon,
                         detail: count == 0 ? "Select files first."
                             : "Add the \(count) selected \(count == 1 ? "file" : "files") to the end of the Unify reel in "
@@ -136,6 +136,12 @@ struct BatchPanel: View {
                         showsTitle: true, action: workspace.makeReelFromSelection)
             .disabled(count == 0)
             .accessibilityIdentifier("lutty.batch.makeReel")
+        LuttyIconButton(title: "Compose Selected in Record › Composite…", systemImage: "rectangle.3.group",
+                        detail: count < 2 ? "Select 2 or more files to compose together in Record › Composite."
+                            : "Add the \(count) selected files to Record › Composite with smart roles and fit the best starter layout.",
+                        showsTitle: true, action: workspace.composeSelectedInComposite)
+            .disabled(count < 2)
+            .accessibilityIdentifier("lutty.batch.composeInRecord")
     }
 
     /// The file in the preview and whether it is selected, with the same toggle as its check in the grid.
@@ -329,10 +335,11 @@ struct BatchPanel: View {
         }
     }
 
-    /// The saved workflow to apply, with a dry-run Preview. Workflows' Use in Batch chooses one here.
+    /// The saved workflow to apply, with a dry-run Preview and optional Graph pipeline view.
+    /// Workflows' Use in Batch chooses one here.
     @ViewBuilder
     private var workflowControls: some View {
-        let workflows = automation.saved.filter { !$0.steps.isEmpty || $0.hasAudioMatchSteps }
+        let workflows = automation.saved.filter(\.runsOnFiles)
         LuttyPicker("Workflow", selection: $automation.batchWorkflowID,
                     choices: [.init(nil, "None")] + workflows.map { .init($0.id, $0.name) })
             .disabled(automation.running)
@@ -340,17 +347,131 @@ struct BatchPanel: View {
             note("Record and save a workflow on the Workflows page to apply it to the selection.")
         }
         if let workflow = automation.batchWorkflow {
+            LuttySegments(
+                title: "Batch Pipeline View",
+                selection: $automation.batchViewMode,
+                choices: WorkflowViewMode.allCases.map { .init($0, $0.title) },
+                showsTitle: true,
+                symbol: { $0.symbol }
+            )
+            if workflow.hasBranchingGraph {
+                let nodeCount = workflow.effectiveGraph.nodes.count(where: { !$0.isInput })
+                Text("Branched · \(nodeCount) \(nodeCount == 1 ? "node" : "nodes")")
+                    .font(LuttyTheme.captionFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.accent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(LuttyTheme.accent.opacity(0.14)))
+            }
             ForEach(workflow.smartMaskWarnings(), id: \.self) { warning in
                 note(warning)
             }
+            HStack(spacing: 8) {
+                LuttyIconButton(title: "Preview", systemImage: "eye",
+                                detail: "Check which selected files the workflow can run on. Nothing is changed.",
+                                showsTitle: true) {
+                    workspace.runAutomation(workflow, on: targets, purpose: .preview)
+                }
+                .disabled(count == 0 || automation.running || !automation.canEdit)
+                LuttyIconButton(title: automation.dryRunRunning ? "Flow…" : "Preview Flow",
+                                systemImage: "play.circle",
+                                detail: "Inspect live branch counts across the active media selection.",
+                                showsTitle: true) {
+                    workspace.runWorkflowDryRun()
+                }
+                .disabled(workspace.workflowDryRunTargets.isEmpty || automation.dryRunRunning)
+            }
+            if automation.batchViewMode == .graph {
+                LuttyIconButton(title: "Edit in Workflows", systemImage: "pencil",
+                                detail: "Open this workflow in Workflows › Graph to edit nodes and branches.",
+                                showsTitle: true) {
+                    workspace.openBatchWorkflowInGraphEditor(selectingNodeID: automation.selectedBatchNodeID)
+                }
+                if let nodeID = automation.selectedBatchNodeID,
+                   let node = workflow.effectiveGraph.node(id: nodeID) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(node.displayTitle)
+                                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                            Spacer(minLength: 4)
+                            Text(node.preflightStatus.displayTitle)
+                                .font(LuttyTheme.captionFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                        }
+                        Text(node.parameterSummary(availableStyleTitles: workspace.workflowStyleTitles))
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+                }
+            }
+            if let report = automation.dryRunReport, automation.dryRunWorkflowID == workflow.id {
+                let graph = workflow.effectiveGraph
+                let branchPills: [(id: String, label: String, count: Int, paths: [String])] = graph.nodes.flatMap { node -> [(String, String, Int, [String])] in
+                    guard let countsByPort = report.portCounts[node.id], !countsByPort.isEmpty else { return [] }
+                    switch node.kind {
+                    case .ifElse:
+                        return [WorkflowPort.trueBranch, .falseBranch].compactMap { port in
+                            let c = countsByPort[port.rawToken] ?? 0
+                            guard c > 0 else { return nil }
+                            let name = port == .trueBranch ? "True" : "False"
+                            let paths = report.portItems[node.id]?[port.rawToken] ?? []
+                            return ("\(node.id.uuidString):\(port.rawToken)", "\(node.displayTitle) · \(name) (\(c))", c, paths)
+                        }
+                    case .switchRoute(let cases):
+                        let ports = (0..<cases.count).map { WorkflowPort.route($0) } + [.elseBranch]
+                        return ports.compactMap { port in
+                            let c = countsByPort[port.rawToken] ?? 0
+                            guard c > 0 else { return nil }
+                            let name: String
+                            if case .route(let idx) = port, cases.indices.contains(idx) {
+                                name = cases[idx].label
+                            } else {
+                                name = "Else"
+                            }
+                            let paths = report.portItems[node.id]?[port.rawToken] ?? []
+                            return ("\(node.id.uuidString):\(port.rawToken)", "\(node.displayTitle) · \(name) (\(c))", c, paths)
+                        }
+                    default:
+                        return []
+                    }
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Flow: \(report.completedItems) matched"
+                         + (report.filteredOutItems > 0 ? ", \(report.filteredOutItems) filtered out" : "")
+                         + (report.failedItems > 0 ? ", \(report.failedItems) failed" : ""))
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.secondary)
+                    if !branchPills.isEmpty {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 5)], alignment: .leading, spacing: 5) {
+                            ForEach(branchPills, id: \.id) { pill in
+                                Button {
+                                    workspace.selectRoutedWorkflowFiles(pill.paths, label: pill.label)
+                                } label: {
+                                    Text(pill.label)
+                                        .font(LuttyTheme.captionFont.weight(.medium))
+                                        .foregroundStyle(LuttyTheme.accent)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            LuttyIconButton(title: "Preview", systemImage: "eye",
+                            detail: "Check which selected files the workflow can run on. Nothing is changed.",
+                            showsTitle: true) {}
+                .disabled(true)
         }
-        LuttyIconButton(title: "Preview", systemImage: "eye",
-                        detail: "Check which selected files the workflow can run on. Nothing is changed.",
-                        showsTitle: true) {
-            guard let workflow = automation.batchWorkflow else { return }
-            workspace.runAutomation(workflow, on: targets, purpose: .preview)
-        }
-        .disabled(automation.batchWorkflow == nil || count == 0 || automation.running || !automation.canEdit)
     }
 
     // MARK: Audio

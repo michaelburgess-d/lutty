@@ -69,6 +69,8 @@ public struct PreviewLayout {
     public static let videoLaneHeight: CGFloat = 40
     public static let momentLaneHeight: CGFloat = 24
     public static let audioLaneHeight: CGFloat = 58
+    public static let compositeLanesHeight: CGFloat = 122
+    public static let reviewCueStripHeight: CGFloat = 44
     public static let videoShelfHeight = transportHeight + videoLaneHeight + audioLaneHeight
 
     /// Bounds-independent region eligibility, control placement and picture anchor used to measure this layout.
@@ -103,12 +105,13 @@ public struct PreviewLayout {
     /// The selector size the layout was made for. `filmstripHeight` is 0 when the selector is hidden, when there is
     /// no media and when the preview is full screen.
     public var selector: SelectorSize { regions.selector }
-    /// The clip's moments, video and audio lanes show below the transport row. False for every transport but
-    /// `.clip`, and for a clip whose lanes the user collapsed.
+    /// The transport's collapsible lanes/cue region shows below the transport row (`transport.supportsLanes && preferences.lanes`):
+    /// moments/video/audio lanes for `.clip`, Composite scenes/sources for `.composite`, or cue strip for `.recordReview`.
     public var showsLanes: Bool { regions.showsLanes }
-    /// The clip's lanes are hidden by preference. The transport row stays; the status line offers Show Timeline.
+    /// The transport's collapsible lanes/cue region is hidden by preference (`transport.supportsLanes && !showsLanes`).
+    /// The transport row stays; the status line offers Show Timeline.
     public var lanesCollapsed: Bool { regions.lanesCollapsed }
-    /// Height of the clip's lanes stack below the transport row (0 when lanes are hidden or transport != .clip).
+    /// Height of the transport's collapsible lanes/cue stack below the transport row (0 when hidden or `!transport.supportsLanes`).
     public var lanesHeight: CGFloat { regions.lanesHeight }
     /// Selector is eligible in this mode (`showsRail && hasLibraryMedia`).
     public var selectorEligible: Bool { regions.selectorEligible }
@@ -158,9 +161,9 @@ public struct PreviewLayout {
     /// Top of the clip's moments lane, when it shows.
     public var momentsLaneTop: CGFloat? { showsMomentsLane ? lanesTop : nil }
     /// Top of the clip's video timeline lane, when clip lanes show.
-    public var timelineTop: CGFloat? { lanesTop.map { $0 + momentsLaneHeight } }
+    public var timelineTop: CGFloat? { transport == .clip ? lanesTop.map { $0 + momentsLaneHeight } : nil }
     /// Top of the clip's audio lane, when clip lanes show.
-    public var audioLaneTop: CGFloat? { lanesTop.map { $0 + momentsLaneHeight + Self.videoLaneHeight } }
+    public var audioLaneTop: CGFloat? { transport == .clip ? lanesTop.map { $0 + momentsLaneHeight + Self.videoLaneHeight } : nil }
     /// Total height of the measured column (`trayTop + trayHeight`).
     public var columnHeight: CGFloat { trayTop + trayHeight }
     /// Maximum height the grid selector can drag to while keeping `minimumCanvasHeightWithGrid`.
@@ -233,13 +236,19 @@ public struct PreviewLayout {
                 previewControls: Bool = false) {
         let normalized = preferences.normalized()
         let showsRail = mode.showsEditorChrome
-        let showsLanes = transport == .clip && normalized.lanes
+        let showsLanes = transport.supportsLanes && normalized.lanes
         let selectorEligible = showsRail && hasFilmstrip
+        let selectorRole: TraySelectorRole = switch transport {
+        case .composite: .compositeSources
+        case .recordReview: .recordAttachments
+        case .storyboard: .storyboardMembership
+        case .none, .clip: .choose
+        }
         let regions = Regions(
             surface: transport == .storyboard ? .storyboard : (previewControls ? .stage : .page),
             mode: mode,
             preferences: normalized,
-            selectorRole: transport == .storyboard ? .storyboardMembership : .choose,
+            selectorRole: selectorRole,
             transport: transport,
             controlsPlacement: Regions.controlsPlacement(showsStage: previewControls, transport: transport),
             showsLanes: showsLanes,
@@ -254,17 +263,17 @@ public struct PreviewLayout {
     /// The media selector's thumbnails fit on screen (`filmstripHeight > 0`). This is the measured-fit flag;
     /// `regions.showsSelector` holds the bounds-independent policy flag.
     public var showsSelector: Bool { filmstripHeight > 0 }
-    /// Top of the clip's lanes (moments, then video, then audio), when they show.
+    /// Top of the transport's lanes/cue region below the transport row, when shown.
     public var lanesTop: CGFloat? { showsLanes ? transportTop + Self.transportHeight : nil }
 
     /// The picture placement rule, for callers that need it without measuring a column (the viewer and its
     /// overlays, and the CLI's `view render`). A layout made from the same facts reports the same anchor.
     ///
-    /// - Bottom when the tray shows a region: the clip's moments, video and audio lanes, or the media selector at
+    /// - Bottom when the tray shows a region: the clip/composite/review lanes, or the media selector at
     ///   any size but Hidden.
-    /// - Centred otherwise: lanes and selector both hidden (a clip's bare transport row is not a region), no media,
+    /// - Centred otherwise: lanes and selector both hidden (a bare transport row is not a region), no media,
     ///   a still with the selector hidden, and full-screen preview, which hides the selector and puts the picture
-    ///   in the middle of the screen even while a clip's lanes show.
+    ///   in the middle of the screen even while lanes show.
     ///
     /// The selector counts as shown from the preference rather than the measured height. They differ only in a
     /// column too short to give the canvas more than a point, where placement cannot be seen.
@@ -274,7 +283,7 @@ public struct PreviewLayout {
         let showsRail = mode.showsEditorChrome
         return Regions.resolvedPictureAnchor(
             showsRail: showsRail,
-            showsLanes: transport == .clip && normalized.lanes,
+            showsLanes: transport.supportsLanes && normalized.lanes,
             showsSelector: showsRail && hasFilmstrip && normalized.selector != .hidden
         )
     }
@@ -307,6 +316,10 @@ extension PreviewLayout {
         /// Whether the clip's source duration is loaded and positive. Defaults to `true` for callers without
         /// async asset loading (such as the CLI); the app supplies `sourceDurationTime.isNumeric && sourceDurationTime > .zero`.
         public var durationReady: Bool
+        /// Active Record subtab when `page == "record"` (`.capture`, `.composite`, or `.stream`).
+        public var recordSection: RecordSection?
+        /// Active Capture session phase when `page == "record"` and `recordSection` is `.capture` (or `nil`).
+        public var recordPhase: RecordPhaseKind?
 
         public init(page: String,
                     preferences: LayoutPreferences = .defaults,
@@ -314,7 +327,9 @@ extension PreviewLayout {
                     media: PreviewMediaKind = .none,
                     hasLibraryMedia: Bool = false,
                     hasStoredMoments: Bool = false,
-                    durationReady: Bool = true) {
+                    durationReady: Bool = true,
+                    recordSection: RecordSection? = nil,
+                    recordPhase: RecordPhaseKind? = nil) {
             self.page = page
             self.preferences = preferences
             self.mode = mode
@@ -322,6 +337,8 @@ extension PreviewLayout {
             self.hasLibraryMedia = hasLibraryMedia
             self.hasStoredMoments = hasStoredMoments
             self.durationReady = durationReady
+            self.recordSection = recordSection
+            self.recordPhase = recordPhase
         }
     }
 
@@ -340,9 +357,9 @@ extension PreviewLayout {
         public let showsInspector: Bool
         /// Tray transport slot is active (`transport != .none`).
         public let showsTransport: Bool
-        /// Clip lanes (moments, video, audio) show below the transport row (`transport == .clip && preferences.lanes`).
+        /// Collapsible lanes/cue region shows below the transport row (`transport.supportsLanes && preferences.lanes`).
         public let showsLanes: Bool
-        /// Clip lanes are hidden by preference (`transport == .clip && !showsLanes`).
+        /// Collapsible lanes/cue region is hidden by preference (`transport.supportsLanes && !showsLanes`).
         public let lanesCollapsed: Bool
         /// Clip has ready moments (`media == .video && hasStoredMoments && durationReady`), independent of `lanes`
         /// preference and surface (used by moment navigation and lane eligibility).
@@ -371,25 +388,41 @@ extension PreviewLayout {
         public var momentsLaneHeight: CGFloat {
             showsMomentsLane ? PreviewLayout.momentLaneHeight : 0
         }
-        /// Height of the clip's lanes stack below the transport row (0 when lanes are hidden or transport != .clip).
+        /// Height of the transport's collapsible lanes/cue stack below the transport row (0 when hidden or unsupported).
         public var lanesHeight: CGFloat {
-            showsLanes ? PreviewLayout.videoLaneHeight + PreviewLayout.audioLaneHeight + momentsLaneHeight : 0
+            guard showsLanes else { return 0 }
+            switch transport {
+            case .clip:
+                return PreviewLayout.videoLaneHeight + PreviewLayout.audioLaneHeight + momentsLaneHeight
+            case .composite:
+                return PreviewLayout.compositeLanesHeight
+            case .recordReview:
+                return PreviewLayout.reviewCueStripHeight
+            case .none, .storyboard:
+                return 0
+            }
         }
         /// Height of the tray's transport slot (hidden lanes stay out of this height).
         public var videoControlsHeight: CGFloat {
             switch transport {
             case .none: 0
             case .storyboard: PreviewLayout.transportHeight
-            case .clip: PreviewLayout.transportHeight + lanesHeight
+            case .clip, .composite, .recordReview: PreviewLayout.transportHeight + lanesHeight
             }
         }
 
         public init(inputs: Inputs) {
             let normalized = inputs.preferences.normalized()
             let surface = WorkspaceSurface.resolved(page: inputs.page)
-            let transport = surface.transport(video: inputs.media == .video)
+            let transport = surface.transport(
+                video: inputs.media == .video,
+                page: inputs.page,
+                recordSection: inputs.recordSection,
+                recordPhase: inputs.recordPhase
+            )
+            let selectorRole = TraySelectorRole(page: inputs.page, recordSection: inputs.recordSection)
             let showsRail = inputs.mode.showsEditorChrome
-            let showsLanes = transport == .clip && normalized.lanes
+            let showsLanes = transport.supportsLanes && normalized.lanes
             let momentsReady = inputs.media == .video && inputs.hasStoredMoments && inputs.durationReady
             let selectorEligible = showsRail && inputs.hasLibraryMedia
             let showsSelector = selectorEligible && normalized.selector != .hidden
@@ -397,9 +430,13 @@ extension PreviewLayout {
                 && WorkspaceSurface.hasPhotoStyleShelf(page: inputs.page)
                 && inputs.media == .still
                 && transport == .none
-            let controlsPlacement = Self.controlsPlacement(showsStage: surface.showsStage, transport: transport)
+            let controlsPlacement = Self.controlsPlacement(
+                showsStage: surface.showsStage,
+                page: inputs.page,
+                transport: transport
+            )
             self.init(surface: surface, mode: inputs.mode, preferences: normalized,
-                      selectorRole: TraySelectorRole(page: inputs.page), transport: transport,
+                      selectorRole: selectorRole, transport: transport,
                       controlsPlacement: controlsPlacement, showsLanes: showsLanes,
                       momentsReady: momentsReady, selectorEligible: selectorEligible,
                       showsSelector: showsSelector, showsStyleCarousel: showsStyleCarousel)
@@ -422,9 +459,9 @@ extension PreviewLayout {
             self.showsInspector = showsRail && preferences.inspector
             self.showsTransport = transport != .none
             self.showsLanes = showsLanes
-            self.lanesCollapsed = transport == .clip && !showsLanes
+            self.lanesCollapsed = transport.supportsLanes && !showsLanes
             self.momentsReady = momentsReady
-            self.showsMomentsLane = showsLanes && momentsReady
+            self.showsMomentsLane = (transport == .clip) && showsLanes && momentsReady
             self.selectorEligible = selectorEligible
             self.selectorCollapsed = selectorEligible && preferences.selector == .hidden
             self.showsSelector = showsSelector
@@ -433,8 +470,18 @@ extension PreviewLayout {
                                                             showsSelector: showsSelector)
         }
 
-        static func controlsPlacement(showsStage: Bool, transport: TrayTransport) -> PreviewControlsPlacement {
-            guard showsStage, transport != .storyboard else { return .none }
+        static func controlsPlacement(
+            showsStage: Bool,
+            page: String? = nil,
+            transport: TrayTransport
+        ) -> PreviewControlsPlacement {
+            guard showsStage,
+                  page != "record",
+                  transport != .storyboard,
+                  transport != .composite,
+                  transport != .recordReview else {
+                return .none
+            }
             return transport == .clip ? .clipTransport : .standaloneRow
         }
 
