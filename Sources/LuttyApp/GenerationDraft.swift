@@ -85,6 +85,20 @@ final class GenerationDraft: ObservableObject {
         guard selectedModelID != id else { return }
         selectedModelID = id
         details = nil
+        resetOptions()
+    }
+
+    var hasCustomOptions: Bool {
+        !provider.isEmpty
+            || !resolution.isEmpty
+            || !aspectRatio.isEmpty
+            || !quality.isEmpty
+            || !outputFormat.isEmpty
+            || duration != 0
+            || audio != nil
+    }
+
+    func resetOptions() {
         provider = ""
         quality = ""
         resolution = ""

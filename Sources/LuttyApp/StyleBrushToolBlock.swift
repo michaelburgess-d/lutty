@@ -314,6 +314,8 @@ struct StyleMaskSection: View {
     var onClearMask: ((UUID) -> Void)? = nil
     var onDuplicateInverted: ((UUID) -> Void)? = nil
     var onOpenBrushSettings: (() -> Void)? = nil
+    var canResetMask: Bool = false
+    var onResetMask: (() -> Void)? = nil
 
     var body: some View {
         LuttyDisclosure("Mask", id: "styles.mask", systemImage: "circle.dashed",
@@ -350,6 +352,11 @@ struct StyleMaskSection: View {
                     onOpenBrushSettings: onOpenBrushSettings
                 )
             }
+        }
+        .resetAction(title: "Reset Layer Mask",
+                     detail: "Clear this layer's mask and apply it to the whole frame.",
+                     disabled: !canResetMask || onResetMask == nil) {
+            onResetMask?()
         }
     }
 

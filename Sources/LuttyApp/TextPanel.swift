@@ -62,6 +62,11 @@ struct TextPanel: View {
             }
             .disabled(workspace.selection == nil)
         }
+        .resetAction(title: "Reset Text Style & Position",
+                     detail: "Restore the selected text layer's default font, alignment and position.",
+                     disabled: !workspace.canResetSelectedTextPresetStyle) {
+            workspace.resetSelectedTextPresetStyle()
+        }
         .paletteTarget(.textPresets)
         LuttyDisclosure("Text Layers", id: "text.layers", systemImage: "square.3.layers.3d") {
             LuttyPicker("Safe-Zone Guide", selection: workspace.safeZoneGuideBinding(),
@@ -89,6 +94,11 @@ struct TextPanel: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+        .resetAction(title: "Clear Text Layers",
+                     detail: "Remove all text layers from this item.",
+                     disabled: workspace.selection == nil || workspace.grade.textOverlays.isEmpty) {
+            workspace.clearTextOverlays()
         }
         .paletteTarget(.textLayers)
         .onAppear {

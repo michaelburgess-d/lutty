@@ -31,6 +31,8 @@ struct PictureAdjustmentControls: View {
     var onResetControl: ((ShotPictureDelta.Control, String) -> Void)? = nil
     /// Overrides tonal RGB reset actions (channel, range, or all) so they record a discrete Undo step.
     var onResetRGB: ((_ range: TonalRGBRange?, _ channel: TonalRGBChannel?) -> Void)? = nil
+    /// Overrides Light / Color / Detail group resets so every mode records a discrete Undo step.
+    var onResetGroup: ((PictureAdjustmentGroup) -> Void)? = nil
     /// True when the source renders scene light before tone rendering (Log or Lutty Scene RAW), so an adjustment layer notes its stage.
     var rendersScene = false
     /// The control that takes the arrow keys. An AppKit slider only takes keyboard focus when Full Keyboard Access
@@ -99,6 +101,11 @@ struct PictureAdjustmentControls: View {
                        palette: .blackPoint,
                        detail: "Deepen the darkest tones toward black, or lift them for a faded look. Midtones and highlights stay put.")
             }
+            .resetAction(title: "Reset Light",
+                         detail: "Reset Exposure, Brilliance, Contrast, Highlights, Shadows and Black Point.",
+                         disabled: !adjustments.hasLightAdjustments) {
+                resetGroup(.light)
+            }
 
             LuttyDisclosure("Color", id: "styles.controls.color", detail: colorDetail, level: .group) {
                 slider("Saturation", value: $adjustments.saturation, control: .saturation,
@@ -114,11 +121,26 @@ struct PictureAdjustmentControls: View {
                        palette: .tint,
                        detail: "Shift the color balance toward green or magenta.")
             }
+            .resetAction(title: "Reset Color",
+                         detail: "Reset Saturation, Vibrance, Warmth and Tint.",
+                         disabled: !adjustments.hasColorAdjustments) {
+                resetGroup(.color)
+            }
 
             if !isShotDelta {
                 LuttyDisclosure("RGB", id: "styles.controls.rgb", detail: rgbDetail, level: .group) {
                     TonalRGBControls(rgb: $adjustments.rgb, onEditingChanged: onEditingChanged, onResetRGB: onResetRGB)
                         .paletteTarget(paletteAnchors ? .tonalRGB : nil)
+                }
+                .resetAction(title: "Reset All RGB",
+                             detail: "Reset Shadows, Midtones and Highlights RGB balances.",
+                             disabled: adjustments.rgb.isIdentity) {
+                    onEditingChanged(false)
+                    if let onResetRGB {
+                        onResetRGB(nil, nil)
+                    } else {
+                        adjustments.rgb.resetAll()
+                    }
                 }
             }
 
@@ -138,9 +160,33 @@ struct PictureAdjustmentControls: View {
                            detail: "Darken the picture toward its edges.")
                 }
             }
+            .resetAction(title: "Reset Detail",
+                         detail: mode == .adjustmentLayer
+                             ? "Reset Definition, Noise Reduction and Sharpness."
+                             : "Reset Definition, Noise Reduction, Sharpness and Vignette.",
+                         disabled: !adjustments.hasDetailAdjustments(includeVignette: mode != .adjustmentLayer)) {
+                resetGroup(.detail)
+            }
         }
         .paletteScrollContainer(paletteAnchors ? .styleControls : nil)
         .onChange(of: mode) { _, _ in draggedScales.scales.removeAll() }
+    }
+
+    private func resetGroup(_ group: PictureAdjustmentGroup) {
+        onEditingChanged(false)
+        draggedScales.scales.removeAll()
+        if let onResetGroup {
+            onResetGroup(group)
+        } else {
+            var next = adjustments
+            switch group {
+            case .light: next.resetLight()
+            case .color: next.resetColor()
+            case .detail: next.resetDetail(includeVignette: mode != .adjustmentLayer)
+            }
+            adjustments = next
+            onEditingChanged(false)
+        }
     }
 
     private var lightDetail: String? {

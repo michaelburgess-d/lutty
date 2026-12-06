@@ -232,6 +232,9 @@ struct StyleLayerSettingsSection: View {
     @Binding var brush: StyleBrushSettings
     let choices: [StyleLayerChoice]
     var onEditingChanged: (Bool) -> Void = { _ in }
+    var canResetSettings: Bool = false
+    var onResetSettings: (() -> Void)? = nil
+    var onResetTexture: (() -> Void)? = nil
 
     @AppStorage(StyleLayerMenu.settingsExpandedKey) private var settingsExpanded = false
 
@@ -264,7 +267,21 @@ struct StyleLayerSettingsSection: View {
                     textureSlider("Halation", path: \.halation)
                     textureSlider("Film Grain", path: \.grain)
                 }
+                .resetAction(title: "Reset Layer Texture",
+                             detail: "Reset glow, halation and film grain on this layer.",
+                             disabled: layer.texture == nil) {
+                    if let onResetTexture {
+                        onResetTexture()
+                    } else {
+                        update { $0.texture = nil }
+                    }
+                }
             }
+        }
+        .resetAction(title: "Reset Layer Settings",
+                     detail: "Reset layer strength, texture and visibility to defaults.",
+                     disabled: !canResetSettings || onResetSettings == nil) {
+            onResetSettings?()
         }
     }
 

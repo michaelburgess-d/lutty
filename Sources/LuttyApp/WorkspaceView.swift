@@ -62,9 +62,9 @@ struct WorkspaceView: View {
             }
             let recovery = [workspace.libraryRecoveryMessage, workspace.workflow.recoveryMessage,
                             workspace.libraryWriteError].compactMap { $0 }
-            // The status line always shows outside full screen: its left end holds Reset Edits, Reset UI, History,
-            // Jobs, and the tray region toggles, so those places never move. The status text is left out when it only
-            // repeats the file name.
+            // The status line always shows outside full screen in three zones: tray region toggles on the far left,
+            // centred status/recovery/export progress in the middle, and Reset Edits, Reset UI, Jobs, History, Undo
+            // and Redo on the far right, so controls never shift. Status text is left out when it only repeats the file name.
             if regions.showsRail {
                 Divider()
                 StatusLine(status: workspace.status == workspace.selection?.lastPathComponent ? "" : workspace.status,
@@ -78,6 +78,7 @@ struct WorkspaceView: View {
                            historyReel: workspace.historyDocument == .reel ? workspace.unify : nil,
                            historyComposite: workspace.historyDocument == .composite ? workspace.record.composite : nil,
                            historyRecordCapture: workspace.historyDocument == .recordCapture ? workspace.record : nil,
+                           hasPendingAutoFrameUndo: workspace.cropEditing && workspace.autoFrameUndo != nil,
                            showHistory: $workspace.showEditHistory,
                            applyHistory: { direction, scope, target in
                                // Quick Undo/Redo pass no scope or target: they follow the tab, as the Edit menu and
@@ -297,9 +298,9 @@ struct WorkspaceColumnHost: View {
 }
 
 /// The column of tab buttons at the window's right edge. The rail never hides; it is how every tab is reached.
-/// It holds tab navigation only (plan 58): Reset Edits, History and Background Jobs live in the lower-left
-/// `StatusLine`, and the inspector hides and shows from Expand Preview below the preview (`PreviewControls`),
-/// the View menu and the Hide or Show Inspector shortcut.
+/// It holds tab navigation only (plan 58): Reset Edits, Reset UI, Background Jobs, History, Undo and Redo live at
+/// the right end of `StatusLine`, and the inspector hides and shows from Expand Preview below the preview
+/// (`PreviewControls`), the View menu and the Hide or Show Inspector shortcut.
 @MainActor
 struct NavigationRail: View {
     @ObservedObject var workspace: Workspace
@@ -457,9 +458,11 @@ extension Workspace {
     }
 }
 
-/// The line under the window (plans 57 & 58). Left to right: Reset Edits, Reset UI, History, Jobs, then the
-/// Timeline, Media and Inspector toggles (`Workspace.statusToggles`), always in the same place on every tab; then,
-/// right-aligned at the far end, what the workspace is doing, any recovery messages and export progress.
+/// The three-zone line under the window (plans 57 & 58):
+/// - **Far left:** Show/Hide toggles (`Timeline`, `Media`, and `Inspector` on tabs without preview controls), always
+///   in the same order.
+/// - **Middle:** Centred export progress, workspace status and any recovery messages.
+/// - **Far right:** `Reset Edits`, `Reset UI`, `Jobs`, `History`, `Undo` and `Redo`.
 struct StatusLine: View {
     let status: String
     let recovery: [String]
@@ -467,15 +470,16 @@ struct StatusLine: View {
     var toggles: [StatusToggle] = []
     /// Whether Reset Edits can act on a selected media item.
     var canResetEdits = false
-    /// Reset Edits (`Workspace.resetCurrentEdits`), the leftmost item. Nil leaves it out.
+    /// Reset Edits (`Workspace.resetCurrentEdits`), first item on the right. Nil leaves it out.
     var resetEdits: (() -> Void)?
-    /// Reset UI (`Workspace.resetUI`), second item. Nil leaves it out.
+    /// Reset UI (`Workspace.resetUI`), second item on the right. Nil leaves it out.
     var resetUI: (() -> Void)?
     var history: EditHistory?
     var historyScope: EditScope?
     var historyReel: UnifyWorkspace?
     var historyComposite: CompositeWorkspace?
     var historyRecordCapture: RecordWorkspace?
+    var hasPendingAutoFrameUndo = false
     var showHistory: Binding<Bool> = .constant(false)
     var applyHistory: ((EditDirection, EditScope?, UUID?) -> Void)?
     var jobs: BackgroundJobs?
@@ -488,52 +492,75 @@ struct StatusLine: View {
         @Published var width: CGFloat = 1200
     }
 
-    private var isCompact: Bool { metrics.width < 900 }
+    private var isCompact: Bool { metrics.width < 1040 }
+    private var showsUndoRedoTitles: Bool { metrics.width >= 940 }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: isCompact ? 8 : 11) {
-            if let resetEdits {
-                StatusItem(id: "reset-edits", symbol: "arrow.uturn.backward.circle", title: "Reset Edits",
-                           active: canResetEdits, enabled: canResetEdits,
-                           tooltip: "Reset Edits",
-                           detail: "Restore the original edit settings. Undo can restore your edits.",
-                           shortcut: .resetEdits, action: resetEdits)
-            }
-            if let resetUI {
-                StatusItem(id: "reset-ui", symbol: "arrow.counterclockwise", title: "Reset UI",
-                           tooltip: "Reset UI", detail: Workspace.resetUIDetail, shortcut: .resetUI, action: resetUI)
-            }
-            if let history, let applyHistory {
-                HistoryStatusItem(history: history, scope: historyScope, reel: historyReel,
-                                  composite: historyComposite, recordCapture: historyRecordCapture,
-                                  showHistory: showHistory, apply: applyHistory)
-                    .devLabel("HistoryStatusItem")
-            }
-            if let jobs, let openJobTarget {
-                JobsStatusItem(jobs: jobs, compact: isCompact, open: openJobTarget,
-                               openModels: openModelSettings ?? {})
-                    .devLabel("JobsStatusItem")
-            }
-            ForEach(toggles) { toggle in
-                StatusItem(id: toggle.id, symbol: toggle.symbol ?? (toggle.shown ? "eye" : "eye.slash"), title: toggle.title,
-                           note: isCompact ? "" : toggle.note, active: toggle.shown, enabled: toggle.enabled,
-                           tooltip: toggle.tooltipTitle ?? ((toggle.shown ? "Hide " : "Show ") + toggle.title),
-                           detail: toggle.detail,
-                           shortcut: toggle.shortcut, value: toggle.value, action: toggle.toggle)
-            }
-            // The information takes the rest of the line and sits at its right end. The items keep their size, so
-            // at a narrow width the status text wraps to its two lines and then truncates.
-            VStack(alignment: .trailing, spacing: 3) {
-                Text(status).lineLimit(2)
-                ForEach(recovery, id: \.self) { message in
-                    Text(message)
+        let spacing: CGFloat = isCompact ? 8 : 11
+        HStack(alignment: .center, spacing: spacing) {
+            // Far left: Show/Hide toggles, always in the same order.
+            HStack(alignment: .firstTextBaseline, spacing: spacing) {
+                ForEach(toggles) { toggle in
+                    StatusItem(id: toggle.id, symbol: toggle.symbol ?? (toggle.shown ? "eye" : "eye.slash"), title: toggle.title,
+                               note: isCompact ? "" : toggle.note, active: toggle.shown, enabled: toggle.enabled,
+                               tooltip: toggle.tooltipTitle ?? ((toggle.shown ? "Hide " : "Show ") + toggle.title),
+                               detail: toggle.detail,
+                               shortcut: toggle.shortcut, value: toggle.value, action: toggle.toggle)
                 }
             }
-            .multilineTextAlignment(.trailing)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            .fixedSize(horizontal: true, vertical: false)
+
+            // Middle: centred export spinner, workspace status and any recovery messages.
+            HStack(alignment: .center, spacing: 6) {
+                if exporting { ProgressView().controlSize(.small) }
+                if !status.isEmpty || !recovery.isEmpty {
+                    VStack(alignment: .center, spacing: 3) {
+                        if !status.isEmpty {
+                            Text(status).lineLimit(2)
+                        }
+                        ForEach(recovery, id: \.self) { message in
+                            Text(message)
+                        }
+                    }
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
             .layoutPriority(-1)
-            if exporting { ProgressView().controlSize(.small) }
+
+            // Far right: Reset Edits, Reset UI, Jobs, History, Undo, Redo.
+            HStack(alignment: .firstTextBaseline, spacing: spacing) {
+                if let resetEdits {
+                    StatusItem(id: "reset-edits", symbol: "arrow.uturn.backward.circle", title: "Reset Edits",
+                               active: canResetEdits, enabled: canResetEdits,
+                               tooltip: "Reset Edits",
+                               detail: "Restore the original edit settings. Undo can restore your edits.",
+                               shortcut: .resetEdits, action: resetEdits)
+                }
+                if let resetUI {
+                    StatusItem(id: "reset-ui", symbol: "arrow.counterclockwise", title: "Reset UI",
+                               tooltip: "Reset UI", detail: Workspace.resetUIDetail, shortcut: .resetUI, action: resetUI)
+                }
+                if let jobs, let openJobTarget {
+                    JobsStatusItem(jobs: jobs, compact: isCompact, open: openJobTarget,
+                                   openModels: openModelSettings ?? {})
+                        .devLabel("JobsStatusItem")
+                }
+                if let history, let applyHistory {
+                    HistoryStatusItem(history: history, scope: historyScope, reel: historyReel,
+                                      composite: historyComposite, recordCapture: historyRecordCapture,
+                                      showHistory: showHistory, apply: applyHistory)
+                        .devLabel("HistoryStatusItem")
+                    HistoryUndoRedoStatusItems(history: history, reel: historyReel,
+                                               composite: historyComposite, recordCapture: historyRecordCapture,
+                                               hasPendingAutoFrameUndo: hasPendingAutoFrameUndo,
+                                               showsTitles: showsUndoRedoTitles) { direction in
+                        applyHistory(direction, nil, nil)
+                    }
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
         }
         .font(LuttyTheme.secondaryFont)
         .foregroundStyle(.secondary)
@@ -549,15 +576,17 @@ struct StatusLine: View {
     }
 }
 
-/// The status line's one item style (plans 57 & 58), shared by Reset Edits, Reset UI, History, Jobs and the region
-/// toggles: a 12 pt glyph in an 18 pt column, a medium-weight title and an optional secondary note, as a plain button
-/// with an Option tooltip. An inactive item (a hidden region) is drawn in the secondary colour; a disabled one is
-/// dimmed but keeps its place.
+/// The status line's one item style (plans 57 & 58), shared by the region toggles, Reset Edits, Reset UI, Jobs,
+/// History, Undo and Redo: a 12 pt glyph in an 18 pt column, an optional medium-weight title and secondary note,
+/// as a plain button with an Option tooltip. An inactive item (a hidden region) is drawn in the secondary colour;
+/// a disabled one is dimmed but keeps its place.
 struct StatusItem: View {
     /// Stable id, independent of the title: `lutty.status.<id>` for accessibility and tests.
     let id: String
     let symbol: String
     let title: String
+    /// When false, renders only the glyph while keeping the accessibility label, tooltip and identifier.
+    var showsTitle = true
     /// Extra detail after the title, such as the selector's file count or active job count.
     var note = ""
     var active = true
@@ -578,14 +607,16 @@ struct StatusItem: View {
     var body: some View {
         let baseColor = active ? LuttyTheme.primary : LuttyTheme.secondary
         Button(action: action) {
-            HStack(spacing: 5) {
+            HStack(spacing: showsTitle ? 5 : 0) {
                 Image(systemName: symbol)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(symbolTint ?? baseColor)
                     .frame(width: 18)
-                Text(title).fontWeight(.medium)
-                if !note.isEmpty {
-                    Text("· " + note).foregroundStyle(noteTint ?? LuttyTheme.secondary)
+                if showsTitle {
+                    Text(title).fontWeight(.medium)
+                    if !note.isEmpty {
+                        Text("· " + note).foregroundStyle(noteTint ?? LuttyTheme.secondary)
+                    }
                 }
             }
             .foregroundStyle(baseColor)

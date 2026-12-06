@@ -110,6 +110,53 @@ public struct AudioEdits: Codable, Equatable, Sendable {
 
     public var isNeutral: Bool { canonical == Self() }
 
+    public var hasTrackAdjustments: Bool {
+        removed || muted || leftMuted || rightMuted
+    }
+
+    public mutating func resetTrack() {
+        removed = false
+        muted = false
+        leftMuted = false
+        rightMuted = false
+    }
+
+    public var hasEQAdjustments: Bool {
+        bassDB != 0 || midDB != 0 || trebleDB != 0
+            || (lowMidDB ?? 0) != 0 || (highMidDB ?? 0) != 0
+            || leftEQ != nil || rightEQ != nil
+    }
+
+    public mutating func resetEqualizer() {
+        bassDB = 0
+        midDB = 0
+        trebleDB = 0
+        lowMidDB = nil
+        highMidDB = nil
+        leftEQ = nil
+        rightEQ = nil
+    }
+
+    public var hasLevelAdjustments: Bool {
+        gainDB != 0 || normalizeLoudness || loudnessTarget != nil
+    }
+
+    public mutating func resetLevel() {
+        gainDB = 0
+        normalizeLoudness = false
+        loudnessTarget = nil
+    }
+
+    public var hasCleanupAdjustments: Bool {
+        noiseReduction != 0 || voiceMode != .off || highPassHz != nil
+    }
+
+    public mutating func resetCleanup() {
+        noiseReduction = 0
+        voiceMode = .off
+        highPassHz = nil
+    }
+
     /// Equivalent settings compare equal here: a target has no effect while Normalize Loudness is off.
     var canonical: Self {
         var copy = self

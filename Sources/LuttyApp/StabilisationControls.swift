@@ -16,31 +16,41 @@ struct StabilisationControls: View {
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
     }
 
+    private var isAvailable: Bool {
+        workspace.isVideo && workspace.selection != nil
+    }
+
     var body: some View {
-        if workspace.isVideo, workspace.selection != nil {
-            LuttyDisclosure("Stabilisation", id: "picture.stabilisation",
-                            systemImage: "camera.metering.center.weighted",
-                            detail: headerDetail, busy: session.isAnalysing,
-                            revealed: revealsStabilisation) {
-                content
-            }
-            .accessory {
-                if showsReanalyseAccessory {
-                    Button("Reanalyse") {
-                        workspace.reanalyseStabilisation()
-                    }
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .foregroundStyle(LuttyTheme.accent)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Reanalyse camera motion")
-                    .optionTooltip("Reanalyse", detail: "Recompute motion analysis for this clip.")
-                }
-            }
-            .paletteTarget(.stabilisation)
+        LuttyDisclosure("Stabilisation", id: "picture.stabilisation",
+                        systemImage: "camera.metering.center.weighted",
+                        detail: headerDetail, busy: isAvailable && session.isAnalysing,
+                        revealed: isAvailable && revealsStabilisation) {
+            content
         }
+        .accessory {
+            if isAvailable && showsReanalyseAccessory {
+                Button("Reanalyse") {
+                    workspace.reanalyseStabilisation()
+                }
+                .font(LuttyTheme.secondaryFont.weight(.medium))
+                .foregroundStyle(LuttyTheme.accent)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Reanalyse camera motion")
+                .optionTooltip("Reanalyse", detail: "Recompute motion analysis for this clip.")
+            }
+        }
+        .resetAction(title: "Reset Stabilisation",
+                     detail: "Turn off stabilisation and restore its default settings.",
+                     disabled: !workspace.canResetStabilisation) {
+            workspace.resetStabilisation()
+        }
+        .disabled(!isAvailable)
+        .opacity(isAvailable ? 1 : 0.45)
+        .modifier(StabilisationUnavailableTooltip(active: !isAvailable))
+        .paletteTarget(.stabilisation)
     }
 
     // MARK: - Header Metadata
@@ -57,6 +67,9 @@ struct StabilisationControls: View {
     }
 
     private var headerDetail: String? {
+        guard isAvailable else {
+            return workspace.selection != nil ? "Video only" : nil
+        }
         switch session.state {
         case .stale:
             return "Stale"
@@ -77,17 +90,26 @@ struct StabilisationControls: View {
 
     @ViewBuilder
     private var content: some View {
-        switch session.state {
-        case .idle:
-            idleView
-        case .analysing(let progress):
-            analysingView(progress: progress)
-        case .stale:
-            staleView
-        case .failed(let message):
-            failedView(message: message)
-        case .ready(let cached):
-            readyView(cached: cached)
+        if !isAvailable {
+            Text(workspace.selection == nil
+                 ? "Select a video clip to stabilise camera motion."
+                 : "Video only — select a video clip to stabilise camera motion.")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            switch session.state {
+            case .idle:
+                idleView
+            case .analysing(let progress):
+                analysingView(progress: progress)
+            case .stale:
+                staleView
+            case .failed(let message):
+                failedView(message: message)
+            case .ready(let cached):
+                readyView(cached: cached)
+            }
         }
     }
 
@@ -296,6 +318,11 @@ struct StabilisationControls: View {
                     }
                     .padding(.leading, 19)
                 }
+                .resetAction(title: "Reset Rolling Shutter & Lock",
+                             detail: "Reset rolling shutter reduction and tripod reference lock.",
+                             disabled: !workspace.canResetStabilisationAdvanced) {
+                    workspace.resetStabilisationAdvanced()
+                }
             }
             .disabled(!settings.enabled)
             .opacity(settings.enabled ? 1 : 0.55)
@@ -503,5 +530,18 @@ struct StabilisationControls: View {
                              onReset: { workspace.sliderEditing(false) })
         }
         .optionTooltip(title, detail: detail)
+    }
+}
+
+private struct StabilisationUnavailableTooltip: ViewModifier {
+    let active: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if active {
+            content.optionTooltip("Stabilisation", detail: "Video only. Select a video clip to stabilise handheld camera shake.")
+        } else {
+            content
+        }
     }
 }

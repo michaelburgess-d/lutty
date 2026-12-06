@@ -59,9 +59,11 @@ struct PicturePanel: View {
             cropActions
             savedCrops
         }
-
-        // Video-only on-device camera stabilisation, placed right after Crop & Framing.
-        StabilisationControls(workspace: workspace)
+        .resetAction(title: "Reset Crop",
+                     detail: "Reset the active crop to the original frame while preserving geometry and saved crops.",
+                     disabled: !workspace.canResetCrop) {
+            workspace.resetCrop()
+        }
 
         // Its own section, kept with the tool: opening it enters Retouch, so bulk actions leave it alone.
         RetouchControls(workspace: workspace)
@@ -80,6 +82,12 @@ struct PicturePanel: View {
                            resetTo: 0, detail: "Level a tilted horizon without leaving empty corners.")
                 .paletteTarget(.straighten)
             perspectiveAndLens
+        }
+        .resetAction(title: "Reset Geometry",
+                     detail: "Clear rotation, flips, straightening, perspective and lens corrections.",
+                     disabled: workspace.selection == nil || workspace.activeGeometry.isIdentity,
+                     shortcut: .resetGeometry) {
+            workspace.resetGeometry()
         }
 
         DepthEffectsControls(workspace: workspace)
@@ -114,6 +122,14 @@ struct PicturePanel: View {
                 }
             }
         }
+        .resetAction(title: "Reset Viewer",
+                     detail: "Fit the picture to the window and turn off the safe-zone guide.",
+                     disabled: !workspace.canResetViewer) {
+            workspace.resetViewer()
+        }
+
+        // Video-only on-device camera stabilisation, shown at the end of Picture (greyed out for stills).
+        StabilisationControls(workspace: workspace)
     }
 
     // MARK: Crop & Framing
@@ -347,12 +363,6 @@ struct PicturePanel: View {
                 workspace.flipPicture(horizontal: false)
             }
             Spacer(minLength: 0)
-            LuttyIconButton(title: "Reset Geometry", systemImage: "arrow.counterclockwise",
-                            detail: "Clear rotation, flips, straightening, perspective and lens corrections.",
-                            shortcut: .resetGeometry) {
-                workspace.resetGeometry()
-            }
-            .disabled(workspace.activeGeometry.isIdentity)
         }
         .disabled(workspace.selection == nil)
     }
@@ -423,6 +433,11 @@ struct PicturePanel: View {
             }
             .padding(.leading, 19)
             .disabled(workspace.selection == nil)
+        }
+        .resetAction(title: "Reset Perspective & Lens",
+                     detail: "Reset vertical and horizontal perspective, lens distortion, stretch and optical corrections.",
+                     disabled: !workspace.canResetPerspectiveAndLens) {
+            workspace.resetPerspectiveAndLens()
         }
     }
 

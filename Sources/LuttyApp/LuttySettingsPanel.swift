@@ -183,10 +183,28 @@ struct LuttySettingsPanel: View {
                         }
                     }
                 }
+                .resetAction(title: "Reset \(entry.group.rawValue) Shortcuts",
+                             detail: "Restore factory shortcuts for \(entry.group.rawValue).",
+                             disabled: !settings.shortcuts.hasOverrides(in: entry.group)) {
+                    cancelRecording()
+                    model.pendingConflict = nil
+                    var profile = settings.shortcuts
+                    profile.resetGroup(entry.group)
+                    settings.shortcuts = profile
+                }
             }
             LuttyDisclosure("Global Recording Cues", id: "settings.keys.recordCues", systemImage: "record.circle",
                             detail: globalCueProfile.enabled ? "On" : "Off") {
                 globalCueControls
+            }
+            .resetAction(title: "Reset Global Recording Cues",
+                         detail: "Restore default global cue keys and enabled state.",
+                         disabled: settings.record.globalCues == nil || settings.record.globalCues == RecordGlobalCueProfile()) {
+                cancelRecording()
+                model.cueMessage = nil
+                var prefs = settings.record
+                prefs.globalCues = nil
+                settings.record = prefs
             }
         }
     }
@@ -625,11 +643,26 @@ struct LuttySettingsPanel: View {
             LuttyDisclosure("Appearance", id: "settings.ui.appearance", systemImage: "circle.lefthalf.filled") {
                 appearanceControls
             }
+            .resetAction(title: "Reset Appearance",
+                         detail: "Restore Near Black theme and Tab Artwork defaults.",
+                         disabled: !settings.isOverridden("appearance.theme") && !settings.isOverridden("appearance.showArt")) {
+                settings.resetAppearance()
+            }
             LuttyDisclosure("Tooltips", id: "settings.ui.tooltips", systemImage: "text.bubble") {
                 tooltipControls
             }
+            .resetAction(title: "Reset Tooltips",
+                         detail: "Restore default tooltip visibility and timing.",
+                         disabled: settings.tooltips == TooltipPreferences()) {
+                settings.resetTooltips()
+            }
             LuttyDisclosure("Layout", id: "settings.ui.layout", systemImage: "rectangle.3.group") {
                 layoutControls
+            }
+            .resetAction(title: "Reset Layout",
+                         detail: "Restore the default selector, lanes, inspector, preview and overlays.",
+                         disabled: layout.current == LayoutPreferences.defaults) {
+                layout.change { $0.reset() }
             }
             LuttyDisclosure("Developer", id: "settings.ui.developer", systemImage: "hammer") {
                 LuttySettingToggleRow(
@@ -639,6 +672,11 @@ struct LuttySettingsPanel: View {
                     caption: "Labels each major part of the window with the name of the Swift type that draws it, in "
                         + "small faint text at its top-right corner. Labels ignore clicks and never appear in captures."
                 )
+            }
+            .resetAction(title: "Reset Developer Mode",
+                         detail: "Turn Developer Mode off.",
+                         disabled: !settings.developerMode) {
+                _ = try? settings.reset(key: "tools.developerMode")
             }
         }
     }
@@ -797,6 +835,12 @@ struct LuttySettingsPanel: View {
             LuttyDisclosure("Enhance", id: "settings.editing.enhance", systemImage: "wand.and.rays") {
                 EnhanceSettings()
             }
+            .resetAction(title: "Reset Enhance Defaults",
+                         detail: "Restore default Enhance steps for photos and video.",
+                         disabled: !settings.isOverridden("editing.enhance.stillSteps")
+                             && !settings.isOverridden("editing.enhance.videoSteps")) {
+                settings.resetEnhanceSteps()
+            }
             LuttyDisclosure("Styles", id: "settings.editing.styles", systemImage: Page.looks.icon) {
                 LuttySettingSliderRow(key: "editing.stylePreviewDelay",
                                       value: $settings.stylePreviewDelay,
@@ -806,8 +850,18 @@ struct LuttySettingsPanel: View {
                     Self.seconds($0)
                 }
             }
+            .resetAction(title: "Reset Style Preview Delay",
+                         detail: "Restore the default hover preview delay.",
+                         disabled: !settings.isOverridden("editing.stylePreviewDelay")) {
+                _ = try? settings.reset(key: "editing.stylePreviewDelay")
+            }
             LuttyDisclosure("Brushes", id: "settings.editing.brushes", systemImage: "paintbrush.pointed") {
                 brushDefaultsSettings
+            }
+            .resetAction(title: "Reset Brush Defaults",
+                         detail: "Restore factory brush size, hardness and feather defaults.",
+                         disabled: StyleBrushDefaults.allKeys.allSatisfy { !settings.isOverridden($0) }) {
+                settings.resetBrushDefaults()
             }
             LuttyDisclosure("My Auto", id: "settings.editing.myAuto", systemImage: "wand.and.stars") {
                 PersonalAutoSettings(showsTitle: false)
@@ -815,13 +869,33 @@ struct LuttySettingsPanel: View {
             LuttyDisclosure("Place Names", id: "settings.editing.places", systemImage: "mappin.and.ellipse") {
                 placeNamesSettings
             }
+            .resetAction(title: "Reset Place Names Setting",
+                         detail: "Turn off place-name lookups without deleting saved place names.",
+                         disabled: !settings.lookUpPlaceNames) {
+                _ = try? settings.reset(key: "media.placeNames.enabled")
+            }
             LuttyDisclosure("Export & Photos", id: "settings.editing.export", systemImage: "square.and.arrow.up") {
                 exportAndPhotosSettings
+            }
+            .resetAction(title: "Reset Export & Photos",
+                         detail: "Restore None (Recents) album and turn off automatic caption copy.",
+                         disabled: !model.customPhotosAlbumMode
+                             && settings.photosDestinationAlbum == nil
+                             && !settings.copyCaptionAfterExport) {
+                model.customPhotosAlbumMode = false
+                model.customPhotosAlbumDraft = ""
+                settings.photosDestinationAlbum = nil
+                settings.copyCaptionAfterExport = false
             }
             LuttyDisclosure("Media Tools", id: "settings.editing.mediaTools", systemImage: "wrench.and.screwdriver") {
                 VStack(alignment: .leading, spacing: 10) {
                     FFmpegControls(settings: settings)
                 }
+            }
+            .resetAction(title: "Reset Media Tools",
+                         detail: "Clear custom FFmpeg and FFprobe paths to use Automatic.",
+                         disabled: settings.ffmpegPath == nil && settings.ffprobePath == nil) {
+                settings.configureMediaTools(ffmpeg: "", ffprobe: "")
             }
         }
     }
@@ -857,10 +931,6 @@ struct LuttySettingsPanel: View {
             }
             LuttyRowNote("New brush layers start with these, and the reset arrows beside the brush sliders "
                          + "return to them. Size is relative to the picture's shorter side. Retouch tools keep their own size.")
-            LuttyIconButton(title: "Restore Brush Defaults", systemImage: "arrow.counterclockwise", showsTitle: true) {
-                settings.resetBrushDefaults()
-            }
-            .disabled(StyleBrushDefaults.allKeys.allSatisfy { !settings.isOverridden($0) })
         }
     }
 

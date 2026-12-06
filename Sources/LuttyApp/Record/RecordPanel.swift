@@ -27,18 +27,55 @@ struct RecordPanel: View {
                 LuttyDisclosure("Background and Content", id: "record.attachments", systemImage: "photo.on.rectangle") {
                     attachments
                 }
+                .resetAction(title: "Reset Background and Content",
+                             detail: "Clear background and content attachments.",
+                             disabled: record.phase != .idle || record.areAttachmentsDefault) {
+                    record.resetAttachments()
+                }
                 LuttyDisclosure("Layout", id: "record.layout", systemImage: "rectangle.3.group",
                                 detail: record.layoutName) { layout }
+                    .resetAction(title: "Reset Layout",
+                                 detail: record.hasCustomizedActiveLayout
+                                     ? "Reset the active layout to its template."
+                                     : "Return to the default Presenter layout.",
+                                 disabled: record.phase != .idle
+                                     || (record.layoutID == "presenter" && !record.hasCustomizedActiveLayout)) {
+                        if record.hasCustomizedActiveLayout {
+                            record.resetLayoutToTemplate()
+                        } else {
+                            record.layoutID = "presenter"
+                        }
+                    }
                 LuttyDisclosure("Layout Parts", id: "record.layoutParts", systemImage: "square.3.layers.3d",
                                 detail: "\(record.activeLayout.unifiedLayerOrder().count)") {
                     RecordLayoutPartsContent(studio: record.captureStudioAdapter())
                 }
+                .resetAction(title: "Reset Layout Parts",
+                             detail: "Reset all layout parts to the active template.",
+                             disabled: record.phase != .idle || !record.hasCustomizedActiveLayout) {
+                    record.resetLayoutToTemplate()
+                }
+                let styleTargetID = record.captureStudioAdapter().effectiveInspectorTargetID
                 LuttyDisclosure("Styles", id: "record.styles", systemImage: "paintbrush",
                                 detail: selectedStyleDetail) {
                     RecordStylesContent(studio: record.captureStudioAdapter())
                 }
+                .resetAction(title: "Reset Part Style",
+                             detail: "Reset the selected layout part to its template defaults.",
+                             disabled: record.phase != .idle
+                                 || styleTargetID == nil
+                                 || !(styleTargetID.map { record.hasCustomizedPart(partID: $0) } ?? false)) {
+                    if let styleTargetID {
+                        record.resetPartToTemplate(partID: styleTargetID)
+                    }
+                }
                 LuttyDisclosure("Save To", id: "record.save", systemImage: "folder") { saveTo }
                 LuttyDisclosure("Formats", id: "record.formats", systemImage: "slider.horizontal.3") { formats }
+                    .resetAction(title: "Reset Formats",
+                                 detail: "Restore default codecs, 30 fps screen rate, cursor and pointer log settings.",
+                                 disabled: record.phase != .idle || record.areFormatsDefault) {
+                        record.resetFormats()
+                    }
                 LuttyDisclosure("Permissions", id: "record.permissions", systemImage: "lock.shield",
                                 revealed: record.needsPermission && record.phase == .idle) { permissions }
             }

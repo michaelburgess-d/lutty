@@ -122,6 +122,41 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         return copy
     }
 
+    public var hasLightAdjustments: Bool {
+        exposure != 0 || brilliance != 0 || contrast != 0 || highlights != 0 || shadows != 0 || blackPoint != 0
+    }
+
+    public mutating func resetLight() {
+        exposure = 0
+        brilliance = 0
+        contrast = 0
+        highlights = 0
+        shadows = 0
+        blackPoint = 0
+    }
+
+    public var hasColorAdjustments: Bool {
+        saturation != 0 || vibrance != 0 || warmth != 0 || tint != 0
+    }
+
+    public mutating func resetColor() {
+        saturation = 0
+        vibrance = 0
+        warmth = 0
+        tint = 0
+    }
+
+    public func hasDetailAdjustments(includeVignette: Bool = true) -> Bool {
+        definition != 0 || noiseReduction != 0 || sharpness != 0 || (includeVignette && vignette != 0)
+    }
+
+    public mutating func resetDetail(includeVignette: Bool = true) {
+        definition = 0
+        noiseReduction = 0
+        sharpness = 0
+        if includeVignette { vignette = 0 }
+    }
+
     public func normalized() -> PictureAdjustments {
         var copy = self
         copy.depth = depth?.normalized()

@@ -208,6 +208,11 @@ struct GenerationPanel: View {
                 GenerationPromptField(workspace: workspace, model: model, draft: draft,
                                       title: "Describe what to make", height: GenerationComposer.promptHeight)
             }
+            .resetAction(title: "Clear Prompt",
+                         detail: "Clear the prompt text.",
+                         disabled: draft.prompt.isEmpty) {
+                draft.prompt = ""
+            }
             GenerationModelShelfGrid(workspace: workspace, model: model, draft: draft,
                                      chooseModels: chooseModels(for: draft))
             GenerationModelOptions(draft: draft)
@@ -254,6 +259,11 @@ struct GenerationPanel: View {
             LuttyDisclosure("Prompt", id: "generation.prompt") {
                 cleanupPresets
                 GenerationPromptField(workspace: workspace, model: model, draft: draft)
+            }
+            .resetAction(title: "Clear Prompt",
+                         detail: "Clear the prompt text.",
+                         disabled: draft.prompt.isEmpty) {
+                draft.prompt = ""
             }
             LuttyDisclosure("Review", id: "generation.review") {
                 GenerationReviewButton(workspace: workspace, model: model, draft: draft)

@@ -66,6 +66,11 @@ struct CompositePanel: View {
                         detail: composite.activeLayoutName) {
             layoutsContent
         }
+        .resetAction(title: "Reset Layout",
+                     detail: "Reset this scene's layout customizations to its template.",
+                     disabled: composite.isPlaying || !composite.hasCustomizedActiveLayout) {
+            composite.resetStudioLayoutToTemplate()
+        }
         LuttyDisclosure("Regions", id: "record.composite.regions", systemImage: "viewfinder.rectangular",
                         detail: regionsSectionDetail,
                         busy: composite.isDetectingRegions,
@@ -77,9 +82,24 @@ struct CompositePanel: View {
                         detail: "\(composite.activeEditableLayout.unifiedLayerOrder().count)") {
             RecordLayoutPartsContent(studio: record.compositeStudioAdapter())
         }
+        .resetAction(title: "Reset Layout Parts",
+                     detail: "Reset all layout parts to the active template.",
+                     disabled: composite.isPlaying || !composite.hasCustomizedActiveLayout) {
+            composite.resetStudioLayoutToTemplate()
+        }
+        let styleTargetID = record.compositeStudioAdapter().effectiveInspectorTargetID
         LuttyDisclosure("Styles", id: "record.composite.styles", systemImage: "paintbrush",
                         detail: selectedStudioStyleDetail) {
             RecordStylesContent(studio: record.compositeStudioAdapter())
+        }
+        .resetAction(title: "Reset Part Style",
+                     detail: "Reset the selected layout part to its template defaults.",
+                     disabled: composite.isPlaying
+                         || styleTargetID == nil
+                         || !(styleTargetID.map { composite.hasCustomizedStudioPart($0) } ?? false)) {
+            if let styleTargetID {
+                composite.resetStudioPartToTemplate(styleTargetID)
+            }
         }
         LuttyDisclosure("Scene", id: "record.composite.scene", systemImage: "film.stack",
                         detail: composite.selectedScene.map { $0.name ?? composite.project.layout(forID: $0.layoutID)?.name ?? $0.layoutID }) {
@@ -95,10 +115,20 @@ struct CompositePanel: View {
         LuttyDisclosure("Audio", id: "record.composite.audio", systemImage: "waveform") {
             audioContent
         }
+        .resetAction(title: "Reset Composite Audio",
+                     detail: "Restore default primary voice, levels, ducking and fades.",
+                     disabled: composite.project.audio == CompositeAudioSettings()) {
+            composite.resetAudioSettings()
+        }
         LuttyDisclosure("Output", id: "record.composite.output", systemImage: "square.and.arrow.up",
                         detail: composite.isExporting ? "\(Int((composite.exportProgress * 100).rounded()))%" : nil,
                         revealed: composite.isExporting) {
             outputContent
+        }
+        .resetAction(title: "Reset Composite Output",
+                     detail: "Restore default canvas size, frame rate, format, dynamic range and preview settings.",
+                     disabled: composite.isExporting || composite.project.output == CompositeOutputSettings()) {
+            composite.resetOutputSettings()
         }
     }
 

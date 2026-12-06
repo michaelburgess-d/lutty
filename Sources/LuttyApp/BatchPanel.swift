@@ -33,6 +33,11 @@ struct BatchPanel: View {
 
     var body: some View {
         LuttyDisclosure("Selection", id: "batch.selection") { selectionSection }
+            .resetAction(title: "Reset Selection & Sorting",
+                         detail: "Clear the selection and restore default sorting and grouping.",
+                         disabled: !workspace.canResetBatchSelectionSection) {
+                workspace.resetBatchSelectionSection()
+            }
         // A tutorial step on a control inside a section holds that section open.
         LuttyDisclosure("Apply", id: "batch.apply", revealed: expects { step in
             if case .applyKind = step { return true }

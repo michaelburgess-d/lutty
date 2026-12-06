@@ -707,6 +707,46 @@ final class RecordWorkspace: ObservableObject {
         return activeLayout != template
     }
 
+    func hasCustomizedPart(partID: String) -> Bool {
+        guard let template = CompositeLayout.builtIn(id: layoutID),
+              let originalSlot = template.slot(id: partID),
+              let currentSlot = activeLayout.slot(id: partID) else {
+            return false
+        }
+        return currentSlot != originalSlot
+    }
+
+    var areAttachmentsDefault: Bool {
+        background == nil && content1 == nil && content2 == nil && !copyAttachments
+    }
+
+    func resetAttachments() {
+        guard phase == .idle else { return }
+        background = nil
+        content1 = nil
+        content2 = nil
+        copyAttachments = false
+    }
+
+    var areFormatsDefault: Bool {
+        cameraCodec == .hevc
+            && screenCodec == .hevc
+            && screenFrameRate == 30
+            && !screenFullRetina
+            && !recordPointerLog
+            && showsCursor
+    }
+
+    func resetFormats() {
+        guard phase == .idle else { return }
+        cameraCodec = .hevc
+        screenCodec = .hevc
+        screenFrameRate = 30
+        screenFullRetina = false
+        recordPointerLog = false
+        showsCursor = true
+    }
+
     var canRelaunchAppBundle: Bool {
         Bundle.main.bundleURL.pathExtension.lowercased() == "app" && !blocksQuit
     }

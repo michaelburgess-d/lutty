@@ -84,6 +84,25 @@ public struct PictureGeometry: Codable, Equatable, Hashable, Sendable {
 
     public var hasPerspective: Bool { vertical != 0 || horizontal != 0 }
 
+    /// True when any Perspective & Lens field differs from factory defaults.
+    public var hasPerspectiveOrLensAdjustments: Bool {
+        let value = normalized
+        return value.hasPerspective || value.distortion != 0 || value.stretch != 1 ||
+            value.removeVignetting || value.removeFringing || !value.rawLensCorrection
+    }
+
+    /// Resets Perspective & Lens fields while preserving orientation (`quarterTurns`, flips) and `straighten`.
+    public mutating func resetPerspectiveAndLens() {
+        vertical = 0
+        horizontal = 0
+        focalLength35 = nil
+        distortion = 0
+        stretch = 1
+        removeVignetting = false
+        removeFringing = false
+        rawLensCorrection = true
+    }
+
     /// True when the picture is rendered with identical pixels to the source.
     public var isIdentity: Bool {
         let value = normalized

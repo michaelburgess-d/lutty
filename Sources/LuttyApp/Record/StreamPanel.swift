@@ -464,6 +464,11 @@ struct StreamPanel: View {
         ) {
             displaySection
         }
+        .resetAction(title: "Reset Display Settings",
+                     detail: "Restore 1080p, 30 fps, Automatic output mode, Pointer Guard on and Safe Area off.",
+                     disabled: stream.isOnAir || stream.isDisplaySettingsDefault) {
+            stream.resetDisplaySettings()
+        }
 
         LuttyDisclosure(
             "Sound",

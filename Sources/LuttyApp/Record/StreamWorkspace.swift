@@ -173,6 +173,33 @@ final class StreamWorkspace: ObservableObject {
         pendingOnAirResize != nil || pendingOnAirFrameRate != nil
     }
 
+    var isDisplaySettingsDefault: Bool {
+        selectedPreset == .fullHD
+            && displaySize == .fullHD
+            && frameRate == .fps30
+            && outputModePreference == .automatic
+            && pointerGuardEnabled
+            && !showSafeArea
+            && !hasPendingDisplayChange
+    }
+
+    func resetDisplaySettings() {
+        guard !isOnAir else { return }
+        pendingOnAirResize = nil
+        pendingOnAirFrameRate = nil
+        customSizeError = nil
+        selectedPreset = .fullHD
+        displaySize = .fullHD
+        customWidthText = "\(StreamDisplaySize.fullHD.width)"
+        customHeightText = "\(StreamDisplaySize.fullHD.height)"
+        requestFrameRate(.fps30)
+        outputModePreference = .automatic
+        pointerGuardEnabled = true
+        showSafeArea = false
+        syncCompositorConfiguration()
+        persistStreamPreferences()
+    }
+
     var currentShareTargetName: String {
         switch activeRoute {
         case let .virtualDisplay(_, name, _, _):

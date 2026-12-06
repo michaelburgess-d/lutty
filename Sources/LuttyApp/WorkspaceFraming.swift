@@ -388,7 +388,7 @@ extension Workspace {
         AccessibilityNotification.Announcement(message).post()
     }
 
-    private func currentDraftGrade() -> Grade {
+    func currentDraftGrade() -> Grade {
         var settings = grade
         if cropEditing {
             settings.crop = cropPreset
@@ -400,7 +400,7 @@ extension Workspace {
         return settings
     }
 
-    private func applyFramingMutation(_ settings: Grade, label: String) {
+    func applyFramingMutation(_ settings: Grade, label: String) {
         if cropEditing {
             cropPreset = settings.crop
             cropRegion.customRatio = settings.customCropRatio

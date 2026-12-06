@@ -62,6 +62,11 @@ struct GenerationModelOptions: View {
                             expanded: $draft.optionsExpanded) {
                 options(details)
             }
+            .resetAction(title: "Reset Model Options",
+                         detail: "Return all model options to Automatic.",
+                         disabled: !draft.hasCustomOptions) {
+                draft.resetOptions()
+            }
             .accessibilityIdentifier("lutty.generation.modelOptions")
         }
     }
@@ -260,6 +265,11 @@ struct GenerationReferences: View {
                     .disabled(useSelectedBlocker != nil)
                     .accessibilityHint(useSelectedBlocker ?? "")
                 }
+            }
+            .resetAction(title: "Clear References",
+                         detail: "Remove all attached reference files.",
+                         disabled: draft.references.isEmpty) {
+                draft.references = []
             }
         }
     }

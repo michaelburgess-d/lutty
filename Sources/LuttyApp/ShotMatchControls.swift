@@ -660,6 +660,11 @@ struct MatchLayerCard: View {
                     .disabled(!parameters.hasFineTune)
                 }
             }
+            .resetAction(title: "Reset Match Fine-Tune",
+                         detail: "Return Exposure, Warmth, Tint and Contrast to the computed match values.",
+                         disabled: !parameters.hasFineTune) {
+                workspace.resetShotMatchFineTune(shotSectionID: shotID)
+            }
             if !expanded {
                 Text(ShotMatchFormat.fineTuneSummary(parameters))
                     .font(LuttyTheme.secondaryFont.monospacedDigit())

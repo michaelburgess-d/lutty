@@ -57,6 +57,11 @@ struct StylesPanel: View {
                 .disabled(workspace.selection == nil)
         }
         .accessory { addLayerMenu }
+        .resetAction(title: "Reset Style Layers",
+                     detail: "Remove all style layers and look adjustments.",
+                     disabled: !workspace.canResetStyleLayers) {
+            workspace.resetStyleLayers()
+        }
         .paletteTarget(.styleLayers)
         .onChange(of: workspace.selectedStyleLayer) { _, _ in
             if workspace.isEditingAdjustmentLayer {
@@ -70,7 +75,10 @@ struct StylesPanel: View {
                 layers: workspace.displayedStyleLayers,
                 brush: $workspace.styleBrush,
                 choices: workspace.styleLayerChoices,
-                onEditingChanged: workspace.sliderEditing
+                onEditingChanged: workspace.sliderEditing,
+                canResetSettings: workspace.canResetStyleLayerSettings(layer),
+                onResetSettings: { workspace.resetStyleLayerSettings(layer.id) },
+                onResetTexture: { workspace.resetStyleLayerTexture(layer.id) }
             )
             .disabled(workspace.selection == nil)
 
@@ -83,7 +91,9 @@ struct StylesPanel: View {
                 onFillMask: { workspace.fillStyleLayerMask($0) },
                 onClearMask: { workspace.clearStyleLayerMask($0) },
                 onDuplicateInverted: { workspace.duplicateStyleLayerWithInvertedMask($0) },
-                onOpenBrushSettings: { workspace.openBrushDefaultSettings() }
+                onOpenBrushSettings: { workspace.openBrushDefaultSettings() },
+                canResetMask: workspace.canResetStyleLayerMask(layer),
+                onResetMask: { workspace.resetStyleLayerMask(layer.id) }
             )
             .disabled(workspace.selection == nil)
         }
@@ -102,6 +112,7 @@ struct StylesPanel: View {
                                           showsHeaderReset: false,
                                           onResetAll: { workspace.resetAdjustmentLayer(layer.id) },
                                           onResetRGB: { workspace.resetTonalRGB(range: $0, channel: $1, forLayer: layer.id) },
+                                          onResetGroup: { workspace.resetPictureAdjustmentGroup($0, mode: .adjustmentLayer, layerID: layer.id) },
                                           rendersScene: workspace.grade.rendersScene)
                     .disabled(workspace.selection == nil)
             } else {
@@ -147,7 +158,8 @@ struct StylesPanel: View {
                                                   ?? "Shot Offsets",
                                               showsHeader: false,
                                               showsHeaderReset: false,
-                                              onResetControl: { workspace.resetShotPictureControl($0, title: $1) })
+                                              onResetControl: { workspace.resetShotPictureControl($0, title: $1) },
+                                              onResetGroup: { workspace.resetPictureAdjustmentGroup($0, mode: .shotDelta) })
                         .disabled(workspace.selection == nil || !workspace.canEditActiveShotPicture)
                 } else {
                     PictureAdjustmentControls(adjustments: $workspace.grade.picture,
@@ -155,12 +167,18 @@ struct StylesPanel: View {
                                               onAuto: { workspace.runAutoStyleControls([$0]) },
                                               autoNotes: currentAutoNotes, paletteAnchors: true,
                                               showsHeader: false,
-                                              onResetRGB: { workspace.resetTonalRGB(range: $0, channel: $1, forLayer: nil) })
+                                              onResetRGB: { workspace.resetTonalRGB(range: $0, channel: $1, forLayer: nil) },
+                                              onResetGroup: { workspace.resetPictureAdjustmentGroup($0, mode: .clip) })
                         .disabled(workspace.selection == nil)
                 }
             }
         }
         .accessory { adjustmentsActionsMenu }
+        .resetAction(title: "Reset Adjustments",
+                     detail: "Reset the active adjustment sliders to neutral.",
+                     disabled: !workspace.canResetActiveAdjustments) {
+            workspace.resetActiveAdjustments()
+        }
 
         LuttyDisclosure("Style Library", id: "styles.library", systemImage: "camera.filters",
                         revealed: tutorialStyle != nil) {
@@ -232,6 +250,11 @@ struct StylesPanel: View {
                     }
                 }
             }
+        }
+        .resetAction(title: "Reset Style Library Filters",
+                     detail: "Clear the style search and collection filter.",
+                     disabled: !workspace.canResetStyleLibraryFilters) {
+            workspace.resetStyleLibraryFilters()
         }
         .id("lutty.styles.library.header")
         .onChange(of: workspace.searchFocusRequest, initial: true) { _, request in
@@ -319,6 +342,11 @@ struct StylesPanel: View {
                     }.joined(separator: " / "))
             }
             RecipeControls(workspace: workspace, batch: false)
+        }
+        .resetAction(title: "Reset Source Settings",
+                     detail: "Restore the default input profile, rendering and Source Auto.",
+                     disabled: !workspace.canResetSourceSettings) {
+            workspace.resetSourceSettings()
         }
     }
 

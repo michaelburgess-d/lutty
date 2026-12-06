@@ -144,6 +144,11 @@ struct MediaPanel: View {
                 set: { workspace.workflow.mediaMarkFilter = $0 }
             ), choices: [.init(nil, "All")] + MediaMark.allCases.map { .init($0, $0.title) })
         }
+        .resetAction(title: "Reset Search & Filter",
+                     detail: "Clear search text, filters, sort, grouping and mark filter.",
+                     disabled: !workspace.canResetMediaSearchAndFilter) {
+            workspace.resetMediaSearchAndFilter()
+        }
         .onChange(of: workspace.searchFocusRequest, initial: true) { _, request in
             guard request?.target == .mediaInspector else { return }
             if LuttySettings.shared.isSectionExpanded("media.filter", default: LuttySectionRegistry.defaultExpanded) {
@@ -158,6 +163,12 @@ struct MediaPanel: View {
         }
         LuttyDisclosure("Selection", id: "media.selection") {
             selectionControls
+        }
+        .resetAction(title: "Clear Selection",
+                     detail: "Deselect every file in the selection.",
+                     disabled: workspace.batchSelection.isEmpty,
+                     shortcut: .clearSelection) {
+            workspace.clearSelection()
         }
         if workspace.selection != nil {
             MediaInfoSection(workspace: workspace)

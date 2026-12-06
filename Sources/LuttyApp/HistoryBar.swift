@@ -1,7 +1,7 @@
 import LuttyCore
 import SwiftUI
 
-/// Edit History status-bar item (plan 58): opens the Edit History popover anchored above the lower-left status bar.
+/// Edit History status-bar item (plan 58): opens the Edit History popover anchored above the lower-right status bar.
 struct HistoryStatusItem: View {
     let history: EditHistory
     let scope: EditScope?
@@ -324,5 +324,125 @@ private struct RecordCaptureHistoryQuickButtons: View {
             apply(direction)
         }
         .disabled(!canApply)
+    }
+}
+
+/// Live Undo and Redo controls at the right end of `StatusLine`, following the active `HistoryDocument`
+/// (media edits, Unify reel, Record › Composite, or Record › Capture Layout Studio).
+struct HistoryUndoRedoStatusItems: View {
+    let history: EditHistory
+    var reel: UnifyWorkspace? = nil
+    var composite: CompositeWorkspace? = nil
+    var recordCapture: RecordWorkspace? = nil
+    var hasPendingAutoFrameUndo: Bool = false
+    var showsTitles: Bool = true
+    let apply: (EditDirection) -> Void
+
+    var body: some View {
+        if let reel {
+            ReelHistoryUndoRedoStatusItems(unify: reel, showsTitles: showsTitles, apply: apply)
+        } else if let composite {
+            CompositeHistoryUndoRedoStatusItems(composite: composite, showsTitles: showsTitles, apply: apply)
+        } else if let recordCapture {
+            RecordCaptureHistoryUndoRedoStatusItems(record: recordCapture, showsTitles: showsTitles, apply: apply)
+        } else {
+            editItems
+        }
+    }
+
+    @ViewBuilder
+    private var editItems: some View {
+        let undo = history.availability(.undo)
+        let canUndo = undo.canApply || hasPendingAutoFrameUndo
+        let undoTooltip = hasPendingAutoFrameUndo
+            ? "Undo Auto Frame"
+            : (undo.entry.map { "Undo \($0.label)" } ?? "Undo")
+        let undoDetail = hasPendingAutoFrameUndo
+            ? "Restore the crop from before the Auto Frame suggestion."
+            : (undo.reason ?? undo.entry.map { "Undo \($0.label)." } ?? "No edits to undo.")
+
+        let redo = history.availability(.redo)
+        let redoTooltip = redo.entry.map { "Redo \($0.label)" } ?? "Redo"
+        let redoDetail = redo.reason ?? redo.entry.map { "Redo \($0.label)." } ?? "No edits to redo."
+
+        StatusItem(id: "undo", symbol: "arrow.uturn.backward", title: "Undo", showsTitle: showsTitles,
+                   active: canUndo, enabled: canUndo, tooltip: undoTooltip, detail: undoDetail,
+                   shortcut: .undo) {
+            apply(.undo)
+        }
+        StatusItem(id: "redo", symbol: "arrow.uturn.forward", title: "Redo", showsTitle: showsTitles,
+                   active: redo.canApply, enabled: redo.canApply, tooltip: redoTooltip, detail: redoDetail,
+                   shortcut: .redo) {
+            apply(.redo)
+        }
+    }
+}
+
+private struct ReelHistoryUndoRedoStatusItems: View {
+    @ObservedObject var unify: UnifyWorkspace
+    let showsTitles: Bool
+    let apply: (EditDirection) -> Void
+
+    var body: some View {
+        item(.undo, id: "undo", symbol: "arrow.uturn.backward", canApply: unify.canUndo, title: unify.undoTitle)
+        item(.redo, id: "redo", symbol: "arrow.uturn.forward", canApply: unify.canRedo, title: unify.redoTitle)
+    }
+
+    private func item(_ direction: EditDirection, id: String, symbol: String, canApply: Bool, title: String?) -> some View {
+        let tooltip = canApply ? (title ?? "\(direction.title) Unify Change") : direction.title
+        let detail = canApply
+            ? "\(title ?? "\(direction.title) Unify Change"). Grade edits are undone on their own tabs."
+            : "No Unify change to \(direction.title.lowercased())."
+        return StatusItem(id: id, symbol: symbol, title: direction.title, showsTitle: showsTitles,
+                          active: canApply, enabled: canApply, tooltip: tooltip, detail: detail,
+                          shortcut: direction == .undo ? .undo : .redo) {
+            apply(direction)
+        }
+    }
+}
+
+private struct CompositeHistoryUndoRedoStatusItems: View {
+    @ObservedObject var composite: CompositeWorkspace
+    let showsTitles: Bool
+    let apply: (EditDirection) -> Void
+
+    var body: some View {
+        item(.undo, id: "undo", symbol: "arrow.uturn.backward", canApply: composite.canUndo, title: composite.undoTitle)
+        item(.redo, id: "redo", symbol: "arrow.uturn.forward", canApply: composite.canRedo, title: composite.redoTitle)
+    }
+
+    private func item(_ direction: EditDirection, id: String, symbol: String, canApply: Bool, title: String?) -> some View {
+        let tooltip = canApply ? (title ?? "\(direction.title) Composite Change") : direction.title
+        let detail = canApply
+            ? "\(title ?? "\(direction.title) Composite Change")."
+            : "No Composite change to \(direction.title.lowercased())."
+        return StatusItem(id: id, symbol: symbol, title: direction.title, showsTitle: showsTitles,
+                          active: canApply, enabled: canApply, tooltip: tooltip, detail: detail,
+                          shortcut: direction == .undo ? .undo : .redo) {
+            apply(direction)
+        }
+    }
+}
+
+private struct RecordCaptureHistoryUndoRedoStatusItems: View {
+    @ObservedObject var record: RecordWorkspace
+    let showsTitles: Bool
+    let apply: (EditDirection) -> Void
+
+    var body: some View {
+        item(.undo, id: "undo", symbol: "arrow.uturn.backward", canApply: record.canUndoLayout, title: record.undoLayoutTitle)
+        item(.redo, id: "redo", symbol: "arrow.uturn.forward", canApply: record.canRedoLayout, title: record.redoLayoutTitle)
+    }
+
+    private func item(_ direction: EditDirection, id: String, symbol: String, canApply: Bool, title: String?) -> some View {
+        let tooltip = canApply ? (title ?? "\(direction.title) Layout Change") : direction.title
+        let detail = canApply
+            ? "\(title ?? "\(direction.title) Layout Change")."
+            : "No Layout change to \(direction.title.lowercased())."
+        return StatusItem(id: id, symbol: symbol, title: direction.title, showsTitle: showsTitles,
+                          active: canApply, enabled: canApply, tooltip: tooltip, detail: detail,
+                          shortcut: direction == .undo ? .undo : .redo) {
+            apply(direction)
+        }
     }
 }

@@ -320,6 +320,11 @@ struct ExportPanel: View {
             destinationControls
             Toggle("Include Location", isOn: $workspace.exportLocation)
         }
+        .resetAction(title: "Reset Output Settings",
+                     detail: "Restore default framing, fill, scope, destination and format options.",
+                     disabled: workspace.isExportOutputSettingsDefault) {
+            workspace.resetExportOutputSettings()
+        }
         .paletteTarget(.exportSettings)
         PostNotesSection(workspace: workspace)
         LuttyDisclosure("Export", id: "export.deliver", systemImage: "square.and.arrow.up",

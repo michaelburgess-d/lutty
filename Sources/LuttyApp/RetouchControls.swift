@@ -125,6 +125,11 @@ struct RetouchControls: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .resetAction(title: "Reset Retouch",
+                     detail: "Clear all retouch spots and strokes on this item.",
+                     disabled: workspace.selection == nil || totalEditCount == 0) {
+            workspace.clearAllRetouch()
+        }
         .paletteTarget(.retouch)
         .onChange(of: workspace.selection) { _, _ in disclosure.showsUnavailable = false }
     }
@@ -542,18 +547,15 @@ struct RetouchControls: View {
                     ))
                     .optionTooltip("Flip Vertical", detail: "Mirror sampled donor texture top to bottom.")
                     Spacer(minLength: 0)
-                    LuttyIconButton(
-                        title: "Reset Source Transform",
-                        systemImage: "arrow.counterclockwise",
-                        detail: "Reset scale, rotation, and flips to identity."
-                    ) {
-                        workspace.resetRetouchSourceTransform()
-                    }
-                    .disabled(transform.isIdentity)
                 }
                 .font(LuttyTheme.secondaryFont)
             }
             .padding(.leading, 14)
+        }
+        .resetAction(title: "Reset Source Transform",
+                     detail: "Reset scale, rotation and flips to identity.",
+                     disabled: transform.isIdentity) {
+            workspace.resetRetouchSourceTransform()
         }
     }
 

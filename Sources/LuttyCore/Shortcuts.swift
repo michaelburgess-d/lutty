@@ -645,6 +645,26 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
         overrides[action.rawValue] = nil
     }
 
+    public func hasOverrides(in group: ShortcutAction.Group) -> Bool {
+        ShortcutAction.allCases.contains { $0.group == group && overrides[$0.rawValue] != nil }
+    }
+
+    /// Restores every action in `group` to its factory bindings, disabling any conflicting override outside `group`
+    /// so the resulting profile stays conflict-free.
+    public mutating func resetGroup(_ group: ShortcutAction.Group) {
+        let groupActions = ShortcutAction.allCases.filter { $0.group == group }
+        for action in groupActions {
+            overrides[action.rawValue] = nil
+        }
+        for action in groupActions {
+            for defaultChord in action.defaults {
+                for conflict in conflicts(for: defaultChord, assigning: action) where conflict.group != group {
+                    set(nil, for: conflict)
+                }
+            }
+        }
+    }
+
     public func matching(_ chord: ShortcutChord, in scopes: Set<ShortcutScope>,
                          accepting: (ShortcutAction) -> Bool = { _ in true }) -> ShortcutAction? {
         ShortcutAction.allCases.first { action in

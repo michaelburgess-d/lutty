@@ -2,7 +2,7 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-struct CustomExportSettings {
+struct CustomExportSettings: Equatable {
     var longEdge = ""
     var aspect = "original"
     var imageFormat = MediaFormats.StillFormat.jpeg

@@ -158,6 +158,11 @@ struct PostNotesSection: View {
                 }
             }
         }
+        .resetAction(title: "Clear Post Notes",
+                     detail: "Clear caption and alt text for this item.",
+                     disabled: !hasSelection || (notes.caption.isEmpty && notes.altText.isEmpty)) {
+            workspace.clearPostNotes()
+        }
     }
 
     private var captionBinding: Binding<String> {

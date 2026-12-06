@@ -455,6 +455,11 @@ struct TextOverlayEditor: View {
                                defaultValue: 1)
                 }
             }
+            .resetAction(title: "Reset Canvas Scale",
+                         detail: "Reset width and height scale to 100%.",
+                         disabled: abs((overlay.scaleX ?? 1) - 1) < 1e-6 && abs((overlay.scaleY ?? 1) - 1) < 1e-6) {
+                workspace.resetTextOverlayCanvasScale(overlay.id)
+            }
             if overlay.kind == .title {
                 Toggle("Solid background", isOn: Binding(get: { overlay.background != nil }, set: { enabled in
                     update { $0.background = enabled ? .black : nil }

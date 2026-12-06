@@ -47,12 +47,10 @@ struct AudioPanel: View {
                 channels
             }
         }
-        .accessory {
-            LuttyIconButton(title: "Reset Audio", systemImage: "arrow.counterclockwise",
-                            detail: "Restore the track and reset its audio adjustments.") {
-                workspace.grade.audio = AudioEdits()
-            }
-            .disabled(workspace.grade.audio.isNeutral)
+        .resetAction(title: "Reset Audio Track",
+                     detail: "Restore the audio track and clear track and channel mutes.",
+                     disabled: !workspace.grade.audio.hasTrackAdjustments) {
+            workspace.resetAudioTrack()
         }
     }
 
@@ -105,6 +103,11 @@ struct AudioPanel: View {
             ForEach(AudioEdits.EQBand.allCases) { band in
                 bandControl(band)
             }
+        }
+        .resetAction(title: "Reset Equalizer",
+                     detail: "Reset all equalizer bands to 0 dB.",
+                     disabled: !workspace.grade.audio.hasEQAdjustments) {
+            workspace.resetAudioEqualizer()
         }
         .paletteTarget(.audioEqualizer)
     }
@@ -189,6 +192,11 @@ struct AudioPanel: View {
                 }
             }
         }
+        .resetAction(title: "Reset Audio Level",
+                     detail: "Reset audio gain and loudness normalization.",
+                     disabled: !workspace.grade.audio.hasLevelAdjustments) {
+            workspace.resetAudioLevel()
+        }
     }
 
     private func loudnessDetail(automatic: AudioEdits.LoudnessTarget) -> String {
@@ -264,6 +272,11 @@ struct AudioPanel: View {
                 LuttyRowNote("Cleanup delays sound by \(Int((latency * 1_000).rounded())) ms. Preview processes it ahead of playback, so it stays in sync.",
                              font: LuttyTheme.captionFont)
             }
+        }
+        .resetAction(title: "Reset Audio Cleanup",
+                     detail: "Reset denoise, voice isolation and rumble filter.",
+                     disabled: !workspace.grade.audio.hasCleanupAdjustments) {
+            workspace.resetAudioCleanup()
         }
     }
 

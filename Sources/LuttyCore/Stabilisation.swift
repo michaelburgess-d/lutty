@@ -91,6 +91,16 @@ public struct StabilisationSettings: Codable, Equatable, Hashable, Sendable {
         self.tripodReferenceSourceTime = tripodReferenceSourceTime
     }
 
+    public var hasAdvancedAdjustments: Bool {
+        rollingShutter != .off || tripodReferenceSourceTime != nil
+    }
+
+    /// Resets Rolling Shutter & Tripod Reference Lock while preserving mode, strength, max zoom, and framing.
+    public mutating func resetAdvanced() {
+        rollingShutter = .off
+        tripodReferenceSourceTime = nil
+    }
+
     private enum CodingKeys: String, CodingKey {
         case enabled, mode, strength, maxZoom, framing, rollingShutter, tripodReferenceSourceTime
     }

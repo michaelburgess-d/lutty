@@ -760,6 +760,25 @@ final class CompositeWorkspace: ObservableObject {
         commitStudioLayout(updated, label: "Import Custom Font")
     }
 
+    var hasCustomizedActiveLayout: Bool {
+        guard let custom = selectedScene?.customLayout else { return false }
+        guard let template = project.layout(forID: selectedScene?.layoutID ?? activeLayoutID) else { return true }
+        return custom != template
+    }
+
+    func hasCustomizedStudioPart(_ partID: String) -> Bool {
+        let aspect = CompositeAspectClass.classify(
+            width: Double(project.output.width),
+            height: Double(project.output.height)
+        )
+        guard let template = project.layout(forID: selectedScene?.layoutID ?? activeLayoutID),
+              let originalSlot = template.slot(id: partID, aspectClass: aspect),
+              let currentSlot = activeEditableLayout.slot(id: partID, aspectClass: aspect) else {
+            return false
+        }
+        return currentSlot != originalSlot
+    }
+
     func resetStudioPartToTemplate(_ partID: String) {
         let aspect = CompositeAspectClass.classify(
             width: Double(project.output.width),
@@ -1211,6 +1230,30 @@ final class CompositeWorkspace: ObservableObject {
             proj.audio.fadeOutSeconds = clamped
         }
         if project.audio != before { emitAutomationStep("Adjust Fade Out", change: .audio(project.audio)) }
+    }
+
+    func resetAudioSettings() {
+        let defaults = CompositeAudioSettings()
+        guard project.audio != defaults else { return }
+        let before = project.audio
+        commit("Reset Composite Audio") { proj in
+            proj.audio = defaults
+            for idx in proj.sources.indices {
+                proj.sources[idx].audioMuted = false
+            }
+        }
+        if project.audio != before { emitAutomationStep("Reset Composite Audio", change: .audio(project.audio)) }
+    }
+
+    func resetOutputSettings() {
+        guard !isExporting else { return }
+        let defaults = CompositeOutputSettings()
+        guard project.output != defaults else { return }
+        let before = project.output
+        commit("Reset Composite Output") { proj in
+            proj.output = defaults
+        }
+        if project.output != before { emitAutomationStep("Reset Composite Output", change: .output(project.output)) }
     }
 
     // MARK: - Output Settings

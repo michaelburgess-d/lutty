@@ -67,27 +67,21 @@ struct DepthEffectsControls: View {
             .task { await models.refreshIfNeeded() }
         }
         .accessory {
-            HStack(spacing: 4) {
-                LuttyIconButton(
-                    title: session.overlayMode == .off ? "Show Depth Overlay" : "Hide Depth Overlay",
-                    systemImage: session.overlayMode == .off ? "square.3.layers.3d" : "square.3.layers.3d.top.filled",
-                    detail: "Preview the estimated depth map or in-focus plane.",
-                    shortcut: .toggleDepthOverlay,
-                    prominent: session.overlayMode != .off
-                ) {
-                    workspace.toggleDepthOverlay()
-                }
-                .disabled(workspace.selection == nil)
-
-                LuttyIconButton(
-                    title: "Reset Depth Effects",
-                    systemImage: "arrow.counterclockwise",
-                    detail: "Reset Lens Blur and Atmospheric Haze to defaults."
-                ) {
-                    workspace.resetDepthEffects()
-                }
-                .disabled(workspace.grade.picture.depth == nil)
+            LuttyIconButton(
+                title: session.overlayMode == .off ? "Show Depth Overlay" : "Hide Depth Overlay",
+                systemImage: session.overlayMode == .off ? "square.3.layers.3d" : "square.3.layers.3d.top.filled",
+                detail: "Preview the estimated depth map or in-focus plane.",
+                shortcut: .toggleDepthOverlay,
+                prominent: session.overlayMode != .off
+            ) {
+                workspace.toggleDepthOverlay()
             }
+            .disabled(workspace.selection == nil)
+        }
+        .resetAction(title: "Reset Depth Effects",
+                     detail: "Reset Lens Blur and Atmospheric Haze to defaults.",
+                     disabled: workspace.selection == nil || workspace.grade.picture.depth == nil) {
+            workspace.resetDepthEffects()
         }
     }
 
@@ -437,6 +431,11 @@ struct DepthEffectsControls: View {
                 .optionTooltip("Edge Protect", detail: "Prevents background blur from bleeding across sharp foreground edges.")
             }
             .padding(.leading, 12)
+        }
+        .resetAction(title: "Reset Bokeh Options",
+                     detail: "Reset aperture shape, highlight boost and edge protection.",
+                     disabled: !workspace.canResetBokehOptions) {
+            workspace.resetBokehOptions()
         }
     }
 

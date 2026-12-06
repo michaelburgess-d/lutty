@@ -195,6 +195,7 @@ struct SmartMaskRowContext {
     let cancelTracking: (UUID) -> Void
     let dismissCutBanner: (UUID, Double) -> Void
     let refinement: (UUID, WritableKeyPath<SmartMaskRefinement, Double>) -> Binding<Double>
+    let resetRefinement: (UUID) -> Void
     let overlay: Binding<MaskOverlayMode>
 }
 
@@ -551,6 +552,9 @@ extension Workspace {
             },
             refinement: { [weak self] id, path in
                 self?.smartMaskRefinementBinding(for: id, path) ?? .constant(0)
+            },
+            resetRefinement: { [weak self] id in
+                self?.resetSmartMaskRefinement(id)
             },
             overlay: Binding(
                 get: { [weak self] in self?.effectiveSmartMaskOverlayForControls ?? .off },

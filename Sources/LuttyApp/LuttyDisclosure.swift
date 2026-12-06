@@ -1,3 +1,4 @@
+import LuttyCore
 import SwiftUI
 
 /// A collapsible inspector section. Every subtitle in every inspector is one of these.
@@ -37,11 +38,20 @@ struct LuttyDisclosure<Content: View>: View {
     /// Keeps the title from opening or closing the section, such as while a tool inside it is in use.
     var locked = false
     private var accessory: AnyView?
+    private var resetConfig: ResetConfig?
     @ViewBuilder let content: () -> Content
     @ObservedObject private var settings = LuttySettings.shared
     @Environment(\.luttySectionTracker) private var tracker
     /// This mounted disclosure's key in the tracker.
     @StateObject private var token = LuttySectionReportToken()
+
+    private struct ResetConfig {
+        let title: String
+        let detail: String
+        let disabled: Bool
+        let shortcut: ShortcutAction?
+        let action: () -> Void
+    }
 
     init(_ title: String, id: String, systemImage: String? = nil, detail: String? = nil, busy: Bool = false,
          level: Level = .section, defaultExpanded: Bool = LuttySectionRegistry.defaultExpanded,
@@ -64,6 +74,26 @@ struct LuttyDisclosure<Content: View>: View {
     func accessory<Accessory: View>(@ViewBuilder _ accessory: () -> Accessory) -> LuttyDisclosure {
         var copy = self
         copy.accessory = AnyView(accessory())
+        return copy
+    }
+
+    /// Per-subheading reset icon rendered after any accessory and immediately before the trailing chevron on
+    /// sections, or at the trailing edge of group headers.
+    func resetAction(
+        title: String,
+        detail: String,
+        disabled: Bool,
+        shortcut: ShortcutAction? = nil,
+        action: @escaping () -> Void
+    ) -> LuttyDisclosure {
+        var copy = self
+        copy.resetConfig = ResetConfig(
+            title: title,
+            detail: detail,
+            disabled: disabled,
+            shortcut: shortcut,
+            action: action
+        )
         return copy
     }
 
@@ -114,6 +144,17 @@ struct LuttyDisclosure<Content: View>: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("lutty.disclosure.\(id)")
                 if let accessory { accessory }
+                if let reset = resetConfig {
+                    LuttyDisclosureResetButton(
+                        id: id,
+                        section: section,
+                        title: reset.title,
+                        detail: reset.detail,
+                        disabled: reset.disabled,
+                        shortcut: reset.shortcut,
+                        action: reset.action
+                    )
+                }
                 if section {
                     // The same toggle as the title, so the chevron stays at the trailing edge past any accessory.
                     Button(action: toggle) {
@@ -177,5 +218,44 @@ struct LuttyDisclosure<Content: View>: View {
                 settings.setSections([id], expanded: next)
             }
         }
+    }
+}
+
+private struct LuttyDisclosureResetButton: View {
+    let id: String
+    let section: Bool
+    let title: String
+    let detail: String
+    let disabled: Bool
+    let shortcut: ShortcutAction?
+    let action: () -> Void
+    @StateObject private var hover = HoverState()
+
+    @MainActor
+    private final class HoverState: ObservableObject {
+        @Published var isHovered = false
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.counterclockwise")
+                .font(.system(size: section ? 11.5 : 10.5, weight: .medium))
+                .foregroundStyle(!disabled && hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary)
+                .frame(width: section ? 22 : 20, height: section ? 24 : 20)
+                .background {
+                    if !disabled && hover.isHovered {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(LuttyTheme.primary.opacity(0.08))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.28 : 0.85)
+        .onHover { hover.isHovered = $0 }
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("lutty.disclosure.reset.\(id)")
+        .optionTooltip(title, detail: detail, action: shortcut)
     }
 }

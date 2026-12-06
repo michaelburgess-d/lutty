@@ -11,8 +11,9 @@ extension Workspace {
     /// Connects `RecordWorkspace.composite` to Workspace's saved edits and library snapshot persistence.
     func configureCompositeBridge(_ recordWorkspace: RecordWorkspace) {
         let composite = recordWorkspace.composite
-        composite.sourceEditsProvider = { [weak self] sources in
-            self?.compositeSourceEdits(for: sources) ?? [:]
+        composite.sourceEditsProvider = { [weak self, weak composite] sources in
+            guard let self else { return [:] }
+            return self.compositeSourceEdits(for: sources, composite: composite)
         }
         composite.onProjectChanged = { [weak self] project in
             self?.persistCompositeProject(project)
@@ -53,8 +54,8 @@ extension Workspace {
         if let saved = libraryGlobal.compositeProjects?.first {
             let sourceURLs = compositeSourceURLs(from: [saved])
             if !sourceURLs.isEmpty {
-                prefetchLibraryFiles(sourceURLs) { [weak self] in
-                    self?.record.composite.replan(notifyPersistence: false)
+                prefetchLibraryFiles(sourceURLs) { [weak composite] in
+                    composite?.replan(notifyPersistence: false)
                 }
             }
             composite.loadSavedProject(saved)
@@ -91,15 +92,16 @@ extension Workspace {
     func restoreCompositeProjectsFromLibrary() {
         guard let saved = libraryGlobal.compositeProjects?.first,
               let record = RecordWorkspace.loaded else { return }
+        let composite = record.composite
         let sourceURLs = compositeSourceURLs(from: [saved])
         if !sourceURLs.isEmpty {
-            prefetchLibraryFiles(sourceURLs) { [weak self] in
-                self?.record.composite.replan(notifyPersistence: false)
+            prefetchLibraryFiles(sourceURLs) { [weak composite] in
+                composite?.replan(notifyPersistence: false)
             }
         }
         // Only restore when the active project is still empty.
-        if record.composite.project.sources.isEmpty && record.composite.project.scenes.count <= 1 {
-            record.composite.loadSavedProject(saved)
+        if composite.project.sources.isEmpty && composite.project.scenes.count <= 1 {
+            composite.loadSavedProject(saved)
         }
     }
 
@@ -118,8 +120,8 @@ extension Workspace {
         let normalized: [CompositeProject]? = list.isEmpty ? nil : list
         let sourceURLs = compositeSourceURLs(from: [project])
         if !sourceURLs.isEmpty {
-            prefetchLibraryFiles(sourceURLs) { [weak self] in
-                self?.record.composite.replan(notifyPersistence: false)
+            prefetchLibraryFiles(sourceURLs) {
+                RecordWorkspace.loaded?.composite.replan(notifyPersistence: false)
             }
         }
         guard libraryGlobal.compositeProjects != normalized else { return }
@@ -130,9 +132,13 @@ extension Workspace {
 
     /// Builds `CompositeSourceEditOverrides` for each source that has saved per-file Lutty edits
     /// (grade, crop, geometry, timeline edits, or audio edits) in this workspace.
-    func compositeSourceEdits(for sources: [CompositeSource]) -> [String: CompositeSourceEditOverrides] {
+    func compositeSourceEdits(
+        for sources: [CompositeSource],
+        composite: CompositeWorkspace? = nil
+    ) -> [String: CompositeSourceEditOverrides] {
+        guard let activeComposite = composite ?? RecordWorkspace.loaded?.composite else { return [:] }
         var overrides: [String: CompositeSourceEditOverrides] = [:]
-        let baseDir = record.composite.baseDirectory
+        let baseDir = activeComposite.baseDirectory
         var unloadedSources: [URL] = []
         for source in sources {
             let url = source.resolvedURL(relativeTo: baseDir)
@@ -145,7 +151,7 @@ extension Workspace {
                 || librarySlice.edits[key] != nil
             guard hasSavedEdit else { continue }
             let resolved = resolvedGrade(for: url)
-            let duration = record.composite.sourceDurations[source.id]
+            let duration = activeComposite.sourceDurations[source.id]
                 ?? source.durationSeconds.map { TimelineEdits.roundedTime($0) }
             let sourceOverrides = CompositeSourceEditOverrides.from(
                 grade: resolved,
@@ -156,8 +162,8 @@ extension Workspace {
             }
         }
         if !unloadedSources.isEmpty {
-            prefetchLibraryFiles(unloadedSources) { [weak self] in
-                self?.record.composite.replan(notifyPersistence: false)
+            prefetchLibraryFiles(unloadedSources) { [weak activeComposite] in
+                activeComposite?.replan(notifyPersistence: false)
             }
         }
         return overrides

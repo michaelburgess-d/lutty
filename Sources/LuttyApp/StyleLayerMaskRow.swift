@@ -894,6 +894,8 @@ struct StyleLayerMaskRow: View {
             set: { context.setFineEdges(layer.id, $0) }
         )
         let brushBinding = context.brushRefinement(layer.id)
+        let canResetRefinement = (layer.smartMask?.refinement ?? SmartMaskRefinement()) != SmartMaskRefinement()
+            || !layer.strokes.isEmpty
 
         return LuttyDisclosure("Refine Mask", id: "styles.layer.maskRefine", level: .group,
                                defaultExpanded: false, revealed: brushBinding.wrappedValue) {
@@ -931,6 +933,11 @@ struct StyleLayerMaskRow: View {
             if brushBinding.wrappedValue || !layer.strokes.isEmpty, let brushRefinementContent {
                 brushRefinementContent()
             }
+        }
+        .resetAction(title: "Reset Mask Refinement",
+                     detail: "Reset edge feather, expand, fine edges and refinement brush strokes.",
+                     disabled: !canResetRefinement) {
+            context.resetRefinement(layer.id)
         }
     }
 }

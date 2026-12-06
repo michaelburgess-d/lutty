@@ -188,6 +188,21 @@ public struct LensBlurSettings: Codable, Equatable, Hashable, Sendable {
         amount == 0
     }
 
+    public var hasBokehOptionAdjustments: Bool {
+        let defaults = Self()
+        return aperture != defaults.aperture
+            || abs(highlightBoost - defaults.highlightBoost) > 1e-9
+            || abs(edgeProtect - defaults.edgeProtect) > 1e-9
+    }
+
+    /// Resets Bokeh Options (`aperture`, `highlightBoost`, `edgeProtect`) while preserving blur strength, focus, and keyframes.
+    public mutating func resetBokehOptions() {
+        let defaults = Self()
+        aperture = defaults.aperture
+        highlightBoost = defaults.highlightBoost
+        edgeProtect = defaults.edgeProtect
+    }
+
     public var isValid: Bool {
         [amount, focus, focusRange, highlightBoost, edgeProtect].allSatisfy(\.isFinite) &&
             (focusPoint.map { $0.x.isFinite && $0.y.isFinite } ?? true) &&
@@ -330,6 +345,14 @@ public struct DepthAdjustments: Codable, Equatable, Hashable, Sendable {
     ) {
         self.blur = blur
         self.haze = haze
+    }
+
+    public var hasBokehOptionAdjustments: Bool {
+        blur.hasBokehOptionAdjustments
+    }
+
+    public mutating func resetBokehOptions() {
+        blur.resetBokehOptions()
     }
 
     private enum CodingKeys: String, CodingKey {
