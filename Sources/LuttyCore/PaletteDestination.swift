@@ -212,4 +212,29 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
                             suggestedAction: kind == .setting ? "Open Settings" : "Open Control",
                             disabledReason: unavailableReason(hasSelection: hasSelection, isVideo: isVideo, hasFolder: hasFolder))
     }
+
+    /// Maps an NLE timeline inspector section ID (and optional explicit badge destination)
+    /// to an existing `PaletteDestination` without adding new destination cases.
+    package static func forInspectorSection(_ sectionID: String, badgeDestination: String? = nil) -> PaletteDestination? {
+        if let badgeDestination, let explicit = PaletteDestination(rawValue: badgeDestination) {
+            return explicit
+        }
+        switch sectionID {
+        case "styles.layers": return .styleLayers
+        case "styles.controls": return .exposure
+        case "styles.source": return .sourceAuto
+        case "picture.crop": return .cropPresets
+        case "picture.geometry": return .straighten
+        case "picture.viewer": return .viewerZoom
+        case "picture.stabilisation": return .stabilisation
+        case "audio.equalizer": return .audioEqualizer
+        case "audio.level": return .audioGain
+        case "audio.cleanup": return .voiceIsolation
+        case "audio.match": return .audioMatch
+        case "text.layers": return .textLayers
+        case "text.presets": return .textPresets
+        case "media.moments": return .mediaMoments
+        default: return nil
+        }
+    }
 }

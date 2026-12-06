@@ -310,3 +310,30 @@ struct PaletteHighlight: View {
         return (target, viewport)
     }
 }
+
+@MainActor
+extension Workspace {
+    /// Opens the tab and inspector disclosure for a registered `LuttySectionRegistry` section ID
+    /// (such as `"picture.depth"` or `"picture.retouch"`), leaving full screen and revealing the inspector if needed.
+    func openInspectorSection(_ sectionID: String) {
+        OptionTooltips.dismissAll()
+        guard let target = LuttySectionRegistry.page(for: sectionID) else { return }
+        let plan = WorkspaceNavigationReducer.paletteJumpPlan(
+            currentPage: page.automationName,
+            targetPage: target.automationName,
+            isFullscreen: previewFullscreen,
+            inspectorShown: layout.isShown(.inspector)
+        )
+        if plan.shouldSwitchPage { page = target }
+        if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
+        if plan.shouldRevealInspector { showLayoutRegion(.inspector) }
+        if sectionID == "picture.retouch" {
+            beginRetouch()
+        } else {
+            LuttySectionRegistry.open(sectionID)
+            if sectionID == "picture.depth" {
+                AccessibilityNotification.Announcement("Depth Effects").post()
+            }
+        }
+    }
+}

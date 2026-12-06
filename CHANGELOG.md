@@ -4,6 +4,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Visual NLE Timeline** — Zoomable multi-lane timeline with async filmstrip thumbnails, magnetic snapping, active-only effect badges with click-to-jump and ⌥-click bypass, and `timeline inspect` CLI output.
 - **Workflow Graphs & Conditional Branching** — Build DAG workflows with If/Else, Switch, Filter, Merge, and per-branch Export routing, dry-run flow tracing, and starter templates via CLI (v18).
 - **Per-Subheading Inspector Resets** — Added compact reset buttons to collapsible subheadings across Styles, Picture, Audio, Text, Media, Record, Export, Batch, AI Generation, and Settings to restore just each section's edits or controls.
 - **Stabilisation at End of Picture** — Moved Stabilisation to the bottom of Picture and kept it visible and greyed out for still photos.

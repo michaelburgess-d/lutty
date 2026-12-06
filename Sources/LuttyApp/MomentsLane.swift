@@ -216,38 +216,38 @@ struct MomentsLane: View {
     var allowsAdd = true
     var trailingWidth: CGFloat = TimelineLaneLayout.trailing
 
-    /// Range bounds while an end is being dragged. Committed once on release.
-    @StateObject private var dragState = DragState()
-    @FocusState private var focusedMomentID: UUID?
-
-    private final class DragState: ObservableObject {
-        @Published var draft: Draft?
-    }
-
-    private struct Draft: Equatable {
-        let id: UUID
-        var start: Double
-        var end: Double
-    }
-
-    private enum RangeEnd { case start, end }
-
-    private var visible: [MomentsLaneEntry] { entries.filter(\.isVisible) }
-
-    private var canAdd: Bool {
-        allowsAdd && actions.add != nil && duration > 0 && playhead >= 0 && playhead < duration
-    }
-
     var body: some View {
         HStack(spacing: 8) {
-            leading
-                .frame(width: TimelineLaneLayout.leading, alignment: .leading)
+            MomentsLaneLeadingControls(
+                duration: duration,
+                playhead: playhead,
+                actions: actions,
+                addShortcut: addShortcut,
+                allowsAdd: allowsAdd
+            )
+            .frame(width: TimelineLaneLayout.leading, alignment: .leading)
             GeometryReader { proxy in
-                track(width: proxy.size.width, height: proxy.size.height)
+                MomentsLaneTrack(
+                    entries: entries,
+                    selectedID: selectedID,
+                    duration: duration,
+                    playhead: playhead,
+                    actions: actions,
+                    allowsAdd: allowsAdd,
+                    width: proxy.size.width,
+                    height: proxy.size.height,
+                    showsPlayhead: true
+                )
             }
             .frame(height: MomentsLaneLayout.trackHeight)
-            trailing
-                .frame(width: trailingWidth, alignment: .trailing)
+            MomentsLaneTrailingControls(
+                entries: entries,
+                playhead: playhead,
+                actions: actions,
+                previousShortcut: previousShortcut,
+                nextShortcut: nextShortcut
+            )
+            .frame(width: trailingWidth, alignment: .trailing)
         }
         .font(LuttyTheme.secondaryFont)
         .padding(.horizontal, TimelineLaneLayout.inset)
@@ -255,13 +255,22 @@ struct MomentsLane: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Moments")
         .accessibilityIdentifier("lutty.tray.moments")
-        .onChange(of: focusedMomentID) { _, id in actions.markerFocusChanged?(id != nil) }
-        .onDisappear { actions.markerFocusChanged?(false) }
+    }
+}
+
+/// Leading side controls (`+` Add Moment and `"Moments"` label) shared by `MomentsLane` and `WorkspaceTray`.
+struct MomentsLaneLeadingControls: View {
+    let duration: Double
+    let playhead: Double
+    let actions: MomentsLaneActions
+    var addShortcut: ShortcutAction? = nil
+    var allowsAdd = true
+
+    private var canAdd: Bool {
+        allowsAdd && actions.add != nil && duration > 0 && playhead >= 0 && playhead < duration
     }
 
-    // MARK: Side columns
-
-    private var leading: some View {
+    var body: some View {
         HStack(spacing: 4) {
             MomentsLaneButton(title: "Add Moment at Playhead", systemImage: "plus",
                               detail: "Mark a moment from 2 seconds before to 3 seconds after the playhead, within the footage around it.",
@@ -277,12 +286,23 @@ struct MomentsLane: View {
                 .accessibilityHidden(true)
         }
     }
+}
 
-    private var trailing: some View {
+/// Trailing side controls (count + Previous / Next moment buttons) shared by `MomentsLane` and `WorkspaceTray`.
+struct MomentsLaneTrailingControls: View {
+    let entries: [MomentsLaneEntry]
+    let playhead: Double
+    let actions: MomentsLaneActions
+    var previousShortcut: ShortcutAction? = nil
+    var nextShortcut: ShortcutAction? = nil
+
+    private var visible: [MomentsLaneEntry] { entries.filter(\.isVisible) }
+
+    var body: some View {
         let previous = MomentsLaneNavigation.previous(before: playhead, in: entries)
         let next = MomentsLaneNavigation.next(after: playhead, in: entries)
         let count = visible.count
-        return HStack(spacing: 4) {
+        HStack(spacing: 4) {
             if count > 0 {
                 Text("\(count)")
                     .font(.system(size: 11))
@@ -306,10 +326,67 @@ struct MomentsLane: View {
         }
     }
 
+    private func activate(_ entry: MomentsLaneEntry) {
+        actions.select(entry.id)
+        if let time = entry.navigationTime { actions.seek(time) }
+    }
+}
+
+/// Interactive moments track rendered either inside standalone `MomentsLane` or inside `WorkspaceTray`'s
+/// synchronized horizontal scroll container.
+struct MomentsLaneTrack: View {
+    let entries: [MomentsLaneEntry]
+    let selectedID: UUID?
+    let duration: Double
+    let playhead: Double
+    let actions: MomentsLaneActions
+    var allowsAdd = true
+    let width: CGFloat
+    let height: CGFloat
+    var showsPlayhead = true
+    var pixelsPerSecond: Double? = nil
+    var accessibilityIdentifier: String? = "lutty.tray.moments.track"
+
+    /// Range bounds while an end is being dragged. Committed once on release.
+    @StateObject private var dragState = DragState()
+    @FocusState private var focusedMomentID: UUID?
+
+    private final class DragState: ObservableObject {
+        @Published var draft: Draft?
+    }
+
+    private struct Draft: Equatable {
+        let id: UUID
+        var start: Double
+        var end: Double
+    }
+
+    private enum RangeEnd { case start, end }
+
+    private var visible: [MomentsLaneEntry] { entries.filter(\.isVisible) }
+
+    private var canAdd: Bool {
+        allowsAdd && actions.add != nil && duration > 0 && playhead >= 0 && playhead < duration
+    }
+
+    var body: some View {
+        let base = track(width: width, height: height)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Moments")
+            .onChange(of: focusedMomentID) { _, id in actions.markerFocusChanged?(id != nil) }
+            .onDisappear { actions.markerFocusChanged?(false) }
+        if let accessibilityIdentifier {
+            base.accessibilityIdentifier(accessibilityIdentifier)
+        } else {
+            base
+        }
+    }
+
     // MARK: Track
 
     private func track(width: CGFloat, height: CGFloat) -> some View {
-        let scale = duration > 0 && width > 0 ? width / CGFloat(duration) : 0
+        let scale: CGFloat = pixelsPerSecond.map { CGFloat($0) }
+            ?? (duration > 0 && width > 0 ? width / CGFloat(duration) : 0)
         let placement = MomentsLanePlacement(entries: visible, selectedID: selectedID, scale: scale,
                                              fragments: displayedFragments)
         return ZStack(alignment: .topLeading) {
@@ -336,11 +413,13 @@ struct MomentsLane: View {
                 if let selected = placement.selectedPoint {
                     pointMark(selected.entry, x: selected.x, width: width, height: height)
                 }
-                Rectangle().fill(Color.white.opacity(0.85))
-                    .frame(width: 1, height: height)
-                    .offset(x: min(width - 1, max(0, scale * CGFloat(playhead))))
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                if showsPlayhead {
+                    Rectangle().fill(Color.white.opacity(0.85))
+                        .frame(width: 1, height: height)
+                        .offset(x: min(width - 1, max(0, scale * CGFloat(playhead))))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
         }
         .frame(width: width, height: height, alignment: .topLeading)

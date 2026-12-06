@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import ImageIO
 import LuttyCore
 
 extension WorkspaceOperation {
@@ -48,6 +49,99 @@ extension WorkspaceOperation {
         let waveform = try await AudioEditing.waveform(from: source, timeline: decision.timeline ?? TimelineEdits(), bins: bins)
         return (["channelCount": waveform?.channelCount ?? 0, "left": waveform?.left ?? [],
                  "right": waveform?.right ?? []], nil)
+    }
+
+    func inspectTimeline() async throws -> (Any, WorkspaceState?) {
+        let file = try state.item(command["file"])
+        let url = URL(fileURLWithPath: file)
+        let isVideo = GradeEngine.isVideo(url)
+        let decision = state.decision(file)
+        let grade = try decision.grade(library: state.styleURLs)
+        let playheadTime = (file == state.current) ? state.transport.time : 0
+
+        let snapshot: NLETimelineSnapshot
+        if isVideo {
+            guard FileManager.default.fileExists(atPath: file) else {
+                throw CLIError.failed("E_MEDIA", "The media file could not be read.")
+            }
+            let frames: VideoFrameTimeline
+            do {
+                frames = try await VideoFrameTimeline.load(from: url)
+            } catch {
+                throw CLIError.failed("E_MEDIA", "The media file could not be read.")
+            }
+            let sourceTime = await frames.durationTime
+            let sourceDuration = sourceTime.seconds
+            let rawFPS = await frames.fps
+            let fps = grade.timeline.conformedFrameRate?.value ?? rawFPS
+            let resolvedSegments: [TimelineSegment]
+            if grade.timeline.hasRetimeEdits {
+                resolvedSegments = try await frames.retimedSegments(for: grade.timeline)
+            } else if let snapped = try? await frames.snappedSegments(for: grade.timeline), !snapped.isEmpty {
+                resolvedSegments = snapped
+            } else {
+                resolvedSegments = grade.timeline.segments(sourceDuration: sourceTime)
+            }
+            let totalEditedDuration = resolvedSegments.last?.end ?? sourceDuration
+            let moments = state.moments(for: file).moments
+            let waveform = try? await AudioEditing.waveform(from: url, timeline: grade.timeline, bins: 64)
+            let channelCount = waveform?.channelCount ?? 0
+            let timeMap = grade.timeline.timeMap(sourceDuration: sourceTime)
+            let focusKeyframes: [NLEFocusKeyframeInput] = (grade.picture.depth?.blur.keyframes ?? [])
+                .sorted(by: { $0.sourceTime < $1.sourceTime })
+                .flatMap { keyframe -> [NLEFocusKeyframeInput] in
+                    guard keyframe.sourceTime.isFinite else { return [] }
+                    let cm = CMTime(seconds: max(0, keyframe.sourceTime), preferredTimescale: 600_000)
+                    return timeMap.editedTimes(forSourceTime: cm).compactMap { ed in
+                        guard ed.isNumeric else { return nil }
+                        let s = ed.seconds
+                        guard s.isFinite, s >= 0, s <= totalEditedDuration + 1e-6 else { return nil }
+                        return NLEFocusKeyframeInput(
+                            sourceTime: keyframe.sourceTime,
+                            editedTime: min(totalEditedDuration, s),
+                            focusDepth: keyframe.focusDepth
+                        )
+                    }
+                }
+            snapshot = SingleClipNLEAdapter.project(
+                SingleClipNLEInput(
+                    sourceURL: url,
+                    isVideo: true,
+                    grade: grade,
+                    sourceDuration: sourceDuration,
+                    frameRate: fps,
+                    playheadTime: playheadTime,
+                    segments: resolvedSegments,
+                    moments: moments,
+                    audioWaveform: waveform,
+                    audioChannelCount: channelCount,
+                    depthFocusKeyframes: focusKeyframes
+                )
+            )
+        } else {
+            guard FileManager.default.fileExists(atPath: file),
+                  let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  CGImageSourceGetCount(imageSource) > 0 else {
+                throw CLIError.failed("E_MEDIA", "The media file could not be read.")
+            }
+            snapshot = SingleClipNLEAdapter.project(
+                SingleClipNLEInput(
+                    sourceURL: url,
+                    isVideo: false,
+                    grade: grade,
+                    sourceDuration: 0,
+                    frameRate: 30,
+                    playheadTime: 0
+                )
+            )
+        }
+
+        let payload = TimelineInspectPayload(snapshot: snapshot)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(payload)
+        let object = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        return (object, nil)
     }
 
     mutating func editTimeline() async throws -> (Any, WorkspaceState?) {
@@ -285,5 +379,67 @@ extension WorkspaceOperation {
         guard let reducedNumerator = Int32(exactly: numerator / a),
               let reducedDenominator = Int32(exactly: denominator / a) else { return nil }
         return RationalRate(numerator: reducedNumerator, denominator: reducedDenominator)
+    }
+}
+
+private struct TimelineInspectPayload: Encodable {
+    let version: Int
+    let schemaVersion: Int
+    let totalDuration: Double
+    let playheadTime: Double
+    let frameRate: Double
+    let capabilities: NLETimelineCapabilities
+    let lanes: [NLELane]
+    let segments: [NLEVideoItem]
+    let transitions: [NLETransitionItem]
+    let effects: [NLEEffectBadge]
+    let suggestedCutTimes: [Double]
+
+    init(snapshot: NLETimelineSnapshot) {
+        self.version = snapshot.version
+        self.schemaVersion = snapshot.schemaVersion
+        self.totalDuration = snapshot.totalDuration
+        self.playheadTime = snapshot.playheadTime
+        self.frameRate = snapshot.frameRate
+        self.capabilities = snapshot.capabilities
+        self.lanes = snapshot.lanes.map { lane in
+            guard lane.kind == .audio || lane.kind == .music else { return lane }
+            let quantizedItems: [NLETimelineItem] = lane.items.map { item in
+                guard case .audio(let audio) = item else { return item }
+                return .audio(
+                    NLEAudioItem(
+                        id: audio.id,
+                        title: audio.title,
+                        timeRange: audio.timeRange,
+                        waveformSamples: audio.waveformSamples.map { ($0 * 256).rounded() / 256 },
+                        secondaryWaveformSamples: audio.secondaryWaveformSamples.map { ($0 * 256).rounded() / 256 },
+                        channelCount: audio.channelCount,
+                        gainEnvelope: audio.gainEnvelope,
+                        fadeIn: audio.fadeIn,
+                        fadeOut: audio.fadeOut,
+                        ducked: audio.ducked,
+                        isMuted: audio.isMuted,
+                        isLeftMuted: audio.isLeftMuted,
+                        isRightMuted: audio.isRightMuted,
+                        isRemoved: audio.isRemoved,
+                        statusMessage: audio.statusMessage,
+                        effects: audio.effects
+                    )
+                )
+            }
+            return NLELane(
+                id: lane.id,
+                kind: lane.kind,
+                title: lane.title,
+                heightClass: lane.heightClass,
+                items: quantizedItems,
+                joins: lane.joins,
+                isVisible: lane.isVisible
+            )
+        }
+        self.segments = snapshot.videoItems
+        self.transitions = snapshot.transitions
+        self.effects = snapshot.activeEffectSummary
+        self.suggestedCutTimes = snapshot.suggestedCutTimes
     }
 }

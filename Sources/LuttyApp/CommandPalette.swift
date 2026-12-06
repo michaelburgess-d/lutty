@@ -2,6 +2,36 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
+/// View-only NLE timeline commands surfaced in the Command Palette (`⌘K`).
+enum NLETimelineCommand: String, CaseIterable, Sendable {
+    case zoomIn
+    case zoomOut
+    case fit
+    case toggleSnapping
+
+    var entryID: String { "nle.timeline.\(rawValue)" }
+
+    var title: String {
+        switch self {
+        case .zoomIn: "Timeline: Zoom In"
+        case .zoomOut: "Timeline: Zoom Out"
+        case .fit: "Timeline: Fit Timeline"
+        case .toggleSnapping: "Timeline: Toggle Magnetic Snapping"
+        }
+    }
+
+    var keywords: [String] {
+        switch self {
+        case .zoomIn: ["timeline", "nle", "zoom", "magnify", "ruler"]
+        case .zoomOut: ["timeline", "nle", "zoom", "ruler"]
+        case .fit: ["timeline", "nle", "zoom", "fit", "reset"]
+        case .toggleSnapping: ["timeline", "nle", "snap", "magnetic", "cuts", "markers"]
+        }
+    }
+
+    var suggestedAction: String { "Run" }
+}
+
 /// What a palette row does when it runs. Each case calls an entry point the app already uses for the same
 /// command, so undo, Automation recording and enablement need no palette-specific handling.
 enum PaletteCommand: Sendable {
@@ -25,6 +55,8 @@ enum PaletteCommand: Sendable {
     case recentFolder(URL)
     /// Opens the control's tab or Settings section and highlights it (PaletteJump.swift). Changes no edits.
     case control(PaletteDestination)
+    /// Runs an NLE timeline view control (zoom, fit, magnetic snapping). Changes no edits.
+    case nleTimeline(NLETimelineCommand)
 }
 
 struct PaletteMediaSource: Equatable, Sendable {
@@ -337,7 +369,7 @@ extension Workspace {
         case .recentFolder, .control:
             // A jump needs the palette gone to show the control it highlights.
             return true
-        case .tab, .style, .recipe, .exportPreset, .textPreset, .unifyStyle, .media:
+        case .tab, .style, .recipe, .exportPreset, .textPreset, .unifyStyle, .media, .nleTimeline:
             return false
         }
     }
@@ -376,6 +408,13 @@ extension Workspace {
             openFolder(url)
         case .control(let destination):
             return jumpToPaletteDestination(destination)
+        case .nleTimeline(let command):
+            switch command {
+            case .zoomIn: zoomInTimeline()
+            case .zoomOut: zoomOutTimeline()
+            case .fit: fitTimeline()
+            case .toggleSnapping: toggleTimelineSnapping()
+            }
         }
         return nil
     }
@@ -473,6 +512,23 @@ extension Workspace {
             return FileManager.default.fileExists(atPath: url.path) ? nil : "The folder cannot be found"
         case .control(let destination):
             return paletteControlUnavailableReason(destination)
+        case .nleTimeline(let nleCommand):
+            guard canUseNLETimelineControls else {
+                return "Needs a video with visible timeline lanes"
+            }
+            switch nleCommand {
+            case .zoomIn:
+                let canZoomIn = nleTimelineState.canZoomIn(
+                    duration: duration,
+                    viewportWidth: nleTimelineState.lastViewportWidth,
+                    frameRate: effectiveTimelineFPS
+                )
+                return canZoomIn ? nil : "Timeline is already at maximum zoom"
+            case .zoomOut, .fit:
+                return nleTimelineState.isFitted ? "Timeline is already fitted to view" : nil
+            case .toggleSnapping:
+                return nil
+            }
         }
     }
 
@@ -486,6 +542,18 @@ extension Workspace {
             disabledReason: { paletteUnavailableReason(.action($0)) }
         ) {
             if let action = entry.shortcutAction { entries.append((entry, .action(action))) }
+        }
+
+        for timelineCmd in NLETimelineCommand.allCases {
+            let entry = PaletteEntry(
+                id: timelineCmd.entryID,
+                kind: .action,
+                title: timelineCmd.title,
+                keywords: timelineCmd.keywords,
+                suggestedAction: timelineCmd.suggestedAction,
+                disabledReason: paletteUnavailableReason(.nleTimeline(timelineCmd))
+            )
+            entries.append((entry, .nleTimeline(timelineCmd)))
         }
 
         let tabPages = Page.allCases

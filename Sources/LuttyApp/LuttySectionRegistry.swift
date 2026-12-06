@@ -271,6 +271,15 @@ enum LuttySectionRegistry {
         byID[id] ?? dynamicEntries.first { id.hasPrefix($0.id) }
     }
 
+    /// Returns the tab owning a registered inspector section ID, or `.settings` for Settings subsections.
+    static func page(for sectionID: String) -> Page? {
+        guard let entry = entry(sectionID) else { return nil }
+        switch entry.scope {
+        case .page(let page): return page
+        case .settings: return .settings
+        }
+    }
+
     /// The top-level sections Collapse All acts on in `scope`, in panel order.
     static func sections(in scope: LuttySectionScope) -> [LuttySectionEntry] {
         entries.filter { $0.scope == scope && $0.level == .section }

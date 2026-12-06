@@ -1,0 +1,1242 @@
+import CoreMedia
+import Foundation
+
+/// Input descriptor for a focus-rack keyframe projected onto the NLE timeline keyframes lane.
+public struct NLEFocusKeyframeInput: Codable, Equatable, Hashable, Sendable {
+    public let sourceTime: Double
+    public let editedTime: Double
+    public let focusDepth: Double
+
+    public init(sourceTime: Double, editedTime: Double, focusDepth: Double) {
+        self.sourceTime = sourceTime.isFinite ? max(0, sourceTime) : 0
+        self.editedTime = editedTime.isFinite ? max(0, editedTime) : 0
+        self.focusDepth = focusDepth.isFinite ? min(1, max(0, focusDepth)) : 0.25
+    }
+}
+
+/// Complete, pure input state for projecting a single video clip or still into an `NLETimelineSnapshot`.
+public struct SingleClipNLEInput: Sendable {
+    public var sourceURL: URL?
+    public var isVideo: Bool
+    public var grade: Grade
+    public var sourceDuration: Double
+    public var frameRate: Double
+    public var playheadTime: Double
+    public var segments: [TimelineSegment]?
+    public var selectedSegmentID: UUID?
+    public var moments: [Moment]
+    public var selectedMomentID: UUID?
+    public var selectedTextOverlayID: UUID?
+    public var audioWaveform: StereoWaveform?
+    public var audioChannelCount: Int
+    public var audioStatusMessage: String?
+    public var suggestedCutTimes: [Double]
+    public var depthFocusKeyframes: [NLEFocusKeyframeInput]
+    public var showShotIndices: Bool
+    public var heightClass: NLELane.HeightClass
+    public var version: Int
+
+    public init(
+        sourceURL: URL? = nil,
+        isVideo: Bool,
+        grade: Grade,
+        sourceDuration: Double,
+        frameRate: Double = 30,
+        playheadTime: Double = 0,
+        segments: [TimelineSegment]? = nil,
+        selectedSegmentID: UUID? = nil,
+        moments: [Moment] = [],
+        selectedMomentID: UUID? = nil,
+        selectedTextOverlayID: UUID? = nil,
+        audioWaveform: StereoWaveform? = nil,
+        audioChannelCount: Int = 0,
+        audioStatusMessage: String? = nil,
+        suggestedCutTimes: [Double] = [],
+        depthFocusKeyframes: [NLEFocusKeyframeInput] = [],
+        showShotIndices: Bool = false,
+        heightClass: NLELane.HeightClass = .compact,
+        version: Int = 1
+    ) {
+        self.sourceURL = sourceURL
+        self.isVideo = isVideo
+        self.grade = grade
+        self.sourceDuration = sourceDuration
+        self.frameRate = frameRate
+        self.playheadTime = playheadTime
+        self.segments = segments
+        self.selectedSegmentID = selectedSegmentID
+        self.moments = moments
+        self.selectedMomentID = selectedMomentID
+        self.selectedTextOverlayID = selectedTextOverlayID
+        self.audioWaveform = audioWaveform
+        self.audioChannelCount = audioChannelCount
+        self.audioStatusMessage = audioStatusMessage
+        self.suggestedCutTimes = suggestedCutTimes
+        self.depthFocusKeyframes = depthFocusKeyframes
+        self.showShotIndices = showShotIndices
+        self.heightClass = heightClass
+        self.version = version
+    }
+}
+
+/// Alias matching Plan 62's adapter naming.
+public typealias GradeTimelineAdapter = SingleClipNLEAdapter
+
+/// Pure projection from single-clip `Grade`, segments, moments, text overlays, and audio into `NLETimelineSnapshot`.
+public enum SingleClipNLEAdapter {
+    public static let defaultStillDuration: Double = 5.0
+
+    public static func project(_ input: SingleClipNLEInput) -> NLETimelineSnapshot {
+        let grade = input.grade
+        let safeFPS = input.frameRate.isFinite && input.frameRate > 0 ? input.frameRate : 30.0
+        let clipTitle = input.sourceURL?.lastPathComponent ?? (input.isVideo ? "Clip" : "Still")
+
+        let capabilities: NLETimelineCapabilities = input.isVideo ? .singleClipVideo : .singleClipStill
+        let resolvedSegments: [TimelineSegment]
+        let totalDuration: Double
+        let videoItems: [NLEVideoItem]
+        let transitions: [NLETransitionItem]
+
+        if input.isVideo {
+            if let provided = input.segments, !provided.isEmpty {
+                resolvedSegments = provided
+            } else if input.sourceDuration.isFinite && input.sourceDuration > 0 {
+                resolvedSegments = grade.timeline.segments(sourceDuration: input.sourceDuration)
+            } else {
+                resolvedSegments = []
+            }
+            let derivedDuration = resolvedSegments.last?.end ?? (input.sourceDuration.isFinite ? max(0, input.sourceDuration) : 0)
+            totalDuration = max(0, derivedDuration)
+
+            var items: [NLEVideoItem] = []
+            items.reserveCapacity(resolvedSegments.count)
+            var shotCounter = 0
+            var shotIndices: [UUID: Int] = [:]
+
+            for segment in resolvedSegments {
+                let itemKind: NLEVideoItem.Kind
+                let title: String
+                let shotIndex: Int?
+                let speedSummary: NLESpeedSummary?
+                let thumbnailRequest: NLEThumbnailRequest?
+                let hasPerShotOverride: Bool
+                let badges: [NLEEffectBadge]
+
+                let editedRange = NLETimeRange(start: segment.start, end: segment.end)
+                let sourceRange = NLETimeRange(start: segment.sourceStart, end: segment.sourceEnd)
+                let urlKey = input.sourceURL?.path ?? "memory"
+
+                switch segment.kind {
+                case .gap:
+                    itemKind = .gap
+                    title = "Gap"
+                    shotIndex = nil
+                    speedSummary = nil
+                    thumbnailRequest = nil
+                    hasPerShotOverride = false
+                    badges = []
+                case .freeze:
+                    itemKind = .freeze
+                    title = "Freeze"
+                    shotIndex = nil
+                    speedSummary = NLESpeedSummary(
+                        kind: .freeze,
+                        rate: 0,
+                        label: "Freeze",
+                        isConformed: false,
+                        rampPoints: [],
+                        audioMode: segment.audioMode.rawValue
+                    )
+                    thumbnailRequest = NLEThumbnailRequest(
+                        sourceURL: input.sourceURL,
+                        sourceTimeRange: sourceRange,
+                        isStill: false,
+                        isFreeze: true,
+                        freezeSourceTime: segment.sourceStart,
+                        cacheKey: "\(urlKey)|freeze|\(Int((segment.sourceStart * 1000).rounded()))"
+                    )
+                    hasPerShotOverride = grade.shotGrades[segment.sectionID] != nil
+                    badges = Self.videoEffectBadges(
+                        grade: grade,
+                        segment: segment,
+                        speedSummary: speedSummary
+                    )
+                case .clip:
+                    itemKind = .clip
+                    if input.showShotIndices {
+                        let resolvedIndex: Int
+                        if let existing = shotIndices[segment.sectionID] {
+                            resolvedIndex = existing
+                        } else {
+                            shotCounter += 1
+                            shotIndices[segment.sectionID] = shotCounter
+                            resolvedIndex = shotCounter
+                        }
+                        shotIndex = resolvedIndex
+                        title = "Shot \(resolvedIndex)"
+                    } else {
+                        shotIndex = nil
+                        title = clipTitle
+                    }
+                    speedSummary = Self.speedSummary(for: segment)
+                    thumbnailRequest = NLEThumbnailRequest(
+                        sourceURL: input.sourceURL,
+                        sourceTimeRange: sourceRange,
+                        isStill: false,
+                        isFreeze: false,
+                        freezeSourceTime: nil,
+                        cacheKey: "\(urlKey)|clip|\(Int((segment.sourceStart * 1000).rounded()))-\(Int((segment.sourceEnd * 1000).rounded()))"
+                    )
+                    hasPerShotOverride = grade.shotGrades[segment.sectionID] != nil
+                    badges = Self.videoEffectBadges(
+                        grade: grade,
+                        segment: segment,
+                        speedSummary: speedSummary
+                    )
+                }
+
+                items.append(
+                    NLEVideoItem(
+                        id: segment.id.uuidString,
+                        segmentUUID: segment.id,
+                        sectionUUID: segment.sectionID,
+                        title: title,
+                        sourceURL: input.sourceURL,
+                        timeRange: editedRange,
+                        sourceTimeRange: sourceRange,
+                        kind: itemKind,
+                        thumbnailRequest: thumbnailRequest,
+                        effects: badges,
+                        speedSummary: speedSummary,
+                        isSelected: input.selectedSegmentID == segment.id,
+                        isLocked: false,
+                        hasWarning: false,
+                        hasPerShotOverride: hasPerShotOverride,
+                        shotIndex: shotIndex
+                    )
+                )
+            }
+
+            videoItems = items
+            transitions = Self.cutTransitions(between: items)
+        } else {
+            resolvedSegments = []
+            totalDuration = (input.sourceDuration.isFinite && input.sourceDuration > 0)
+                ? input.sourceDuration
+                : Self.defaultStillDuration
+            let stillRange = NLETimeRange(start: 0, end: totalDuration)
+            let urlKey = input.sourceURL?.path ?? "still"
+            let badges = Self.videoEffectBadges(grade: grade, segment: nil, speedSummary: nil)
+            videoItems = [
+                NLEVideoItem(
+                    id: "still:\(clipTitle)",
+                    segmentUUID: nil,
+                    sectionUUID: nil,
+                    title: clipTitle,
+                    sourceURL: input.sourceURL,
+                    timeRange: stillRange,
+                    sourceTimeRange: stillRange,
+                    kind: .still,
+                    thumbnailRequest: NLEThumbnailRequest(
+                        sourceURL: input.sourceURL,
+                        sourceTimeRange: stillRange,
+                        isStill: true,
+                        isFreeze: false,
+                        freezeSourceTime: nil,
+                        cacheKey: "\(urlKey)|still"
+                    ),
+                    effects: badges,
+                    speedSummary: nil,
+                    isSelected: true,
+                    isLocked: false,
+                    hasWarning: false,
+                    hasPerShotOverride: false,
+                    shotIndex: nil
+                ),
+            ]
+            transitions = []
+        }
+
+        var lanes: [NLELane] = []
+
+        // 1. Moments lane (video only, omitted when no visible non-dismissed moments exist).
+        if input.isVideo {
+            let momentItems = Self.projectMoments(
+                input.moments,
+                segments: resolvedSegments,
+                selectedMomentID: input.selectedMomentID,
+                totalDuration: totalDuration
+            )
+            if !momentItems.isEmpty {
+                lanes.append(
+                    NLELane(
+                        id: "lane.moments",
+                        kind: .moments,
+                        title: "Moments",
+                        heightClass: input.heightClass,
+                        items: momentItems.map { .overlay($0) },
+                        joins: [],
+                        isVisible: true
+                    )
+                )
+            }
+        }
+
+        // 2. Overlays lane (omitted unless text overlays exist).
+        if !grade.textOverlays.isEmpty {
+            let overlayItems = Self.projectTextOverlays(
+                grade.textOverlays,
+                totalDuration: totalDuration,
+                selectedTextOverlayID: input.selectedTextOverlayID
+            )
+            if !overlayItems.isEmpty {
+                lanes.append(
+                    NLELane(
+                        id: "lane.overlays",
+                        kind: .overlays,
+                        title: "Text",
+                        heightClass: input.heightClass,
+                        items: overlayItems.map { .overlay($0) },
+                        joins: [],
+                        isVisible: true
+                    )
+                )
+            }
+        }
+
+        // 3. Keyframes lane (omitted unless depth focus keyframes exist).
+        if !input.depthFocusKeyframes.isEmpty {
+            let keyframeItems = Self.projectFocusKeyframes(
+                input.depthFocusKeyframes,
+                totalDuration: totalDuration
+            )
+            if !keyframeItems.isEmpty {
+                lanes.append(
+                    NLELane(
+                        id: "lane.keyframes",
+                        kind: .keyframes,
+                        title: "Focus",
+                        heightClass: input.heightClass,
+                        items: keyframeItems.map { .overlay($0) },
+                        joins: [],
+                        isVisible: true
+                    )
+                )
+            }
+        }
+
+        // 4. Video / Still lane (always present).
+        lanes.append(
+            NLELane(
+                id: "lane.video",
+                kind: .video,
+                title: input.isVideo ? "Video" : "Still",
+                heightClass: input.heightClass,
+                items: videoItems.map { .video($0) },
+                joins: transitions,
+                isVisible: true
+            )
+        )
+
+        // 5. Audio lane (video only).
+        var audioBadges: [NLEEffectBadge] = []
+        if input.isVideo {
+            audioBadges = Self.audioEffectBadges(audio: grade.audio)
+            let envelope = Self.audioGainEnvelope(
+                audio: grade.audio,
+                segments: resolvedSegments,
+                totalDuration: totalDuration
+            )
+            let audioItem = NLEAudioItem(
+                id: "audio:clip",
+                title: "Clip Audio",
+                timeRange: NLETimeRange(start: 0, end: totalDuration),
+                waveformSamples: input.audioWaveform?.left ?? [],
+                secondaryWaveformSamples: input.audioWaveform?.right ?? [],
+                channelCount: input.audioWaveform?.channelCount ?? max(0, input.audioChannelCount),
+                gainEnvelope: envelope,
+                fadeIn: 0,
+                fadeOut: 0,
+                ducked: false,
+                isMuted: grade.audio.muted || (grade.audio.leftMuted && grade.audio.rightMuted),
+                isLeftMuted: grade.audio.leftMuted,
+                isRightMuted: grade.audio.rightMuted,
+                isRemoved: grade.audio.removed,
+                statusMessage: input.audioStatusMessage,
+                effects: audioBadges
+            )
+            lanes.append(
+                NLELane(
+                    id: "lane.audio",
+                    kind: .audio,
+                    title: "Audio",
+                    heightClass: input.heightClass,
+                    items: [.audio(audioItem)],
+                    joins: [],
+                    isVisible: true
+                )
+            )
+        }
+
+        let summary = Self.deduplicatedEffectSummary(videoItems: videoItems, audioBadges: audioBadges)
+
+        return NLETimelineSnapshot(
+            schemaVersion: NLETimelineSnapshot.currentSchemaVersion,
+            version: input.version,
+            totalDuration: totalDuration,
+            playheadTime: input.playheadTime,
+            frameRate: safeFPS,
+            beatGrid: nil,
+            lanes: lanes,
+            capabilities: capabilities,
+            suggestedCutTimes: input.suggestedCutTimes,
+            activeEffectSummary: summary
+        )
+    }
+
+    // MARK: - Transitions
+
+    private static func cutTransitions(between items: [NLEVideoItem]) -> [NLETransitionItem] {
+        guard items.count >= 2 else { return [] }
+        var joins: [NLETransitionItem] = []
+        joins.reserveCapacity(items.count - 1)
+        for index in 0..<(items.count - 1) {
+            let left = items[index]
+            let right = items[index + 1]
+            joins.append(
+                NLETransitionItem(
+                    id: "join:\(left.id):\(right.id)",
+                    afterItemID: left.id,
+                    beforeItemID: right.id,
+                    joinTime: left.timeRange.end,
+                    duration: 0,
+                    kind: .cut,
+                    kindTitle: "Cut",
+                    icon: "scissors",
+                    isEditable: false,
+                    isSelected: false
+                )
+            )
+        }
+        return joins
+    }
+
+    // MARK: - Speed Summary
+
+    private static func speedSummary(for segment: TimelineSegment) -> NLESpeedSummary? {
+        if segment.isGap { return nil }
+        if segment.isFreeze {
+            return NLESpeedSummary(
+                kind: .freeze,
+                rate: 0,
+                label: "Freeze",
+                isConformed: false,
+                rampPoints: [],
+                audioMode: segment.audioMode.rawValue
+            )
+        }
+        if let ramp = segment.ramp {
+            let avg = ramp.averageRate
+            let samples = ramp.points.map {
+                NLESpeedRampSample(sourceFraction: $0.sourceFraction, rate: $0.rate)
+            }
+            return NLESpeedSummary(
+                kind: .ramp,
+                rate: avg,
+                label: "Ramp \(formatRate(avg))",
+                isConformed: false,
+                rampPoints: samples,
+                audioMode: segment.audioMode.rawValue
+            )
+        }
+        if segment.isConformed, let rate = segment.rationalRate {
+            return NLESpeedSummary(
+                kind: .conformed,
+                rate: rate.value,
+                label: "\(formatRate(rate.value)) 1:1",
+                isConformed: true,
+                rampPoints: [],
+                audioMode: segment.audioMode.rawValue
+            )
+        }
+        if let rate = segment.rationalRate, !rate.isUnit {
+            return NLESpeedSummary(
+                kind: .constant,
+                rate: rate.value,
+                label: formatRate(rate.value),
+                isConformed: false,
+                rampPoints: [],
+                audioMode: segment.audioMode.rawValue
+            )
+        }
+        return nil
+    }
+
+    private static func formatRate(_ rate: Double) -> String {
+        let posix = Locale(identifier: "en_US_POSIX")
+        if abs(rate - rate.rounded()) < 0.005 {
+            return String(format: "%.0f×", locale: posix, rate.rounded())
+        }
+        if abs(rate * 10 - (rate * 10).rounded()) < 0.05 {
+            return String(format: "%.1f×", locale: posix, rate)
+        }
+        return String(format: "%.2f×", locale: posix, rate)
+    }
+
+    // MARK: - Effect Badges
+
+    private static func videoEffectBadges(
+        grade: Grade,
+        segment: TimelineSegment?,
+        speedSummary: NLESpeedSummary?
+    ) -> [NLEEffectBadge] {
+        var badges: [NLEEffectBadge] = []
+
+        // .style — technical LUT
+        if let technical = grade.technicalLook {
+            badges.append(
+                NLEEffectBadge(
+                    id: "style.technical",
+                    category: .style,
+                    label: technical.title,
+                    shortCode: "IN",
+                    detail: "Technical LUT: \(technical.title)",
+                    targetInspectorSection: "styles.source",
+                    targetPaletteDestination: "sourceAuto",
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false
+                )
+            )
+        }
+
+        // .style — legacy creative look (only when strength > 0 and non-natural)
+        if let look = grade.look, grade.strength.isFinite, grade.strength > 0, look.stockLook != .natural {
+            let pct = Int((min(1, max(0, grade.strength)) * 100).rounded())
+            badges.append(
+                NLEEffectBadge(
+                    id: "style.look",
+                    category: .style,
+                    label: look.title,
+                    shortCode: "LUT",
+                    detail: "\(look.title) (\(pct)%)",
+                    targetInspectorSection: "styles.layers",
+                    targetPaletteDestination: "styleLayers",
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false
+                )
+            )
+        }
+
+        // .style — style layers (active or bypassed so bypassed layers stay toggleable)
+        for layer in grade.styleLayers where layer.hasActiveContent {
+            if layer.enabled {
+                if layer.isAdjustmentLayer {
+                    guard layer.hasEffectiveAdjustments else { continue }
+                } else {
+                    guard layer.strength.isFinite, layer.strength > 0 else { continue }
+                }
+            }
+            let bypassed = !layer.enabled
+            let trimmed = layer.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = trimmed.isEmpty ? "Style Layer" : trimmed
+            let pct = Int((PictureAdjustments.clamp(layer.strength, to: 0...1) * 100).rounded())
+            badges.append(
+                NLEEffectBadge(
+                    id: "style.layer.\(layer.id.uuidString)",
+                    category: .style,
+                    label: label,
+                    shortCode: layer.isAdjustmentLayer ? "ADJ" : "STY",
+                    detail: bypassed ? "\(label) (Bypassed)" : "\(label) (\(pct)%)",
+                    targetInspectorSection: "styles.layers",
+                    targetPaletteDestination: "styleLayers",
+                    isActive: !bypassed,
+                    isBypassed: bypassed,
+                    canToggleBypass: true,
+                    sourceEntityID: layer.id
+                )
+            )
+        }
+
+        // .style — Auto normalization
+        let explicitAutoOn = grade.autoMode == .auto || grade.autoMode == .color || grade.autoMode == .tone
+        let activeAdjustment = grade.autoMode != .off && grade.autoAdjustment != nil && grade.autoAdjustment?.mode != .off
+        if explicitAutoOn || activeAdjustment {
+            let label = grade.autoMode == .folderDefault ? "Auto" : grade.autoMode.title
+            badges.append(
+                NLEEffectBadge(
+                    id: "style.auto",
+                    category: .style,
+                    label: label,
+                    shortCode: "AUTO",
+                    detail: "Auto normalization (\(label))",
+                    targetInspectorSection: "styles.source",
+                    targetPaletteDestination: "sourceAuto",
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false
+                )
+            )
+        }
+
+        // .style — Shot Match (per-shot override replaces clip-level match on that shot)
+        let perShotMatch = segment.flatMap { grade.shotGrades.shotMatch(for: $0.sectionID) }
+        if let perShotMatch, let sectionID = segment?.sectionID {
+            let bypassed = !perShotMatch.options.enabled
+            if bypassed || !perShotMatch.isIdentity {
+                badges.append(
+                    NLEEffectBadge(
+                        id: "style.shotMatch.\(sectionID.uuidString)",
+                        category: .style,
+                        label: "Shot Match",
+                        shortCode: "MTC",
+                        detail: perShotMatch.reference.sourceSummary ?? "Per-shot colour match",
+                        targetInspectorSection: "styles.controls",
+                        targetPaletteDestination: "shotMatch",
+                        isActive: !bypassed,
+                        isBypassed: bypassed,
+                        canToggleBypass: true,
+                        sourceEntityID: sectionID
+                    )
+                )
+            }
+        } else if let clipMatch = grade.shotMatch {
+            let bypassed = !clipMatch.options.enabled
+            if bypassed || !clipMatch.isIdentity {
+                badges.append(
+                    NLEEffectBadge(
+                        id: "style.shotMatch",
+                        category: .style,
+                        label: "Shot Match",
+                        shortCode: "MTC",
+                        detail: clipMatch.reference.sourceSummary ?? "Clip colour match",
+                        targetInspectorSection: "styles.controls",
+                        targetPaletteDestination: "shotMatch",
+                        isActive: !bypassed,
+                        isBypassed: bypassed,
+                        canToggleBypass: true
+                    )
+                )
+            }
+        }
+
+        // .colour — clip Picture adjustments (excluding depth)
+        let pictureWithoutDepth = grade.picture.withoutDepth
+        if pictureWithoutDepth != PictureAdjustments() {
+            var withoutRGB = pictureWithoutDepth
+            withoutRGB.rgb = TonalRGBAdjustments()
+            let hasScalarControls = withoutRGB != PictureAdjustments()
+            let hasTonalRGB = !pictureWithoutDepth.rgb.isIdentity
+
+            if hasScalarControls {
+                let (dest, detail) = Self.primaryPictureDestination(for: withoutRGB)
+                badges.append(
+                    NLEEffectBadge(
+                        id: "colour.picture",
+                        category: .colour,
+                        label: "Colour",
+                        shortCode: "CLR",
+                        detail: detail,
+                        targetInspectorSection: "styles.controls",
+                        targetPaletteDestination: dest,
+                        isActive: true,
+                        isBypassed: false,
+                        canToggleBypass: false
+                    )
+                )
+            }
+            if hasTonalRGB {
+                badges.append(
+                    NLEEffectBadge(
+                        id: "colour.tonalRGB",
+                        category: .colour,
+                        label: "Tonal RGB",
+                        shortCode: "RGB",
+                        detail: "Tonal RGB balance",
+                        targetInspectorSection: "styles.controls",
+                        targetPaletteDestination: "tonalRGB",
+                        isActive: true,
+                        isBypassed: false,
+                        canToggleBypass: false
+                    )
+                )
+            }
+        }
+
+        // .colour — per-shot Picture delta override
+        if let segment,
+           let delta = grade.shotGrades.pictureDelta(for: segment.sectionID),
+           !delta.isEmpty {
+            let count = delta.offsets.count
+            badges.append(
+                NLEEffectBadge(
+                    id: "colour.shotGrade.\(segment.sectionID.uuidString)",
+                    category: .colour,
+                    label: "Shot Grade",
+                    shortCode: "SHT",
+                    detail: "\(count) per-shot adjustment\(count == 1 ? "" : "s")",
+                    targetInspectorSection: "styles.controls",
+                    targetPaletteDestination: "exposure",
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false,
+                    sourceEntityID: segment.sectionID
+                )
+            )
+        }
+
+        // .mask — smart mask or non-empty brush mask on style layers with active content
+        for layer in grade.styleLayers
+            where layer.hasActiveContent
+            && (!layer.enabled || (layer.strength.isFinite && layer.strength > 0))
+            && (layer.mask == .smart || (layer.mask.usesBrush && !layer.strokes.isEmpty)) {
+            let bypassed = !layer.enabled
+            let maskLabel = layer.mask == .smart
+                ? (layer.smartMask?.kind.title ?? "Smart Mask")
+                : layer.mask.title
+            badges.append(
+                NLEEffectBadge(
+                    id: "mask.\(layer.id.uuidString)",
+                    category: .mask,
+                    label: maskLabel,
+                    shortCode: "MSK",
+                    detail: "\(layer.name): \(maskLabel)",
+                    targetInspectorSection: "styles.layers",
+                    targetPaletteDestination: "styleLayers",
+                    isActive: !bypassed,
+                    isBypassed: bypassed,
+                    canToggleBypass: false,
+                    sourceEntityID: layer.id
+                )
+            )
+        }
+
+        // .retouch (Plan 13 circular spots + Plan 14 continuous strokes/patches)
+        let activeSpots = grade.retouch.count { $0.opacity > 0 }
+        let activeOperations = grade.retouchOperations.count { op in
+            guard op.visible, op.opacity > 0 else { return false }
+            guard let segment else { return !op.isTimed }
+            guard op.isTimed else { return true }
+            let opStart = op.start ?? 0
+            let opEnd = op.end ?? .infinity
+            return opStart.isFinite && opEnd > opStart && opEnd > segment.start && opStart < segment.end
+        }
+        let retouchCount = activeSpots + activeOperations
+        if retouchCount > 0 {
+            badges.append(
+                NLEEffectBadge(
+                    id: "retouch.spots",
+                    category: .retouch,
+                    label: retouchCount == 1 ? "Retouch" : "Retouch \(retouchCount)",
+                    shortCode: "RTC",
+                    detail: "\(retouchCount) retouch edit\(retouchCount == 1 ? "" : "s")",
+                    targetInspectorSection: "picture.retouch",
+                    targetPaletteDestination: nil,
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false
+                )
+            )
+        }
+
+        // .depth
+        if let depth = grade.picture.depth {
+            if !depth.blur.isIdentity {
+                let pct = Int((PictureAdjustments.clamp(depth.blur.amount, to: 0...1) * 100).rounded())
+                badges.append(
+                    NLEEffectBadge(
+                        id: "depth.blur",
+                        category: .depth,
+                        label: "Depth Blur",
+                        shortCode: "BLR",
+                        detail: "Lens blur (\(pct)%)",
+                        targetInspectorSection: "picture.depth",
+                        targetPaletteDestination: nil,
+                        isActive: true,
+                        isBypassed: false,
+                        canToggleBypass: false
+                    )
+                )
+            }
+            if !depth.haze.isIdentity {
+                let pct = Int((PictureAdjustments.clamp(depth.haze.amount, to: 0...1) * 100).rounded())
+                badges.append(
+                    NLEEffectBadge(
+                        id: "depth.haze",
+                        category: .depth,
+                        label: "Depth Haze",
+                        shortCode: "HAZ",
+                        detail: "Atmospheric haze (\(pct)%)",
+                        targetInspectorSection: "picture.depth",
+                        targetPaletteDestination: nil,
+                        isActive: true,
+                        isBypassed: false,
+                        canToggleBypass: false
+                    )
+                )
+            }
+        }
+
+        // .framing — crop & geometry
+        if grade.crop != .original || grade.cropRectangle != nil {
+            let label = grade.crop == .original ? "Crop" : "Crop \(grade.cropVariantKey)"
+            badges.append(
+                NLEEffectBadge(
+                    id: "framing.crop",
+                    category: .framing,
+                    label: label,
+                    shortCode: "CRP",
+                    detail: "Crop framing (\(grade.cropVariantKey))",
+                    targetInspectorSection: "picture.crop",
+                    targetPaletteDestination: "cropPresets",
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false
+                )
+            )
+        }
+
+        if !grade.geometry.isIdentity {
+            let dest: String
+            if grade.geometry.straighten != 0 {
+                dest = "straighten"
+            } else if grade.geometry.hasPerspective {
+                dest = "perspective"
+            } else if grade.geometry.distortion != 0 || grade.geometry.removeVignetting || grade.geometry.removeFringing || !grade.geometry.rawLensCorrection {
+                dest = "lensCorrection"
+            } else {
+                dest = "straighten"
+            }
+            badges.append(
+                NLEEffectBadge(
+                    id: "framing.geometry",
+                    category: .framing,
+                    label: "Geometry",
+                    shortCode: "GEO",
+                    detail: "Geometry / lens correction",
+                    targetInspectorSection: "picture.geometry",
+                    targetPaletteDestination: dest,
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false
+                )
+            )
+        }
+
+        // .stabilise
+        if grade.stabilisation.enabled {
+            let isTripod = grade.stabilisation.mode == .tripod
+            let pct = Int((PictureAdjustments.clamp(grade.stabilisation.strength, to: 0...1) * 100).rounded())
+            badges.append(
+                NLEEffectBadge(
+                    id: "stabilise.clip",
+                    category: .stabilise,
+                    label: isTripod ? "Tripod Lock" : "Stabilised",
+                    shortCode: "STB",
+                    detail: "\(grade.stabilisation.mode.title) (\(pct)%)",
+                    targetInspectorSection: "picture.stabilisation",
+                    targetPaletteDestination: "stabilisation",
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: true
+                )
+            )
+        }
+
+        // .retime (per-segment)
+        if let segment, let summary = speedSummary {
+            let shortCode: String = switch summary.kind {
+            case .freeze: "FRZ"
+            case .ramp: "RMP"
+            case .conformed: "CNF"
+            case .constant: "SPD"
+            }
+            badges.append(
+                NLEEffectBadge(
+                    id: "retime.\(segment.id.uuidString)",
+                    category: .retime,
+                    label: summary.label,
+                    shortCode: shortCode,
+                    detail: "Retime: \(summary.label)",
+                    targetInspectorSection: "timeline.retime",
+                    targetPaletteDestination: nil,
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false,
+                    sourceEntityID: segment.id
+                )
+            )
+        }
+
+        return badges
+    }
+
+    private static func primaryPictureDestination(for picture: PictureAdjustments) -> (destination: String, detail: String) {
+        let checks: [(Double, String, String)] = [
+            (picture.exposure, "exposure", "Exposure"),
+            (picture.contrast, "contrast", "Contrast"),
+            (picture.brilliance, "brilliance", "Brilliance"),
+            (picture.highlights, "highlights", "Highlights"),
+            (picture.shadows, "shadows", "Shadows"),
+            (picture.blackPoint, "blackPoint", "Black Point"),
+            (picture.saturation, "saturation", "Saturation"),
+            (picture.vibrance, "vibrance", "Vibrance"),
+            (picture.warmth, "warmth", "Warmth"),
+            (picture.tint, "tint", "Tint"),
+            (picture.definition, "definition", "Definition"),
+            (picture.noiseReduction, "noiseReduction", "Noise Reduction"),
+            (picture.sharpness, "sharpness", "Sharpness"),
+            (picture.vignette, "vignette", "Vignette"),
+        ]
+        let active = checks.filter { $0.0 != 0 }
+        let dest = active.first?.1 ?? "exposure"
+        let detail = active.isEmpty ? "Picture adjustments" : active.map(\.2).joined(separator: ", ")
+        return (dest, detail)
+    }
+
+    private static func audioEffectBadges(audio: AudioEdits) -> [NLEEffectBadge] {
+        if audio.removed {
+            return [
+                NLEEffectBadge(
+                    id: "audio.removed",
+                    category: .audio,
+                    label: "Audio Removed",
+                    shortCode: "REM",
+                    detail: "Clip audio removed",
+                    targetInspectorSection: "audio.track",
+                    targetPaletteDestination: nil,
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: true
+                ),
+            ]
+        }
+
+        var badges: [NLEEffectBadge] = []
+        if audio.muted || (audio.leftMuted && audio.rightMuted) {
+            badges.append(
+                NLEEffectBadge(
+                    id: "audio.muted",
+                    category: .audio,
+                    label: "Muted",
+                    shortCode: "MUT",
+                    detail: "Clip audio muted",
+                    targetInspectorSection: "audio.track",
+                    targetPaletteDestination: nil,
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: true
+                )
+            )
+        } else if audio.leftMuted {
+            badges.append(
+                NLEEffectBadge(
+                    id: "audio.leftMuted",
+                    category: .audio,
+                    label: "Left Muted",
+                    shortCode: "L-M",
+                    detail: "Left audio channel muted",
+                    targetInspectorSection: "audio.track",
+                    targetPaletteDestination: nil,
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: true
+                )
+            )
+        } else if audio.rightMuted {
+            badges.append(
+                NLEEffectBadge(
+                    id: "audio.rightMuted",
+                    category: .audio,
+                    label: "Right Muted",
+                    shortCode: "R-M",
+                    detail: "Right audio channel muted",
+                    targetInspectorSection: "audio.track",
+                    targetPaletteDestination: nil,
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: true
+                )
+            )
+        }
+        if audio.voiceMode != .off {
+            badges.append(
+                NLEEffectBadge(
+                    id: "audio.voice",
+                    category: .audio,
+                    label: audio.voiceMode.title,
+                    shortCode: "VOX",
+                    detail: audio.voiceMode.title,
+                    targetInspectorSection: "audio.cleanup",
+                    targetPaletteDestination: "voiceIsolation",
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false
+                )
+            )
+        }
+        if audio.noiseReduction > 0 {
+            let pct = Int((PictureAdjustments.clamp(audio.noiseReduction, to: 0...1) * 100).rounded())
+            badges.append(
+                NLEEffectBadge(
+                    id: "audio.denoise",
+                    category: .audio,
+                    label: "Denoise",
+                    shortCode: "DNR",
+                    detail: "Audio denoise (\(pct)%)",
+                    targetInspectorSection: "audio.cleanup",
+                    targetPaletteDestination: "audioDenoise",
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false
+                )
+            )
+        }
+        if audio.normalizeLoudness {
+            let target = audio.resolvedLoudnessTarget
+            badges.append(
+                NLEEffectBadge(
+                    id: "audio.loudness",
+                    category: .audio,
+                    label: "Loudness",
+                    shortCode: "LUF",
+                    detail: "Normalize loudness (\(target.title))",
+                    targetInspectorSection: "audio.level",
+                    targetPaletteDestination: "normalizeLoudness",
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: true
+                )
+            )
+        }
+        if audio.gainDB != 0 {
+            let posix = Locale(identifier: "en_US_POSIX")
+            let sign = audio.gainDB > 0 ? "+" : ""
+            let formatted = String(format: "%@%.1f dB", locale: posix, sign, audio.gainDB)
+            badges.append(
+                NLEEffectBadge(
+                    id: "audio.gain",
+                    category: .audio,
+                    label: formatted,
+                    shortCode: "GAN",
+                    detail: "Audio gain \(formatted)",
+                    targetInspectorSection: "audio.level",
+                    targetPaletteDestination: "audioGain",
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false
+                )
+            )
+        }
+        let hasEQ = audio.highPassHz != nil || AudioEdits.EQBand.allCases.contains { band in
+            AudioEdits.EQChannel.allCases.contains { channel in
+                audio.eqGain(for: band, channel: channel) != 0
+            }
+        }
+        if hasEQ {
+            badges.append(
+                NLEEffectBadge(
+                    id: "audio.eq",
+                    category: .audio,
+                    label: "EQ",
+                    shortCode: "EQ",
+                    detail: audio.highPassHz != nil ? "Equalizer & high-pass" : "Equalizer",
+                    targetInspectorSection: "audio.equalizer",
+                    targetPaletteDestination: "audioEqualizer",
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false
+                )
+            )
+        }
+        return badges
+    }
+
+    // MARK: - Moments, Text Overlays, Keyframes & Audio Envelope
+
+    private static func projectMoments(
+        _ moments: [Moment],
+        segments: [TimelineSegment],
+        selectedMomentID: UUID?,
+        totalDuration: Double
+    ) -> [NLEOverlayItem] {
+        guard totalDuration > 0, !segments.isEmpty else { return [] }
+        let bounds = NLETimeRange(start: 0, end: totalDuration)
+        var items: [NLEOverlayItem] = []
+
+        for moment in moments where moment.state != .dismissed {
+            let projection = moment.projection(segments: segments)
+            guard !projection.fragments.isEmpty || projection.time != nil else { continue }
+
+            let range: NLETimeRange
+            if let first = projection.fragments.first, let last = projection.fragments.last {
+                range = NLETimeRange(start: first.lowerBound.seconds, end: last.upperBound.seconds).clamped(to: bounds)
+            } else if let point = projection.time {
+                let t = min(totalDuration, max(0, point.seconds))
+                range = NLETimeRange(start: t, end: t)
+            } else {
+                continue
+            }
+
+            let visible = projection.fragments.reduce(0.0) { $0 + max(0.0, $1.upperBound.seconds - $1.lowerBound.seconds) }
+            let sourceDur = max(0.0, (moment.sourceEnd - moment.sourceStart).seconds)
+            let isClipped = projection.time == nil || visible + 0.0005 < sourceDur
+            let title: String
+            if let label = moment.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+                title = label
+            } else if let reason = moment.reasons.first {
+                title = reason.rawValue.capitalized
+            } else {
+                title = "Moment"
+            }
+            let detail = moment.reasons.isEmpty ? nil : moment.reasons.map(\.rawValue).joined(separator: ", ")
+
+            items.append(
+                NLEOverlayItem(
+                    id: "moment:\(moment.id.uuidString)",
+                    entityUUID: moment.id,
+                    title: title,
+                    detail: detail,
+                    timeRange: range,
+                    anchorTime: projection.time?.seconds,
+                    category: .moment,
+                    isSelected: selectedMomentID == moment.id,
+                    isSuggested: moment.state == .suggested,
+                    isClipped: isClipped,
+                    isEnabled: true
+                )
+            )
+        }
+        return items
+    }
+
+    private static func projectTextOverlays(
+        _ overlays: [TextOverlay],
+        totalDuration: Double,
+        selectedTextOverlayID: UUID?
+    ) -> [NLEOverlayItem] {
+        let bounds = NLETimeRange(start: 0, end: totalDuration)
+        return overlays.map { overlay in
+            let range: NLETimeRange
+            if overlay.start == nil && overlay.end == nil {
+                range = bounds
+            } else {
+                let start = overlay.start ?? 0
+                let end = overlay.end ?? totalDuration
+                range = NLETimeRange(start: start, end: end).clamped(to: bounds)
+            }
+            let trimmed = overlay.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = trimmed.isEmpty ? overlay.kind.title : trimmed
+            return NLEOverlayItem(
+                id: "overlay:\(overlay.id.uuidString)",
+                entityUUID: overlay.id,
+                title: title,
+                detail: overlay.kind.title,
+                timeRange: range,
+                anchorTime: nil,
+                category: overlay.kind == .title ? .chapterCard : .textOverlay,
+                isSelected: selectedTextOverlayID == overlay.id,
+                isSuggested: false,
+                isClipped: false,
+                isEnabled: overlay.enabled
+            )
+        }
+    }
+
+    private static func projectFocusKeyframes(
+        _ keyframes: [NLEFocusKeyframeInput],
+        totalDuration: Double
+    ) -> [NLEOverlayItem] {
+        let posix = Locale(identifier: "en_US_POSIX")
+        let sorted = keyframes.sorted { lhs, rhs in
+            if abs(lhs.editedTime - rhs.editedTime) > 1e-9 { return lhs.editedTime < rhs.editedTime }
+            return lhs.sourceTime < rhs.sourceTime
+        }
+        return sorted.enumerated().map { index, kf in
+            let t = min(totalDuration, max(0, kf.editedTime))
+            let pct = Int((min(1, max(0, kf.focusDepth)) * 100).rounded())
+            return NLEOverlayItem(
+                id: "kf:\(index):\(Int((kf.sourceTime * 1000).rounded()))",
+                entityUUID: nil,
+                title: "Focus \(pct)%",
+                detail: String(format: "source %.2fs", locale: posix, kf.sourceTime),
+                timeRange: NLETimeRange(start: t, end: t),
+                anchorTime: t,
+                category: .focusKeyframe,
+                isSelected: false,
+                isSuggested: false,
+                isClipped: false,
+                isEnabled: true
+            )
+        }
+    }
+
+    private static func audioGainEnvelope(
+        audio: AudioEdits,
+        segments: [TimelineSegment],
+        totalDuration: Double
+    ) -> [NLEAudioEnvelopePoint] {
+        guard totalDuration > 0 else { return [] }
+        let baseGain: Double = if audio.silencesTrack {
+            0.0
+        } else {
+            pow(10.0, PictureAdjustments.clamp(audio.gainDB, to: AudioEdits.gainRange) / 20.0)
+        }
+        guard !segments.isEmpty else {
+            return [
+                NLEAudioEnvelopePoint(time: 0, gainLinear: baseGain),
+                NLEAudioEnvelopePoint(time: totalDuration, gainLinear: baseGain),
+            ]
+        }
+
+        var points: [NLEAudioEnvelopePoint] = []
+        for segment in segments {
+            let segGain = (segment.isGap || segment.isFreeze || segment.audioMode == .mute) ? 0.0 : baseGain
+            let start = max(0, segment.start)
+            let end = max(start, segment.end)
+            if let last = points.last {
+                if abs(last.gainLinear - segGain) > 1e-6 || abs(last.time - start) > 1e-6 {
+                    points.append(NLEAudioEnvelopePoint(time: start, gainLinear: segGain))
+                }
+            } else {
+                points.append(NLEAudioEnvelopePoint(time: start, gainLinear: segGain))
+            }
+            if end > start {
+                points.append(NLEAudioEnvelopePoint(time: end, gainLinear: segGain))
+            }
+        }
+
+        // Collapse interior collinear points with identical gain while preserving step transitions and endpoints.
+        guard points.count > 2 else { return points }
+        var compacted: [NLEAudioEnvelopePoint] = [points[0]]
+        for index in 1..<(points.count - 1) {
+            let prev = compacted.last!
+            let curr = points[index]
+            let next = points[index + 1]
+            if abs(prev.gainLinear - curr.gainLinear) <= 1e-6 && abs(curr.gainLinear - next.gainLinear) <= 1e-6 {
+                continue
+            }
+            compacted.append(curr)
+        }
+        compacted.append(points.last!)
+        return compacted
+    }
+
+    private static func deduplicatedEffectSummary(
+        videoItems: [NLEVideoItem],
+        audioBadges: [NLEEffectBadge]
+    ) -> [NLEEffectBadge] {
+        var seen: Set<String> = []
+        var result: [NLEEffectBadge] = []
+        for item in videoItems {
+            for badge in item.effects where seen.insert(badge.id).inserted {
+                result.append(badge)
+            }
+        }
+        for badge in audioBadges where seen.insert(badge.id).inserted {
+            result.append(badge)
+        }
+        return result
+    }
+}

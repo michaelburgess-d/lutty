@@ -9834,13 +9834,182 @@ def automation_workflow_graph(cli, root):
     assert saved_run_dry["graphSummary"]["visitedItems"] == 3 and len(saved_run_dry["jobs"]) == 2, saved_run_dry
 
 
+def nle_timeline(cli, root):
+    def write_png(path, width=64, height=36):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        raw = b"".join(b"\x00" + bytes([50, 120, 190]) * width for _ in range(height))
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+    still = root / "nle-still.png"
+    clip = root / "nle-clip.mov"
+    write_png(still)
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=30:duration=1.2",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(clip),
+        ],
+        check=True,
+    )
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", str(still), str(clip))
+
+    # 1. Unedited still: virtual 5.0 s bar, no effects, video lane only.
+    cli.call("media", "select", str(still))
+    before_ws = cli.workspace.read_text()
+    still_snap = cli.call("timeline", "inspect")
+    assert still_snap["schemaVersion"] == 1, still_snap
+    assert still_snap["version"] >= 1, still_snap
+    assert abs(still_snap["totalDuration"] - 5.0) < 1e-6, still_snap
+    assert still_snap["capabilities"]["canSplit"] is False, still_snap
+    assert still_snap["effects"] == [], still_snap
+    assert still_snap["transitions"] == [], still_snap
+    assert [lane["kind"] for lane in still_snap["lanes"]] == ["video"], still_snap
+    assert cli.workspace.read_text() == before_ws
+    assert cli.call("history", "list")["undo"] == []
+
+    # 2. Unedited video: no effects, video + audio lanes only (no moments/overlays/keyframes).
+    cli.call("media", "select", str(clip))
+    video_snap = cli.call("timeline", "inspect")
+    assert video_snap["totalDuration"] > 1.0, video_snap
+    assert video_snap["capabilities"]["canSplit"] is True, video_snap
+    assert video_snap["effects"] == [], video_snap
+    assert video_snap["transitions"] == [], video_snap
+    assert [lane["kind"] for lane in video_snap["lanes"]] == ["video", "audio"], video_snap
+    assert len(video_snap["segments"]) == 1 and video_snap["segments"][0]["effects"] == [], video_snap
+
+    # --file targets the still without changing selection or adding undo history.
+    via_file = cli.call("timeline", "inspect", "--file", str(still))
+    assert [lane["kind"] for lane in via_file["lanes"]] == ["video"], via_file
+    assert cli.call("history", "list")["undo"] == []
+
+    # Retouch applies to stills: add a retouch spot on the still and verify active-only badge.
+    cli.call("picture", "retouch", "add", "--file", str(still), "--x", "0.5", "--y", "0.5", "--radius", "0.05", "--source-x", "0.3", "--source-y", "0.5")
+    still_retouched = cli.call("timeline", "inspect", "--file", str(still))
+    assert [badge["category"] for badge in still_retouched["effects"]] == ["retouch"], still_retouched["effects"]
+
+    # 3. Apply edits across video NLE categories and conditional lanes.
+    cli.call("timeline", "split", "0.6")
+    cli.call("timeline", "speed", "0", "2")
+    cli.call("timeline", "freeze", "0.1", "--duration", "0.25")
+    cli.call("look", "select", "warm")
+    cli.call("picture", "set", json.dumps({"exposure": 0.4}))
+    cli.call("edit", "recipe", json.dumps({
+        "picture": {
+            "depth": {
+                "blur": {
+                    "amount": 0.45,
+                    "keyframes": [
+                        {"sourceTime": 0.2, "focusDepth": 0.3},
+                        {"sourceTime": 0.9, "focusDepth": 0.7},
+                    ],
+                }
+            }
+        }
+    }))
+    cli.call("picture", "stabilize", "--mode", "smooth", "--strength", "0.5")
+    cli.call("text", "add", "--content", "Scene 1", "--start", "0.1", "--end", "0.8")
+    cli.call("audio", "set", json.dumps({"voiceMode": "isolate", "noiseReduction": 0.35, "normalizeLoudness": True}))
+    cli.call("media", "moments", "add", "0.5", "--start", "0.4", "--end", "0.7", "--label", "Peak")
+
+    hist_before = len(cli.call("history", "list")["undo"])
+    edited_snap = cli.call("timeline", "inspect")
+    assert len(cli.call("history", "list")["undo"]) == hist_before
+
+    lane_kinds = [lane["kind"] for lane in edited_snap["lanes"]]
+    assert lane_kinds == ["moments", "overlays", "keyframes", "video", "audio"], lane_kinds
+    assert len(edited_snap["transitions"]) >= 2, edited_snap["transitions"]
+    assert all(tr["kind"] == "cut" for tr in edited_snap["transitions"]), edited_snap["transitions"]
+
+    effect_categories = {badge["category"] for badge in edited_snap["effects"]}
+    for expected in ("style", "colour", "depth", "stabilise", "retime", "audio"):
+        assert expected in effect_categories, (expected, effect_categories, edited_snap["effects"])
+
+    kf_lane = next(lane for lane in edited_snap["lanes"] if lane["kind"] == "keyframes")
+    # Source 0.2s sits at the 0.1s freeze boundary (holding 0.25s), so timeMap projects it to both
+    # edited 0.1s and 0.35s, plus source 0.9s -> edited 0.85s (matching WorkspaceDepth).
+    kf_times = [item["overlay"]["_0"]["anchorTime"] for item in kf_lane["items"]]
+    assert len(kf_times) == 3, kf_lane
+    assert abs(kf_times[0] - 0.1) < 0.05 and abs(kf_times[1] - 0.35) < 0.05 and abs(kf_times[2] - 0.85) < 0.05, kf_times
+
+    # 4. Byte-for-byte JSON determinism across repeated `timeline inspect` invocations.
+    edited_snap_again = cli.call("timeline", "inspect")
+    assert json.dumps(edited_snap, sort_keys=True) == json.dumps(edited_snap_again, sort_keys=True)
+
+    # 5. Timed video retouch operations overlap only matching segments.
+    cli.call(
+        "picture", "retouch", "add-brush",
+        "--tool", "dodge", "--points", "[[0.5,0.5]]",
+        "--start", "0.0", "--end", "0.25",
+    )
+    retouch_video_snap = cli.call("timeline", "inspect")
+    assert any(b["category"] == "retouch" for b in retouch_video_snap["segments"][0]["effects"]), retouch_video_snap["segments"]
+    assert not any(b["category"] == "retouch" for b in retouch_video_snap["segments"][-1]["effects"]), retouch_video_snap["segments"]
+
+    # 6. audio.removed suppresses all other audio badges.
+    cli.call("audio", "set", json.dumps({"removed": True, "muted": True, "voiceMode": "isolate", "noiseReduction": 0.4, "normalizeLoudness": True}))
+    removed_audio_snap = cli.call("timeline", "inspect")
+    audio_lane = next(lane for lane in removed_audio_snap["lanes"] if lane["kind"] == "audio")
+    audio_badges = audio_lane["items"][0]["audio"]["_0"]["effects"]
+    assert [b["id"] for b in audio_badges] == ["audio.removed"], audio_badges
+
+    # 7. Speed ramp (`timeline ramp`) and gap (`timeline delete --keep-gap`).
+    cli.call("timeline", "reset")
+    cli.call("timeline", "split", "0.6")
+    segs_after_split = cli.call("timeline", "list")["segments"]
+    cli.call("timeline", "ramp", "0", "--preset", "ease-in")
+    cli.call("timeline", "delete", segs_after_split[1]["id"], "--keep-gap")
+    ramp_gap_snap = cli.call("timeline", "inspect")
+    assert ramp_gap_snap["segments"][0]["speedSummary"]["kind"] == "ramp", ramp_gap_snap["segments"]
+    assert len(ramp_gap_snap["segments"][0]["speedSummary"]["rampPoints"]) >= 2, ramp_gap_snap["segments"]
+    assert ramp_gap_snap["segments"][1]["kind"] == "gap", ramp_gap_snap["segments"]
+
+    # 8. High-FPS conformed clip resolves conformed frameRate in `timeline inspect`.
+    hfr_clip = root / "nle-hfr-60.mov"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=60:duration=1.0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(hfr_clip),
+        ],
+        check=True,
+    )
+    cli.call("media", "add", str(hfr_clip))
+    cli.call("media", "select", str(hfr_clip))
+    cli.call("timeline", "conform", "--fps", "30")
+    conformed_snap = cli.call("timeline", "inspect")
+    assert abs(conformed_snap["frameRate"] - 30.0) < 0.05, conformed_snap
+    assert conformed_snap["segments"][0]["speedSummary"]["kind"] == "conformed", conformed_snap["segments"]
+
+    # 9. Error handling: missing workspace item, deleted video/still on disk, and corrupted still file -> E_MEDIA.
+    cli.call("timeline", "inspect", "--file", str(root / "not-in-workspace.mov"), expected=("E_MEDIA", 1))
+
+    corrupt_still = root / "corrupt-still.png"
+    corrupt_still.write_bytes(b"not-a-valid-png")
+    deleted_still = root / "deleted-still.png"
+    write_png(deleted_still)
+    deleted_video = root / "deleted-video.mov"
+    deleted_video.write_bytes(clip.read_bytes())
+    cli.call("media", "add", str(corrupt_still), str(deleted_still), str(deleted_video))
+    deleted_still.unlink()
+    deleted_video.unlink()
+
+    cli.call("timeline", "inspect", "--file", str(corrupt_still), expected=("E_MEDIA", 1))
+    cli.call("timeline", "inspect", "--file", str(deleted_still), expected=("E_MEDIA", 1))
+    cli.call("timeline", "inspect", "--file", str(deleted_video), expected=("E_MEDIA", 1))
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, automation_workflow_graph, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
              cull, record_cli, composite_cli, composite_regions_cli, record_layout_studio_cli, stream_cli, models_store, text_tokens, smart_masks, depth_effects, settings, instagram_workflow,
-             instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli, media_missing, stabilization, retouch_brushes]
+             instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli, media_missing, stabilization, retouch_brushes, nle_timeline]
 
 
 def main():
@@ -9875,12 +10044,12 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "stream_cli", "speed_ramps_conform", "depth_effects", "composite_regions_cli", "retouch_brushes", "automation_workflow_graph"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "stream_cli", "speed_ramps_conform", "depth_effects", "composite_regions_cli", "retouch_brushes", "automation_workflow_graph", "nle_timeline"}
     no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open", "record_layout_studio_cli", "stream_cli", "depth_effects", "retouch_brushes", "automation_workflow_graph"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)
-    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "export_sets", "auto_moments", "speed_ramps_conform", "composite_regions_cli"} for name, _ in cases)
+    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "export_sets", "auto_moments", "speed_ramps_conform", "composite_regions_cli", "nle_timeline"} for name, _ in cases)
     if (needs_ffprobe and not shutil.which("ffprobe")) or (needs_ffmpeg and not shutil.which("ffmpeg")):
         parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the required fixtures.")
     failures = pending = 0
