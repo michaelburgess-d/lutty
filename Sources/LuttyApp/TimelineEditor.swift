@@ -1,3 +1,4 @@
+import AppKit
 import LuttyCore
 import SwiftUI
 
@@ -7,13 +8,14 @@ struct TimelineEditor: View {
     var body: some View {
         let segments = workspace.timelineSegments
         let suggestions = workspace.visibleShotSuggestions
+        let hasCuts = segments.count > 1
         HStack(spacing: 8) {
             TimelineEditorLeadingControls(workspace: workspace)
-                .frame(width: TimelineLaneLayout.leading, alignment: .leading)
+                .frame(width: TimelineLaneLayout.leadingWidth(hasCuts: hasCuts), alignment: .leading)
             GeometryReader { proxy in
                 let scale = proxy.size.width / max(0.001, workspace.duration)
                 ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 3).fill(.black.opacity(0.22))
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius).fill(LuttyTheme.canvas.opacity(0.6))
                     ForEach(segments) { segment in
                         let selected = workspace.selectedTimelineSegment == segment.id
                         let start = scale * segment.start
@@ -21,7 +23,7 @@ struct TimelineEditor: View {
                         Button {
                             workspace.selectTimelineSegment(segment)
                         } label: {
-                            RoundedRectangle(cornerRadius: 3)
+                            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                                 .fill(fill(segment, selected: selected))
                                 .overlay {
                                     if let ramp = segment.ramp, width >= 20 {
@@ -33,21 +35,24 @@ struct TimelineEditor: View {
                                     }
                                 }
                                 .overlay {
-                                    if selected { RoundedRectangle(cornerRadius: 3).strokeBorder(.white, lineWidth: 1.5) }
+                                    if selected {
+                                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                                            .strokeBorder(LuttyTheme.accent, lineWidth: 1.5)
+                                    }
                                 }
                                 .overlay {
                                     if let badge = badge(segment), width >= 30 {
                                         Text(badge)
-                                            .font(.caption2.monospacedDigit().weight(.semibold))
+                                            .font(LuttyTheme.captionFont.monospacedDigit().weight(.semibold))
                                             .lineLimit(1)
                                             .minimumScaleFactor(0.7)
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(LuttyTheme.primary)
                                             .padding(.horizontal, 3)
                                             .accessibilityHidden(true)
                                     }
                                 }
                                 .overlay(alignment: width < 16 ? .center : .topTrailing) {
-                                    // A shot with per-shot overrides. The label says so too, so color is not the only cue.
+                                    // A shot with per-shot overrides. The label says so too, so colour is not the only cue.
                                     if width >= 12, workspace.segmentHasShotPictureOverride(segment) {
                                         ShotPictureOverridePip()
                                             .padding(.top, width < 16 ? 0 : 2.5)
@@ -59,6 +64,9 @@ struct TimelineEditor: View {
                         .buttonStyle(.plain)
                         .frame(width: width, height: proxy.size.height)
                         .offset(x: start)
+                        .luttyContextMenu {
+                            ShotContextMenuItems.nsMenu(workspace: workspace, segment: segment)
+                        }
                         .accessibilityLabel(sectionLabel(segment))
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         .help(sectionLabel(segment))
@@ -82,37 +90,9 @@ struct TimelineEditor: View {
                         TimelineMarker(workspace: workspace, width: proxy.size.width, scale: scale)
                     }
                 }
-                .overlay {
-                    if workspace.duration > 0 {
-                        EditorClicks(
-                            single: { click in
-                                if let suggestion = ShotSuggestionTicks.hit(click.point.x, in: suggestions, scale: scale) {
-                                    workspace.selectShotSuggestion(suggestion)
-                                } else if let segment = TimelineSegment.containing(time(at: click.point.x, width: proxy.size.width), in: segments) {
-                                    workspace.selectTimelineSegment(segment)
-                                }
-                            },
-                            double: { click in
-                                if let suggestion = ShotSuggestionTicks.hit(click.point.x, in: suggestions, scale: scale) {
-                                    workspace.selectShotSuggestion(suggestion)
-                                } else if let segment = TimelineSegment.containing(time(at: click.point.x, width: proxy.size.width), in: segments) {
-                                    workspace.deleteTimelineSegment(segment.id)
-                                }
-                            },
-                            secondary: { click in
-                                if let suggestion = ShotSuggestionTicks.hit(click.point.x, in: suggestions, scale: scale) {
-                                    workspace.selectShotSuggestion(suggestion)
-                                } else {
-                                    workspace.splitTimeline(at: time(at: click.point.x, width: proxy.size.width))
-                                }
-                            }
-                        )
-                        .accessibilityHidden(true)
-                    }
-                }
                 .help(suggestions.isEmpty
-                      ? "Click to select, right-click to cut here, or double-click to delete a section."
-                      : "Click an amber tick to review a suggested cut. Accept it from Timeline Sections.")
+                      ? "Click to select a shot, drag an edge to trim, or right-click for shot actions."
+                      : "Click an amber tick to review a suggested cut.")
             }
             .frame(height: 29)
             TimelineEditorTrailingControls(workspace: workspace, nleState: workspace.nleTimelineState)
@@ -133,7 +113,7 @@ struct TimelineEditor: View {
     }
 
     private func badge(_ segment: TimelineSegment) -> String? {
-        if segment.isFreeze { return "❄ " + Workspace.holdTitle(segment.end - segment.start) }
+        if segment.isFreeze { return SingleClipShotNaming.freezeBarLabel(duration: segment.end - segment.start) }
         guard !segment.isGap else { return nil }
         if segment.ramp != nil { return "Ramp" }
         guard let rate = segment.rationalRate, !rate.isUnit else { return nil }
@@ -150,100 +130,127 @@ struct TimelineEditor: View {
         Self.sectionLabel(segment, in: workspace)
     }
 
+    /// Unified user-facing shot/freeze/gap label (`UX-083`, O-2) backed by `SingleClipShotNaming`.
     @MainActor
     static func sectionLabel(_ segment: TimelineSegment, in workspace: Workspace) -> String {
-        let base = baseSectionLabel(segment)
-        let prefixed: String
-        if workspace.showsShotPictureScope, !segment.isGap,
-           let shotIndex = workspace.shotIndex(for: segment.sectionID) {
-            prefixed = "Shot \(shotIndex), \(base)"
-        } else {
-            prefixed = base
-        }
-        return workspace.segmentHasShotPictureOverride(segment)
-            ? prefixed + ", has per-shot overrides" : prefixed
-    }
-
-    private static func baseSectionLabel(_ segment: TimelineSegment) -> String {
-        let start = segment.start.formatted(.number.precision(.fractionLength(2)))
-        let end = segment.end.formatted(.number.precision(.fractionLength(2)))
-        if segment.isFreeze {
-            let source = segment.sourceStart.formatted(.number.precision(.fractionLength(2)))
-            return "Freeze Frame \(start)–\(end) s, holds \(source) s for \(Workspace.holdTitle(segment.end - segment.start))"
-        }
-        let base = "\(segment.isGap ? "Gap" : "Section") \(start)–\(end) s"
-        if segment.ramp != nil { return base + ", speed ramp" }
-        guard !segment.isGap, let rate = segment.rationalRate, !rate.isUnit else { return base }
-        let suffix = segment.isConformed ? " (1:1 conformed)" : " (\(Workspace.spokenSpeed(rate.value)))"
-        return base + ", \(Workspace.speedTitle(rate.value))\(suffix)"
+        SingleClipShotNaming.accessibilityLabel(
+            for: segment,
+            in: workspace.timelineSegments,
+            hasPerShotOverride: workspace.segmentHasShotPictureOverride(segment)
+        )
     }
 }
 
-/// Leading timeline tool buttons (Split, Delete, Speed, Freeze) shared by `TimelineEditor` and `WorkspaceTray`.
+/// Leading timeline tool buttons (Split, Delete Shot, Close Gap (Ripple) when cut, Shot Speed, Freeze)
+/// shared by `TimelineEditor` and `WorkspaceTray` (`UX-082`, `UX-083`, `UX-085`, `UX-086`, `UX-087`).
 struct TimelineEditorLeadingControls: View {
     @ObservedObject var workspace: Workspace
+    var compact: Bool = false
 
     var body: some View {
+        let hasCuts = workspace.timelineSegments.count > 1
         HStack(spacing: 4) {
             SplitAtPlayhead(workspace: workspace)
-            LuttyIconButton(title: "Delete Section", systemImage: "trash",
-                            detail: "Select a section, then click here or press Delete.",
-                            shortcut: .deleteSection, action: workspace.deleteTimelineSegment)
-                .disabled(!workspace.canDeleteTimelineSegment)
+            DeleteShotButton(workspace: workspace)
+            if hasCuts && !compact {
+                Toggle("Close Gap (Ripple)", isOn: Binding(
+                    get: { workspace.rippleDelete },
+                    set: { workspace.rippleDelete = $0 }
+                ))
+                .toggleStyle(.checkbox)
+                .font(LuttyTheme.captionFont)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .optionTooltip(
+                    "Close Gap (Ripple)",
+                    detail: "Close the gap after deleting a shot so later shots, text and moments move earlier. Turn off to leave a black, silent gap."
+                )
+            }
             SegmentSpeedButton(workspace: workspace)
             FreezeFrameButton(workspace: workspace)
         }
     }
 }
 
-/// Trailing timeline controls (High-FPS Conform chip, Ripple toggle, Timeline Sections menu) shared by
-/// `TimelineEditor` and `WorkspaceTray`.
+/// Trailing timeline controls: High-FPS Conform chip (when eligible) and the pruned **Timeline** `⋯` menu (`UX-088`).
 struct TimelineEditorTrailingControls: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var nleState: NLETimelineViewState
+    var compact: Bool = false
 
     var body: some View {
-        let segments = workspace.timelineSegments
         let suggestions = workspace.visibleShotSuggestions
-        let canZoomIn = workspace.canUseNLETimelineControls && nleState.canZoomIn(
-            duration: workspace.duration,
-            viewportWidth: nleState.lastViewportWidth,
-            frameRate: workspace.effectiveTimelineFPS
-        )
+        let cutCount = max(0, workspace.timelineSegments.filter { !$0.isGap && !$0.isFreeze }.count - 1)
+        let hasEdits = workspace.grade.timeline.hasEdits
+        let hasCuts = workspace.timelineSegments.count > 1
+        let resetTitle = if cutCount > 0 {
+            cutCount == 1 ? "Reset 1 Cut" : "Reset \(cutCount) Cuts"
+        } else if hasEdits {
+            "Reset Timeline Edits"
+        } else {
+            "Reset Cuts (no cuts yet)"
+        }
         HStack(spacing: 6) {
-            if workspace.isHighFPSConformEligible {
+            if workspace.isHighFPSConformEligible && !compact {
                 HighFPSConformChip(workspace: workspace)
             }
-            Toggle("Ripple", isOn: Binding(get: { workspace.rippleDelete }, set: { workspace.rippleDelete = $0 }))
-                .optionTooltip("Ripple Delete", detail: "Close the gap after deleting a section. Turn off to keep its original timing.")
-            LuttyIconMenu(title: "Timeline Sections", systemImage: "ellipsis.circle") {
-                ForEach(segments) { segment in
-                    Button(TimelineEditor.sectionLabel(segment, in: workspace)) {
-                        workspace.selectTimelineSegment(segment)
+            LuttyIconMenu(
+                title: "Timeline",
+                systemImage: "ellipsis.circle",
+                detail: "More Timeline Actions: detect shots, find moments and reset cuts."
+            ) {
+                ShotSuggestionMenuItems(workspace: workspace, suggestions: suggestions)
+                Button("Find Moments…") {
+                    workspace.findMomentsForCurrent()
+                }
+                .disabled(!workspace.isVideo || workspace.selection == nil)
+                .help(workspace.isVideo ? "Find standout moments in this video." : "Moments are available for videos.")
+                Button(resetTitle, action: workspace.resetTimeline)
+                    .disabled(!hasEdits)
+                if compact && workspace.isHighFPSConformEligible {
+                    Divider()
+                    let sourceInt = Int(workspace.nativeSourceFPS.rounded())
+                    let current = workspace.grade.timeline.conformedFrameRate
+                    let targets = HighFPSConform.targets(
+                        forSourceFPS: workspace.nativeSourceFPS,
+                        sourceFrameDuration: workspace.sourceFrameDuration
+                    )
+                    Menu("High-FPS Conform") {
+                        ForEach(targets, id: \.self) { target in
+                            Button {
+                                workspace.conformTimeline(to: target)
+                            } label: {
+                                if current == target {
+                                    Label("\(target.title) fps (1:1 frames)", systemImage: "checkmark")
+                                } else {
+                                    Text("\(target.title) fps (1:1 frames)")
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            workspace.conformTimeline(to: nil)
+                        } label: {
+                            if current == nil {
+                                Label("Original (\(sourceInt) fps)", systemImage: "checkmark")
+                            } else {
+                                Text("Original (\(sourceInt) fps)")
+                            }
+                        }
                     }
                 }
                 Divider()
-                Button("Segment Speed…") {
-                    workspace.showingSegmentSpeedPopover = true
+                if hasCuts {
+                    Button {
+                        workspace.rippleDelete.toggle()
+                    } label: {
+                        if workspace.rippleDelete {
+                            Label("Close Gap (Ripple)", systemImage: "checkmark")
+                        } else {
+                            Text("Close Gap (Ripple)")
+                        }
+                    }
                 }
-                .disabled(workspace.speedTarget == nil && workspace.selectedFreezeFrame == nil)
-                speedMenu
-                rampMenu
-                if workspace.isHighFPSConformEligible {
-                    conformMenu
-                }
-                Button("Reset Segment Speed") {
-                    workspace.resetSelectedSegmentSpeed()
-                }
-                .disabled(workspace.speedTarget == nil)
-                freezeItems
-                Divider()
-                Button("Zoom In Timeline") { workspace.zoomInTimeline() }
-                    .disabled(!canZoomIn)
-                Button("Zoom Out Timeline") { workspace.zoomOutTimeline() }
-                    .disabled(!workspace.canUseNLETimelineControls || nleState.isFitted)
-                Button("Fit Timeline") { workspace.fitTimeline() }
-                    .disabled(!workspace.canUseNLETimelineControls || nleState.isFitted)
                 Button {
                     workspace.toggleTimelineSnapping()
                 } label: {
@@ -254,118 +261,215 @@ struct TimelineEditorTrailingControls: View {
                     }
                 }
                 .disabled(!workspace.canUseNLETimelineControls)
-                Divider()
-                ShotSuggestionMenuItems(workspace: workspace, suggestions: suggestions)
-                Divider()
-                MomentActionMenuItems(workspace: workspace, moments: workspace.moments)
-                Divider()
-                Button("Set as Reel Cover") { workspace.setReelCoverToPlayhead() }
-                    .disabled(!workspace.isVideo || workspace.duration <= 0)
-                Divider()
-                Button("Reset All Cuts", action: workspace.resetTimeline)
-                    .disabled(!workspace.grade.timeline.hasEdits)
             }
         }
     }
+}
 
-    /// Speed applies to the selected section, or to the one under the playhead when nothing is selected.
-    @ViewBuilder private var speedMenu: some View {
-        let target = workspace.speedTarget
-        let current = workspace.speedTargetRate
-        Menu(workspace.selectedTimelineSegment == nil ? "Speed (Section at Playhead)" : "Speed (Selected Section)") {
-            ForEach(Workspace.speedPresets) { preset in
-                Button {
-                    workspace.setTimelineSpeed(preset)
-                } label: {
-                    if target?.ramp == nil && current == preset.value {
-                        Label(preset.title, systemImage: "checkmark")
-                    } else {
-                        Text(preset.title)
-                    }
-                }
-                .disabled(target == nil)
-                .accessibilityLabel("Set speed to \(preset.spokenTitle)")
+/// Canonical right-click context menu for a timeline shot, freeze or retained gap (`UX-081`, `UX-082`, `UX-087`).
+struct ShotContextMenuItems: View {
+    /// Non-observing reference so 60 fps playback or playhead ticks never rebuild the open menu and collapse
+    /// its `Insert Freeze Frame` submenu (`IDEAS #4`).
+    let workspace: Workspace
+    let segment: TimelineSegment
+
+    @MainActor
+    static func nsMenu(workspace: Workspace, segment: TimelineSegment) -> NSMenu {
+        let segments = workspace.timelineSegments
+        let header = SingleClipShotNaming.contextMenuHeader(for: segment, in: segments)
+        let menu = LuttyNativeMenu.menu(title: header)
+        LuttyNativeMenu.addSectionHeader(to: menu, title: header)
+
+        if segment.isGap {
+            LuttyNativeMenu.addItem(to: menu, title: "Close Gap") {
+                workspace.closeTimelineGap(itemID: segment.id.uuidString)
             }
-            if let reason = workspace.speedUnavailableReason {
-                Divider()
-                Text(reason)
+        } else if segment.isFreeze {
+            LuttyNativeMenu.addItem(to: menu, title: "Freeze Length…") {
+                workspace.selectTimelineSegment(segment)
+                workspace.showingSegmentSpeedPopover = true
             }
-        }
-        .help(workspace.speedUnavailableReason
-              ?? "Change the playback speed of this section. Exported with the video; J/K/L only change review speed.")
-        .accessibilityLabel("Segment speed")
-    }
-
-    @ViewBuilder private var rampMenu: some View {
-        let target = workspace.speedTarget
-        Menu("Speed Ramp") {
-            Button("Ease In (1× → 0.25×)") { workspace.setTimelineSpeedRamp(.easeIn()) }
-                .disabled(target == nil)
-            Button("Ease Out (0.25× → 1×)") { workspace.setTimelineSpeedRamp(.easeOut()) }
-                .disabled(target == nil)
-            Button("Pulse Slow-Mo (1× → 0.25× → 1×)") { workspace.setTimelineSpeedRamp(.pulseSlowMo()) }
-                .disabled(target == nil)
-            Divider()
-            Button("Clear Speed Ramp") { workspace.setTimelineSpeedRamp(nil) }
-                .disabled(target?.ramp == nil)
-        }
-    }
-
-    @ViewBuilder private var conformMenu: some View {
-        let current = workspace.grade.timeline.conformedFrameRate
-        let sourceInt = Int(workspace.nativeSourceFPS.rounded())
-        let targets = HighFPSConform.targets(forSourceFPS: workspace.nativeSourceFPS,
-                                             sourceFrameDuration: workspace.sourceFrameDuration)
-        Menu("High-FPS Conform") {
-            ForEach(targets, id: \.self) { target in
-                Button {
-                    workspace.conformTimeline(to: target)
-                } label: {
-                    if current == target {
-                        Label("\(target.title) fps (1:1 frames)", systemImage: "checkmark")
-                    } else {
-                        Text("\(target.title) fps (1:1 frames)")
+            LuttyNativeMenu.addSeparator(to: menu)
+            LuttyNativeMenu.addItem(to: menu, title: "Remove Freeze", symbol: "trash") {
+                workspace.selectTimelineSegment(segment)
+                workspace.removeSelectedFreezeFrame()
+            }
+        } else {
+            let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
+            let canDelete = segments.filter { !$0.isGap && !$0.isFreeze }.count > 1
+            let splitKey = LuttySettings.shared.shortcuts.bindings(for: .split).first.map { " (\($0.display))" } ?? ""
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Split at Playhead\(splitKey)",
+                symbol: "scissors",
+                enabled: canSplit,
+                toolTip: canSplit ? "Add a cut at the current playhead frame." : "Move the playhead inside the clip to add a cut."
+            ) {
+                workspace.splitTimeline()
+            }
+            LuttyNativeMenu.addItem(to: menu, title: "Shot Speed…", symbol: "gauge.with.needle") {
+                workspace.selectTimelineSegment(segment)
+                workspace.showingSegmentSpeedPopover = true
+            }
+            let canFreeze = workspace.canInsertFreezeFrame
+            LuttyNativeMenu.addSubmenu(
+                to: menu,
+                title: "Insert Freeze Frame",
+                symbol: "snowflake",
+                enabled: canFreeze,
+                toolTip: canFreeze ? "Hold the current frame at the playhead." : workspace.freezeUnavailableReason
+            ) { submenu in
+                for seconds in Workspace.freezeLengths {
+                    LuttyNativeMenu.addItem(to: submenu, title: "Hold \(Workspace.holdTitle(seconds)) at Playhead") {
+                        workspace.insertFreezeFrame(seconds: seconds)
                     }
                 }
             }
-            Divider()
-            Button {
-                workspace.conformTimeline(to: nil)
-            } label: {
-                if current == nil {
-                    Label("Original (\(sourceInt) fps)", systemImage: "checkmark")
-                } else {
-                    Text("Original (\(sourceInt) fps)")
-                }
+            LuttyNativeMenu.addSeparator(to: menu)
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: canDelete ? "Delete Shot" : "Delete Shot (only shot)",
+                symbol: "trash",
+                enabled: canDelete,
+                toolTip: canDelete ? nil : "Split the clip before deleting a shot."
+            ) {
+                workspace.deleteTimelineShotWithConfirmation(segment.id)
             }
         }
+        return menu
     }
 
-    /// Freeze holds the frame under the playhead, never the selection.
-    @ViewBuilder private var freezeItems: some View {
-        let reason = workspace.freezeUnavailableReason
-        let length = Workspace.holdTitle(LuttySettings.shared.freezeFrameDefaultSeconds)
-        let key = LuttySettings.shared.shortcuts.bindings(for: .freezeFrame).first.map { " (\($0.display))" } ?? ""
-        Button("Insert \(length) Freeze Frame at Playhead") { workspace.insertFreezeFrame() }
-            .disabled(reason != nil)
-            .help(reason ?? "Freeze the frame at the playhead for \(length)\(key). Audio is silent while it holds.")
-            .accessibilityLabel("Insert freeze frame at playhead, \(length)")
-        Menu("Freeze Frame Length") {
-            ForEach(Workspace.freezeLengths, id: \.self) { seconds in
-                Button("Insert \(Workspace.holdTitle(seconds)) Freeze Frame") {
-                    workspace.insertFreezeFrame(seconds: seconds)
+    var body: some View {
+        let segments = workspace.timelineSegments
+        let header = SingleClipShotNaming.contextMenuHeader(for: segment, in: segments)
+        if segment.isGap {
+            Text(header)
+            Divider()
+            Button("Close Gap") {
+                workspace.closeTimelineGap(itemID: segment.id.uuidString)
+            }
+        } else if segment.isFreeze {
+            Text(header)
+            Divider()
+            Button("Freeze Length…") {
+                workspace.selectTimelineSegment(segment)
+                workspace.showingSegmentSpeedPopover = true
+            }
+            Divider()
+            Button("Remove Freeze", role: .destructive) {
+                workspace.selectTimelineSegment(segment)
+                workspace.removeSelectedFreezeFrame()
+            }
+        } else {
+            let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
+            let canDelete = segments.filter { !$0.isGap && !$0.isFreeze }.count > 1
+            let splitKey = LuttySettings.shared.shortcuts.bindings(for: .split).first.map { " (\($0.display))" } ?? ""
+            Text(header)
+            Divider()
+            Button("Split at Playhead\(splitKey)") {
+                workspace.splitTimeline()
+            }
+            .disabled(!canSplit)
+            .help(canSplit ? "Add a cut at the current playhead frame." : "Move the playhead inside the clip to add a cut.")
+            Button("Shot Speed…") {
+                workspace.selectTimelineSegment(segment)
+                workspace.showingSegmentSpeedPopover = true
+            }
+            Menu("Insert Freeze Frame") {
+                ForEach(Workspace.freezeLengths, id: \.self) { seconds in
+                    Button("Hold \(Workspace.holdTitle(seconds)) at Playhead") {
+                        workspace.insertFreezeFrame(seconds: seconds)
+                    }
                 }
-                .accessibilityLabel("Insert freeze frame at playhead, \(Workspace.holdTitle(seconds))")
+            }
+            .disabled(!workspace.canInsertFreezeFrame)
+            .help(workspace.freezeUnavailableReason ?? "Insert a freeze frame at the playhead.")
+            Divider()
+            Button(canDelete ? "Delete Shot" : "Delete Shot (only shot)", role: .destructive) {
+                workspace.deleteTimelineShotWithConfirmation(segment.id)
+            }
+            .disabled(!canDelete)
+            .help(canDelete ? "Delete this shot." : "Split the clip before deleting a shot.")
+        }
+    }
+}
+
+/// Empty video lane context menu (`UX-081`).
+struct EmptyTimelineLaneContextMenuItems: View {
+    /// Non-observing references so playback and hover updates never rebuild the open menu (`IDEAS #4`).
+    let workspace: Workspace
+    let nleState: NLETimelineViewState
+
+    @MainActor
+    static func nsMenu(workspace: Workspace, nleState: NLETimelineViewState) -> NSMenu {
+        let menu = LuttyNativeMenu.menu(title: "Timeline")
+        let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: "Split at Playhead",
+            symbol: "scissors",
+            enabled: canSplit,
+            toolTip: canSplit ? "Add a cut at the current playhead frame." : "Move the playhead inside the clip to add a cut."
+        ) {
+            workspace.splitTimeline()
+        }
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: workspace.shots.suggestions == nil ? "Detect Shots" : "Detect Shots Again",
+            enabled: workspace.canDetectShots,
+            toolTip: workspace.canDetectShots ? "Detect scene cuts in this clip." : "Shot detection is unavailable for this clip."
+        ) {
+            workspace.detectShots()
+        }
+        let canFindMoments = workspace.isVideo && workspace.selection != nil
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: "Find Moments…",
+            enabled: canFindMoments,
+            toolTip: workspace.isVideo ? "Find standout moments in this video." : "Moments are available for videos."
+        ) {
+            workspace.findMomentsForCurrent()
+        }
+        LuttyNativeMenu.addSeparator(to: menu)
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: "Magnetic Snapping",
+            checked: nleState.snappingEnabled,
+            enabled: workspace.canUseNLETimelineControls
+        ) {
+            workspace.toggleTimelineSnapping()
+        }
+        return menu
+    }
+
+    var body: some View {
+        let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
+        Button("Split at Playhead") {
+            workspace.splitTimeline()
+        }
+        .disabled(!canSplit)
+        .help(canSplit ? "Add a cut at the current playhead frame." : "Move the playhead inside the clip to add a cut.")
+        Button(workspace.shots.suggestions == nil ? "Detect Shots" : "Detect Shots Again") {
+            workspace.detectShots()
+        }
+        .disabled(!workspace.canDetectShots)
+        .help(workspace.canDetectShots ? "Detect scene cuts in this clip." : "Shot detection is unavailable for this clip.")
+        Button("Find Moments…") {
+            workspace.findMomentsForCurrent()
+        }
+        .disabled(!workspace.isVideo || workspace.selection == nil)
+        .help(workspace.isVideo ? "Find standout moments in this video." : "Moments are available for videos.")
+        Divider()
+        Button {
+            workspace.toggleTimelineSnapping()
+        } label: {
+            if nleState.snappingEnabled {
+                Label("Magnetic Snapping", systemImage: "checkmark")
+            } else {
+                Text("Magnetic Snapping")
             }
         }
-        .disabled(reason != nil)
-        if let reason {
-            Text(reason)
-        }
-        if let freeze = workspace.selectedFreezeFrame {
-            Button("Remove Selected Freeze Frame") { workspace.removeSelectedFreezeFrame() }
-                .accessibilityLabel("Remove freeze frame, \(Workspace.holdTitle(freeze.end - freeze.start))")
-        }
+        .disabled(!workspace.canUseNLETimelineControls)
     }
 }
 
@@ -410,10 +514,68 @@ private struct SplitAtPlayhead: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        LuttyIconButton(title: "Split at Playhead", systemImage: "scissors",
-                        detail: "Add a cut at the current time.", shortcut: .split, action: workspace.splitTimeline)
-            .disabled(workspace.playhead <= 0 || workspace.playhead >= workspace.duration)
-            .tutorialTarget(.split)
+        let timecode = MomentsLaneFormat.timecode(workspace.playhead)
+        let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
+        LuttyIconButton(
+            title: "Split at Playhead",
+            systemImage: "scissors",
+            detail: canSplit
+                ? "Split at Playhead (\(timecode)). Adds a cut at the current frame."
+                : "Move the playhead inside the clip to add a cut.",
+            shortcut: .split,
+            action: workspace.splitTimeline
+        )
+        .disabled(!canSplit)
+        .tutorialTarget(.split)
+    }
+}
+
+private struct DeleteShotButton: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        let segments = workspace.timelineSegments
+        let selected = segments.first { $0.id == workspace.selectedTimelineSegment }
+        let canDelete = workspace.canDeleteTimelineSegment || (selected?.isGap == true)
+        let title: String
+        let detail: String
+        if let selected {
+            let span = SingleClipShotNaming.durationSeconds(max(0, selected.end - selected.start))
+            if selected.isFreeze {
+                title = "Remove Freeze"
+                detail = "Remove this freeze (\(span)) — ⌘Z restores it."
+            } else if selected.isGap {
+                title = "Close Gap"
+                detail = "Close this \(span) black, silent gap so later shots move earlier."
+            } else {
+                let name = SingleClipShotNaming.shotTitle(for: selected, in: segments)
+                title = "Delete \(name)"
+                if !canDelete {
+                    detail = "Split the clip before deleting a shot."
+                } else if workspace.rippleDelete {
+                    detail = "Delete \(name) and close the gap — everything after moves \(span) earlier. Text and Moments after this point move with the footage."
+                } else {
+                    detail = "Delete \(name) and leave a \(span) black, silent gap."
+                }
+            }
+        } else {
+            title = "Delete Shot"
+            detail = "Select a shot first."
+        }
+        return LuttyIconButton(
+            title: title,
+            systemImage: "trash",
+            detail: detail,
+            shortcut: .deleteSection
+        ) {
+            if let selected {
+                workspace.deleteTimelineShotWithConfirmation(selected.id)
+            }
+        }
+        .disabled(!canDelete)
+        .onHover { hovering in
+            workspace.nleTimelineState.highlightedItemID = hovering ? selected?.id.uuidString : nil
+        }
     }
 }
 
@@ -421,17 +583,36 @@ private struct SegmentSpeedButton: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        let canOpen = workspace.speedTarget != nil || workspace.selectedFreezeFrame != nil
-        LuttyIconButton(
-            title: "Segment Speed",
-            systemImage: "gauge.with.needle",
-            detail: workspace.speedUnavailableReason
-                ?? "Change speed, speed ramp, pitch, or slow-motion frame synthesis on this section.",
+        let freeze = workspace.selectedFreezeFrame
+        let target = workspace.speedTarget
+        let canOpen = target != nil || freeze != nil
+        let title: String
+        let detail: String
+        if let freeze {
+            let freezeTitle = SingleClipShotNaming.freezePopoverTitle(for: freeze, in: workspace.timelineSegments)
+            title = "Freeze Length…"
+            detail = "Adjust how long \(freezeTitle) holds."
+        } else if let target {
+            let name = SingleClipShotNaming.shotTitle(for: target, in: workspace.timelineSegments)
+            title = "Shot Speed…"
+            detail = "Changes how fast \(name) plays in the exported video."
+        } else {
+            title = "Shot Speed"
+            detail = workspace.speedUnavailableReason ?? "Select a shot first."
+        }
+        return LuttyIconButton(
+            title: title,
+            systemImage: freeze != nil ? "snowflake" : "gauge.with.needle",
+            detail: detail,
             shortcut: .openSegmentSpeed
         ) {
             workspace.showingSegmentSpeedPopover.toggle()
         }
         .disabled(!canOpen)
+        .onHover { hovering in
+            let id = freeze?.id ?? target?.id
+            workspace.nleTimelineState.highlightedItemID = hovering ? id?.uuidString : nil
+        }
         .tutorialTarget(.speed)
         .popover(isPresented: $workspace.showingSegmentSpeedPopover, arrowEdge: .top) {
             if let freeze = workspace.selectedFreezeFrame {
@@ -448,11 +629,12 @@ private struct FreezeFrameButton: View {
 
     var body: some View {
         let length = Workspace.holdTitle(LuttySettings.shared.freezeFrameDefaultSeconds)
+        let key = LuttySettings.shared.shortcuts.bindings(for: .freezeFrame).first.map { " (\($0.display))" } ?? ""
         LuttyIconButton(
             title: "Freeze Frame",
             systemImage: "snowflake",
             detail: workspace.freezeUnavailableReason
-                ?? "Hold the frame at the playhead for \(length). Audio is silent while it holds.",
+                ?? "Insert a \(length) freeze at the playhead\(key). Audio is silent while it holds.",
             shortcut: .freezeFrame
         ) {
             workspace.insertFreezeFrame()
@@ -463,13 +645,59 @@ private struct FreezeFrameButton: View {
 }
 
 enum TimelineLaneLayout {
-    static let leading: CGFloat = 122
-    static let trailing: CGFloat = 108
-    static let trailingWithConformChip: CGFloat = 224
+    static let leading: CGFloat = 168
+    static let leadingWithCuts: CGFloat = 252
+    static let trailing: CGFloat = 124
+    static let trailingWithConformChip: CGFloat = 232
     static let inset: CGFloat = 10
+    static let columnSpacing: CGFloat = 8
+    /// Minimum scrollable timeline track width preserved even at `820 pt` window width (`~394 pt` column, `B-B1`).
+    static let minimumTrackWidth: CGFloat = 140
+    static let minimumLeadingWidth: CGFloat = 112
+    static let minimumTrailingWidth: CGFloat = 68
 
-    static func trailingWidth(showingConformChip: Bool) -> CGFloat {
-        showingConformChip ? trailingWithConformChip : trailing
+    static func leadingWidth(
+        hasCuts: Bool,
+        showingConformChip: Bool = false,
+        availableWidth: CGFloat? = nil
+    ) -> CGFloat {
+        let idealLeading = hasCuts ? leadingWithCuts : leading
+        guard let availableWidth, availableWidth.isFinite, availableWidth > 0 else {
+            return idealLeading
+        }
+        let idealTrailing = showingConformChip ? trailingWithConformChip : trailing
+        let budget = max(0, availableWidth - inset * 2 - columnSpacing * 2 - minimumTrackWidth)
+        let totalIdeal = idealLeading + idealTrailing
+        guard totalIdeal > budget else { return idealLeading }
+        let minTotal = minimumLeadingWidth + minimumTrailingWidth
+        if budget <= minTotal {
+            let ratio = minimumLeadingWidth / minTotal
+            return max(48, (budget * ratio).rounded(.down))
+        }
+        let excess = budget - minTotal
+        let leadingShare = (idealLeading - minimumLeadingWidth) / max(1, totalIdeal - minTotal)
+        return min(idealLeading, (minimumLeadingWidth + excess * leadingShare).rounded(.down))
+    }
+
+    static func trailingWidth(
+        showingConformChip: Bool,
+        hasCuts: Bool = false,
+        availableWidth: CGFloat? = nil
+    ) -> CGFloat {
+        let idealTrailing = showingConformChip ? trailingWithConformChip : trailing
+        guard let availableWidth, availableWidth.isFinite, availableWidth > 0 else {
+            return idealTrailing
+        }
+        let idealLeading = hasCuts ? leadingWithCuts : leading
+        let budget = max(0, availableWidth - inset * 2 - columnSpacing * 2 - minimumTrackWidth)
+        let totalIdeal = idealLeading + idealTrailing
+        guard totalIdeal > budget else { return idealTrailing }
+        let resolvedLeading = leadingWidth(
+            hasCuts: hasCuts,
+            showingConformChip: showingConformChip,
+            availableWidth: availableWidth
+        )
+        return min(idealTrailing, max(40, (budget - resolvedLeading).rounded(.down)))
     }
 }
 
@@ -537,7 +765,7 @@ struct SmartMaskTimelineCoverageBar: View {
             }
         }
         .frame(width: width, height: Self.barHeight, alignment: .topLeading)
-        .clipShape(RoundedRectangle(cornerRadius: 1.5))
+        .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Smart mask tracking coverage")
@@ -595,7 +823,7 @@ struct DepthTimelineCoverageBar: View {
             }
         }
         .frame(width: width, height: Self.barHeight, alignment: .topLeading)
-        .clipShape(RoundedRectangle(cornerRadius: 1.5))
+        .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Video depth analysis coverage")

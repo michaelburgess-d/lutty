@@ -10,8 +10,8 @@ import SwiftUI
 /// Each disclosure has a stable `id`. Whether it is open is saved per person in `LuttySettings`, so a section
 /// stays as it was left across tabs and launches. An id never toggled uses `defaultExpanded`. A caller that drives
 /// the state itself, such as a search that opens the matching groups, passes `expanded`; while it does, the saved
-/// state is neither read nor changed. `revealed` opens the section without changing either state, for a tutorial
-/// step or a jump that targets a control inside it.
+/// state is neither read nor changed. `revealed` acts as a one-shot expand trigger when it flips true (`IDEAS #1`)
+/// rather than a permanent collapse lock: the user can always collapse the section via its header or Collapse All.
 ///
 /// Plan 57: every id is in `LuttySectionRegistry`, which is how the masthead chevron and Reset UI reach sections
 /// that are not mounted. Sections start collapsed, except on a tab's first visit, when the disclosure that is its
@@ -36,10 +36,8 @@ struct LuttyDisclosure<Content: View>: View {
     var defaultExpanded = LuttySectionRegistry.defaultExpanded
     /// Overrides the saved state while set.
     var expanded: Binding<Bool>?
-    /// Holds the section open while true, whatever its state.
+    /// One-shot expand trigger (`IDEAS #1`): expands the section once when flipping true, without locking collapse.
     var revealed = false
-    /// Keeps the title from opening or closing the section, such as while a tool inside it is in use.
-    var locked = false
     private var accessory: AnyView?
     private var resetConfig: ResetConfig?
     @ViewBuilder let content: () -> Content
@@ -61,9 +59,11 @@ struct LuttyDisclosure<Content: View>: View {
         let action: () -> Void
     }
 
+    /// `locked` is retained as a no-op compatibility parameter while panel call sites drop it (`IDEAS #1`).
     init(_ title: String, id: String, systemImage: String? = nil, detail: String? = nil, busy: Bool = false,
          level: Level = .section, defaultExpanded: Bool = LuttySectionRegistry.defaultExpanded,
          expanded: Binding<Bool>? = nil, revealed: Bool = false, locked: Bool = false, @ViewBuilder content: @escaping () -> Content) {
+        _ = locked
         self.title = title
         self.id = id
         self.systemImage = systemImage
@@ -73,7 +73,6 @@ struct LuttyDisclosure<Content: View>: View {
         self.defaultExpanded = defaultExpanded
         self.expanded = expanded
         self.revealed = revealed
-        self.locked = locked
         self.content = content
     }
 
@@ -111,16 +110,14 @@ struct LuttyDisclosure<Content: View>: View {
         return copy
     }
 
-    /// Open by choice: the bound or saved state, ignoring a reveal.
-    private var intended: Bool {
+    /// Open state: the bound or saved state. `revealed` triggers one-shot expansion without locking collapse (`IDEAS #1`).
+    private var isExpanded: Bool {
         expanded?.wrappedValue ?? settings.isSectionExpanded(id, default: defaultExpanded)
     }
 
-    private var isExpanded: Bool { revealed || intended }
-
-    /// What the masthead chevron counts: open by choice, and never a tool such as Retouch.
+    /// What the masthead chevron counts: every non-tool section that is currently open.
     private var reportsOpen: Bool {
-        intended && LuttySectionRegistry.entry(id)?.storage != .tool
+        isExpanded && LuttySectionRegistry.entry(id)?.storage != .tool
     }
 
     var body: some View {
@@ -153,7 +150,6 @@ struct LuttyDisclosure<Content: View>: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(locked)
                 .accessibilityLabel(detail.map { "\(title), \($0)" } ?? title)
                 .accessibilityValue(open ? "Expanded" : "Collapsed")
                 .accessibilityAddTraits(.isHeader)
@@ -177,7 +173,6 @@ struct LuttyDisclosure<Content: View>: View {
                         chevron(open).frame(width: 16, height: 28).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(locked)
                     .accessibilityHidden(true)
                 }
             }
@@ -198,6 +193,20 @@ struct LuttyDisclosure<Content: View>: View {
         .onAppear {
             report()
             seedStartingSectionIfNeeded()
+            if !token.didCheckInitialReveal {
+                token.didCheckInitialReveal = true
+                token.lastRevealed = revealed
+                if revealed {
+                    expandOnceForReveal()
+                }
+            }
+        }
+        .onChange(of: revealed) { _, next in
+            let wasRevealed = token.lastRevealed
+            token.lastRevealed = next
+            if next && !wasRevealed {
+                expandOnceForReveal()
+            }
         }
         .onChange(of: reportsOpen) { report() }
         // The stateful starting sections resolve once their tab has loaded (Record's permissions, say), which can
@@ -240,9 +249,17 @@ struct LuttyDisclosure<Content: View>: View {
             .frame(width: 12)
     }
 
+    /// One-shot expand when `revealed` turns true (`IDEAS #1`). Does not lock the disclosure against later collapse.
+    private func expandOnceForReveal() {
+        guard !isExpanded else { return }
+        if let expanded {
+            expanded.wrappedValue = true
+        } else {
+            settings.setSections([id], expanded: true)
+        }
+    }
+
     private func toggle() {
-        // A revealed section is held open, so a click would only change what it returns to.
-        guard !revealed else { return }
         let next = !isExpanded
         withAnimation(.easeInOut(duration: 0.16)) {
             if let expanded {

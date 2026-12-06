@@ -103,23 +103,26 @@ extension Workspace {
                 return "Instagram Feed (3:4) exports photos only. Choose Instagram Feed (4:5) or Instagram Reel for video."
             }
             if preset.supports(.photo) && !preset.supports(.video) {
-                return "\(effectiveTitle) exports photos only. Switch to Video presets for video clips."
+                return "\(effectiveTitle) exports photos only. Switch to Video for video clips."
             }
             if preset.supports(.video) && !preset.supports(.photo) {
-                return "\(effectiveTitle) exports video only. Switch to Photo presets for still photos."
+                return "\(effectiveTitle) exports video only. Switch to Photo for still photos."
             }
         }
-        guard deliveryBudget.enabled else { return nil }
+        if !ignoreSelectedUserPreset, preset == exportTarget, !scoped.isEmpty {
+            let hasVideo = scoped.contains { GradeEngine.isVideo($0) }
+            let hasStill = scoped.contains { !GradeEngine.isVideo($0) }
+            if exportMediaMode == .video && !hasVideo {
+                return "Switch to Photo or select a video clip to export."
+            }
+            if exportMediaMode == .photo && !hasStill && effectiveTarget != .posterFrame {
+                return "Switch to Video or select a photo to export."
+            }
+        }
+        guard !outputsStillInExportInspector, deliveryBudget.enabled else { return nil }
+        let hasScopedVideo = scoped.contains { GradeEngine.isVideo($0) } && effectiveTarget != .posterFrame
+        guard hasScopedVideo else { return nil }
         guard deliveryBudget.targetBytes != nil else { return "Set a delivery size target." }
-        let hasScopedStill = scoped.contains { !GradeEngine.isVideo($0) }
-        if hasScopedStill {
-            if (effectiveTarget == .custom || effectiveTarget == .customPhoto) && customExport.imageFormat == .png {
-                return "Choose a different image format for a delivery size target."
-            }
-            if effectiveTarget == .pngAlpha || effectiveTarget == .archivalTIFF {
-                return "\(effectiveTitle) is lossless. Turn off Fit to Target Size or choose a JPEG or HEIF preset."
-            }
-        }
         return nil
     }
 
@@ -346,7 +349,8 @@ extension Workspace {
     func exportSettings(video: Bool, includeCarouselSplit: Bool = true) -> [String: String] {
         let target = activeExportBaseTarget
         let isUserPreset = selectedUserExportPreset != nil
-        var settings = deliveryBudget.settings(forVideo: video && target != .posterFrame)
+        let appliesVideoTargetSize = video && target != .posterFrame
+        var settings = appliesVideoTargetSize ? deliveryBudget.settings(forVideo: true) : [:]
         if exportAspect == .keep && exportFill != .color {
             settings["fill"] = exportFill.rawValue
             if exportFill == .matte {
@@ -404,7 +408,7 @@ extension Workspace {
                 }
             }
         case .instagramFeed, .instagramPortrait, .instagramSquare, .instagramStory:
-            if !video && instagramStillAutoFit && !deliveryBudget.enabled {
+            if !video && instagramStillAutoFit {
                 settings["targetBytes"] = String(InstagramPreflight.stillAutoFitTargetBytes)
             }
             if includeCarouselSplit && !video && isCarouselSplitActive && (target == .instagramFeed || target == .instagramPortrait) {
@@ -471,7 +475,7 @@ extension Workspace {
         case .custom, .customPhoto, .customVideo:
             let matchesMedia = target == .custom || (target == .customPhoto && !video) || (target == .customVideo && video)
             if matchesMedia {
-                settings.merge(customExport.settings(video: video, targetSize: deliveryBudget.enabled)) { _, custom in custom }
+                settings.merge(customExport.settings(video: video, targetSize: video && deliveryBudget.enabled)) { _, custom in custom }
             }
         default:
             break

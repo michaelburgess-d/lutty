@@ -16,15 +16,15 @@ struct ShotPictureScopeHeader: View {
                 HStack(spacing: 6) {
                     HStack(spacing: 2) {
                         segment(.clip, title: "Clip",
-                                detail: "Edit Style Controls for the whole clip. Per-shot overrides stay on top.")
+                                detail: "Edit Adjustments for the whole clip. Per-shot overrides stay on top.")
                         segment(.shot, title: shotTitle,
                                 detail: "Edit offsets for the shot under the playhead. "
-                                    + "They layer on the clip's Style Controls.")
+                                    + "They layer on the clip's Adjustments.")
                     }
                     .padding(2)
                     .background { LuttyTheme.optionSurface(selected: false) }
                     .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Style Controls Scope")
+                    .accessibilityLabel("Adjustments Scope")
                     LuttyIconButton(title: "Previous Shot", systemImage: "chevron.left",
                                     detail: "Step to the start of the previous shot.") {
                         stepShot(workspace.selectPreviousShot)
@@ -121,7 +121,7 @@ struct ShotPictureScopeHeader: View {
                 caption("Shot \(shot.index) of \(count) · "
                         + (workspace.activeShotHasPictureOverride ? "Has overrides" : "No overrides"))
             } else {
-                caption("Offsets layer on Clip Style Controls.")
+                caption("Offsets layer on Clip Adjustments.")
             }
         } else if workspace.hasAnyShotPictureOverride {
             let count = workspace.shotPictureOverrideCount
@@ -145,7 +145,7 @@ struct ShotPictureScopeHeader: View {
         return HStack(spacing: 8) {
             if workspace.isEditingShotPicture {
                 LuttyIconButton(title: "Reset Shot", systemImage: "arrow.counterclockwise",
-                                detail: "Remove this shot's overrides so it shows the clip's Style Controls.",
+                                detail: "Remove this shot's overrides so it shows the clip's Adjustments.",
                                 showsTitle: true, action: workspace.resetActiveShotPicture)
                     .disabled(!workspace.activeShotHasPictureOverride || !workspace.canEditActiveShotPicture)
                     .accessibilityValue(workspace.activeShotPictureShot.map { "Shot \($0.index)" } ?? "")

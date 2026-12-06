@@ -10,14 +10,17 @@ import UniformTypeIdentifiers
 struct ProfileGridView: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: MultiPreviewModel
+    /// Clean external-display mode (`UX-252`): hides header bar and selection border chrome.
+    var cleanExternalOutput: Bool = false
     @Environment(\.displayScale) private var displayScale
     @StateObject private var viewport = ViewportState()
 
     private static let headerHeight: CGFloat = 34
     private static let maxActiveDecodedCells = 18
 
-    init(workspace: Workspace) {
+    init(workspace: Workspace, cleanExternalOutput: Bool = false) {
         self.workspace = workspace
+        self.cleanExternalOutput = cleanExternalOutput
         _model = ObservedObject(wrappedValue: workspace.multiPreview)
     }
 
@@ -37,7 +40,9 @@ struct ProfileGridView: View {
         let files = workspace.profileGridFiles
         let aspect = workspace.layout.profileGridAspect
         VStack(spacing: 0) {
-            headerBar(aspect: aspect)
+            if !cleanExternalOutput {
+                headerBar(aspect: aspect)
+            }
             GeometryReader { outer in
                 let availableWidth = max(0, outer.size.width - 16)
                 let layout = ProfileGridLayout(
@@ -64,9 +69,10 @@ struct ProfileGridView: View {
                             ProfileGridTile(
                                 url: url,
                                 cell: model.cells[url],
-                                isCurrent: url == workspace.selection,
+                                isCurrent: !cleanExternalOutput && url == workspace.selection,
                                 isVideo: GradeEngine.isVideo(url),
                                 hasReelCover: workspace.resolvedGrade(for: url).reelCover != nil,
+                                cleanExternalOutput: cleanExternalOutput,
                                 choose: { workspace.chooseMedia(url, modifiers: []) }
                             )
                             .frame(width: frame.width, height: frame.height)
@@ -122,7 +128,7 @@ struct ProfileGridView: View {
                 }
             }
         }
-        .background(Color.black)
+        .background(LuttyTheme.canvas)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Profile Grid preview")
         .accessibilityIdentifier("lutty.stage.profileGrid")
@@ -147,7 +153,7 @@ struct ProfileGridView: View {
                             .padding(.vertical, 3)
                             .background {
                                 if selected {
-                                    RoundedRectangle(cornerRadius: 4)
+                                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                                         .fill(LuttyTheme.accent.opacity(0.14))
                                 }
                             }
@@ -159,7 +165,7 @@ struct ProfileGridView: View {
                 }
             }
             .padding(2)
-            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
             Button("Reset Order") {
                 workspace.resetProfileGridOrder()
             }
@@ -234,11 +240,12 @@ private struct ProfileGridTile: View {
     let isCurrent: Bool
     let isVideo: Bool
     let hasReelCover: Bool
+    let cleanExternalOutput: Bool
     let choose: () -> Void
 
     var body: some View {
         ZStack {
-            Color(white: 0.08)
+            LuttyTheme.canvas
             if let cell {
                 ProfileGridCellImage(cell: cell)
             } else {
@@ -249,11 +256,11 @@ private struct ProfileGridTile: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: choose)
         .overlay(alignment: .topTrailing) {
-            if isVideo {
+            if isVideo && !cleanExternalOutput {
                 Image(systemName: "play.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.75), radius: 2, x: 0, y: 1)
+                    .font(LuttyTheme.captionFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .shadow(color: LuttyTheme.canvas.opacity(0.75), radius: 2, x: 0, y: 1)
                     .padding(6)
                     .allowsHitTesting(false)
             }

@@ -6378,6 +6378,201 @@
       "missing": "",
       "decision": "none",
       "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "SingleClipTimelineOperations.trimEdge",
+      "where": "Sources/LuttyCore/Timeline/SingleClipTimelineOperations.swift:237",
+      "cli": [
+        "timeline trim"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "SingleClipTimelineOperations.removeCut",
+      "where": "Sources/LuttyCore/Timeline/SingleClipTimelineOperations.swift:468",
+      "cli": [
+        "timeline remove-cut"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "SingleClipTimelineOperations.closeGap",
+      "where": "Sources/LuttyCore/Timeline/SingleClipTimelineOperations.swift:505",
+      "cli": [
+        "timeline close-gap"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.heal.size",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:173",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.heal.hardness",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:183",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.heal.opacity",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:193",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.tone.size",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:203",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.tone.hardness",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:213",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.tone.opacity",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:223",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.detail.size",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:233",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.detail.hardness",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:243",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.detail.opacity",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:253",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.shotMatch.defaultMode",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:263",
+      "cli": [
+        "settings get",
+        "settings set",
+        "grade match apply"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.shotMatch.skinAwareWhenFacesFound",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:276",
+      "cli": [
+        "settings get",
+        "settings set",
+        "grade match apply"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     }
   ],
   "commands": [
@@ -7063,6 +7258,21 @@
     },
     {
       "id": "timeline freeze",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline trim",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline remove-cut",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline close-gap",
       "inCapabilities": true,
       "inCLIdoc": true
     },

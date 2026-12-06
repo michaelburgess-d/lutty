@@ -56,7 +56,8 @@ struct WorkspaceView: View {
                 WorkspaceOuterLayout(side: regions.side, railWidth: LuttyTheme.railWidth) {
                     workspaceContent(regions: regions,
                                      inspectorWidth: inspectorWidth,
-                                     windowWidth: geometry.size.width)
+                                     windowWidth: geometry.size.width,
+                                     windowHeight: geometry.size.height)
                     if regions.showsRail {
                         Rectangle().fill(LuttyTheme.divider).frame(width: 1)
                             .ignoresSafeArea(.container, edges: chromeBleed)
@@ -253,8 +254,7 @@ struct WorkspaceView: View {
         if workspace.retouchEditing {
             workspace.endRetouch(resumeCrop: true)
         } else if workspace.brushEditing {
-            workspace.styleBrush.enabled = false
-            workspace.requestViewerRedraw()
+            workspace.endBrushing()
         } else if workspace.cropEditing {
             workspace.openInspectorSection("picture.crop")
         }
@@ -306,8 +306,8 @@ struct WorkspaceView: View {
                         workspace.openInspectorSection("picture.stabilisation")
                     case "crop":
                         workspace.openInspectorSection("picture.crop")
-                    case "geometry":
-                        workspace.openInspectorSection("picture.geometry")
+                    case "geometry", "perspective":
+                        workspace.openInspectorSection("picture.perspective")
                     default:
                         workspace.page = .picture
                         workspace.showLayoutRegion(.inspector)
@@ -338,19 +338,40 @@ struct WorkspaceView: View {
     private func workspaceContent(
         regions: LuttyCore.PreviewLayout.Regions,
         inspectorWidth: CGFloat,
-        windowWidth: CGFloat
+        windowWidth: CGFloat,
+        windowHeight: CGFloat
     ) -> some View {
         GeometryReader { geometry in
             let columnWidth = regions.columnWidth(in: geometry.size.width, inspectorWidth: inspectorWidth)
-            let layout = regions.measured(in: CGSize(width: columnWidth, height: geometry.size.height))
+            let timelineLanesHeight: CGFloat? = (regions.transport == .clip && regions.showsLanes)
+                ? WorkspaceTray.requiredTimelineLanesHeight(
+                    for: workspace,
+                    windowHeight: windowHeight,
+                    showsMoments: regions.showsMomentsLane
+                )
+                : nil
+            let extraTrayHeight = WorkspaceTray.requiredExtraTrayHeight(
+                for: workspace,
+                showsLanes: regions.showsLanes
+            )
+            let layout = regions.measured(
+                in: CGSize(width: columnWidth, height: geometry.size.height),
+                timelineLanesHeight: timelineLanesHeight,
+                extraTrayHeight: extraTrayHeight
+            )
             ZStack(alignment: regions.side == .left ? .bottomTrailing : .bottomLeading) {
                 tabContent(layout: layout, inspectorWidth: inspectorWidth, windowWidth: windowWidth)
                     .environment(\.workspaceLayoutContext, WorkspaceLayoutContext(layout: layout))
                     .frame(width: geometry.size.width, height: geometry.size.height)
                 if layout.showsTray {
-                    WorkspaceTray(workspace: workspace, layout: layout)
-                        .frame(width: columnWidth, height: layout.trayHeight)
-                        .devLabel("WorkspaceTray")
+                    WorkspaceTray(
+                        workspace: workspace,
+                        layout: layout,
+                        columnWidth: columnWidth,
+                        windowHeight: windowHeight
+                    )
+                    .frame(width: columnWidth, height: layout.trayHeight)
+                    .devLabel("WorkspaceTray")
                 }
             }
         }
@@ -555,89 +576,39 @@ private struct SettingsInspectorRecoveryView: View {
     }
 }
 
-/// The column of tab buttons at the window's outer edge (`UX-133`, `UX-017`, `UX-134`). The rail never hides; it is
-/// how every tab is reached. Upper Edit and Make tabs sit in a top-anchored scroll area separated only by a plain
-/// spacing gap (no divider line); Settings and Help are pinned to the bottom outside the scroll area. At rest the
-/// selected tab shows its short caption beneath its icon; hovering anywhere over the rail widens an overlay inward
-/// over the adjacent Inspector edge showing all 11 tab labels plus Edit and Make group captions without resizing
-/// the Inspector or reflowing the preview.
+/// The column of tab buttons at the window's outer edge (`UX-133`, `UX-134`, `IDEAS #2`). The rail never hides
+/// and never widens on hover; every one of its 11 tabs permanently draws its per-tab artwork-tinted icon with its
+/// short label directly underneath. Upper Edit and Make tabs sit in a top-anchored scroll area separated only by a
+/// plain spacing gap (no divider line); Settings and Help are pinned to the bottom outside the scroll area.
 @MainActor
 struct NavigationRail: View {
-    /// Which outer window edge hosts the rail (`UX-134` hook for Batch 2). Default is right-biased.
+    /// Which outer window edge hosts the rail (`UX-134`). Default is right-biased.
     enum Side: Equatable, Sendable {
         case right
         case left
     }
 
     @ObservedObject var workspace: Workspace
-    /// Window edge hosting the rail; right-biased extends the hover overlay left, left-biased extends it right.
+    /// Window edge hosting the rail; determines tooltip placement (`UX-134`).
     var side: Side = .right
     /// Extra top inset above the first icon (e.g. left-bias windowed traffic-light clearance for `UX-134`).
     var topInset: CGFloat = 0
 
     @Environment(\.workspaceChromeBleed) private var chromeBleed
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @StateObject private var hover = HoverState()
+    @StateObject private var pointer = PointerState()
 
     private static let editTabs: [Page] = [.media, .looks, .picture, .audio, .text]
     /// Record leads the Make group (plan 82): Record, Unify, Batch, Export.
     private static let makeTabs: [Page] = [.record, .unify, .batch, .export]
     private static let appTabs: [Page] = [.settings, .help]
-    private static let expandedWidth: CGFloat = 136
-    private static let tabSpacing: CGFloat = 6
-    private static let groupGap: CGFloat = 15
-    private static let topCaptionHeight: CGFloat = 16
-    private static let topPadding: CGFloat = 2
-    private static let verticalPadding: CGFloat = 9
+    private static let tabSpacing: CGFloat = 5
+    private static let groupGap: CGFloat = 14
+    private static let topPadding: CGFloat = 10
+    private static let verticalPadding: CGFloat = 10
 
     @MainActor
-    private final class HoverState: ObservableObject {
-        @Published var isExpanded = false
+    private final class PointerState: ObservableObject {
         @Published var hoveredPage: Page?
-        private var baseHovered = false
-        private var overlayHovered = false
-        private var retractTask: Task<Void, Never>?
-
-        func setBaseHovered(_ inside: Bool, reduceMotion: Bool) {
-            baseHovered = inside
-            update(reduceMotion: reduceMotion)
-        }
-
-        func setOverlayHovered(_ inside: Bool, reduceMotion: Bool) {
-            overlayHovered = inside
-            if !inside { hoveredPage = nil }
-            update(reduceMotion: reduceMotion)
-        }
-
-        func reset() {
-            retractTask?.cancel()
-            retractTask = nil
-            baseHovered = false
-            overlayHovered = false
-            hoveredPage = nil
-            isExpanded = false
-        }
-
-        private func update(reduceMotion: Bool) {
-            if baseHovered || overlayHovered {
-                retractTask?.cancel()
-                retractTask = nil
-                guard !isExpanded else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                    isExpanded = true
-                }
-            } else {
-                retractTask?.cancel()
-                retractTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .milliseconds(75))
-                    guard !Task.isCancelled, let self, !self.baseHovered, !self.overlayHovered else { return }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
-                        self.isExpanded = false
-                        self.hoveredPage = nil
-                    }
-                }
-            }
-        }
     }
 
     private var tooltipPlacement: TooltipPlacement {
@@ -652,13 +623,12 @@ struct NavigationRail: View {
                 ScrollViewReader { scroll in
                     ScrollView {
                         VStack(spacing: 0) {
-                            Color.clear.frame(height: Self.topCaptionHeight).accessibilityHidden(true)
                             VStack(spacing: Self.tabSpacing) {
-                                ForEach(Self.editTabs, id: \.self) { restingTab($0) }
+                                ForEach(Self.editTabs, id: \.self) { railTab($0) }
                             }
                             Color.clear.frame(height: Self.groupGap).accessibilityHidden(true)
                             VStack(spacing: Self.tabSpacing) {
-                                ForEach(Self.makeTabs, id: \.self) { restingTab($0) }
+                                ForEach(Self.makeTabs, id: \.self) { railTab($0) }
                             }
                             Spacer(minLength: Self.tabSpacing)
                         }
@@ -676,7 +646,7 @@ struct NavigationRail: View {
 
             // Bottom-pinned App group outside the ScrollView (`UX-133`): always reachable at a fixed bottom edge.
             VStack(spacing: Self.tabSpacing) {
-                ForEach(Self.appTabs, id: \.self) { restingTab($0) }
+                ForEach(Self.appTabs, id: \.self) { railTab($0) }
             }
             .padding(.top, Self.tabSpacing)
             .padding(.bottom, Self.verticalPadding)
@@ -686,149 +656,35 @@ struct NavigationRail: View {
         .frame(width: LuttyTheme.railWidth)
         // Only the background runs under the top safe area in native full screen; the buttons stay below it.
         .background { LuttyTheme.rail.ignoresSafeArea(.container, edges: chromeBleed) }
-        .onHover { hover.setBaseHovered($0, reduceMotion: reduceMotion) }
-        .overlay(alignment: side == .right ? .trailing : .leading) {
-            if hover.isExpanded {
-                hoverOverlay
-                    .transition(reduceMotion ? .identity : .opacity)
-            }
-        }
-        .zIndex(hover.isExpanded ? 20 : 1)
-        .onDisappear { hover.reset() }
+        .onDisappear { pointer.hoveredPage = nil }
     }
 
-    private func restingTab(_ page: Page) -> some View {
+    private func railTab(_ page: Page) -> some View {
         let active = workspace.page.railPage == page
         return Button {
             workspace.page = page
             workspace.tutorials.perform(.tab(page))
         } label: {
-            RailIcon(symbol: page.icon, selected: active, edited: workspace.railPageEdited(page),
-                     label: active ? page.rawValue : nil)
+            RailIcon(symbol: page.icon,
+                     selected: active,
+                     hovered: pointer.hoveredPage == page,
+                     edited: workspace.railPageEdited(page),
+                     tint: page.railAccentColor,
+                     label: page.rawValue)
         }
         .buttonStyle(.plain)
+        .onHover { inside in
+            if inside {
+                pointer.hoveredPage = page
+            } else if pointer.hoveredPage == page {
+                pointer.hoveredPage = nil
+            }
+        }
         .optionTooltip(page.railTooltipTitle, detail: page.railDetail, placement: tooltipPlacement, action: page.shortcut)
         .accessibilityLabel(page.rawValue)
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("lutty.rail.\(page.automationName)")
         .tutorialRailTarget(page, current: workspace.page, tutorials: workspace.tutorials)
-    }
-
-    /// Hover-only expanded overlay (`UX-017`): widens inward over the adjacent Inspector edge without resizing
-    /// the Inspector or reflowing the preview, revealing all 11 tab labels plus Edit and Make group captions.
-    private var hoverOverlay: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    groupCaption("Edit")
-                        .frame(height: Self.topCaptionHeight, alignment: .bottomLeading)
-                    VStack(spacing: Self.tabSpacing) {
-                        ForEach(Self.editTabs, id: \.self) { expandedTab($0) }
-                    }
-                    groupCaption("Make")
-                        .frame(height: Self.groupGap, alignment: .bottomLeading)
-                    VStack(spacing: Self.tabSpacing) {
-                        ForEach(Self.makeTabs, id: \.self) { expandedTab($0) }
-                    }
-                    Spacer(minLength: Self.tabSpacing)
-                }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-            .scrollIndicators(.automatic)
-            .scrollBounceBehavior(.basedOnSize)
-            .padding(.top, Self.topPadding + topInset)
-
-            VStack(spacing: Self.tabSpacing) {
-                ForEach(Self.appTabs, id: \.self) { expandedTab($0) }
-            }
-            .padding(.top, Self.tabSpacing)
-            .padding(.bottom, Self.verticalPadding)
-        }
-        .frame(width: Self.expandedWidth)
-        .frame(maxHeight: .infinity)
-        .background { LuttyTheme.rail.ignoresSafeArea(.container, edges: chromeBleed) }
-        .overlay(alignment: side == .right ? .leading : .trailing) {
-            Rectangle()
-                .fill(LuttyTheme.divider)
-                .frame(width: 1)
-                .ignoresSafeArea(.container, edges: chromeBleed)
-        }
-        .shadow(color: .black.opacity(0.35), radius: 10, x: side == .right ? -4 : 4, y: 0)
-        .onHover { hover.setOverlayHovered($0, reduceMotion: reduceMotion) }
-        // Resting buttons own all `lutty.rail.*` AX nodes and tutorial anchors; keep the pointer overlay decorative.
-        .accessibilityHidden(true)
-    }
-
-    private func groupCaption(_ title: String) -> some View {
-        let iconInset = (LuttyTheme.railWidth - RailIcon.size.width) / 2
-        let leadingInset: CGFloat = side == .right ? 12 : (iconInset + RailIcon.size.width + 8)
-        return Text(title)
-            .font(LuttyTheme.captionFont.weight(.semibold))
-            .foregroundStyle(LuttyTheme.secondary)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, leadingInset)
-            .padding(.trailing, 8)
-            .padding(.bottom, 1)
-    }
-
-    private func expandedTab(_ page: Page) -> some View {
-        let active = workspace.page.railPage == page
-        let hovered = hover.hoveredPage == page
-        let iconInset = (LuttyTheme.railWidth - RailIcon.size.width) / 2
-        let rowContent = HStack(spacing: 8) {
-            if side == .left {
-                RailIcon(symbol: page.icon, selected: active, edited: workspace.railPageEdited(page))
-                Text(page.rawValue)
-                    .font(LuttyTheme.secondaryFont.weight(active ? .semibold : .medium))
-                    .foregroundStyle(active ? LuttyTheme.accent : (hovered ? LuttyTheme.primary : LuttyTheme.secondary))
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            } else {
-                Text(page.rawValue)
-                    .font(LuttyTheme.secondaryFont.weight(active ? .semibold : .medium))
-                    .foregroundStyle(active ? LuttyTheme.accent : (hovered ? LuttyTheme.primary : LuttyTheme.secondary))
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                RailIcon(symbol: page.icon, selected: active, edited: workspace.railPageEdited(page))
-            }
-        }
-        .padding(.leading, side == .left ? iconInset : 12)
-        .padding(.trailing, side == .right ? iconInset : 12)
-        .frame(maxWidth: .infinity, minHeight: RailIcon.size.height)
-        .background {
-            if hovered && !active {
-                LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius)
-                    .padding(.horizontal, 4)
-            }
-        }
-        .contentShape(Rectangle())
-
-        return Button {
-            workspace.page = page
-            workspace.tutorials.perform(.tab(page))
-        } label: {
-            if active {
-                // Match the resting active tab's caption height so sibling icons never shift vertically on hover.
-                VStack(alignment: .leading, spacing: 2) {
-                    rowContent
-                    Text(page.rawValue)
-                        .font(LuttyTheme.captionFont.weight(.medium))
-                        .lineLimit(1)
-                        .hidden()
-                        .accessibilityHidden(true)
-                }
-            } else {
-                rowContent
-            }
-        }
-        .buttonStyle(.plain)
-        .onHover { inside in
-            if inside { hover.hoveredPage = page }
-            else if hover.hoveredPage == page { hover.hoveredPage = nil }
-        }
-        .optionTooltip(page.railTooltipTitle, detail: page.railDetail, placement: tooltipPlacement, action: page.shortcut)
-        .accessibilityLabel(page.rawValue)
     }
 }
 

@@ -23,7 +23,8 @@ struct DepthFocusOverlay: View {
     var body: some View {
         let isPickingFocus = workspace.depthFocusOverlayActive
         let isPickingMask = workspace.depthMaskPickOverlayActive
-        if isPickingFocus || isPickingMask {
+        let isPickingCinematic = workspace.cinematicFocusOverlayActive
+        if isPickingFocus || isPickingMask || isPickingCinematic {
             GeometryReader { proxy in
                 let mapping = workspace.smartMaskTransformStack(in: proxy.size, displayScale: displayScale)
                 let blur = workspace.grade.picture.effectiveDepth.blur
@@ -67,23 +68,27 @@ struct DepthFocusOverlay: View {
                                       let normalized = Self.viewportToSourcePoint(value.location, mapping: mapping) else {
                                     return
                                 }
-                                if isPickingMask {
+                                if isPickingCinematic {
+                                    workspace.pickCinematicFocusSubject(at: normalized)
+                                } else if isPickingMask {
                                     workspace.pickDepthMaskRange(at: normalized)
                                 } else {
                                     workspace.pickFocusPoint(at: normalized)
                                 }
                             }
                     )
-                    .help(isPickingMask
-                          ? "Click anywhere on the image to center this depth mask range on that depth. Press Esc to finish."
-                          : "Click anywhere on the image to lock Lens Blur focus to that depth. Press Esc to finish.")
-                    .accessibilityLabel(isPickingMask ? "Depth mask picker overlay" : "Depth focus picker overlay")
-                    .accessibilityValue(accessibilitySummary(isPickingMask: isPickingMask))
+                    .help(isPickingCinematic
+                          ? "Click a subject to focus from the playhead forward. Press Esc to finish."
+                          : isPickingMask
+                              ? "Click anywhere on the image to centre this depth mask range on that depth. Press Esc to finish."
+                              : "Click anywhere on the image to lock Lens Blur focus to that depth. Press Esc to finish.")
+                    .accessibilityLabel(isPickingCinematic
+                                        ? "Cinematic focus picker overlay"
+                                        : (isPickingMask ? "Depth mask picker overlay" : "Depth focus picker overlay"))
+                    .accessibilityValue(accessibilitySummary(isPickingMask: isPickingMask, isPickingCinematic: isPickingCinematic))
 
-                    readoutBanner(isPickingMask: isPickingMask)
+                    modeBarPill(isPickingMask: isPickingMask, isPickingCinematic: isPickingCinematic)
                         .padding(.top, 10)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
                 }
             }
             .onDisappear {
@@ -92,37 +97,66 @@ struct DepthFocusOverlay: View {
         }
     }
 
-    private func readoutBanner(isPickingMask: Bool) -> some View {
-        let text: String = if let depth = session.hoverSampledDepth, let pt = session.hoverNormalizedPoint {
-            String(
-                format: isPickingMask ? "Depth %d%% · (%.2f, %.2f) · Click to center mask" : "Focus %d%% · (%.2f, %.2f) · Click to lock",
-                Int((depth * 100).rounded()),
-                pt.x,
-                pt.y
-            )
+    private func modeBarPill(isPickingMask: Bool, isPickingCinematic: Bool) -> some View {
+        let text: String = if isPickingCinematic {
+            "Cinematic Focus: click a subject to focus from the playhead"
+        } else if let depth = session.hoverSampledDepth {
+            isPickingMask
+                ? "Picking Depth Mask · \(Int((depth * 100).rounded()))% — click to centre mask"
+                : "Picking Focus · \(Int((depth * 100).rounded()))% — click the subject"
         } else if workspace.grade.depthMap == nil {
-            isPickingMask ? "Estimating depth… Click to pick depth range · Esc to finish"
-                : "Estimating depth… Click to pick focus · Esc to finish"
+            isPickingMask
+                ? "Picking Depth Mask — estimating depth…"
+                : "Picking Focus — estimating depth…"
         } else {
-            isPickingMask ? "Click to pick depth range · Esc to finish"
-                : "Click to pick focus · Esc to finish"
+            isPickingMask
+                ? "Picking Depth Mask — click to centre mask"
+                : "Picking Focus — click the subject"
         }
-        return HStack(spacing: 6) {
-            Image(systemName: "scope")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.cyan)
+        return HStack(spacing: 8) {
+            Image(systemName: isPickingCinematic ? "viewfinder.circle" : "scope")
+                .font(LuttyTheme.captionFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.accent)
+                .accessibilityHidden(true)
             Text(text)
-                .font(LuttyTheme.secondaryFont.weight(.medium).monospacedDigit())
+                .font(LuttyTheme.secondaryFont.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.white)
                 .lineLimit(1)
+            Text("—")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(.white.opacity(0.6))
+                .accessibilityHidden(true)
+            Button("Done") {
+                if isPickingCinematic {
+                    workspace.endChoosingCinematicFocus()
+                } else if isPickingMask {
+                    workspace.endPickingDepthMask()
+                } else {
+                    workspace.endPickingDepthFocus()
+                }
+            }
+            .font(LuttyTheme.secondaryFont.weight(.semibold))
+            .foregroundStyle(LuttyTheme.accent)
+            .padding(.horizontal, 8)
+            .frame(minWidth: 24, minHeight: 24)
+            .background(.white.opacity(0.14), in: Capsule())
+            .buttonStyle(.plain)
+            Text("(Esc)")
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(.white.opacity(0.65))
+                .accessibilityHidden(true)
         }
-        .padding(.horizontal, 10)
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
         .padding(.vertical, 5)
         .background(.black.opacity(0.75), in: Capsule())
-        .overlay(Capsule().strokeBorder(.cyan.opacity(0.75), lineWidth: 1))
+        .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 1))
     }
 
-    private func accessibilitySummary(isPickingMask: Bool) -> String {
+    private func accessibilitySummary(isPickingMask: Bool, isPickingCinematic: Bool) -> String {
+        if isPickingCinematic {
+            return "Click a subject to focus from the playhead"
+        }
         if let depth = session.hoverSampledDepth {
             return "Hovering depth \(Int((depth * 100).rounded())) percent"
         }

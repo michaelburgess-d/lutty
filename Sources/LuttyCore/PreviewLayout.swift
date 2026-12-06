@@ -79,6 +79,10 @@ public struct PreviewLayout {
     public let canvasHeight: CGFloat
     public let filmstripHeight: CGFloat
     public let styleCarouselHeight: CGFloat
+    /// Extra vertical height reserved inside the shared tray for transient banners/pills/traces above the media selector.
+    public let extraTrayHeight: CGFloat
+    /// Optional explicit clip-lanes height override supplied by the live timeline stack (Compact/Standard + overlays).
+    private let customClipLanesHeight: CGFloat?
 
     /// Surface resolved for the active page.
     public var surface: WorkspaceSurface { regions.surface }
@@ -100,7 +104,13 @@ public struct PreviewLayout {
     /// What the tray's transport slot shows.
     public var transport: TrayTransport { regions.transport }
     /// Height of the tray's transport slot: lanes for a clip, one row for the storyboard, zero otherwise.
-    public var videoControlsHeight: CGFloat { regions.videoControlsHeight }
+    public var videoControlsHeight: CGFloat {
+        switch regions.transport {
+        case .none: 0
+        case .storyboard: Self.transportHeight
+        case .clip, .composite, .recordReview: Self.transportHeight + lanesHeight
+        }
+    }
     public var momentsLaneHeight: CGFloat { regions.momentsLaneHeight }
     /// The selector size the layout was made for. `filmstripHeight` is 0 when the selector is hidden, when there is
     /// no media and when the preview is full screen.
@@ -119,7 +129,12 @@ public struct PreviewLayout {
     /// The transport row stays; the status line offers Show Timeline.
     public var lanesCollapsed: Bool { regions.lanesCollapsed }
     /// Height of the transport's collapsible lanes/cue stack below the transport row (0 when hidden or `!transport.supportsLanes`).
-    public var lanesHeight: CGFloat { regions.lanesHeight }
+    public var lanesHeight: CGFloat {
+        if regions.transport == .clip && regions.showsLanes, let customClipLanesHeight {
+            return customClipLanesHeight
+        }
+        return regions.lanesHeight
+    }
     /// Selector is eligible in this mode (`showsRail && hasLibraryMedia`).
     public var selectorEligible: Bool { regions.selectorEligible }
     /// The media selector is hidden by preference while there is media to show. It takes no room; the window's
@@ -151,8 +166,8 @@ public struct PreviewLayout {
         case .standaloneRow: canvasHeight
         }
     }
-    /// Height of the shared tray: transport slot plus media selector.
-    public var trayHeight: CGFloat { videoControlsHeight + filmstripHeight }
+    /// Height of the shared tray: transport slot, any transient tray banners/pills, plus media selector.
+    public var trayHeight: CGFloat { videoControlsHeight + extraTrayHeight + filmstripHeight }
     /// Shared tray has non-zero height (`trayHeight > 0`).
     public var showsTray: Bool { trayHeight > 0 }
     /// Top of whatever sits directly below the canvas (the transport, the preview's controls row or the Media style
@@ -161,7 +176,7 @@ public struct PreviewLayout {
     /// Top of the transport slot, from the top of the column.
     public var transportTop: CGFloat { trayTop }
     /// Top of the media selector, measured from the top of the column.
-    public var mediaSelectorTop: CGFloat { trayTop + videoControlsHeight }
+    public var mediaSelectorTop: CGFloat { trayTop + videoControlsHeight + extraTrayHeight }
     /// Media tab's still style shelf fits on screen (`styleCarouselHeight > 0`). This is the measured-fit flag;
     /// `regions.showsStyleCarousel` holds the bounds-independent policy flag.
     public var showsStyleCarousel: Bool { styleCarouselHeight > 0 }
@@ -207,14 +222,37 @@ public struct PreviewLayout {
     public static let minimumCanvasHeightWithGrid: CGFloat = 120
 
     /// Resolves bounds-independent regions from `inputs` and measures the column inside `bounds`.
-    public init(in bounds: CGSize, inputs: Inputs) {
-        self.init(in: bounds, regions: Regions(inputs: inputs))
+    public init(in bounds: CGSize, inputs: Inputs, timelineLanesHeight: CGFloat? = nil, extraTrayHeight: CGFloat = 0) {
+        self.init(
+            in: bounds,
+            regions: Regions(inputs: inputs),
+            timelineLanesHeight: timelineLanesHeight,
+            extraTrayHeight: extraTrayHeight
+        )
     }
 
     /// Measures heights and vertical offsets in a column of `bounds` for already-resolved `regions`.
-    public init(in bounds: CGSize, regions: Regions) {
+    public init(in bounds: CGSize, regions: Regions, timelineLanesHeight: CGFloat? = nil, extraTrayHeight: CGFloat = 0) {
         self.regions = regions
-        let usable = max(1, bounds.height - regions.videoControlsHeight - regions.controlsRowHeight)
+        let resolvedClipLanes: CGFloat? = if regions.transport == .clip && regions.showsLanes,
+                                             let timelineLanesHeight,
+                                             timelineLanesHeight.isFinite {
+            max(0, timelineLanesHeight)
+        } else {
+            nil
+        }
+        let resolvedExtra: CGFloat = (extraTrayHeight.isFinite && extraTrayHeight > 0) ? extraTrayHeight : 0
+        self.customClipLanesHeight = resolvedClipLanes
+        self.extraTrayHeight = resolvedExtra
+
+        let resolvedVideoControlsHeight: CGFloat = switch regions.transport {
+        case .none: 0
+        case .storyboard: Self.transportHeight
+        case .clip, .composite, .recordReview:
+            Self.transportHeight + (resolvedClipLanes ?? regions.lanesHeight)
+        }
+
+        let usable = max(1, bounds.height - resolvedVideoControlsHeight - resolvedExtra - regions.controlsRowHeight)
         let reserve = regions.showsStyleCarousel ? Self.videoShelfHeight : 0
         let fixed = min(Self.mediaSelectorHeight, max(0, usable - reserve - 1))
         let strip: CGFloat
@@ -537,8 +575,17 @@ extension PreviewLayout {
         }
 
         /// Measures heights and vertical offsets in a column of `bounds`.
-        public func measured(in bounds: CGSize) -> PreviewLayout {
-            PreviewLayout(in: bounds, regions: self)
+        public func measured(
+            in bounds: CGSize,
+            timelineLanesHeight: CGFloat? = nil,
+            extraTrayHeight: CGFloat = 0
+        ) -> PreviewLayout {
+            PreviewLayout(
+                in: bounds,
+                regions: self,
+                timelineLanesHeight: timelineLanesHeight,
+                extraTrayHeight: extraTrayHeight
+            )
         }
     }
 }

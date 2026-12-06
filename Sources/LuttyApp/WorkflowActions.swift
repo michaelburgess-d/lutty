@@ -188,17 +188,179 @@ struct CullGroupMenu: View {
     }
 }
 
+/// Permanent labelled **Save Frame** menu (`UX-026`, `UX-033`, `O-7`, `O-9`).
 struct VideoFrameActions: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
+    var modeLockReason: String? = nil
 
     var body: some View {
-        TrayIconMenu(title: "Grab Frame", systemImage: "camera",
-                     detail: "Save or copy the current video frame at full resolution.") {
-            Button("Save Frame…", systemImage: "square.and.arrow.down", action: workspace.saveCurrentFrame)
-            Button("Copy Frame", systemImage: "document.on.document", action: workspace.copyCurrentFrame)
-            Divider()
-            Button("Set as Reel Cover", systemImage: "pin", action: workspace.setReelCoverToPlayhead)
+        let disabledReason = modeLockReason ?? (workspace.duration <= 0 ? "Select a video first." : nil)
+        Menu {
+            SaveFrameMenuItems(workspace: workspace)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "camera")
+                    .font(.system(size: LuttyTheme.trayGlyphSize, weight: .regular))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .accessibilityHidden(true)
+                Text("Save Frame")
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: TrayIconButton.rowSize.height)
+            .contentShape(Rectangle())
         }
-        .disabled(workspace.duration <= 0)
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(disabledReason != nil)
+        .opacity(disabledReason != nil ? 0.42 : 1)
+        .accessibilityLabel("Save Frame")
+        .optionTooltip(
+            "Save Frame",
+            detail: disabledReason ?? "Save or copy this frame as an image at full resolution."
+        )
+    }
+}
+
+/// Shared menu items for **Save Frame** (`UX-033`, `O-7`) used both in the transport row and in the compact `Actions ▾` menu.
+struct SaveFrameMenuItems: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
+
+    var body: some View {
+        let canCapture = workspace.isVideo && workspace.duration > 0
+        Button("Save Frame…", systemImage: "square.and.arrow.down", action: workspace.saveCurrentFrame)
+            .menuShortcut(.grabFrame, in: settings.shortcuts)
+            .disabled(!canCapture)
+            .help(canCapture ? "Save this frame as a PNG or JPEG at full resolution." : "Select a video first.")
+        Button("Copy Frame", systemImage: "document.on.document", action: workspace.copyCurrentFrame)
+            .menuShortcut(.copyFrame, in: settings.shortcuts)
+            .disabled(!canCapture)
+            .help(canCapture ? "Copy this frame to the clipboard at full resolution." : "Select a video first.")
+        Divider()
+        Button("Set as Reel Cover", systemImage: "pin", action: workspace.setReelCoverToPlayhead)
+            .disabled(!canCapture)
+            .help(canCapture
+                  ? "Use this frame as the reel cover, the opening still, when this clip is in a Unify reel."
+                  : "Select a video first.")
+    }
+}
+
+/// Permanent labelled **Moments** menu (`UX-025`, `UX-026`, `UX-033`, `O-9`) in the transport's Act on file group.
+struct TransportMomentsControl: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var moments: MomentsController
+    var modeLockReason: String? = nil
+
+    init(workspace: Workspace, modeLockReason: String? = nil) {
+        self.workspace = workspace
+        _moments = ObservedObject(wrappedValue: workspace.moments)
+        self.modeLockReason = modeLockReason
+    }
+
+    var body: some View {
+        let active = moments.playMomentsOnly
+        Menu {
+            TransportMomentsMenuItems(workspace: workspace, moments: moments)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: active ? "sparkles.rectangle.stack.fill" : "sparkles")
+                    .font(.system(size: LuttyTheme.trayGlyphSize, weight: .regular))
+                    .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.primary)
+                    .accessibilityHidden(true)
+                Text("Moments")
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.primary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: TrayIconButton.rowSize.height)
+            .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(modeLockReason != nil)
+        .opacity(modeLockReason != nil ? 0.42 : 1)
+        .accessibilityLabel("Moments")
+        .accessibilityValue(active ? "Playing moments only" : "")
+        .optionTooltip(
+            "Moments",
+            detail: modeLockReason
+                ?? "Find the lively parts of this clip. Press M during playback, or Find Moments to analyse sound and motion.",
+            action: .findMoments
+        )
+    }
+}
+
+/// Plain-language Moments menu items ordered by consequence (`UX-033`, `UXP-5`, `UXP-9`, `UXP-10`).
+struct TransportMomentsMenuItems: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var moments: MomentsController
+    @ObservedObject private var settings = LuttySettings.shared
+
+    var body: some View {
+        let selectedVideoCount = workspace.batchSelection.count { GradeEngine.isVideo($0) }
+        let useMultiScope = selectedVideoCount > 1
+        let findTitle = useMultiScope
+            ? "Find Moments in \(selectedVideoCount) Selected Videos"
+            : "Find Moments"
+        let findAvailability = useMultiScope
+            ? workspace.findMomentsInFolderAvailability
+            : workspace.findMomentsAvailability
+
+        Button(findTitle) {
+            if useMultiScope {
+                workspace.findMomentsInFolder()
+            } else {
+                workspace.findMomentsForCurrent()
+            }
+        }
+        .menuShortcut(.findMoments, in: settings.shortcuts)
+        .disabled(findAvailability.isDisabled)
+        .help(findAvailability.menuHelpTag ?? "Analyse sound and motion to suggest lively moments.")
+
+        let addAvailability = workspace.addMomentAvailability
+        Button("Add Moment at Playhead") { workspace.addMoment(at: workspace.playhead) }
+            .menuShortcut(.addMoment, in: settings.shortcuts)
+            .disabled(addAvailability.isDisabled)
+            .help(addAvailability.menuHelpTag ?? "Mark a moment around the playhead (2 s before, 3 s after).")
+
+        Divider()
+
+        let playAvailability = workspace.playMomentsOnlyAvailability
+        Button {
+            workspace.togglePlayMomentsOnly()
+        } label: {
+            if moments.playMomentsOnly {
+                Label("Play Moments Only", systemImage: "checkmark")
+            } else {
+                Text(playAvailability.isDisabled ? "Play Moments Only (no moments yet)" : "Play Moments Only")
+            }
+        }
+        .disabled(playAvailability.isDisabled)
+        .help(playAvailability.menuHelpTag ?? "Play only the marked moments and skip the rest.")
+
+        Divider()
+
+        let keepOnlyAvailability = workspace.keepOnlyMomentsAvailability
+        Button(keepOnlyAvailability.isDisabled ? "Keep Only Moments (no moments yet)" : "Keep Only Moments") {
+            workspace.keepOnlyMoments()
+        }
+        .disabled(keepOnlyAvailability.isDisabled)
+        .help(keepOnlyAvailability.menuHelpTag ?? "Removes everything outside the moments. ⌘Z restores it.")
+
+        let clearAvailability = workspace.clearMomentSuggestionsAvailability
+        Button(clearAvailability.isDisabled ? "Clear Suggested Moments (no suggestions)" : "Clear Suggested Moments") {
+            workspace.clearMomentSuggestionsForCurrent()
+        }
+        .disabled(clearAvailability.isDisabled)
+        .help(clearAvailability.menuHelpTag ?? "Remove unkept automatic suggestions from this clip.")
     }
 }

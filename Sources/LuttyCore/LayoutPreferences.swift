@@ -123,16 +123,16 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
     public static let defaultMultiPerPage = 4
     /// Allowed draggable Inspector width range in points (`UX-288`).
     public static let inspectorWidthRange: ClosedRange<Double> = 300...520
-    /// Narrow-window automatic Inspector width and first drag detent (`UX-288`).
-    public static let automaticInspectorMinWidth: Double = 340
-    /// Wide-window automatic Inspector width and second drag detent (`UX-288`).
-    public static let automaticInspectorMaxWidth: Double = 378
-    /// Light snap detents when dragging the Inspector divider (`UX-288`).
-    public static let inspectorWidthDetents: [Double] = [340, 378]
+    /// Narrow-window automatic Inspector width and first drag detent (`UX-288`, `IDEAS #6`).
+    public static let automaticInspectorMinWidth: Double = 368
+    /// Wide-window automatic Inspector width and second drag detent (`UX-288`, `IDEAS #6`).
+    public static let automaticInspectorMaxWidth: Double = 396
+    /// Light snap detents when dragging the Inspector divider (`UX-288`, `IDEAS #6`).
+    public static let inspectorWidthDetents: [Double] = [368, 396]
     /// Default snap tolerance around each Inspector width detent in points (`UX-288`).
     public static let inspectorWidthDetentTolerance: Double = 6
     /// Minimum window width reserved for the preview column, rail, and dividers (`480 pt`),
-    /// matching `LuttyTheme.inspectorWidth(windowWidth:) = min(378, max(340, windowWidth - 480))`.
+    /// matching `LuttyTheme.inspectorWidth(windowWidth:) = min(396, max(368, windowWidth - 480))`.
     public static let minimumWindowNonInspectorWidth: Double = 480
     public static let defaultOverlays = Dictionary(uniqueKeysWithValues: PreviewOverlay.allCases.map {
         ($0, $0.defaultPlacement)
@@ -226,7 +226,7 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
     }
 
     /// Clamps `value` to `inspectorWidthRange` (`300...520`) and snaps to the nearest detent in
-    /// `inspectorWidthDetents` (`340`, `378`) when within `tolerance` points (`UX-288`).
+    /// `inspectorWidthDetents` (`368`, `396`) when within `tolerance` points (`UX-288`, `IDEAS #6`).
     /// Returns `nil` for non-finite inputs.
     public static func snappedInspectorWidth(
         _ value: Double,
@@ -242,8 +242,8 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         return clamped
     }
 
-    /// Automatic Inspector width for `windowWidth`, scaling between `340` and `378` pt while reserving
-    /// `minimumWindowNonInspectorWidth` (`480 pt`) for the preview column, rail, and dividers (`UX-288`).
+    /// Automatic Inspector width for `windowWidth`, scaling between `368` and `396` pt while reserving
+    /// `minimumWindowNonInspectorWidth` (`480 pt`) for the preview column, rail, and dividers (`UX-288`, `IDEAS #6`).
     public static func automaticInspectorWidth(windowWidth: CGFloat) -> CGFloat {
         guard windowWidth.isFinite else { return CGFloat(automaticInspectorMinWidth) }
         return min(

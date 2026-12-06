@@ -719,14 +719,15 @@ public enum EditSummaryGenerator {
     private static func loudnessParts(_ audio: AudioEdits) -> [String] {
         var parts: [String] = []
         if audio.normalizeLoudness {
+            parts.append("Normalised")
             if let target = audio.loudnessTarget {
-                parts.append("\(minusSign)\(Int(abs(target.lufs).rounded())) LUFS")
-            } else {
-                parts.append("Normalised")
+                parts.append("\(target.title) \(minusSign)\(Int(abs(target.lufs).rounded())) LUFS")
             }
-        }
-        if audio.gainDB != 0 {
-            parts.append("\(signedDecimal(audio.gainDB)) dB")
+            if audio.gainDB != 0 {
+                parts.append("Trim \(signedDecimal(audio.gainDB)) dB")
+            }
+        } else if audio.gainDB != 0 {
+            parts.append("Gain \(signedDecimal(audio.gainDB)) dB")
         }
         return parts
     }
@@ -735,27 +736,29 @@ public enum EditSummaryGenerator {
         guard audio.hasEQAdjustments else { return [] }
 
         let hasSplitChannels = audio.leftEQ != nil || audio.rightEQ != nil
-        if !hasSplitChannels,
-           let matched = AudioEQPreset.allCases.first(where: { $0 != .flat && $0.matches(audio, channel: .both) }) {
-            return [matched.title]
-        }
-
-        if let selectedPreset, selectedPreset != .flat {
-            return [selectedPreset.title, "Modified"]
-        }
-
-        if hasSplitChannels {
-            return ["Custom", "Split L/R"]
-        }
-
-        var parts: [String] = []
-        for band in AudioEdits.EQBand.allCases {
-            let gain = audio.eqGain(for: band, channel: .both)
-            if gain != 0 {
-                parts.append("\(band.title) \(signedDB(gain))")
+        switch AudioEQPreset.provenance(for: audio) {
+        case .flat:
+            return []
+        case .exact(let preset):
+            return [preset.taskTitle]
+        case .modified(let origin):
+            return [origin.taskTitle, "Modified"]
+        case .custom:
+            if let selectedPreset, selectedPreset != .flat {
+                return [selectedPreset.taskTitle, "Modified"]
             }
+            if hasSplitChannels {
+                return ["Custom", "Split L/R"]
+            }
+            var parts: [String] = []
+            for band in AudioEdits.EQBand.allCases {
+                let gain = audio.eqGain(for: band, channel: .both)
+                if gain != 0 {
+                    parts.append("\(band.title) \(signedDB(gain))")
+                }
+            }
+            return parts.isEmpty ? ["Custom"] : parts
         }
-        return parts.isEmpty ? ["Custom"] : parts
     }
 
     private static func audioCleanupParts(_ audio: AudioEdits) -> [String] {
@@ -775,7 +778,7 @@ public enum EditSummaryGenerator {
 
     private static func textLayersParts(_ overlays: [TextOverlay]) -> [String] {
         guard !overlays.isEmpty else { return [] }
-        return ["\(overlays.count)"]
+        return [plural(overlays.count, singular: "layer", plural: "layers")]
     }
 
     private static func timelineParts(_ timeline: TimelineEdits, sourceDuration: Double?) -> [String] {

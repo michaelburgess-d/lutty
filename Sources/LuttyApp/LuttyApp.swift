@@ -46,7 +46,7 @@ struct LuttyApp: App {
                         }
                     }
                 }
-                await workspace.loadExamples()
+                await workspace.loadStartup()
                 appDelegate.workspace = workspace
                 await workspace.automation.load()
             }
@@ -486,7 +486,6 @@ private struct MediaMenuCommands: View {
 
             let zoomActualAvailability = ActionAvailability.firstBlocker([
                 loaded,
-                .when(!workspace.cropEditing, item: "Actual Size", requirement: "finish or cancel crop first"),
                 .from(disabledReason: workspace.paletteUnavailableReason(.zoomActual)),
             ])
             Button(MenuShortcutHelper.singleKeyTitle("Actual Size", action: .zoomActual, in: settings.shortcuts)) {
@@ -527,7 +526,7 @@ private struct MediaMenuCommands: View {
                 .from(disabledReason: workspace.paletteUnavailableReason(.enhance)),
             ])
             Button(MenuShortcutHelper.singleKeyTitle("Enhance", action: .enhance, in: settings.shortcuts),
-                   action: workspace.enhanceCurrent)
+                   action: workspace.triggerEnhanceShortcut)
                 .menuShortcut(.enhance, in: settings.shortcuts)
                 .disabled(enhanceAvailability.isDisabled)
                 .help(enhanceAvailability.tooltip(whenEnabled: "Run automatic colour and tone enhancement on the current file."))

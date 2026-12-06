@@ -25,7 +25,11 @@ struct MoveAdjustmentsToBrushSheet: View {
         self.workspace = workspace
         self.onDismiss = onDismiss
         let plan = workspace.adjustmentBrushTransferPlan
-        _form = StateObject(wrappedValue: FormState(eligible: plan.eligibleControls, defaultName: "Adjustment Brush"))
+        let defaultName = StyleStackEditing.contentBasedBrushName(
+            for: workspace.grade.picture,
+            controls: Set(plan.eligibleControls)
+        )
+        _form = StateObject(wrappedValue: FormState(eligible: plan.eligibleControls, defaultName: defaultName))
     }
 
     var body: some View {
@@ -89,7 +93,7 @@ struct MoveAdjustmentsToBrushSheet: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 6) {
                                         Image(systemName: "lock")
-                                            .font(.system(size: 11))
+                                            .font(LuttyTheme.captionFont)
                                             .foregroundStyle(LuttyTheme.secondary)
                                         Text(entry.control.title)
                                             .font(LuttyTheme.secondaryFont.weight(.medium))
@@ -241,7 +245,7 @@ struct SaveCustomStyleSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 7) }
             } else {
-                Text("No non-zero Light, Color, RGB or Detail controls to save.")
+                Text("No non-zero Light, Colour, RGB or Detail controls to save.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(.orange)
             }

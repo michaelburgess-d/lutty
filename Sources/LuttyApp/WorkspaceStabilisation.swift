@@ -252,7 +252,14 @@ extension Workspace {
     /// first and commits a single undoable `"Enable Stabilisation"` transaction on completion.
     func enableStabilisation() {
         guard isVideo, let asset = selection else { return }
-        if cropEditing { finishCrop() }
+        // O-4: never commit a changed crop draft silently when starting stabilisation.
+        leaveCropOrConfirm { [weak self] in
+            self?.performEnableStabilisation(for: asset)
+        }
+    }
+
+    private func performEnableStabilisation(for asset: URL) {
+        guard isVideo, selection == asset else { return }
         if stabilisationSession.source != asset {
             stabilisationSession.reset(jobs: jobs)
             stabilisationSession.source = asset
@@ -289,21 +296,23 @@ extension Workspace {
     /// Toggles video stabilisation on or off (wired to `ShortcutAction.toggleStabilisation` and the UI toggle).
     func toggleStabilisation() {
         guard isVideo, selection != nil else { return }
-        if cropEditing { finishCrop() }
         if grade.stabilisation.enabled {
-            if stabilisationSession.isAnalysing {
-                stabilisationSession.cancelAnalysis(jobs: jobs)
+            leaveCropOrConfirm { [weak self] in
+                guard let self, self.isVideo, self.selection != nil, self.grade.stabilisation.enabled else { return }
+                if self.stabilisationSession.isAnalysing {
+                    self.stabilisationSession.cancelAnalysis(jobs: self.jobs)
+                }
+                var next = self.grade
+                next.stabilisation.enabled = false
+                next.stabilisationSolution = nil
+                self.stabilisationSession.previewSolution = nil
+                self.stabilisationSession.pendingRollingShutterLevel = nil
+                self.stabilisationSession.solutionRevision &+= 1
+                self.stabilisationSession.solvingSynchronously = true
+                self.edit("Disable Stabilisation", scope: .picture, grade: next)
+                self.stabilisationSession.solvingSynchronously = false
+                self.requestViewerRedraw()
             }
-            var next = grade
-            next.stabilisation.enabled = false
-            next.stabilisationSolution = nil
-            stabilisationSession.previewSolution = nil
-            stabilisationSession.pendingRollingShutterLevel = nil
-            stabilisationSession.solutionRevision &+= 1
-            stabilisationSession.solvingSynchronously = true
-            edit("Disable Stabilisation", scope: .picture, grade: next)
-            stabilisationSession.solvingSynchronously = false
-            requestViewerRedraw()
         } else {
             enableStabilisation()
         }
@@ -312,36 +321,40 @@ extension Workspace {
     /// Recomputes Vision motion analysis from scratch for the selected video.
     func reanalyseStabilisation() {
         guard isVideo, let asset = selection else { return }
-        if cropEditing { finishCrop() }
-        if stabilisationSession.source != asset {
-            stabilisationSession.reset(jobs: jobs)
-            stabilisationSession.source = asset
+        leaveCropOrConfirm { [weak self] in
+            guard let self, self.isVideo, self.selection == asset else { return }
+            if self.stabilisationSession.source != asset {
+                self.stabilisationSession.reset(jobs: self.jobs)
+                self.stabilisationSession.source = asset
+            }
+            self.stabilisationSession.pendingRollingShutterLevel = nil
+            let needsRollingShutter = self.grade.stabilisation.rollingShutter != .off
+            self.startStabilisationAnalysis(
+                for: asset,
+                includeRollingShutter: needsRollingShutter,
+                force: true,
+                enableOnCompletion: false
+            )
         }
-        stabilisationSession.pendingRollingShutterLevel = nil
-        let needsRollingShutter = grade.stabilisation.rollingShutter != .off
-        startStabilisationAnalysis(
-            for: asset,
-            includeRollingShutter: needsRollingShutter,
-            force: true,
-            enableOnCompletion: false
-        )
     }
 
     /// Retries motion analysis after a failure.
     func retryStabilisationAnalysis() {
         guard isVideo, let asset = selection else { return }
-        if cropEditing { finishCrop() }
-        if stabilisationSession.source != asset {
-            stabilisationSession.reset(jobs: jobs)
-            stabilisationSession.source = asset
+        leaveCropOrConfirm { [weak self] in
+            guard let self, self.isVideo, self.selection == asset else { return }
+            if self.stabilisationSession.source != asset {
+                self.stabilisationSession.reset(jobs: self.jobs)
+                self.stabilisationSession.source = asset
+            }
+            let needsRollingShutter = (self.stabilisationSession.pendingRollingShutterLevel ?? self.grade.stabilisation.rollingShutter) != .off
+            self.startStabilisationAnalysis(
+                for: asset,
+                includeRollingShutter: needsRollingShutter,
+                force: false,
+                enableOnCompletion: !self.grade.stabilisation.enabled
+            )
         }
-        let needsRollingShutter = (stabilisationSession.pendingRollingShutterLevel ?? grade.stabilisation.rollingShutter) != .off
-        startStabilisationAnalysis(
-            for: asset,
-            includeRollingShutter: needsRollingShutter,
-            force: false,
-            enableOnCompletion: !grade.stabilisation.enabled
-        )
     }
 
     /// Disables stabilisation from the failed state and returns to idle/ready cleanly.
@@ -403,7 +416,6 @@ extension Workspace {
 
     func setStabilisationMode(_ mode: StabilisationSettings.Mode) {
         guard isVideo, selection != nil, grade.stabilisation.mode != mode else { return }
-        if cropEditing { finishCrop() }
         grade.stabilisation.mode = mode
     }
 
@@ -411,7 +423,6 @@ extension Workspace {
         let clamped = min(StabilisationSettings.strengthRange.upperBound,
                           max(StabilisationSettings.strengthRange.lowerBound, value))
         guard isVideo, selection != nil, grade.stabilisation.strength != clamped else { return }
-        if cropEditing { finishCrop() }
         grade.stabilisation.strength = clamped
     }
 
@@ -419,19 +430,16 @@ extension Workspace {
         let clamped = min(StabilisationSettings.maxZoomRange.upperBound,
                           max(StabilisationSettings.maxZoomRange.lowerBound, value))
         guard isVideo, selection != nil, grade.stabilisation.maxZoom != clamped else { return }
-        if cropEditing { finishCrop() }
         grade.stabilisation.maxZoom = clamped
     }
 
     func setStabilisationFraming(_ framing: StabilisationSettings.Framing) {
         guard isVideo, selection != nil, grade.stabilisation.framing != framing else { return }
-        if cropEditing { finishCrop() }
         grade.stabilisation.framing = framing
     }
 
     func setStabilisationRollingShutter(_ level: StabilisationSettings.RollingShutterLevel) {
         guard isVideo, let asset = selection, grade.stabilisation.rollingShutter != level else { return }
-        if cropEditing { finishCrop() }
         if level != .off,
            grade.stabilisation.enabled,
            stabilisationSession.source == asset,
@@ -459,7 +467,6 @@ extension Workspace {
               sourceTime.isNumeric else { return }
         let seconds = max(0, sourceTime.seconds)
         guard seconds.isFinite else { return }
-        if cropEditing { finishCrop() }
         var next = grade
         next.stabilisation.tripodReferenceSourceTime = seconds
         grade = next
@@ -689,22 +696,25 @@ extension Workspace {
         return solved
     }
 
-    /// Active stabilisation warp for the currently displayed frame (identity when inactive or bypassed).
+    /// Active stabilisation warp for the currently displayed frame (identity when inactive or comparing).
+    /// Keeps the stabilised warp active during crop editing using the live preview solution (UX-069).
     func currentStabilisationWarp(
         for sourceExtent: CGRect? = nil,
         bypassForCropOrCompare: Bool = true
     ) -> StabilisationFrameWarp {
         guard isVideo, grade.stabilisation.enabled,
-              grade.stabilisationSolution != nil else {
+              let solution = activeStabilisationSolution else {
             return .identity
         }
-        if bypassForCropOrCompare && (compareMode != nil || cropEditing) {
+        if bypassForCropOrCompare && compareMode != nil {
             return .identity
         }
         guard let sourceTime = currentStabilisationSourceTime() else {
             return .identity
         }
-        return grade.stabilisationWarp(atSourceTime: sourceTime, sourceExtent: sourceExtent)
+        var target = grade
+        target.stabilisationSolution = solution
+        return target.stabilisationWarp(atSourceTime: sourceTime, sourceExtent: sourceExtent)
     }
 
     /// Active `FrameTransformStack` for `StyleBrushCanvas` (`showFullCanvas == true`), including Stage 1

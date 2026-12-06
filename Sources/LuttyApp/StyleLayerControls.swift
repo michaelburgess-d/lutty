@@ -1,17 +1,35 @@
 import AppKit
+import CoreGraphics
 import LuttyCore
 import SwiftUI
 
 struct StyleBrushSettings: Equatable {
+    /// Live Size slider range in unified diameter / shorter-side units (`0.5%`–`50%`), matching Retouch's upper bound
+    /// and covering the full `StyleBrushDefaults.sizeRange` (`0.5%`–`20%`) configured in Settings.
+    static let diameterRange: ClosedRange<Double> = StyleBrushDefaults.sizeRange.lowerBound...0.50
+
     var enabled = false
-    var radius = StyleBrushDefaults.factory.size
+    /// Stored brush radius as a fraction of the picture's shorter side (`diameter / 2`), preserved for
+    /// backwards compatibility with `StyleBrushStroke.radius` recipes and CLI commands.
+    var radius = StyleBrushDefaults.factory.size / 2
     var hardness = StyleBrushDefaults.factory.hardness
     var feather = StyleBrushDefaults.factory.feather
     var erases = false
 
+    /// Unified brush Size unit (`diameter / shorter side`), matching Retouch brushes and `Settings › Editing › Brushes`.
+    var diameter: Double {
+        get { radius * 2 }
+        set {
+            let clamped = newValue.isFinite
+                ? min(Self.diameterRange.upperBound, max(Self.diameterRange.lowerBound, newValue))
+                : StyleBrushDefaults.factory.size
+            radius = clamped / 2
+        }
+    }
+
     init(
         enabled: Bool = false,
-        radius: Double = StyleBrushDefaults.factory.size,
+        radius: Double = StyleBrushDefaults.factory.size / 2,
         hardness: Double = StyleBrushDefaults.factory.hardness,
         feather: Double = StyleBrushDefaults.factory.feather,
         erases: Bool = false
@@ -25,20 +43,20 @@ struct StyleBrushSettings: Equatable {
 
     init(defaults: StyleBrushDefaults, enabled: Bool = false, erases: Bool = false) {
         self.enabled = enabled
-        self.radius = defaults.size
+        self.radius = defaults.size / 2
         self.hardness = defaults.hardness
         self.feather = defaults.feather
         self.erases = erases
     }
 
     mutating func apply(_ defaults: StyleBrushDefaults) {
-        radius = defaults.size
+        radius = defaults.size / 2
         hardness = defaults.hardness
         feather = defaults.feather
     }
 
     mutating func rebase(from old: StyleBrushDefaults, to new: StyleBrushDefaults) {
-        radius = StyleBrushDefaults.rebase(radius, from: old.size, to: new.size)
+        radius = StyleBrushDefaults.rebase(radius, from: old.size / 2, to: new.size / 2)
         hardness = StyleBrushDefaults.rebase(hardness, from: old.hardness, to: new.hardness)
         feather = StyleBrushDefaults.rebase(feather, from: old.feather, to: new.feather)
     }
@@ -49,26 +67,34 @@ struct StyleLayerChoice: Identifiable, Equatable {
     let title: String
 }
 
-/// Compact stack list rendered inside `StylesPanel`'s `Style Layers` section (Plan 34).
+/// Compact stack list rendered inside `StylesPanel`'s `Style Layers` section (Plan 34, `UX-047`, `UX-057`, `UX-058`).
 struct StyleLayerControls: View {
     @Binding var layers: [StyleLayerDecision]
     @Binding var selectedID: UUID?
     @Binding var brush: StyleBrushSettings
+    /// Optional smart-mask context for `32×18` matte thumbnails, coverage read-outs, and click-to-show-overlay (`UX-057`).
+    var smartMasks: SmartMaskRowContext? = nil
     /// The context and overflow menu for a layer's row: the same adjustments its library tile offers.
     var rowMenu: ((StyleLayerDecision) -> AnyView)?
     var onRowFocusChanged: (Bool) -> Void = { _ in }
+    /// Optional native AppKit context menu builder for a layer row (e.g. supplying `onSaveCustomStyle`).
+    /// Falls back to `StyleLayerMenu.nsMenu(workspace:layer:)` when `rowMenu` is present.
+    var rowNativeMenu: (@MainActor (StyleLayerDecision) -> NSMenu?)? = nil
+    @EnvironmentObject private var workspace: Workspace
     @FocusState private var focusedRowID: UUID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if layers.isEmpty {
-                Text("Click a style to use it. Add a layer to change part of the picture.")
+                Text("No layers yet. Double-click a style, or use Add to brush a change onto part of the picture.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(layers.reversed()) { layer in row(layer) }
+                    ForEach(Array(layers.reversed().enumerated()), id: \.element.id) { offset, layer in
+                        row(layer, orderNumber: offset + 1)
+                    }
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Style layers, top first")
@@ -79,15 +105,23 @@ struct StyleLayerControls: View {
         .onDisappear { onRowFocusChanged(false) }
     }
 
-    /// One layer: selection bar, eye toggle, kind glyph, name, mask glyph, strength/hidden, and `⋯` actions menu.
-    /// Right-click or Control-click on the name opens the same `StyleLayerMenu`.
-    private func row(_ layer: StyleLayerDecision) -> some View {
+    /// One layer: selection bar, `1 / 2 / 3` order numeral (`UX-058`), eye toggle, kind glyph, name + content/mask
+    /// summary, `32×18` matte thumbnail (`UX-057`), strength/hidden, and `⋯` actions menu.
+    private func row(_ layer: StyleLayerDecision, orderNumber: Int) -> some View {
         let selected = layer.id == selectedID
         let summary = StyleStackEditing.summary(layer)
+        let secondaryCaption = rowSecondarySummary(for: layer)
+
         return HStack(spacing: 4) {
-            RoundedRectangle(cornerRadius: 1.5)
+            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                 .fill(selected ? LuttyTheme.accent : .clear)
-                .frame(width: 2.5, height: 16)
+                .frame(width: 2.5, height: 18)
+                .accessibilityHidden(true)
+
+            Text("\(orderNumber)")
+                .font(LuttyTheme.captionFont.monospacedDigit())
+                .foregroundStyle(LuttyTheme.secondary)
+                .frame(width: 12, alignment: .trailing)
                 .accessibilityHidden(true)
 
             Button { toggle(layer.id) } label: {
@@ -99,32 +133,32 @@ struct StyleLayerControls: View {
             .buttonStyle(.plain)
             .accessibilityLabel(layer.enabled ? "Hide \(layer.name)" : "Show \(layer.name)")
             .optionTooltip(layer.enabled ? "Hide Layer" : "Show Layer",
-                           detail: "Toggle the effect of \(layer.name). A hidden layer keeps its strength, mask and place.")
+                           detail: "Toggles the effect of \(layer.name). A hidden layer keeps its strength, mask and order.")
 
-            // The name area is not a SwiftUI Button. A plain Button under the pointer kept a secondary click from
-            // reaching a menu on the row around it, so this area takes its primary click through the same AppKit
-            // surface as a style tile, which passes secondary and Control-clicks on to the menu attached here.
-            // Keyboard focus, Return/Space/Delete, and the VoiceOver button and actions are kept.
+            // The name area is not a SwiftUI Button so secondary and Control-clicks pass through to `.luttyContextMenu`.
             HStack(spacing: 5) {
                 Image(systemName: layer.isAdjustmentLayer ? "slider.horizontal.3" : "diamond")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(LuttyTheme.captionFont.weight(.semibold))
                     .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
                     .frame(width: 14)
                     .accessibilityHidden(true)
-                Text(layer.name)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .layoutPriority(1)
-                    .foregroundStyle(selected ? LuttyTheme.accent : layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
-                    .fontWeight(selected ? .semibold : .regular)
-                    .italic(!layer.enabled)
-                Spacer(minLength: 4)
-                if let maskGlyph = maskIcon(for: layer) {
-                    Image(systemName: maskGlyph.symbol)
-                        .font(.system(size: 11))
-                        .foregroundStyle(maskGlyph.active && layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
-                        .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(layer.name)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .foregroundStyle(selected ? LuttyTheme.accent : layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
+                        .fontWeight(selected ? .semibold : .regular)
+                        .italic(!layer.enabled)
+                    if let secondaryCaption {
+                        Text(secondaryCaption)
+                            .font(LuttyTheme.captionFont.monospacedDigit())
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
+                .layoutPriority(1)
+                Spacer(minLength: 4)
                 Text(layer.enabled ? StyleStackEditing.percent(layer.strength) : "Hidden")
                     .monospacedDigit()
                     .foregroundStyle(LuttyTheme.secondary)
@@ -133,7 +167,7 @@ struct StyleLayerControls: View {
             .font(LuttyTheme.secondaryFont)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 6).padding(.vertical, 4)
-            .background { if selected { LuttyTheme.optionSurface(selected: true, cornerRadius: 5) } }
+            .background { if selected { LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.badgeCornerRadius) } }
             .contentShape(Rectangle())
             .overlay {
                 StyleTilePointer(single: { _ in
@@ -145,8 +179,11 @@ struct StyleLayerControls: View {
                 }, double: nil)
                     .accessibilityHidden(true)
             }
-            .contextMenu {
-                if let rowMenu { rowMenu(layer) }
+            .luttyContextMenu(isEnabled: rowNativeMenu != nil || rowMenu != nil) {
+                if let rowNativeMenu {
+                    return rowNativeMenu(layer)
+                }
+                return StyleLayerMenu.nsMenu(workspace: workspace, layer: layer)
             }
             .focusable()
             .focused($focusedRowID, equals: layer.id)
@@ -161,13 +198,27 @@ struct StyleLayerControls: View {
                 return .handled
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(layer.name)
-            .accessibilityValue([summary, StyleStackEditing.position(of: layer.id, in: layers)]
+            .accessibilityLabel("Layer \(orderNumber): \(layer.name)")
+            .accessibilityValue([summary, secondaryCaption, StyleStackEditing.position(of: layer.id, in: layers)]
                 .compactMap { $0 }.joined(separator: ", "))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { select(layer.id) }
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .optionTooltip(layer.name, detail: summary + ". Click for its settings, right-click for layer actions.")
+            .optionTooltip(layer.name, detail: summary + ". Click to edit its settings, or right-click for layer actions.")
+
+            if layer.mask != .whole {
+                StyleMaskThumbnailView(
+                    layer: layer,
+                    smartMatte: smartMasks?.matteThumbnail(layer.id),
+                    onTap: {
+                        if let smartMasks {
+                            smartMasks.showMaskThumbnailOverlay(layer.id)
+                        } else {
+                            select(layer.id)
+                        }
+                    }
+                )
+            }
 
             if let rowMenu {
                 Menu {
@@ -184,23 +235,43 @@ struct StyleLayerControls: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .accessibilityLabel("Layer actions for \(layer.name)")
-                .optionTooltip("Layer Actions", detail: "Adjust, reorder or delete \(layer.name).")
+                .optionTooltip("Layer Actions", detail: "Adjusts, reorders or deletes \(layer.name).")
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.styleLayers.row.\(layer.id.uuidString)")
     }
 
-    private func maskIcon(for layer: StyleLayerDecision) -> (symbol: String, active: Bool)? {
+    /// Secondary row caption showing adjustment content (`UX-058`) and live mask stroke/coverage state (`UX-057`, `UX-212`).
+    private func rowSecondarySummary(for layer: StyleLayerDecision) -> String? {
+        var parts: [String] = []
+        if let adjustments = layer.adjustments {
+            let items = AdjustmentSummaryFormatter.summaryItems(for: adjustments, includeVignette: false)
+            if items.isEmpty {
+                parts.append("No adjustments yet")
+            } else {
+                parts.append(items.prefix(2).joined(separator: " · "))
+            }
+        }
         if layer.mask.usesBrush {
-            let painted = layer.mask == .inverseBrush || !layer.strokes.isEmpty
-            return (painted ? "paintbrush.pointed.fill" : "paintbrush.pointed", painted)
+            if layer.mask == .inverseBrush && layer.strokes.isEmpty {
+                parts.append("Brush · filled")
+            } else if layer.strokes.isEmpty {
+                parts.append("Brush · not painted yet")
+            } else {
+                let count = layer.strokes.count
+                parts.append("Brush · \(count == 1 ? "1 stroke" : "\(count) strokes")")
+            }
+        } else if layer.mask == .smart, let config = layer.smartMask {
+            if smartMasks?.isCrowdFallback(layer.id) == true {
+                parts.append("Person · all (crowd)")
+            } else if let coverage = smartMasks?.coverageFraction(layer.id) {
+                parts.append("\(config.kind.title) · \(Int((coverage * 100).rounded()))% of frame")
+            } else {
+                parts.append(config.kind.title)
+            }
         }
-        if layer.mask == .smart {
-            let symbol = layer.smartMask?.kind == .depth ? "square.3.layers.3d" : "circle.dashed"
-            return (symbol, true)
-        }
-        return nil
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func select(_ id: UUID?) {
@@ -231,6 +302,8 @@ struct StyleLayerSettingsSection: View {
     @Binding var layers: [StyleLayerDecision]
     @Binding var brush: StyleBrushSettings
     let choices: [StyleLayerChoice]
+    /// Target name Adjustments currently edits when a plain style layer is selected (`UX-049`).
+    var wholeImageAdjustmentsTarget: String = "the whole image"
     var onEditingChanged: (Bool) -> Void = { _ in }
     var canResetSettings: Bool = false
     var onResetSettings: (() -> Void)? = nil
@@ -238,9 +311,30 @@ struct StyleLayerSettingsSection: View {
 
     @AppStorage(StyleLayerMenu.settingsExpandedKey) private var settingsExpanded = false
 
+    private var sectionDetail: String {
+        if !layer.enabled {
+            return "\(layer.name) · Hidden"
+        }
+        if abs(layer.strength - 1) > 0.005 {
+            return "\(layer.name) · \(StyleStackEditing.percent(layer.strength))"
+        }
+        return layer.name
+    }
+
+    private var textureDetail: String? {
+        guard let texture = layer.texture else { return nil }
+        let count = [texture.glow, texture.halation, texture.grain].filter { $0 > 0 }.count
+        guard count > 0 else { return nil }
+        return count == 1 ? "1 adjusted" : "\(count) adjusted"
+    }
+
     var body: some View {
         LuttyDisclosure("Layer", id: "styleLayers.settings", systemImage: "square.stack",
-                        detail: layer.name, expanded: $settingsExpanded) {
+                        detail: sectionDetail, expanded: $settingsExpanded) {
+            if !layer.isAdjustmentLayer {
+                LuttyRowNote("This layer is a style. The sliders in Adjustments change \(wholeImageAdjustmentsTarget).")
+            }
+
             LuttyFormRow("Name", field: true) {
                 TextField("Layer name", text: binding(\.name))
             }
@@ -262,13 +356,15 @@ struct StyleLayerSettingsSection: View {
             )
 
             if layer.styleKey != nil && !layer.isAdjustmentLayer {
-                LuttyDisclosure("Texture", id: "styles.layer.texture", level: .group, defaultExpanded: false) {
+                LuttyDisclosure("Texture", id: "styles.layer.texture", detail: textureDetail,
+                                level: .group, defaultExpanded: false) {
                     textureSlider("Glow", path: \.glow)
                     textureSlider("Halation", path: \.halation)
                     textureSlider("Film Grain", path: \.grain)
                 }
                 .resetAction(title: "Reset Layer Texture",
-                             detail: "Reset glow, halation and film grain on this layer.",
+                             detail: "Resets glow, halation and film grain on this layer to 0%. ⌘Z restores them.",
+                             target: "0%",
                              disabled: layer.texture == nil) {
                     if let onResetTexture {
                         onResetTexture()
@@ -279,7 +375,8 @@ struct StyleLayerSettingsSection: View {
             }
         }
         .resetAction(title: "Reset Layer Settings",
-                     detail: "Reset layer strength, texture and visibility to defaults.",
+                     detail: "Resets layer strength, texture and visibility to defaults. ⌘Z restores them.",
+                     target: "defaults",
                      disabled: !canResetSettings || onResetSettings == nil) {
             onResetSettings?()
         }

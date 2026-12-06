@@ -151,6 +151,19 @@ final class LuttySettings: ObservableObject {
         }
     }
     @Published private(set) var brushDefaults: StyleBrushDefaults
+    @Published private(set) var retouchBrushDefaults: [RetouchBrushFamily: RetouchBrushFamilyDefaults]
+    @Published var shotMatchDefaultMode: ShotMatchReference.Mode {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.string(shotMatchDefaultMode.rawValue), for: "editing.shotMatch.defaultMode")
+        }
+    }
+    @Published var shotMatchSkinAwareWhenFacesFound: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(shotMatchSkinAwareWhenFacesFound), for: "editing.shotMatch.skinAwareWhenFacesFound")
+        }
+    }
     @Published private(set) var ffmpegPath: String?
     @Published private(set) var ffprobePath: String?
     /// Shows each major component's Swift type name at its corner (`DeveloperLabels.swift`). Off by default.
@@ -329,6 +342,49 @@ final class LuttySettings: ObservableObject {
             _ = try? set(.double(StyleBrushDefaults.snap(clamped)), for: StyleBrushDefaults.featherKey)
         }
     }
+    static let retouchBrushKeys: [String] = RetouchBrushFamily.allCases.flatMap {
+        [$0.sizeKey, $0.hardnessKey, $0.opacityKey]
+    }
+    static let allBrushDefaultKeys: [String] = StyleBrushDefaults.allKeys + retouchBrushKeys
+
+    var hasCustomBrushDefaults: Bool {
+        Self.allBrushDefaultKeys.contains { isOverridden($0) }
+    }
+
+    func retouchBrushDefaults(for family: RetouchBrushFamily) -> RetouchBrushFamilyDefaults {
+        retouchBrushDefaults[family] ?? RetouchBrushFamilyDefaults.factory(for: family)
+    }
+
+    func retouchBrushSize(for family: RetouchBrushFamily) -> Double {
+        retouchBrushDefaults(for: family).size
+    }
+
+    func setRetouchBrushSize(_ newValue: Double, for family: RetouchBrushFamily) {
+        let factory = RetouchBrushFamilyDefaults.factory(for: family)
+        let clamped = newValue.isFinite ? min(0.30, max(0.005, newValue)) : factory.size
+        _ = try? set(.double(StyleBrushDefaults.snap(clamped)), for: family.sizeKey)
+    }
+
+    func retouchBrushHardness(for family: RetouchBrushFamily) -> Double {
+        retouchBrushDefaults(for: family).hardness
+    }
+
+    func setRetouchBrushHardness(_ newValue: Double, for family: RetouchBrushFamily) {
+        let factory = RetouchBrushFamilyDefaults.factory(for: family)
+        let clamped = newValue.isFinite ? min(1, max(0, newValue)) : factory.hardness
+        _ = try? set(.double(StyleBrushDefaults.snap(clamped)), for: family.hardnessKey)
+    }
+
+    func retouchBrushOpacity(for family: RetouchBrushFamily) -> Double {
+        retouchBrushDefaults(for: family).opacity
+    }
+
+    func setRetouchBrushOpacity(_ newValue: Double, for family: RetouchBrushFamily) {
+        let factory = RetouchBrushFamilyDefaults.factory(for: family)
+        let clamped = newValue.isFinite ? min(1, max(0.05, newValue)) : factory.opacity
+        _ = try? set(.double(StyleBrushDefaults.snap(clamped)), for: family.opacityKey)
+    }
+
     var freezeFrameDefaultSeconds: Double {
         get { store.double(for: "timeline.freezeFrame.defaultSeconds") }
         set { _ = try? set(.double(newValue), for: "timeline.freezeFrame.defaultSeconds") }
@@ -375,8 +431,8 @@ final class LuttySettings: ObservableObject {
     private static let legacySectionKeys: [(key: String, id: String)] = [
         ("LuttyStylesShowLayers", "styles.layers"), ("LuttyStylesShowPresets", "styles.library"),
         ("LuttyStylesShowControls", "styles.controls"), ("LuttyStylesShowAdjustments", "styles.source"),
-        ("LuttyPictureShowPresets", "picture.crop"), ("LuttyPictureShowGeometry", "picture.geometry"),
-        ("LuttyPictureShowPerspective", "picture.perspective"), ("LuttyPictureShowAdjustments", "picture.viewer"),
+        ("LuttyPictureShowPresets", "picture.crop"), ("LuttyPictureShowGeometry", "picture.perspective"),
+        ("LuttyPictureShowPerspective", "picture.perspective"),
         ("LuttyTextShowPresets", "text.presets"), ("LuttyTextShowAdjustments", "text.layers"),
         ("LuttyExportShowPresets", "export.presets"), ("LuttyExportShowSettings", "export.settings"),
     ]
@@ -400,6 +456,10 @@ final class LuttySettings: ObservableObject {
         tooltips = Self.readTooltips(from: store)
         stylePreviewDelay = store.double(for: "editing.stylePreviewDelay")
         brushDefaults = StyleBrushDefaults(store: store)
+        retouchBrushDefaults = Self.readRetouchBrushDefaults(from: store)
+        shotMatchDefaultMode = store.string(for: "editing.shotMatch.defaultMode")
+            .flatMap(ShotMatchReference.Mode.init(rawValue:)) ?? .graded
+        shotMatchSkinAwareWhenFacesFound = store.bool(for: "editing.shotMatch.skinAwareWhenFacesFound")
         appearance = store.string(for: "appearance.theme").flatMap(LuttyAppearance.init(rawValue:)) ?? .nearBlack
         showArt = store.bool(for: "appearance.showArt")
         notifyLongJobs = store.bool(for: "appearance.notifications.longJobs")
@@ -436,11 +496,14 @@ final class LuttySettings: ObservableObject {
                 if open { expanded.insert(id) } else { collapsed.insert(id) }
             }
         }
+        let migratedRetired = SettingsMigration.migrateRetiredSectionIDs(collapsed: collapsed, expanded: expanded)
+        collapsed = migratedRetired.collapsed
+        expanded = migratedRetired.expanded
         collapsedSections = collapsed
         expandedSections = expanded
         shortcuts = stored.shortcuts.validationProblems().isEmpty ? stored.shortcuts : ShortcutProfile()
         MediaFormats.setToolPaths(ffmpeg: ffmpegPath, ffprobe: ffprobePath)
-        if migratesSections { save() }
+        if migratesSections || migratedRetired.changed { save() }
     }
 
     func configureMediaTools(ffmpeg: String, ffprobe: String) {
@@ -548,7 +611,11 @@ final class LuttySettings: ObservableObject {
     }
 
     func resetBrushDefaults() {
-        _ = try? reset(keys: StyleBrushDefaults.allKeys)
+        _ = try? reset(keys: Self.allBrushDefaultKeys)
+    }
+
+    func resetShotMatchDefaults() {
+        _ = try? reset(keys: ["editing.shotMatch.defaultMode", "editing.shotMatch.skinAwareWhenFacesFound"])
     }
 
     private func writeTooltipSettings(_ value: TooltipPreferences) {
@@ -606,6 +673,15 @@ final class LuttySettings: ObservableObject {
         if stylePreviewDelay != nextStyleDelay { stylePreviewDelay = nextStyleDelay }
         let nextBrushDefaults = StyleBrushDefaults(store: store)
         if brushDefaults != nextBrushDefaults { brushDefaults = nextBrushDefaults }
+        let nextRetouchBrushDefaults = Self.readRetouchBrushDefaults(from: store)
+        if retouchBrushDefaults != nextRetouchBrushDefaults { retouchBrushDefaults = nextRetouchBrushDefaults }
+        let nextShotMatchMode = store.string(for: "editing.shotMatch.defaultMode")
+            .flatMap(ShotMatchReference.Mode.init(rawValue:)) ?? .graded
+        if shotMatchDefaultMode != nextShotMatchMode { shotMatchDefaultMode = nextShotMatchMode }
+        let nextShotMatchSkinAware = store.bool(for: "editing.shotMatch.skinAwareWhenFacesFound")
+        if shotMatchSkinAwareWhenFacesFound != nextShotMatchSkinAware {
+            shotMatchSkinAwareWhenFacesFound = nextShotMatchSkinAware
+        }
         let nextFfmpeg = store.optionalString(for: "tools.ffmpegPath")
         let nextFfprobe = store.optionalString(for: "tools.ffprobePath")
         if ffmpegPath != nextFfmpeg || ffprobePath != nextFfprobe {
@@ -703,6 +779,23 @@ final class LuttySettings: ObservableObject {
         return result.normalized()
     }
 
+    private static func readRetouchBrushDefaults(from store: SettingsStore) -> [RetouchBrushFamily: RetouchBrushFamilyDefaults] {
+        Dictionary(uniqueKeysWithValues: RetouchBrushFamily.allCases.map { family in
+            let factory = RetouchBrushFamilyDefaults.factory(for: family)
+            let size = store.double(for: family.sizeKey)
+            let hardness = store.double(for: family.hardnessKey)
+            let opacity = store.double(for: family.opacityKey)
+            return (
+                family,
+                RetouchBrushFamilyDefaults(
+                    size: size.isFinite ? min(0.30, max(0.005, size)) : factory.size,
+                    hardness: hardness.isFinite ? min(1, max(0, hardness)) : factory.hardness,
+                    opacity: opacity.isFinite ? min(1, max(0.05, opacity)) : factory.opacity
+                )
+            )
+        })
+    }
+
     private static func readEnhanceSteps(from store: SettingsStore, video: Bool) -> [EnhanceStep] {
         let key = video ? "editing.enhance.videoSteps" : "editing.enhance.stillSteps"
         let chosen = Set(store.stringList(for: key).compactMap(EnhanceStep.init(rawValue:)))
@@ -768,10 +861,10 @@ final class LuttySettings: ObservableObject {
 
 @MainActor
 enum LuttyTheme {
-    nonisolated static let railWidth: CGFloat = 48
+    nonisolated static let railWidth: CGFloat = 56
     nonisolated static let paneInset: CGFloat = 18
-    nonisolated static let inspectorMinWidth: CGFloat = 340
-    nonisolated static let inspectorMaxWidth: CGFloat = 378
+    nonisolated static let inspectorMinWidth: CGFloat = 368
+    nonisolated static let inspectorMaxWidth: CGFloat = 396
     static let bodyFont: Font = .system(size: 15)
     static let secondaryFont: Font = .system(size: 13)
     static let captionFont: Font = .system(size: 11)
@@ -803,6 +896,26 @@ enum LuttyTheme {
     static let primary = rgb(0xF0F1F3)
     static let secondary = rgb(0xB6BAC3)
     static let accent = rgb(0x72A6FF)
+
+    /// Per-tab rail accent tokens derived from each tab's masthead artwork SVG palette (`IDEAS #2`).
+    static func railAccent(for page: Page) -> Color {
+        switch page {
+        case .media: rgb(0x82ABC5)      // TabMedia.svg cerulean
+        case .looks: rgb(0xB599DB)      // TabStyles.svg lavender
+        case .picture: rgb(0x81ABAA)    // TabPicture.svg sea-glass teal
+        case .audio: rgb(0x8AC4CE)      // TabAudio.svg aqua-cyan
+        case .text: rgb(0xAF9D7F)       // TabText.svg warm parchment
+        case .record: rgb(0xD98282)     // Record muted coral-rose
+        case .unify: rgb(0x7FA1C3)      // TabUnify.svg steel blue
+        case .batch: rgb(0x96A6C9)      // TabBatch.svg periwinkle slate
+        case .export: rgb(0xC19D78)     // TabExport.svg warm amber
+        case .settings: rgb(0xA0B197)   // TabSettings.svg sage green
+        case .help: rgb(0x8CA9DB)       // TabHelp.svg cornflower blue
+        case .generation: rgb(0x9DA8D1) // TabGeneration.svg indigo-periwinkle
+        case .automation: rgb(0x90B6AC) // TabAutomation.svg mint sage
+        case .updates: rgb(0x8CA9DB)    // TabHelp.svg cornflower blue
+        }
+    }
 
     /// Height of a labelled control row and of the control in it, so every form row in the inspector is the same.
     nonisolated static let formRowHeight: CGFloat = 30

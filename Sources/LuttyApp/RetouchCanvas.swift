@@ -119,7 +119,7 @@ struct RetouchCanvas: View {
                 if let mapping {
                     Canvas { context, _ in
                         let overLegacy = session.hover.map {
-                            hitSpot(at: $0, mapping: mapping) != nil || hitDonor(at: $0, mapping: mapping) != nil
+                            hitEditableSpot(at: $0, mapping: mapping) != nil || hitDonor(at: $0, mapping: mapping) != nil
                         } ?? false
                         RetouchOverlayCursor.draw(
                             in: &context,
@@ -150,7 +150,7 @@ struct RetouchCanvas: View {
                 workspace.deleteRetouchSpot(spotID)
             }
         }
-        .accessibilityAction(named: "Done") { workspace.endRetouch(resumeCrop: true) }
+        .accessibilityAction(named: "Done") { workspace.endRetouch(resumeCrop: false) }
         .accessibilityIdentifier("lutty.stage.retouch")
     }
 
@@ -160,29 +160,52 @@ struct RetouchCanvas: View {
         return "\(workspace.retouchBrush.tool.title), \(summary)"
     }
 
-    // MARK: Hit Testing
+    // MARK: Hit Testing (UX-281 direct spot move & edge-resize)
 
-    /// The topmost legacy spot under a view point. Small circles keep a usable target.
-    private func hitSpot(at point: CGPoint, mapping: RetouchViewMapping) -> UUID? {
+    private enum SpotHitKind {
+        case move(Workspace.EditableSpotDescriptor)
+        case resize(Workspace.EditableSpotDescriptor)
+    }
+
+    /// Hit-tests all placed editable spots (both legacy `RetouchSpot` and single-point Spot Heal / Heal / Clone
+    /// operations). Checks the trailing edge resize handle and perimeter first, then the centre/interior for move.
+    private func hitEditableSpot(at point: CGPoint, mapping: RetouchViewMapping) -> SpotHitKind? {
         guard workspace.showRetouchSpots, mapping.pictureRect.contains(point) else { return nil }
-        for spot in workspace.grade.retouch.reversed() {
-            let outline = mapping.outline(center: spot.center, radius: spot.radius)
-            if outline.path.contains(point) || hypot(point.x - outline.center.x, point.y - outline.center.y) <= 6 {
-                return spot.id
+        let spots = workspace.editableRetouchSpots()
+        // Check resize handles first (hovered or selected spots first, then topmost).
+        for descriptor in spots.reversed() {
+            let outline = mapping.outline(center: descriptor.center, radius: descriptor.radius)
+            let edgeHandle = RetouchOverlayCursor.spotEdgeHandlePoint(for: outline)
+            let distToHandle = hypot(point.x - edgeHandle.x, point.y - edgeHandle.y)
+            if distToHandle <= 9 {
+                return .resize(descriptor)
+            }
+            if outline.radius >= 12 {
+                let distToCenter = hypot(point.x - outline.center.x, point.y - outline.center.y)
+                if abs(distToCenter - outline.radius) <= 4.5 {
+                    return .resize(descriptor)
+                }
+            }
+        }
+        // Check spot centre / interior for move.
+        for descriptor in spots.reversed() {
+            let outline = mapping.outline(center: descriptor.center, radius: descriptor.radius)
+            if outline.path.contains(point) || hypot(point.x - outline.center.x, point.y - outline.center.y) <= 8 {
+                return .move(descriptor)
             }
         }
         return nil
     }
 
-    /// The selected legacy spot's source circle under a view point, with the pointer's offset from its centre.
-    private func hitDonor(at point: CGPoint, mapping: RetouchViewMapping) -> (spot: RetouchSpot, grab: CGPoint)? {
-        guard workspace.showRetouchSpots, mapping.pictureRect.contains(point),
-              let spot = workspace.selectedRetouchSpotValue else { return nil }
-        let donor = CGPoint(x: spot.center.x + spot.sourceOffset.x, y: spot.center.y + spot.sourceOffset.y)
-        let outline = mapping.outline(center: donor, radius: spot.radius)
+    /// The selected editable spot's donor circle under a view point, with the pointer's offset from its centre.
+    private func hitDonor(at point: CGPoint, mapping: RetouchViewMapping) -> (target: EditableRetouchSpotTarget, grab: CGPoint)? {
+        guard workspace.showRetouchSpots, mapping.pictureRect.contains(point) else { return nil }
+        guard let selected = workspace.editableRetouchSpots().first(where: \.selected),
+              let donor = selected.donor else { return nil }
+        let outline = mapping.outline(center: donor, radius: selected.radius)
         guard outline.path.contains(point) || hypot(point.x - outline.center.x, point.y - outline.center.y) <= 8,
               let under = mapping.fraction(at: point, insideCrop: false) else { return nil }
-        return (spot, CGPoint(x: under.x - donor.x, y: under.y - donor.y))
+        return (selected.target, CGPoint(x: under.x - donor.x, y: under.y - donor.y))
     }
 
     /// Checks whether a click hits a Find Dust candidate's dismiss badge or its accept ring.
@@ -244,16 +267,31 @@ struct RetouchCanvas: View {
                     return
                 }
 
-                // Option+Left-click picks the donor source directly on manual-donor tools (.heal, .clone).
-                if modifiers.contains(.option), workspace.retouchBrush.tool.requiresManualDonor {
-                    guard let fraction = mapping.fraction(at: point, insideCrop: true) else { return }
-                    session.syncBrush(workspace.retouchBrush)
-                    let effect = RetouchPointerReducer.reduce(
-                        state: &session.pointerState,
-                        event: .mouseDown(point: fraction, button: .left, modifiers: modifiers, pressure: pressure)
-                    )
-                    handleReducerEffect(effect, destination: fraction, mapping: mapping)
-                    return
+                // Option+Left-click on a placed spot drags its donor source (UX-281); elsewhere on manual-donor
+                // tools picks the brush's donor source directly.
+                if modifiers.contains(.option) {
+                    if let spotHit = hitEditableSpot(at: point, mapping: mapping) {
+                        let descriptor: Workspace.EditableSpotDescriptor = switch spotHit {
+                        case .move(let d), .resize(let d): d
+                        }
+                        workspace.selectEditableSpot(descriptor.target)
+                        if let under = mapping.fraction(at: point, insideCrop: false) {
+                            let donor = descriptor.donor ?? descriptor.center
+                            session.press = .donor(target: descriptor.target,
+                                                   grab: CGPoint(x: under.x - donor.x, y: under.y - donor.y))
+                            return
+                        }
+                    }
+                    if workspace.retouchBrush.tool.requiresManualDonor {
+                        guard let fraction = mapping.fraction(at: point, insideCrop: true) else { return }
+                        session.syncBrush(workspace.retouchBrush)
+                        let effect = RetouchPointerReducer.reduce(
+                            state: &session.pointerState,
+                            event: .mouseDown(point: fraction, button: .left, modifiers: modifiers, pressure: pressure)
+                        )
+                        handleReducerEffect(effect, destination: fraction, mapping: mapping)
+                        return
+                    }
                 }
 
                 // Click a Find Dust marker to accept or dismiss it.
@@ -266,14 +304,31 @@ struct RetouchCanvas: View {
                     return
                 }
 
-                // Legacy spot donor handle drag & selection remain fully supported.
+                // Direct donor handle drag, edge-drag resize, and centre-drag move on placed spots (UX-281).
                 if let hit = hitDonor(at: point, mapping: mapping) {
-                    session.press = .donor(spot: hit.spot.id, grab: hit.grab)
+                    session.press = .donor(target: hit.target, grab: hit.grab)
                     return
                 }
-                if let spotID = hitSpot(at: point, mapping: mapping) {
-                    session.press = .spot(spotID)
-                    if workspace.selectedRetouchSpot != spotID { workspace.selectRetouchSpot(spotID) }
+                if let spotHit = hitEditableSpot(at: point, mapping: mapping) {
+                    switch spotHit {
+                    case .resize(let descriptor):
+                        workspace.selectEditableSpot(descriptor.target)
+                        session.press = .resizeSpot(
+                            target: descriptor.target,
+                            center: descriptor.center,
+                            startRadius: descriptor.radius
+                        )
+                    case .move(let descriptor):
+                        workspace.selectEditableSpot(descriptor.target)
+                        let under = mapping.fraction(at: point, insideCrop: false) ?? descriptor.center
+                        let grab = CGPoint(x: under.x - descriptor.center.x, y: under.y - descriptor.center.y)
+                        session.press = .moveSpot(
+                            target: descriptor.target,
+                            grab: grab,
+                            startCenter: descriptor.center,
+                            radius: descriptor.radius
+                        )
+                    }
                     return
                 }
 
@@ -316,14 +371,22 @@ struct RetouchCanvas: View {
                 switch press {
                 case .pan:
                     workspace.retouchPan(by: CGSize(width: point.x - last.x, height: point.y - last.y))
-                case .donor(let id, let grab):
+                case .donor(let target, let grab):
                     guard session.pressMoved, let mapping, let under = mapping.fraction(at: point, insideCrop: false) else { return }
                     let donor = CGPoint(x: min(1, max(0, under.x - grab.x)), y: min(1, max(0, under.y - grab.y)))
-                    session.donorDrag = .init(spot: id, donor: donor)
-                case .spot:
-                    if session.pressMoved {
-                        workspace.retouchPan(by: CGSize(width: point.x - last.x, height: point.y - last.y))
-                    }
+                    session.donorDrag = .init(target: target, donor: donor)
+                case .moveSpot(let target, let grab, _, let radius):
+                    guard session.pressMoved, let mapping, let under = mapping.fraction(at: point, insideCrop: false) else { return }
+                    let center = CGPoint(x: min(1, max(0, under.x - grab.x)), y: min(1, max(0, under.y - grab.y)))
+                    session.spotDrag = .init(target: target, kind: .move, center: center, radius: radius)
+                case .resizeSpot(let target, let center, _):
+                    guard session.pressMoved, let mapping, let under = mapping.fraction(at: point, insideCrop: false) else { return }
+                    let dxPx = (under.x - center.x) * mapping.sourceSize.width
+                    let dyPx = (under.y - center.y) * mapping.sourceSize.height
+                    let rawRadius = Double(hypot(dxPx, dyPx) / max(1, mapping.longEdge))
+                    let range = workspace.editableSpotDescriptor(for: target)?.radiusRange ?? RetouchSpot.radiusRange
+                    let clamped = min(range.upperBound, max(range.lowerBound, rawRadius))
+                    session.spotDrag = .init(target: target, kind: .resize, center: center, radius: clamped)
                 case .reducer:
                     guard let mapping, let fraction = mapping.fraction(at: point, insideCrop: false) else { return }
                     let effect = RetouchPointerReducer.reduce(
@@ -336,17 +399,29 @@ struct RetouchCanvas: View {
             up: { point, pressure in
                 let press = session.press
                 let moved = session.pressMoved
-                let drag = session.donorDrag
+                let donorDrag = session.donorDrag
+                let spotDrag = session.spotDrag
                 session.press = nil
                 session.pressStart = nil
                 session.pressLast = nil
                 session.pressMoved = false
                 if session.donorDrag != nil { session.donorDrag = nil }
+                if session.spotDrag != nil { session.spotDrag = nil }
                 session.hover = point
 
                 switch press {
-                case .donor(let id, _):
-                    if moved, let drag, drag.spot == id { workspace.moveRetouchSource(id, toDonor: drag.donor) }
+                case .donor(let target, _):
+                    if moved, let donorDrag, donorDrag.target == target {
+                        workspace.commitSpotDonorMove(target, to: donorDrag.donor)
+                    }
+                case .moveSpot(let target, _, _, _):
+                    if moved, let spotDrag, spotDrag.target == target {
+                        workspace.commitSpotMove(target, to: spotDrag.center)
+                    }
+                case .resizeSpot(let target, _, _):
+                    if moved, let spotDrag, spotDrag.target == target {
+                        workspace.commitSpotResize(target, to: spotDrag.radius)
+                    }
                 case .reducer:
                     let fraction = mapping?.fraction(at: point, insideCrop: false)
                         ?? session.pointerState.hoverPoint
@@ -361,15 +436,25 @@ struct RetouchCanvas: View {
                         session.clearActiveOperation()
                         if case .committed(let op) = effect { workspace.commitRetouchOperation(op) }
                     }
-                case .pan, .spot, nil:
+                case .pan, nil:
                     break
                 }
             },
             moved: { point in
                 if session.hover != point { session.hover = point }
                 guard let mapping else {
+                    if session.hoveredSpotTarget != nil { session.hoveredSpotTarget = nil }
                     session.clearSourceOverlayPreview()
                     return
+                }
+                let hoveredTarget: EditableRetouchSpotTarget? = point.flatMap { pt in
+                    switch hitEditableSpot(at: pt, mapping: mapping) {
+                    case .move(let d), .resize(let d): d.target
+                    case nil: nil
+                    }
+                }
+                if session.hoveredSpotTarget != hoveredTarget {
+                    session.hoveredSpotTarget = hoveredTarget
                 }
                 if let point, let fraction = mapping.fraction(at: point, insideCrop: true) {
                     _ = RetouchPointerReducer.reduce(state: &session.pointerState, event: .mouseMoved(point: fraction))

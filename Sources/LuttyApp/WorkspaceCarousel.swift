@@ -17,7 +17,10 @@ enum BatchExportMode: String, CaseIterable, Identifiable {
 extension Workspace {
     /// True when the current Export preset and selected still support panoramic Carousel Split.
     var isCarouselSplitSupported: Bool {
-        !isVideo && selectedUserExportPresetID == nil && (exportTarget == .instagramFeed || exportTarget == .instagramPortrait)
+        exportMediaMode == .photo
+            && !isVideo
+            && selectedUserExportPresetID == nil
+            && (exportTarget == .instagramFeed || exportTarget == .instagramPortrait)
     }
 
     /// True when Carousel Split is both supported and enabled (`2...5` slides).
@@ -83,6 +86,7 @@ extension Workspace {
     func carouselSplitOverlayFrame(in pointSize: CGSize, displayScale: CGFloat)
         -> (frame: CGRect, split: CarouselSplitPlan, focusSlide: Int?)? {
         guard page == .export,
+              isCarouselSplitActive,
               let plan = exportPreviewPlan,
               let split = plan.carouselSplit,
               pointSize.width > 0, pointSize.height > 0 else { return nil }

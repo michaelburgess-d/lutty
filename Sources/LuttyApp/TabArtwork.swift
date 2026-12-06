@@ -73,7 +73,7 @@ struct LuttyPaneMasthead: View {
     }
 
     /// Type size, width and word gap for a grouped title, widest first. Both groups fit at the normal title size:
-    /// "Batch | Workflows" lays out well inside the 304pt a 340pt pane leaves. Later entries are a safety net only.
+    /// "Batch | Workflows" lays out well inside the 332pt a 368pt pane leaves. Later entries are a safety net only.
     private static let titleFits: [LuttyWordFit] = [
         .title, .init(size: 20, width: .standard, gap: 7),
         .init(size: 17, width: .standard, gap: 6), .init(size: 17, width: .condensed, gap: 5),
@@ -196,8 +196,9 @@ struct LuttyWordFit: Hashable {
 
     /// A grouped page title, at the pane title's size.
     static let title = LuttyWordFit(size: 23, width: .standard, gap: 8)
-    /// A switcher inside a pane (e.g. Settings), sized so full glossary names wrap cleanly in two rows at 340 pt.
-    static let pane = LuttyWordFit(size: 15, width: .standard, gap: 6)
+    /// A switcher inside a pane (Settings: `UI | Edit | Plugins | AI | Keys`), sized to sit cleanly on one row
+    /// with generous breathing room (`IDEAS #6`).
+    static let pane = LuttyWordFit(size: 15, width: .standard, gap: 7)
 }
 
 /// Choices written as words with light "|" separators, such as "Media | AI" or Settings' sub-page switcher

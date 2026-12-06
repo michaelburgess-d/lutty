@@ -210,6 +210,8 @@ final class Workspace: ObservableObject {
     private var cropGuideObserver: AnyCancellable?
     private var brushDefaultsObserver: AnyCancellable?
     private var lastObservedBrushDefaults = LuttySettings.shared.brushDefaults
+    private var retouchBrushDefaultsObserver: AnyCancellable?
+    private var lastObservedRetouchBrushDefaults = LuttySettings.shared.retouchBrushDefaults
     var recordSectionObserver: AnyCancellable?
     var recordStatusObserver: AnyCancellable?
     private var recordHistoryNoticeObserver: AnyCancellable?
@@ -394,7 +396,7 @@ final class Workspace: ObservableObject {
     func openCleanup() { openCleanup(at: playhead) }
 
     func openCleanup(at editedTime: Double) {
-        guard let selection else { return }
+        guard let selection, !cropEditing else { return }
         let sourceTime = if isVideo && isCaptureSession && sourceDuration == 0 {
             editedTime
         } else if isVideo {
@@ -631,7 +633,7 @@ final class Workspace: ObservableObject {
         case "Lavender-Stereo-Demo": "Lavender · Stereo"
         case "Pacific-Arena-Cove-Stereo": "Pacific Ocean · Stereo"
         case "Lavender-SLog3-Cine-Derived": "Lavender · S-Log3"
-        case "SLog3-Cine-MovingChart": "Moving color chart"
+        case "SLog3-Cine-MovingChart": "Moving colour chart"
         case "Sony-a7IV": "Sony a7 IV · RAW"
         case "Sony-RX100V-Flower": "Sony RX100 V · RAW"
         default: url.deletingPathExtension().lastPathComponent
@@ -648,6 +650,7 @@ final class Workspace: ObservableObject {
         set { stylePreviewStore.hover = newValue }
     }
     private var pendingStylePreviewID: UUID?
+    var hasPendingStylePreview: Bool { pendingStylePreviewID != nil }
     private var styleHoverTask: Task<Void, Never>?
     @Published var selectedStyleLayer: UUID? {
         didSet {
@@ -1299,11 +1302,27 @@ final class Workspace: ObservableObject {
     var profileLastSeek: UInt64 = 0
     var profileScrub: UInt64?
 
+    private var revertingPageTransition = false
     @Published var requestedSettingsSection: SettingsSection?
     @Published var page = Page.media {
         didSet {
-            guard oldValue != page else { return }
+            guard oldValue != page, !revertingPageTransition else { return }
+            if oldValue == .picture, cropEditing {
+                if cropDraftChanged {
+                    let destination = page
+                    revertingPageTransition = true
+                    page = oldValue
+                    revertingPageTransition = false
+                    leaveCropOrConfirm { [weak self] in
+                        self?.page = destination
+                    }
+                    return
+                }
+                cancelCrop()
+            }
             leavePreviewFullscreen()
+            TextPresetHoverPreviewHost.shared.cancel()
+            TextInlineEditFocusBus.shared.clear()
             if surfaceLanesOverride != nil { surfaceLanesOverride = nil }
             let inspectorTransition = WorkspaceNavigationReducer.inspectorTransition(
                 from: oldValue.automationName,
@@ -1332,9 +1351,12 @@ final class Workspace: ObservableObject {
             depthPageChanged(from: oldValue, to: page)
             // A Focus Search request belongs to the tab it was made on.
             if searchFocusRequest != nil { searchFocusRequest = nil }
-            if oldValue == .picture, cropEditing { finishCrop() }
-            if oldValue == .looks || oldValue == .media { cancelStylePreview() }
-            if page == .picture { beginCrop() }
+            if oldValue == .looks {
+                endBrushing()
+                StyleTileHoverController.shared.cancel(in: self)
+            } else if oldValue == .media {
+                StyleTileHoverController.shared.cancel(in: self)
+            }
             // The tray drives the clip on every tab except Unify and Record; silence hidden clip playback when entering either.
             if !WorkspaceSurface.keepsPlayback(
                 for: page.automationName,
@@ -1432,12 +1454,7 @@ final class Workspace: ObservableObject {
         get { playbackPosition.seconds }
         set { playbackPosition.seconds = newValue }
     }
-    @Published var sourceSize = CGSize.zero {
-        didSet {
-            // A still loaded while Retouch or Depth Focus Picking is open stays in that mode instead of opening crop.
-            if page == .picture && oldValue == .zero && !retouchEditing && !depthSession.isPickingFocus { beginCrop() }
-        }
-    }
+    @Published var sourceSize = CGSize.zero
     @Published var cropEditing = false {
         didSet {
             if cropEditing, depthSession.isPickingFocus { endPickingDepthFocus() }
@@ -1656,6 +1673,23 @@ final class Workspace: ObservableObject {
                     self.lastObservedBrushDefaults = next
                 }
             }
+        retouchBrush.apply(
+            LuttySettings.shared.retouchBrushDefaults(for: retouchBrush.tool.brushFamily),
+            sourceSize: sourceSize
+        )
+        retouchBrushDefaultsObserver = LuttySettings.shared.$retouchBrushDefaults.dropFirst().removeDuplicates()
+            .sink { [weak self] next in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let previous = self.lastObservedRetouchBrushDefaults
+                    guard previous != next else { return }
+                    let family = self.retouchBrush.tool.brushFamily
+                    let oldDefaults = previous[family] ?? RetouchBrushFamilyDefaults.factory(for: family)
+                    let newDefaults = next[family] ?? RetouchBrushFamilyDefaults.factory(for: family)
+                    self.retouchBrush.rebase(from: oldDefaults, to: newDefaults, sourceSize: self.sourceSize)
+                    self.lastObservedRetouchBrushDefaults = next
+                }
+            }
         let launchedForCapture = layoutStore.captureLayout != nil
         placeNames.onPersist = { [weak self] dictionary in
             guard let self, !self.isCaptureSession, !launchedForCapture else { return }
@@ -1861,8 +1895,8 @@ final class Workspace: ObservableObject {
         }
         if original.shotGrades != grade.shotGrades {
             if let matchLabel = labelShotMatchEditIfOnlyShotMatchChanged(from: original) { return matchLabel }
-            if original.picture != grade.picture { return ("Adjust Style Controls", .styles) }
-            return ("Adjust Shot Style Controls", .styles)
+            if original.picture != grade.picture { return ("Edit Adjustments", .styles) }
+            return ("Edit Shot Adjustments", .styles)
         }
         if original.picture != grade.picture {
             var depthProbe = original.picture
@@ -1876,17 +1910,17 @@ final class Workspace: ObservableObject {
             if probe == grade.picture && original.picture.rgb != grade.picture.rgb {
                 return ("Adjust RGB", .styles)
             }
-            return ("Adjust Style Controls", .styles)
+            return ("Edit Adjustments", .styles)
         }
         if original.input != grade.input, original.input == .cameraRaw || grade.input == .cameraRaw {
             return ("Change RAW Rendering", .styles)
         }
         if original.input != grade.input || original.technicalLook?.id != grade.technicalLook?.id ||
             original.unresolvedTechnicalStyle != grade.unresolvedTechnicalStyle {
-            return ("Change Input Style", .styles)
+            return ("Change Input Profile", .styles)
         }
         if original.rendering != grade.rendering {
-            return (grade.input == .cameraRaw ? "Change RAW Rendering" : "Change Log Rendering", .styles)
+            return (grade.input == .cameraRaw ? "Change RAW Rendering" : "Change Base Contrast", .styles)
         }
         if original.autoMode != grade.autoMode { return ("Change Auto", .styles) }
         if let maskLabel = smartMaskContinuousEditLabel(from: original) { return (maskLabel, .styles) }
@@ -2064,11 +2098,11 @@ final class Workspace: ObservableObject {
         if let stock = look.stockLook {
             if let detail = stock.detail { return detail }
             switch stock {
-            case .warm: return "Built-in style. Warms the overall color balance."
-            case .cool: return "Built-in style. Cools the overall color balance."
+            case .warm: return "Built-in style. Warms the overall colour balance."
+            case .cool: return "Built-in style. Cools the overall colour balance."
             case .mono: return "Built-in style. Renders the image in black and white."
             case .richContrast: return "Built-in style. Deepens shadows and strengthens contrast."
-            case .vibrant: return "Built-in style. Boosts color intensity."
+            case .vibrant: return "Built-in style. Boosts colour intensity."
             default: return "Built-in creative style."
             }
         }

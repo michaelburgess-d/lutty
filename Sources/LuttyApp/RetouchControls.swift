@@ -1,17 +1,13 @@
 import LuttyCore
 import SwiftUI
 
-/// Picture › Retouch. Expanding the section enters Retouch in the viewer, as opening Picture enters crop
-/// editing; collapsing it, Done or Return leaves Retouch and keeps every committed spot and stroke.
+/// Picture › Retouch. Expanding the section never enters Retouch automatically (UX-066, UXP-1/UXP-4):
+/// click Start Retouching (H) to enter, and Done or Esc to return to the calm Picture view.
+/// The Retouch Layers list remains visible whenever the section is expanded, even when the tool is inactive.
 struct RetouchControls: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var session: RetouchSession
-    /// For media that cannot be retouched, the section opens to say why instead of entering Retouch.
-    @StateObject private var disclosure = DisclosureState()
-
-    private final class DisclosureState: ObservableObject {
-        @Published var showsUnavailable = false
-    }
+    @ObservedObject private var settings = LuttySettings.shared
 
     /// The 9 primary palette tiles; `.detail` expands the 4-way Detail sub-mode picker (`Smooth`, `Sharpen`, `Blur`, `Clarity`).
     private enum ToolPaletteItem: String, CaseIterable, Identifiable {
@@ -101,37 +97,65 @@ struct RetouchControls: View {
 
     private var sectionDetail: String? {
         guard totalEditCount > 0 else { return nil }
-        return "\(totalEditCount)"
+        return totalEditCount == 1 ? "1 edit" : "\(totalEditCount) edits"
     }
 
     var body: some View {
-        LuttyDisclosure("Retouch", id: "picture.retouch", systemImage: "bandage", detail: sectionDetail, expanded: Binding(
-            get: { workspace.retouchEditing || disclosure.showsUnavailable },
-            set: { open in
-                if open {
-                    if workspace.canRetouch { workspace.beginRetouch() } else { disclosure.showsUnavailable = true }
-                } else {
-                    disclosure.showsUnavailable = false
-                    workspace.endRetouch(resumeCrop: true)
-                }
-            }
-        )) {
+        LuttyDisclosure("Retouch", id: "picture.retouch", systemImage: "bandage",
+                        detail: sectionDetail,
+                        revealed: workspace.retouchEditing) {
             if workspace.retouchEditing {
                 editor
             } else {
-                Text(workspace.retouchUnavailableReason ?? "Open Retouch to heal spots, clone, dodge, burn, or patch.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                inactiveBody
             }
         }
         .resetAction(title: "Reset Retouch",
                      detail: "Clear all retouch spots and strokes on this item.",
+                     target: "no retouch edits",
                      disabled: workspace.selection == nil || totalEditCount == 0) {
             workspace.clearAllRetouch()
         }
         .paletteTarget(.retouch)
-        .onChange(of: workspace.selection) { _, _ in disclosure.showsUnavailable = false }
+    }
+
+    // MARK: Inactive Body (UX-066)
+
+    @ViewBuilder
+    private var inactiveBody: some View {
+        Text(workspace.retouchUnavailableReason
+            ?? "Heal blemishes, clone texture, patch distractions, or brush local exposure and detail.")
+            .font(LuttyTheme.secondaryFont)
+            .foregroundStyle(LuttyTheme.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+        Button {
+            workspace.beginRetouch()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "bandage")
+                    .accessibilityHidden(true)
+                Text("Start Retouching")
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let key = settings.shortcuts.bindings(for: .retouch).first?.display {
+                    Text(key)
+                        .font(LuttyTheme.captionFont.monospacedDigit())
+                        .foregroundStyle(LuttyTheme.accent.opacity(0.75))
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(LuttyButtonStyle(prominent: true))
+        .disabled(!workspace.canRetouch)
+        .accessibilityLabel("Start Retouching")
+        .optionTooltip("Start Retouching",
+                       detail: "Enter Retouch mode to heal spots, clone, patch, or brush local adjustments on the picture.",
+                       action: .retouch)
+
+        unifiedLayerList
     }
 
     // MARK: Editor
@@ -153,6 +177,28 @@ struct RetouchControls: View {
             .optionTooltip("Show Overlays", detail: "Hide stroke paths, spot circles, and donor guides to judge the result.")
         if workspace.selectedRetouchSpotValue != nil {
             legacySpotActions
+        }
+        if workspace.isVideo && session.showVideoRangeHint {
+            HStack(alignment: .top, spacing: 6) {
+                Text("This edit applies to the whole clip. Change it in the edit's row.")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button {
+                    session.showVideoRangeHint = false
+                    session.videoRangeHintDismissed = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss timed retouch hint")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
         }
         unifiedLayerList
         footerRow
@@ -215,7 +261,7 @@ struct RetouchControls: View {
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: item.systemImage)
-                            .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                            .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
                         Text(item == .detail && selected ? activeTool.title : item.title)
                             .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
                             .lineLimit(1)
@@ -273,33 +319,34 @@ struct RetouchControls: View {
         }
     }
 
-    // MARK: Contextual Tool Options
+    // MARK: Contextual Tool Options (UX-214 / UX-281 shared single-column geometry)
 
     @ViewBuilder
     private var toolOptions: some View {
         let tool = workspace.retouchBrush.tool
         let isLegacy = workspace.selectedRetouchSpotValue != nil
+        let familyDefaults = settings.retouchBrushDefaults(for: tool.brushFamily)
 
         if tool != .patch {
             retouchSlider(
                 "Size",
-                value: diameter,
-                range: isLegacy ? RetouchBrush.spotDiameterRange : RetouchBrush.diameterRange,
+                value: displayedSizeBinding,
+                range: RetouchBrush.displayedSizeRange(for: workspace.sourceSize, forLegacySpot: isLegacy),
                 step: 0.001,
-                readout: workspace.retouchBrush.diameter.formatted(.percent.precision(.fractionLength(1))),
-                resetTo: RetouchBrush.defaultDiameter,
+                readout: { $0.formatted(.percent.precision(.fractionLength(0...1))) },
+                resetTo: familyDefaults.size,
                 label: "Resize Retouch Brush",
-                detail: "Brush diameter as a share of the long edge. Press [ or ] or scroll over the picture."
+                detail: "Brush diameter as a share of the picture's shorter side (matches Style brushes). Press [ or ] or scroll over the picture."
             )
             retouchSlider(
                 "Hardness",
                 value: setting(\.hardness),
                 range: 0...1,
                 step: 0.01,
-                readout: workspace.retouchBrush.hardness.formatted(.percent.precision(.fractionLength(0))),
-                resetTo: 0.6,
+                readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
+                resetTo: familyDefaults.hardness,
                 label: "Change Retouch Hardness",
-                detail: "Edge crispness (inverse of feather). Press ⇧[ or ⇧] to step by 5%."
+                detail: "How much of the brush stays solid before its edge softens. Press ⇧[ or ⇧] to step by 5%."
             )
         } else {
             LuttyPicker(
@@ -313,7 +360,7 @@ struct RetouchControls: View {
                 value: setting(\.patchFeather),
                 range: 0...1,
                 step: 0.01,
-                readout: workspace.retouchBrush.patchFeather.formatted(.percent.precision(.fractionLength(0))),
+                readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
                 resetTo: 0.15,
                 label: "Change Patch Feather",
                 detail: "Edge softness around the closed patch contour."
@@ -325,8 +372,8 @@ struct RetouchControls: View {
             value: setting(\.opacity),
             range: 0.01...1,
             step: 0.01,
-            readout: workspace.retouchBrush.opacity.formatted(.percent.precision(.fractionLength(0))),
-            resetTo: 1.0,
+            readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
+            resetTo: familyDefaults.opacity,
             label: "Change Retouch Opacity",
             detail: "Overall strength of the edit. Press 1–9 or 0 while the canvas has focus to set 10%–100%."
         )
@@ -337,7 +384,7 @@ struct RetouchControls: View {
                 value: setting(\.flow),
                 range: 0.05...1,
                 step: 0.01,
-                readout: workspace.retouchBrush.flow.formatted(.percent.precision(.fractionLength(0))),
+                readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
                 resetTo: 1.0,
                 label: "Change Retouch Flow",
                 detail: "Per-dab build-up along a continuous stroke."
@@ -347,7 +394,7 @@ struct RetouchControls: View {
                 value: setting(\.spacing),
                 range: RetouchStroke.spacingRange,
                 step: 0.01,
-                readout: workspace.retouchBrush.spacing.formatted(.percent.precision(.fractionLength(0))),
+                readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
                 resetTo: 0.15,
                 label: "Change Brush Spacing",
                 detail: "Distance between consecutive dabs as a fraction of brush radius."
@@ -417,7 +464,7 @@ struct RetouchControls: View {
                 value: setting(\.strength),
                 range: 0.01...1,
                 step: 0.01,
-                readout: workspace.retouchBrush.strength.formatted(.percent.precision(.fractionLength(0))),
+                readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
                 resetTo: 0.35,
                 label: "Change Dodge/Burn Exposure",
                 detail: "Intensity of the local exposure lift or burn."
@@ -439,7 +486,7 @@ struct RetouchControls: View {
                 value: setting(\.strength),
                 range: 0.01...1,
                 step: 0.01,
-                readout: workspace.retouchBrush.strength.formatted(.percent.precision(.fractionLength(0))),
+                readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
                 resetTo: 0.5,
                 label: "Change Sponge Strength",
                 detail: "How strongly the Sponge brush shifts saturation."
@@ -448,11 +495,11 @@ struct RetouchControls: View {
 
         if workspace.retouchBrush.isDetailTool || tool == .redEye {
             retouchSlider(
-                tool == .redEye ? "Darken Amount" : "Strength",
+                tool == .redEye ? "Darken" : "Strength",
                 value: setting(\.strength),
                 range: 0.01...1,
                 step: 0.01,
-                readout: workspace.retouchBrush.strength.formatted(.percent.precision(.fractionLength(0))),
+                readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
                 resetTo: 0.5,
                 label: tool == .redEye ? "Change Red-Eye Darken Amount" : "Change Detail Strength",
                 detail: tool == .redEye ? "How deeply crimson pupils are neutralised and darkened." : "Intensity of the local detail effect."
@@ -690,7 +737,7 @@ struct RetouchControls: View {
                 }
 
                 ForEach(Array(spots.enumerated()), id: \.element.id) { index, spot in
-                    spotRow(spot, number: index + 1, selected: spot.id == workspace.selectedRetouchSpot)
+                    spotRow(spot, number: operations.count + index + 1, selected: spot.id == workspace.selectedRetouchSpot)
                 }
             }
             .accessibilityElement(children: .contain)
@@ -698,14 +745,67 @@ struct RetouchControls: View {
         }
     }
 
+    /// Concise parameter summary for one Retouch Layers row (UX-066, UX-214).
+    private func operationParameterSummary(_ operation: RetouchOperation) -> String {
+        switch operation {
+        case .spot(let spot):
+            let size = RetouchBrush.displayedSize(fromStoredRadius: spot.radius, sourceSize: workspace.sourceSize)
+                .formatted(.percent.precision(.fractionLength(0...1)))
+            return "\(spot.mode == .heal ? "Heal" : "Clone") · \(size)"
+        case .stroke(let stroke):
+            let size = RetouchBrush.displayedSize(fromStoredRadius: stroke.radius, sourceSize: workspace.sourceSize)
+                .formatted(.percent.precision(.fractionLength(0...1)))
+            let opacity = stroke.opacity.formatted(.percent.precision(.fractionLength(0)))
+            switch stroke.tool {
+            case .dodge, .burn:
+                return "\(stroke.tool.title) · \(stroke.toneRange.title) · \(opacity)"
+            case .sponge:
+                return "\(stroke.tool.title) · \(stroke.polarity.title) · \(opacity)"
+            case .spotHeal:
+                return "Spot Heal · \(size)"
+            case .heal, .clone:
+                return "\(stroke.tool.title) · \(size)"
+            case .smooth, .sharpen, .blur, .clarity, .redEye:
+                let strength = stroke.strength.formatted(.percent.precision(.fractionLength(0)))
+                return "\(stroke.tool.title) · \(strength)"
+            case .patch:
+                return "Patch · \(opacity)"
+            }
+        case .patch(let patch):
+            let opacity = patch.opacity.formatted(.percent.precision(.fractionLength(0)))
+            return "Patch · \(opacity)"
+        }
+    }
+
+    /// Representative normalised source coordinate for centring a selected operation on canvas (UX-066).
+    private func operationAnchorPoint(_ operation: RetouchOperation) -> CGPoint? {
+        switch operation {
+        case .spot(let spot):
+            return spot.center
+        case .stroke(let stroke):
+            guard !stroke.points.isEmpty else { return nil }
+            let count = Double(stroke.points.count)
+            let sx = stroke.points.reduce(0.0) { $0 + $1.x }
+            let sy = stroke.points.reduce(0.0) { $0 + $1.y }
+            return CGPoint(x: sx / count, y: sy / count)
+        case .patch(let patch):
+            guard !patch.contour.isEmpty else { return nil }
+            let count = CGFloat(patch.contour.count)
+            let sx = patch.contour.reduce(CGFloat(0)) { $0 + $1.x }
+            let sy = patch.contour.reduce(CGFloat(0)) { $0 + $1.y }
+            return CGPoint(x: sx / count, y: sy / count)
+        }
+    }
+
     private func operationRow(_ operation: RetouchOperation, index: Int, total: Int, selected: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let summary = operationParameterSummary(operation)
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 Button {
                     workspace.toggleRetouchOperationVisibility(operation.id)
                 } label: {
                     Image(systemName: operation.visible ? "eye" : "eye.slash")
-                        .font(.system(size: 11))
+                        .font(LuttyTheme.captionFont)
                         .foregroundStyle(operation.visible ? LuttyTheme.primary : LuttyTheme.secondary)
                         .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
@@ -715,16 +815,22 @@ struct RetouchControls: View {
                 .optionTooltip(operation.visible ? "Hide Edit" : "Show Edit", detail: "Toggle visibility of this retouch edit.")
 
                 Button {
-                    workspace.selectRetouchOperation(selected ? nil : operation.id)
+                    let nextID = selected ? nil : operation.id
+                    workspace.selectRetouchOperation(nextID)
+                    if nextID != nil, let anchor = operationAnchorPoint(operation) {
+                        workspace.focusRetouchEditOnCanvas(at: anchor)
+                    }
                 } label: {
                     HStack(spacing: 5) {
-                        Text("\(index + 1). \(operation.tool.title)")
+                        Text("\(index + 1).")
+                            .font(LuttyTheme.secondaryFont.monospacedDigit().weight(selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
+                        Text(summary)
                             .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                         Spacer(minLength: 2)
-                        Text(operation.opacity.formatted(.percent.precision(.fractionLength(0))))
-                            .font(LuttyTheme.secondaryFont.monospacedDigit())
-                            .foregroundStyle(LuttyTheme.secondary)
                     }
                     .padding(.horizontal, 6)
                     .frame(minHeight: 26)
@@ -732,14 +838,14 @@ struct RetouchControls: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(operation.tool.title) \(index + 1), \(operation.opacity.formatted(.percent.precision(.fractionLength(0))))")
+                .accessibilityLabel("Edit \(index + 1), \(summary)")
                 .accessibilityAddTraits(selected ? .isSelected : [])
 
                 Button {
                     workspace.moveRetouchOperation(operation.id, by: -1)
                 } label: {
                     Image(systemName: "chevron.up")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(LuttyTheme.captionFont.weight(.semibold))
                         .frame(width: 20, height: 22)
                         .contentShape(Rectangle())
                 }
@@ -751,7 +857,7 @@ struct RetouchControls: View {
                     workspace.moveRetouchOperation(operation.id, by: 1)
                 } label: {
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(LuttyTheme.captionFont.weight(.semibold))
                         .frame(width: 20, height: 22)
                         .contentShape(Rectangle())
                 }
@@ -856,16 +962,21 @@ struct RetouchControls: View {
     }
 
     private func spotRow(_ spot: RetouchSpot, number: Int, selected: Bool) -> some View {
-        let summary = "\(spot.mode == .heal ? "Heal" : "Clone") · " +
-            (spot.radius * 2).formatted(.percent.precision(.fractionLength(1)))
+        let displayed = RetouchBrush.displayedSize(fromStoredRadius: spot.radius, sourceSize: workspace.sourceSize)
+            .formatted(.percent.precision(.fractionLength(0...1)))
+        let summary = "\(spot.mode == .heal ? "Heal" : "Clone") · \(displayed)"
         return HStack(spacing: 6) {
             Button {
-                workspace.selectRetouchSpot(selected ? nil : spot.id)
+                let nextID = selected ? nil : spot.id
+                workspace.selectRetouchSpot(nextID)
+                if nextID != nil {
+                    workspace.focusRetouchEditOnCanvas(at: spot.center)
+                }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: selected ? "largecircle.fill.circle" : "circle")
                         .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
-                    Text("Spot \(number)").font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
+                    Text("\(number). Spot").font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
                     Text(summary).font(LuttyTheme.secondaryFont.monospacedDigit()).foregroundStyle(LuttyTheme.secondary)
                     Spacer(minLength: 0)
                 }
@@ -884,8 +995,9 @@ struct RetouchControls: View {
     }
 
     private var footerRow: some View {
-        let zoomText = workspace.zoom.formatted(.percent.precision(.fractionLength(0)))
-        let sizeText = workspace.retouchBrush.diameter.formatted(.percent.precision(.fractionLength(1)))
+        let zoomText = workspace.zoom <= 1.001 ? "Fit" : workspace.zoom.formatted(.percent.precision(.fractionLength(0)))
+        let sizeText = workspace.retouchBrush.displayedSize(for: workspace.sourceSize)
+            .formatted(.percent.precision(.fractionLength(0...1)))
         return HStack(spacing: 6) {
             Text("\(zoomText) · \(workspace.retouchBrush.tool.title) · \(sizeText)")
                 .font(LuttyTheme.secondaryFont.monospacedDigit())
@@ -894,20 +1006,22 @@ struct RetouchControls: View {
                 .minimumScaleFactor(0.8)
             Spacer(minLength: 4)
             LuttyIconButton(title: "Done", systemImage: "checkmark",
-                            detail: "Leave Retouch and keep all edits. Return also finishes when the viewer has focus.",
+                            detail: "Leave Retouch and keep all edits. Return or Esc also finishes.",
                             prominent: true, showsTitle: true) {
-                workspace.endRetouch(resumeCrop: true)
+                workspace.endRetouch(resumeCrop: false)
             }
         }
     }
 
     // MARK: Settings Bindings
 
-    private var diameter: Binding<Double> {
+    /// Unified display Size binding: diameter as a share of the picture's shorter side (UX-214).
+    private var displayedSizeBinding: Binding<Double> {
         Binding(
-            get: { workspace.retouchBrush.diameter },
+            get: { workspace.retouchBrush.displayedSize(for: workspace.sourceSize) },
             set: { next in
-                workspace.retouchBrush.diameter = next
+                let isLegacy = workspace.selectedRetouchSpotValue != nil
+                workspace.retouchBrush.setDisplayedSize(next, for: workspace.sourceSize, forLegacySpot: isLegacy)
                 session.syncBrush(workspace.retouchBrush)
                 session.clearSourceOverlayPreview()
                 session.revision &+= 1
@@ -938,11 +1052,13 @@ struct RetouchControls: View {
         )
     }
 
-    /// A brush slider. With a legacy spot selected, a drag commits to the spot once on release, and a key step or reset
+    /// Shared single-column brush slider matching `StyleBrushToolBlock` (`65 pt` label, `44 pt` readout, UX-214).
+    /// With a legacy spot selected, a drag commits to the spot once on release, and a key step or reset
     /// commits at once, so each change is one Undo and one Automation step.
     private func retouchSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double,
-                               readout: String, resetTo defaultValue: Double, label: String,
+                               readout: @escaping (Double) -> String, resetTo defaultValue: Double, label: String,
                                detail: String) -> some View {
+        let clampedReset = min(range.upperBound, max(range.lowerBound, defaultValue))
         let position = Binding {
             value.wrappedValue
         } set: { proposed in
@@ -951,23 +1067,22 @@ struct RetouchControls: View {
             value.wrappedValue = next
             if !session.sliderActive { workspace.commitRetouchBrushToSelection(label) }
         }
-        return VStack(alignment: .leading, spacing: 2) {
-            LuttySliderHeader(title: title, value: readout)
-            Slider(value: position, in: range, label: { Text("Retouch \(title)") }, onEditingChanged: { editing in
+        return LuttyInlineSliderRow(
+            title: title,
+            value: position,
+            range: range,
+            resetTo: clampedReset,
+            step: step,
+            readout: readout,
+            labelWidth: 65,
+            readoutWidth: 44,
+            accessibilityTitle: "Retouch \(title)",
+            undoable: workspace.selectedRetouchSpotValue != nil,
+            onEditingChanged: { editing in
                 session.sliderActive = editing
                 if !editing { workspace.commitRetouchBrushToSelection(label) }
-            })
-            .labelsHidden()
-            .accessibilityValue(readout)
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment: position.wrappedValue += step * 10
-                case .decrement: position.wrappedValue -= step * 10
-                @unknown default: break
-                }
             }
-            .sliderReset("Retouch \(title)", value: position, to: defaultValue)
-        }
+        )
         .optionTooltip(title, detail: detail)
     }
 }

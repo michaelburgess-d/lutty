@@ -243,6 +243,8 @@ struct ExportPanel: View {
     }
 
     var body: some View {
+        // section-inventory: header. Photo | Video is the Export inspector's top-level media mode, not a section.
+        ExportMediaModeHeader(workspace: workspace, tutorials: tutorials)
         // Tutorial steps hold the section they point into open, without changing what it returns to.
         LuttyDisclosure("Export Presets", id: "export.presets", systemImage: "square.grid.2x2",
                         detail: EditSummaryGenerator.configurationSummary(
@@ -271,6 +273,10 @@ struct ExportPanel: View {
             }
             LuttyPicker("Safe-Zone Guide", selection: workspace.safeZoneGuideBinding(),
                         choices: SafeZoneGuide.allCases.map { .init($0, $0.title) })
+                .optionTooltip(
+                    "Safe-Zone Guide",
+                    detail: "Shows where Instagram's buttons and captions will cover your picture. One setting for every tab; never exported."
+                )
             framingControls
             exportScopePicker
                 .tutorialTarget(.exportScope)
@@ -389,12 +395,14 @@ struct ExportPanel: View {
 
     @ViewBuilder
     private var outputPlanReadout: some View {
-        if let plan = workspace.exportPreviewPlan {
+        let selectedMediaKind: ExportMediaKind? = workspace.selection.map { GradeEngine.isVideo($0) ? .video : .photo }
+        let modeMatchesSelection = selectedMediaKind == nil || selectedMediaKind == workspace.exportMediaMode
+        if modeMatchesSelection, let plan = workspace.exportPreviewPlan {
             VStack(alignment: .leading, spacing: 4) {
                 LuttyValueRow("Output frame", value: "\(plan.width) × \(plan.height)").monospacedDigit()
                 LuttyValueRow("Output format", value: plan.container.uppercased()
                               + (plan.preservesAlpha ? " · Transparency" : "") + colorDetail(plan))
-                if let dpi = plan.dpi {
+                if workspace.outputsStillInExportInspector, let dpi = plan.dpi {
                     LuttyValueRow("Density", value: "\(dpi) DPI").monospacedDigit()
                 }
                 if let bytes = plan.estimatedBytes {
@@ -410,7 +418,7 @@ struct ExportPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if plan.preflight.contains(where: { $0.code == "still-file-size" }),
-               !workspace.isVideo, !workspace.instagramStillAutoFit, !workspace.deliveryBudget.enabled {
+               workspace.outputsStillInExportInspector, !workspace.isVideo, !workspace.instagramStillAutoFit {
                 LuttyIconButton(title: "Auto-fit ≤ 8 MB", systemImage: "arrow.down.right.and.arrow.up.left",
                                 detail: "Automatically fit this JPEG under Instagram's 8 MB upload ceiling.",
                                 showsTitle: true) {
@@ -427,6 +435,16 @@ struct ExportPanel: View {
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
+        } else if !modeMatchesSelection {
+            Label(
+                workspace.outputsStillInExportInspector
+                    ? "Select a photo to preview still output dimensions and file size."
+                    : "Select a video clip to preview video output dimensions and file size.",
+                systemImage: "info.circle"
+            )
+            .font(LuttyTheme.secondaryFont)
+            .foregroundStyle(LuttyTheme.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -479,7 +497,7 @@ struct ExportPanel: View {
 
     @ViewBuilder
     private var framingControls: some View {
-        if !workspace.isCarouselSplitActive {
+        if !(workspace.outputsStillInExportInspector && workspace.isCarouselSplitActive) {
             LuttyPicker("Framing", selection: $workspace.exportAspect,
                         choices: [.init(.keep, "Keep Crop"), .init(.set, "Crop to Preset")])
             Text(workspace.exportAspect == .keep
@@ -490,7 +508,8 @@ struct ExportPanel: View {
                 LuttyPicker("Fill", selection: $workspace.exportFill,
                             choices: ProductionExport.FillMode.allCases.map { .init($0, $0.title) })
                 Text(fillDetail).font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
-                if workspace.exportFill == .color, workspace.exportPreviewPlan?.preservesAlpha != true {
+                if workspace.exportFill == .color,
+                   !(workspace.outputsStillInExportInspector && workspace.exportPreviewPlan?.preservesAlpha == true) {
                     LuttyFormRow("Fill color") {
                         ColorPicker("Fill color", selection: fillColor, supportsOpacity: false).labelsHidden()
                     }
@@ -529,13 +548,16 @@ struct ExportPanel: View {
     }
 
     private var fillDetail: String {
-        if workspace.exportPreviewPlan?.preservesAlpha == true {
+        if workspace.outputsStillInExportInspector, workspace.exportPreviewPlan?.preservesAlpha == true {
             return workspace.exportFill == .matte
                 ? "Frames the picture with a border. Inside the matte, PNG and TIFF keep transparency."
-                : "PNG and TIFF keep empty space transparent. Color and Blur apply to JPEG and video."
+                : "PNG and TIFF keep empty space transparent. Colour and Blur apply to JPEG."
         }
         switch workspace.exportFill {
-        case .color: return "Pads empty space with the fill color. Black pads a custom JPEG with its background."
+        case .color:
+            return workspace.outputsStillInExportInspector
+                ? "Pads empty space with the fill colour. Black pads a custom JPEG with its background."
+                : "Pads empty space with the fill colour around the video frame."
         case .blur: return "Pads empty space with a blurred, darkened copy of the picture."
         case .matte: return "Frames the picture with a border, sized as a share of the output’s short edge."
         }
@@ -622,7 +644,8 @@ struct ExportPanel: View {
             }
             HStack(spacing: 8) {
                 LuttyIconButton(title: "Export", systemImage: "square.and.arrow.up",
-                                detail: unavailableReason ?? "Export using the chosen preset and settings.",
+                                detail: unavailableReason
+                                    ?? "Export \(workspace.exportMediaMode.title.lowercased()) using \(workspace.activeExportPresetTitle).",
                                 prominent: true, showsTitle: true, action: { workspace.export() })
                     .disabled(!exportAllowed || tutorials.run?.pendingExport != nil)
                     .tutorialTarget(.export, enabled: exportAllowed)

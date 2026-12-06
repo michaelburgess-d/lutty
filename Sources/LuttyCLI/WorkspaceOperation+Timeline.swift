@@ -13,7 +13,7 @@ extension WorkspaceOperation {
             }
             let update: (AudioEdits) throws -> AudioEdits
             if id == "audio preset" {
-                guard let preset = AudioEQPreset(rawValue: args[0].lowercased()) else {
+                guard let preset = AudioEQPreset.parse(args[0]) else {
                     throw CLIError.usage("Choose an EQ preset from audio presets.")
                 }
                 guard let channel = AudioEdits.EQChannel(rawValue: command["channel"] ?? "both") else {
@@ -161,6 +161,9 @@ extension WorkspaceOperation {
         let previousDuration = before.last?.end ?? 0
         var newSection: UUID?
         var freeze: UUID?
+        var trimOutcome: SingleClipTimelineOperations.TrimOutcome?
+        var survivingID: UUID?
+        var closedGapID: UUID?
         switch id {
         case "timeline split":
             let time = try command.number(args[0], in: 0...previousDuration, label: "time")
@@ -260,6 +263,97 @@ extension WorkspaceOperation {
                 duration: TimelineEdits.roundedTime(seconds), sourceDuration: sourceTime, using: frames
             )
             guard freeze != nil else { throw CLIError.usage("Choose a playable frame without an existing hold.") }
+        case "timeline trim":
+            let section = UUID(uuidString: args[0])
+                ?? Int(args[0]).flatMap { before.indices.contains($0) ? before[$0].id : nil }
+            guard let section else {
+                throw CLIError.usage("Choose a clip or freeze ID or index from timeline list.")
+            }
+            guard let rawEdge = command["edge"] else {
+                throw CLIError.usage("Specify --edge leading|trailing.")
+            }
+            let edgeName = try command.choice(
+                rawEdge.lowercased(),
+                from: NLETrimEdge.allCases.map(\.rawValue),
+                label: "edge"
+            )
+            guard let edge = NLETrimEdge(rawValue: edgeName) else {
+                throw CLIError.usage("Specify --edge leading|trailing.")
+            }
+            guard let rawDelta = command["delta"] else {
+                throw CLIError.usage("Specify --delta SECONDS.")
+            }
+            let delta = try command.number(rawDelta, in: -86_400...86_400, label: "delta")
+            let rippleDelete = command["keep-gap"] == nil
+            guard let outcome = SingleClipTimelineOperations.trimEdge(
+                in: timeline,
+                segmentID: section,
+                edge: edge,
+                deltaSeconds: delta,
+                sourceDuration: sourceTime,
+                frameRate: sourceFPS,
+                rippleDelete: rippleDelete
+            ) else {
+                throw CLIError.usage("Could not trim this timeline section with the requested edge and delta.")
+            }
+            timeline = outcome.timeline
+            trimOutcome = outcome
+        case "timeline remove-cut":
+            let afterID: UUID
+            let beforeID: UUID
+            if args.count == 1 {
+                if let parsed = SingleClipTimelineOperations.parseJoinID(args[0]) {
+                    afterID = parsed.afterID
+                    beforeID = parsed.beforeID
+                } else {
+                    let leftIndex: Int?
+                    if let uuid = UUID(uuidString: args[0]) {
+                        leftIndex = before.firstIndex(where: { $0.id == uuid })
+                    } else if let idx = Int(args[0]), before.indices.contains(idx) {
+                        leftIndex = idx
+                    } else {
+                        leftIndex = nil
+                    }
+                    guard let leftIndex, before.indices.contains(leftIndex + 1) else {
+                        throw CLIError.usage("Provide a join ID (join:<left>:<right>) or a segment ID/index followed by a cut.")
+                    }
+                    afterID = before[leftIndex].id
+                    beforeID = before[leftIndex + 1].id
+                }
+            } else {
+                let left = UUID(uuidString: args[0])
+                    ?? Int(args[0]).flatMap { before.indices.contains($0) ? before[$0].id : nil }
+                let right = UUID(uuidString: args[1])
+                    ?? Int(args[1]).flatMap { before.indices.contains($0) ? before[$0].id : nil }
+                guard let left, let right else {
+                    throw CLIError.usage("Choose valid left and right segment IDs or indices from timeline list.")
+                }
+                afterID = left
+                beforeID = right
+            }
+            guard let healed = SingleClipTimelineOperations.removeCut(
+                in: timeline,
+                afterSegmentID: afterID,
+                beforeSegmentID: beforeID,
+                sourceDuration: sourceTime
+            ) else {
+                throw CLIError.usage("This cut cannot be removed. Choose a contiguous cut between two clips without deleted footage.")
+            }
+            timeline = healed.timeline
+            survivingID = healed.survivingSegmentID
+        case "timeline close-gap":
+            let section = UUID(uuidString: args[0])
+                ?? Int(args[0]).flatMap { before.indices.contains($0) ? before[$0].id : nil }
+            guard let section,
+                  let closed = SingleClipTimelineOperations.closeGap(
+                    in: timeline,
+                    segmentID: section,
+                    sourceDuration: sourceDuration
+                  ) else {
+                throw CLIError.usage("Choose a gap section ID or index from timeline list.")
+            }
+            timeline = closed
+            closedGapID = section
         case "timeline delete":
             guard let segment = UUID(uuidString: args[0]) else { throw CLIError.usage("Use the section ID from timeline list.") }
             if !timeline.removeFreezeFrame(segmentID: segment) {
@@ -312,6 +406,13 @@ extension WorkspaceOperation {
         ]
         if let newSection { result["splitID"] = newSection.uuidString }
         if let freeze { result["freezeID"] = freeze.uuidString }
+        if let trimOutcome {
+            result["trimKind"] = trimOutcome.kind.rawValue
+            result["resumeTime"] = trimOutcome.resumeTime
+            result["trimmedSegmentDuration"] = trimOutcome.newDuration
+        }
+        if let survivingID { result["survivingID"] = survivingID.uuidString }
+        if let closedGapID { result["closedGapID"] = closedGapID.uuidString }
         guard id != "timeline list", timeline != previous else { return (result, nil) }
         decision.timeline = timeline
         if var shotGrades = decision.shotGrades, !shotGrades.isEmpty {

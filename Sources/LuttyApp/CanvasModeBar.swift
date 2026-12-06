@@ -58,14 +58,16 @@ struct CanvasModeBarModel {
         var systemImage: String?
         var hint: String?
         var isEnabled = true
+        var isProminent = true
         let handler: () -> Void
 
         init(_ title: String, systemImage: String? = nil, hint: String? = nil, isEnabled: Bool = true,
-             handler: @escaping () -> Void) {
+             isProminent: Bool = true, handler: @escaping () -> Void) {
             self.title = title
             self.systemImage = systemImage
             self.hint = hint
             self.isEnabled = isEnabled
+            self.isProminent = isProminent
             self.handler = handler
         }
     }
@@ -228,7 +230,7 @@ struct CanvasModeBar: View {
         let content = HStack(spacing: 8) {
             if let systemImage = model.systemImage {
                 Image(systemName: systemImage)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.accent)
                     .accessibilityHidden(true)
             }
@@ -256,7 +258,7 @@ struct CanvasModeBar: View {
                         actionButton(cancel, prominent: false, identifier: "lutty.stage.modeBar.cancel")
                     }
                     if let done = model.doneAction {
-                        actionButton(done, prominent: true, identifier: "lutty.stage.modeBar.done")
+                        actionButton(done, prominent: done.isProminent, identifier: "lutty.stage.modeBar.done")
                     }
                 }
                 if let keyHint = model.keyHint {
@@ -364,42 +366,66 @@ extension Workspace {
             cancelAction: .init("Cancel", hint: "Discard this crop edit and leave crop editing.",
                                 handler: cancelCrop),
             doneAction: .init("Apply Crop", systemImage: "checkmark",
-                              hint: "Apply this crop and leave crop editing.", handler: finishCrop),
+                              hint: "Apply this crop and leave crop editing.",
+                              isProminent: cropDraftChanged, handler: finishCrop),
             keyHint: "⏎ · Esc"
         )
     }
 
-    /// Retouch spots and strokes commit as they are made, so there is nothing to cancel or apply: Done mirrors
-    /// the inspector's Done (`RetouchControls`), which resumes crop editing on Picture.
+    /// Retouch spots and strokes commit as they are made, so there is nothing to cancel or apply: Done returns
+    /// cleanly to the calm Picture view (O-3, UX-059, UX-066).
     private var retouchModeBarModel: CanvasModeBarModel? {
         guard retouchEditing, !cropEditing, page == .picture, selection != nil else { return nil }
-        let sizeText = retouchBrush.diameter.formatted(.percent.precision(.fractionLength(1)))
+        let sizeText = retouchBrush.displayedSize(for: sourceSize)
+            .formatted(.percent.precision(.fractionLength(0...1)))
+        let overlaysShown = showRetouchSpots
         return CanvasModeBarModel(
             kind: .retouch,
             title: "Retouching",
             state: "\(retouchBrush.tool.title) · \(sizeText)",
+            secondaryAction: .init(
+                overlaysShown ? "Hide Overlays" : "Show Overlays",
+                systemImage: overlaysShown ? "eye.slash" : "eye",
+                hint: overlaysShown
+                    ? "Hide retouch spot and stroke overlays on the picture."
+                    : "Show retouch spot and stroke overlays on the picture."
+            ) {
+                self.showRetouchSpots.toggle()
+                self.retouchSession.revision &+= 1
+                self.requestViewerRedraw()
+            },
             doneAction: .init("Done", systemImage: "checkmark",
-                              hint: "Leave Retouch and keep all edits.") { self.endRetouch(resumeCrop: true) },
+                              hint: "Leave Retouch and keep all edits.") { self.endRetouch(resumeCrop: false) },
             keyHint: "Esc"
         )
     }
 
-    /// Brush strokes commit per gesture (`addStroke`), so Done only ends painting, exactly as Escape does in
-    /// `WorkspaceShortcuts` (including its viewer redraw). No secondary action yet: there is no Show Mask
-    /// toggle for the style brush to mirror.
+    /// Brush strokes commit per gesture (`addStroke`), so Done ends painting via `endBrushing()` (restoring the
+    /// prior mask overlay, `UX-057`), and the secondary action mirrors Show/Hide Mask (`toggleSmartMaskOverlay()`).
     private var brushModeBarModel: CanvasModeBarModel? {
         guard brushEditing,
               let layer = grade.styleLayers.first(where: { $0.id == selectedStyleLayer }) else { return nil }
-        let sizeText = styleBrush.radius.formatted(.percent.precision(.fractionLength(0...1)))
+        let sizeText = (styleBrush.radius * 2).formatted(.percent.precision(.fractionLength(0...1)))
+        let maskVisible = (!smartMaskSession.overlayChangedDuringBrush && smartMaskSession.overlay == .off)
+            || smartMaskSession.overlay != .off
         return CanvasModeBarModel(
             kind: .brush,
             title: "Painting",
             target: layer.name,
             state: "\(styleBrush.erases ? "Erase" : "Paint") · \(sizeText)",
             systemImage: "paintbrush.pointed",
+            secondaryAction: .init(
+                maskVisible ? "Hide Mask" : "Show Mask",
+                systemImage: maskVisible ? "eye.slash" : "eye",
+                hint: maskVisible
+                    ? "Hide the mask overlay on the picture."
+                    : "Show the mask overlay on the picture."
+            ) {
+                self.toggleSmartMaskOverlay()
+                self.objectWillChange.send()
+            },
             doneAction: .init("Done", hint: "Stop painting this layer. Strokes already painted stay.") {
-                self.styleBrush.enabled = false
-                self.viewerRedraw.send()
+                self.endBrushing()
             },
             keyHint: "Esc"
         )

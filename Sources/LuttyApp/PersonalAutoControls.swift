@@ -10,22 +10,43 @@ struct PersonalAutoControls: View {
 
     var body: some View {
         let isOn = workspace.personalAutoIsOn
+        let rememberAvailability = workspace.personalAutoRememberAvailability
+        let updateAvailability = ActionAvailability.when(
+            workspace.personalAutoUpdateAvailable,
+            item: "Update Remembered Tweaks",
+            requirement: !isOn ? "turn on Normalise Source first" : "already using your latest remembered tweaks"
+        )
+        let baselineAvailability = ActionAvailability.when(
+            isOn,
+            item: "Measure Changes From Here",
+            requirement: "turn on Normalise Source first"
+        )
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 PersonalAutoBadge(workspace: workspace)
                 LuttyIconButton(title: "Remember My Tweaks", systemImage: "person.crop.circle.badge.plus",
-                                detail: "Saves how you tweaked Adjustments, so Auto Adjust includes it next time. "
-                                    + "It applies per camera, Input Profile and kind.",
+                                detail: rememberAvailability.tooltip(
+                                    whenEnabled: "Saves how you tweaked Adjustments, so Auto Adjust includes it next time. "
+                                        + "Applies per camera, Input Profile and media kind."
+                                ),
                                 showsTitle: true, action: workspace.reviewPersonalAuto)
-                    .disabled(!isOn)
+                    .disabled(rememberAvailability.isDisabled)
                 LuttyIconMenu(title: "Remembered Tweaks Options", systemImage: "chevron.down",
-                              detail: "Update this file to your current remembered tweaks, or measure changes from here.") {
-                    Button("Update Remembered Tweaks", action: workspace.updateItemPersonalAuto)
-                        .disabled(!workspace.personalAutoUpdateAvailable)
-                    Button("Measure Changes From Here", action: workspace.restartPersonalAutoBaseline)
-                        .disabled(!isOn)
+                              detail: "Updates this file to your current remembered tweaks, or restarts measurement from here.") {
+                    Button(updateAvailability.inlineLabel("Update Remembered Tweaks"), action: workspace.updateItemPersonalAuto)
+                        .disabled(updateAvailability.isDisabled)
+                        .help(updateAvailability.menuHelpTag ?? updateHelpText)
+                    Button(baselineAvailability.inlineLabel("Measure Changes From Here"), action: workspace.restartPersonalAutoBaseline)
+                        .disabled(baselineAvailability.isDisabled)
+                        .help(baselineAvailability.menuHelpTag ?? "Measure Remember My Tweaks from the current Adjustments sliders.")
                 }
                 .disabled(workspace.selection == nil)
+            }
+            if let reason = rememberAvailability.disabledReason, workspace.selection != nil {
+                Text(reason)
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if workspace.personalAutoUpdateAvailable {
                 Button("Update Remembered Tweaks", action: workspace.updateItemPersonalAuto)

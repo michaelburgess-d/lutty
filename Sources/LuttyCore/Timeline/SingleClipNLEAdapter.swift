@@ -110,8 +110,8 @@ public enum SingleClipNLEAdapter {
 
             var items: [NLEVideoItem] = []
             items.reserveCapacity(resolvedSegments.count)
-            var shotCounter = 0
-            var shotIndices: [UUID: Int] = [:]
+            let shotNumbers = SingleClipShotNaming.shotNumbers(in: resolvedSegments)
+            let showNumbers = input.showShotIndices || resolvedSegments.count > 1
 
             for segment in resolvedSegments {
                 let itemKind: NLEVideoItem.Kind
@@ -129,7 +129,7 @@ public enum SingleClipNLEAdapter {
                 switch segment.kind {
                 case .gap:
                     itemKind = .gap
-                    title = "Gap"
+                    title = SingleClipShotNaming.barLabel(for: segment, in: resolvedSegments)
                     shotIndex = nil
                     speedSummary = nil
                     thumbnailRequest = nil
@@ -137,12 +137,12 @@ public enum SingleClipNLEAdapter {
                     badges = []
                 case .freeze:
                     itemKind = .freeze
-                    title = "Freeze"
+                    title = SingleClipShotNaming.barLabel(for: segment, in: resolvedSegments)
                     shotIndex = nil
                     speedSummary = NLESpeedSummary(
                         kind: .freeze,
                         rate: 0,
-                        label: "Freeze",
+                        label: "Freeze · \(SingleClipShotNaming.formatHold(segment.end - segment.start))",
                         isConformed: false,
                         rampPoints: [],
                         audioMode: segment.audioMode.rawValue
@@ -163,15 +163,7 @@ public enum SingleClipNLEAdapter {
                     )
                 case .clip:
                     itemKind = .clip
-                    if input.showShotIndices {
-                        let resolvedIndex: Int
-                        if let existing = shotIndices[segment.sectionID] {
-                            resolvedIndex = existing
-                        } else {
-                            shotCounter += 1
-                            shotIndices[segment.sectionID] = shotCounter
-                            resolvedIndex = shotCounter
-                        }
+                    if showNumbers, let resolvedIndex = shotNumbers[segment.sectionID] {
                         shotIndex = resolvedIndex
                         title = "Shot \(resolvedIndex)"
                     } else {
@@ -492,7 +484,7 @@ public enum SingleClipNLEAdapter {
     ) -> [NLEEffectBadge] {
         var badges: [NLEEffectBadge] = []
 
-        // .style — technical LUT
+        // .style — technical LUT (file-wide)
         if let technical = grade.technicalLook {
             badges.append(
                 NLEEffectBadge(
@@ -505,12 +497,13 @@ public enum SingleClipNLEAdapter {
                     targetPaletteDestination: "sourceAuto",
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: false
+                    canToggleBypass: false,
+                    scope: .file
                 )
             )
         }
 
-        // .style — legacy creative look (only when strength > 0 and non-natural)
+        // .style — legacy creative look (only when strength > 0 and non-natural, file-wide)
         if let look = grade.look, grade.strength.isFinite, grade.strength > 0, look.stockLook != .natural {
             let pct = Int((min(1, max(0, grade.strength)) * 100).rounded())
             badges.append(
@@ -524,13 +517,14 @@ public enum SingleClipNLEAdapter {
                     targetPaletteDestination: "styleLayers",
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: false
+                    canToggleBypass: false,
+                    scope: .file
                 )
             )
         }
 
-        // .style — style layers (active or bypassed so bypassed layers stay toggleable)
-        for layer in grade.styleLayers where layer.hasActiveContent {
+        // .style — style layers ordered top-first to match Style Layers (`UX-084`, `UX-058`)
+        for layer in grade.styleLayers.reversed() where layer.hasActiveContent {
             if layer.enabled {
                 if layer.isAdjustmentLayer {
                     guard layer.hasEffectiveAdjustments else { continue }
@@ -540,7 +534,7 @@ public enum SingleClipNLEAdapter {
             }
             let bypassed = !layer.enabled
             let trimmed = layer.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let label = trimmed.isEmpty ? "Style Layer" : trimmed
+            let label = trimmed.isEmpty ? (layer.isAdjustmentLayer ? "Adjustment Layer" : "Style Layer") : trimmed
             let pct = Int((PictureAdjustments.clamp(layer.strength, to: 0...1) * 100).rounded())
             badges.append(
                 NLEEffectBadge(
@@ -554,33 +548,35 @@ public enum SingleClipNLEAdapter {
                     isActive: !bypassed,
                     isBypassed: bypassed,
                     canToggleBypass: true,
-                    sourceEntityID: layer.id
+                    sourceEntityID: layer.id,
+                    scope: .file
                 )
             )
         }
 
-        // .style — Auto normalization
+        // .style — Auto Adjust (file-wide)
         let explicitAutoOn = grade.autoMode == .auto || grade.autoMode == .color || grade.autoMode == .tone
         let activeAdjustment = grade.autoMode != .off && grade.autoAdjustment != nil && grade.autoAdjustment?.mode != .off
         if explicitAutoOn || activeAdjustment {
-            let label = grade.autoMode == .folderDefault ? "Auto" : grade.autoMode.title
+            let label = grade.autoMode == .folderDefault ? "Auto Adjust" : grade.autoMode.title
             badges.append(
                 NLEEffectBadge(
                     id: "style.auto",
                     category: .style,
                     label: label,
                     shortCode: "AUTO",
-                    detail: "Auto normalization (\(label))",
+                    detail: "Auto Adjust (\(label))",
                     targetInspectorSection: "styles.source",
                     targetPaletteDestination: "sourceAuto",
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: false
+                    canToggleBypass: false,
+                    scope: .file
                 )
             )
         }
 
-        // .style — Shot Match (per-shot override replaces clip-level match on that shot)
+        // .style — Shot Match (per-shot override is `.shot`, clip-level match is `.file`)
         let perShotMatch = segment.flatMap { grade.shotGrades.shotMatch(for: $0.sectionID) }
         if let perShotMatch, let sectionID = segment?.sectionID {
             let bypassed = !perShotMatch.options.enabled
@@ -597,7 +593,8 @@ public enum SingleClipNLEAdapter {
                         isActive: !bypassed,
                         isBypassed: bypassed,
                         canToggleBypass: true,
-                        sourceEntityID: sectionID
+                        sourceEntityID: sectionID,
+                        scope: .shot
                     )
                 )
             }
@@ -615,13 +612,14 @@ public enum SingleClipNLEAdapter {
                         targetPaletteDestination: "shotMatch",
                         isActive: !bypassed,
                         isBypassed: bypassed,
-                        canToggleBypass: true
+                        canToggleBypass: true,
+                        scope: .file
                     )
                 )
             }
         }
 
-        // .colour — clip Picture adjustments (excluding depth)
+        // .colour — clip Picture adjustments (excluding depth, file-wide)
         let pictureWithoutDepth = grade.picture.withoutDepth
         if pictureWithoutDepth != PictureAdjustments() {
             var withoutRGB = pictureWithoutDepth
@@ -642,7 +640,8 @@ public enum SingleClipNLEAdapter {
                         targetPaletteDestination: dest,
                         isActive: true,
                         isBypassed: false,
-                        canToggleBypass: false
+                        canToggleBypass: false,
+                        scope: .file
                     )
                 )
             }
@@ -658,13 +657,14 @@ public enum SingleClipNLEAdapter {
                         targetPaletteDestination: "tonalRGB",
                         isActive: true,
                         isBypassed: false,
-                        canToggleBypass: false
+                        canToggleBypass: false,
+                        scope: .file
                     )
                 )
             }
         }
 
-        // .colour — per-shot Picture delta override
+        // .colour — per-shot Picture delta override (`.shot`)
         if let segment,
            let delta = grade.shotGrades.pictureDelta(for: segment.sectionID),
            !delta.isEmpty {
@@ -681,49 +681,58 @@ public enum SingleClipNLEAdapter {
                     isActive: true,
                     isBypassed: false,
                     canToggleBypass: false,
-                    sourceEntityID: segment.sectionID
+                    sourceEntityID: segment.sectionID,
+                    scope: .shot
                 )
             )
         }
 
-        // .mask — smart mask or non-empty brush mask on style layers with active content
-        for layer in grade.styleLayers
+        // .mask — smart mask or non-empty brush mask named by owning layer (`UX-084`), top-first
+        for layer in grade.styleLayers.reversed()
             where layer.hasActiveContent
             && (!layer.enabled || (layer.strength.isFinite && layer.strength > 0))
             && (layer.mask == .smart || (layer.mask.usesBrush && !layer.strokes.isEmpty)) {
             let bypassed = !layer.enabled
-            let maskLabel = layer.mask == .smart
+            let owner = Self.ownerMaskName(for: layer)
+            let kindDetail = layer.mask == .smart
                 ? (layer.smartMask?.kind.title ?? "Smart Mask")
                 : layer.mask.title
             badges.append(
                 NLEEffectBadge(
                     id: "mask.\(layer.id.uuidString)",
                     category: .mask,
-                    label: maskLabel,
+                    label: owner,
                     shortCode: "MSK",
-                    detail: "\(layer.name): \(maskLabel)",
+                    detail: "\(owner) (\(kindDetail))",
                     targetInspectorSection: "styles.layers",
                     targetPaletteDestination: "styleLayers",
                     isActive: !bypassed,
                     isBypassed: bypassed,
                     canToggleBypass: false,
-                    sourceEntityID: layer.id
+                    sourceEntityID: layer.id,
+                    scope: .file
                 )
             )
         }
 
         // .retouch (Plan 13 circular spots + Plan 14 continuous strokes/patches)
         let activeSpots = grade.retouch.count { $0.opacity > 0 }
-        let activeOperations = grade.retouchOperations.count { op in
-            guard op.visible, op.opacity > 0 else { return false }
-            guard let segment else { return !op.isTimed }
-            guard op.isTimed else { return true }
-            let opStart = op.start ?? 0
-            let opEnd = op.end ?? .infinity
-            return opStart.isFinite && opEnd > opStart && opEnd > segment.start && opStart < segment.end
+        var untimedRetouch = activeSpots
+        var timedRetouch = 0
+        for op in grade.retouchOperations where op.visible && op.opacity > 0 {
+            if !op.isTimed {
+                untimedRetouch += 1
+            } else if let segment {
+                let opStart = op.start ?? 0
+                let opEnd = op.end ?? .infinity
+                if opStart.isFinite && opEnd > opStart && opEnd > segment.start && opStart < segment.end {
+                    timedRetouch += 1
+                }
+            }
         }
-        let retouchCount = activeSpots + activeOperations
+        let retouchCount = untimedRetouch + timedRetouch
         if retouchCount > 0 {
+            let retouchScope: NLEEffectBadge.Scope = (timedRetouch > 0 && untimedRetouch == 0) ? .shot : .file
             badges.append(
                 NLEEffectBadge(
                     id: "retouch.spots",
@@ -735,12 +744,13 @@ public enum SingleClipNLEAdapter {
                     targetPaletteDestination: nil,
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: false
+                    canToggleBypass: false,
+                    scope: retouchScope
                 )
             )
         }
 
-        // .depth
+        // .depth (file-wide)
         if let depth = grade.picture.depth {
             if !depth.blur.isIdentity {
                 let pct = Int((PictureAdjustments.clamp(depth.blur.amount, to: 0...1) * 100).rounded())
@@ -755,7 +765,8 @@ public enum SingleClipNLEAdapter {
                         targetPaletteDestination: nil,
                         isActive: true,
                         isBypassed: false,
-                        canToggleBypass: false
+                        canToggleBypass: false,
+                        scope: .file
                     )
                 )
             }
@@ -772,13 +783,14 @@ public enum SingleClipNLEAdapter {
                         targetPaletteDestination: nil,
                         isActive: true,
                         isBypassed: false,
-                        canToggleBypass: false
+                        canToggleBypass: false,
+                        scope: .file
                     )
                 )
             }
         }
 
-        // .framing — crop & geometry
+        // .framing — crop & geometry (file-wide)
         if grade.crop != .original || grade.cropRectangle != nil {
             let label = grade.crop == .original ? "Crop" : "Crop \(grade.cropVariantKey)"
             badges.append(
@@ -792,7 +804,8 @@ public enum SingleClipNLEAdapter {
                     targetPaletteDestination: "cropPresets",
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: false
+                    canToggleBypass: false,
+                    scope: .file
                 )
             )
         }
@@ -819,12 +832,13 @@ public enum SingleClipNLEAdapter {
                     targetPaletteDestination: dest,
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: false
+                    canToggleBypass: false,
+                    scope: .file
                 )
             )
         }
 
-        // .stabilise
+        // .stabilise (file-wide)
         if grade.stabilisation.enabled {
             let isTripod = grade.stabilisation.mode == .tripod
             let pct = Int((PictureAdjustments.clamp(grade.stabilisation.strength, to: 0...1) * 100).rounded())
@@ -839,12 +853,13 @@ public enum SingleClipNLEAdapter {
                     targetPaletteDestination: "stabilisation",
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: true
+                    canToggleBypass: true,
+                    scope: .file
                 )
             )
         }
 
-        // .retime (per-segment)
+        // .retime (per-shot)
         if let segment, let summary = speedSummary {
             let shortCode: String = switch summary.kind {
             case .freeze: "FRZ"
@@ -858,18 +873,54 @@ public enum SingleClipNLEAdapter {
                     category: .retime,
                     label: summary.label,
                     shortCode: shortCode,
-                    detail: "Retime: \(summary.label)",
+                    detail: "Shot Speed: \(summary.label)",
                     targetInspectorSection: "timeline.retime",
                     targetPaletteDestination: nil,
                     isActive: true,
                     isBypassed: false,
                     canToggleBypass: false,
-                    sourceEntityID: segment.id
+                    sourceEntityID: segment.id,
+                    scope: .shot
+                )
+            )
+        }
+
+        // .audio — per-shot Silent pitch mode (`UX-084`, `UX-075`)
+        if let segment, segment.kind == .clip, segment.audioMode == .mute {
+            badges.append(
+                NLEEffectBadge(
+                    id: "audio.shotSilent.\(segment.id.uuidString)",
+                    category: .audio,
+                    label: "Silent",
+                    shortCode: "SIL",
+                    detail: "Silences this shot's audio only",
+                    targetInspectorSection: "timeline.retime",
+                    targetPaletteDestination: nil,
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false,
+                    sourceEntityID: segment.id,
+                    scope: .shot
                 )
             )
         }
 
         return badges
+    }
+
+    /// Names a layer's mask by its owner (`"Ethereal mask"`, `"Adjustment mask"`) so multiple brush
+    /// layers never render duplicate `"Brush"` pills (`UX-084`).
+    private static func ownerMaskName(for layer: StyleLayerDecision) -> String {
+        let trimmed = layer.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if layer.isAdjustmentLayer {
+            if trimmed.isEmpty || trimmed.caseInsensitiveCompare("Adjustment") == .orderedSame
+                || trimmed.caseInsensitiveCompare("Adjustment Layer") == .orderedSame {
+                return "Adjustment mask"
+            }
+            return trimmed.lowercased().hasSuffix("mask") ? trimmed : "\(trimmed) mask"
+        }
+        let base = trimmed.isEmpty ? "Style" : trimmed
+        return base.lowercased().hasSuffix("mask") ? base : "\(base) mask"
     }
 
     private static func primaryPictureDestination(for picture: PictureAdjustments) -> (destination: String, detail: String) {
@@ -908,7 +959,8 @@ public enum SingleClipNLEAdapter {
                     targetPaletteDestination: nil,
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: true
+                    canToggleBypass: true,
+                    scope: .file
                 ),
             ]
         }
@@ -926,7 +978,8 @@ public enum SingleClipNLEAdapter {
                     targetPaletteDestination: nil,
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: true
+                    canToggleBypass: true,
+                    scope: .file
                 )
             )
         } else if audio.leftMuted {
@@ -941,7 +994,8 @@ public enum SingleClipNLEAdapter {
                     targetPaletteDestination: nil,
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: true
+                    canToggleBypass: true,
+                    scope: .file
                 )
             )
         } else if audio.rightMuted {
@@ -956,7 +1010,8 @@ public enum SingleClipNLEAdapter {
                     targetPaletteDestination: nil,
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: true
+                    canToggleBypass: true,
+                    scope: .file
                 )
             )
         }
@@ -972,7 +1027,8 @@ public enum SingleClipNLEAdapter {
                     targetPaletteDestination: "voiceIsolation",
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: false
+                    canToggleBypass: false,
+                    scope: .file
                 )
             )
         }
@@ -989,7 +1045,8 @@ public enum SingleClipNLEAdapter {
                     targetPaletteDestination: "audioDenoise",
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: false
+                    canToggleBypass: false,
+                    scope: .file
                 )
             )
         }
@@ -1001,12 +1058,13 @@ public enum SingleClipNLEAdapter {
                     category: .audio,
                     label: "Loudness",
                     shortCode: "LUF",
-                    detail: "Normalize loudness (\(target.title))",
+                    detail: "Normalise loudness (\(target.title))",
                     targetInspectorSection: "audio.level",
                     targetPaletteDestination: "normalizeLoudness",
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: true
+                    canToggleBypass: true,
+                    scope: .file
                 )
             )
         }
@@ -1025,7 +1083,8 @@ public enum SingleClipNLEAdapter {
                     targetPaletteDestination: "audioGain",
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: false
+                    canToggleBypass: false,
+                    scope: .file
                 )
             )
         }
@@ -1041,12 +1100,13 @@ public enum SingleClipNLEAdapter {
                     category: .audio,
                     label: "EQ",
                     shortCode: "EQ",
-                    detail: audio.highPassHz != nil ? "Equalizer & high-pass" : "Equalizer",
+                    detail: audio.highPassHz != nil ? "Equaliser & high-pass" : "Equaliser",
                     targetInspectorSection: "audio.equalizer",
                     targetPaletteDestination: "audioEqualizer",
                     isActive: true,
                     isBypassed: false,
-                    canToggleBypass: false
+                    canToggleBypass: false,
+                    scope: .file
                 )
             )
         }

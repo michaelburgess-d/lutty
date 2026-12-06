@@ -1067,7 +1067,7 @@ struct LayoutPreferencesTests {
     @Test func inspectorWidthClampsDetentsFallsBackAndDecodesBackwardCompatibly() throws {
         #expect(LayoutPreferences.defaults.inspectorWidth == nil)
         #expect(LayoutPreferences.inspectorWidthRange == 300...520)
-        #expect(LayoutPreferences.inspectorWidthDetents == [340, 378])
+        #expect(LayoutPreferences.inspectorWidthDetents == [368, 396])
 
         // Backward-compatible decoding: missing, null, invalid -> nil; out-of-range -> clamped.
         let missing = try decode(#"{"selector":"strip"}"#)
@@ -1113,41 +1113,41 @@ struct LayoutPreferencesTests {
         custom.reset()
         #expect(custom.inspectorWidth == nil)
 
-        // Detent snapping around 340 and 378 pt.
-        #expect(LayoutPreferences.snappedInspectorWidth(335) == 340)
-        #expect(LayoutPreferences.snappedInspectorWidth(345) == 340)
-        #expect(LayoutPreferences.snappedInspectorWidth(347) == 347)
-        #expect(LayoutPreferences.snappedInspectorWidth(373) == 378)
-        #expect(LayoutPreferences.snappedInspectorWidth(384) == 378)
-        #expect(LayoutPreferences.snappedInspectorWidth(385) == 385)
+        // Detent snapping around 368 and 396 pt.
+        #expect(LayoutPreferences.snappedInspectorWidth(363) == 368)
+        #expect(LayoutPreferences.snappedInspectorWidth(373) == 368)
+        #expect(LayoutPreferences.snappedInspectorWidth(375) == 375)
+        #expect(LayoutPreferences.snappedInspectorWidth(391) == 396)
+        #expect(LayoutPreferences.snappedInspectorWidth(402) == 396)
+        #expect(LayoutPreferences.snappedInspectorWidth(403) == 403)
         #expect(LayoutPreferences.snappedInspectorWidth(240) == 300)
         #expect(LayoutPreferences.snappedInspectorWidth(700) == 520)
-        #expect(LayoutPreferences.snappedInspectorWidth(338, tolerance: 0) == 338)
+        #expect(LayoutPreferences.snappedInspectorWidth(366, tolerance: 0) == 366)
         #expect(LayoutPreferences.snappedInspectorWidth(.nan) == nil)
 
-        // Automatic sizing matches 340...378 scaled from windowWidth - 480.
-        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 820) == 340)
-        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 850) == 370)
-        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 1200) == 378)
-        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: .nan) == 340)
+        // Automatic sizing matches 368...396 scaled from windowWidth - 480.
+        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 820) == 368)
+        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 860) == 380)
+        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 1200) == 396)
+        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: .nan) == 368)
 
         // Small-window fallback preserves stored custom width without mutating it.
         let widePrefs = LayoutPreferences(inspectorWidth: 500)
         #expect(widePrefs.effectiveInspectorWidth(in: 1200) == 500)
         #expect(widePrefs.effectiveInspectorWidth(in: 980) == 500) // exact boundary: 980 - 500 == 480
-        #expect(widePrefs.effectiveInspectorWidth(in: 979) == 378) // below boundary -> automatic fallback
-        #expect(widePrefs.effectiveInspectorWidth(in: 820) == 340) // narrow window -> narrow automatic width
+        #expect(widePrefs.effectiveInspectorWidth(in: 979) == 396) // below boundary -> automatic fallback
+        #expect(widePrefs.effectiveInspectorWidth(in: 820) == 368) // narrow window -> narrow automatic width
         #expect(widePrefs.inspectorWidth == 500) // stored preference untouched
 
         let narrowCustom = LayoutPreferences(inspectorWidth: 320)
         #expect(narrowCustom.effectiveInspectorWidth(in: 820) == 320) // 820 - 320 == 500 >= 480 -> fits
-        #expect(narrowCustom.effectiveInspectorWidth(in: 760) == 340) // 760 - 320 == 440 < 480 -> automatic fallback
+        #expect(narrowCustom.effectiveInspectorWidth(in: 760) == 368) // 760 - 320 == 440 < 480 -> automatic fallback
 
         // PreviewLayout and Regions expose stored and effective width.
         let regions = PreviewLayout.resolve(PreviewLayout.Inputs(page: "looks", preferences: widePrefs))
         let measured = regions.measured(in: CGSize(width: 840, height: 700))
         #expect(regions.inspectorWidth == 500 && measured.inspectorWidth == 500)
         #expect(regions.effectiveInspectorWidth(in: 1200) == 500 && measured.effectiveInspectorWidth(in: 1200) == 500)
-        #expect(regions.effectiveInspectorWidth(in: 820) == 340 && measured.effectiveInspectorWidth(in: 820) == 340)
+        #expect(regions.effectiveInspectorWidth(in: 820) == 368 && measured.effectiveInspectorWidth(in: 820) == 368)
     }
 }

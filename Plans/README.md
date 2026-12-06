@@ -83,6 +83,7 @@ These plans and follow-ons remain in the backlog for later.
 | [90 · One-Press Enhance](90-one-press-enhance-LATER.md) | Run every suitable automatic correction with one key, then toggle or tweak each from a chip. | Enhance button in the preview controls below the preview; Batch | Existing Auto, Auto Frame and loudness | 92 optional; 41/54/20 add steps later | — | M |
 | [92 · Personal Auto](92-personal-auto-LATER.md) | Save your usual nudge after Auto so Auto includes it next time. | Styles beside Auto, Settings › Editing › My Auto | Existing Auto | 53 for per-camera keys | B3 scene spine for where the offset applies | S–M |
 | [97 · UI Polish Pass](97-ui-polish-pass-LATER.md) | Re-run a full-app expert UX review after the UI-NEXT set lands, against plan 65's principles and patterns, using `Scripts/ui-capture`. The 6 Dec 2026 review did this pass; its principles, atlas and guides moved to plan 65. | Whole app | — | 65 and all UI-NEXT plans | — | M |
+| Tracking Brush / Object Brush (`IDEAS.md`) | Motion-track a brush mask or adjustment/retouch stroke onto a moving object across video frames (e.g. attaching a brush to a moving bee). Deferred from `IDEAS.md` for future motion-tracking design. | Styles › Style Layers › Mask, Picture › Retouch | Vision object tracking / optical flow, SAM 2.1 `.lmask` | 10, 14, 34, 41 | Needs motion-tracked mask anchor & video stroke tracking architecture | L |
 
 ## Existing workstreams and shipped plans
 

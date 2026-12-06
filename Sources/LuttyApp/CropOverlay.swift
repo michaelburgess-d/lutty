@@ -1,3 +1,4 @@
+import AppKit
 import LuttyCore
 import SwiftUI
 
@@ -11,6 +12,19 @@ enum CropGuideOverlay: String, CaseIterable, Identifiable {
     case off = "Off"
 
     var id: Self { self }
+
+    /// Approved display title (UX-065): renames `Safe Area` to `Broadcast Margins` while keeping stored raw values intact.
+    var displayTitle: String {
+        switch self {
+        case .thirds: "Rule of Thirds"
+        case .golden: "Golden Ratio"
+        case .grid: "Grid"
+        case .diagonal: "Diagonals"
+        case .crosshair: "Crosshair"
+        case .safeArea: "Broadcast Margins"
+        case .off: "Off"
+        }
+    }
 
     var settingSlug: String {
         switch self {
@@ -40,6 +54,11 @@ enum CropGuideOverlay: String, CaseIterable, Identifiable {
 
 @Observable @MainActor
 final class CropDraft {
+    /// A pending tab switch, file switch, or conflicting tool entry awaiting the user's O-4 decision.
+    struct PendingDraftTransition {
+        let proceed: @MainActor () -> Void
+    }
+
     var rect = CropGeometry.full
     var geometry = PictureGeometry()
     var customRatio: Double?
@@ -47,8 +66,18 @@ final class CropDraft {
     var variants: [String: CGRect] = [:]
     /// Outlined while an edit is being stopped by the edge of the picture.
     private(set) var flashEdgeRect: CGRect?
-    /// Whether the pixel size readout is showing.
+    /// Whether an edit feedback pulse is active (limit outline timing).
     private(set) var showsSize = false
+    /// Pending O-4 dirty-draft confirmation transition (`Apply / Discard / Keep Editing`).
+    var pendingDraftTransition: PendingDraftTransition?
+    var isPromptingDraftDecision: Bool { pendingDraftTransition != nil }
+    /// Pinned one-line Auto Frame explanation shown beneath the Auto Frame button until settled (UX-068).
+    var autoFrameReason: String?
+    var autoFrameHasPendingSuggestion = false
+    /// Inline notice shown beneath Saved Crops when saving a variant during an unapplied crop draft (UX-063).
+    var savedVariantStagedNotice: String?
+    /// Asset URL for which the first-drag Straighten explanation is shown (UX-064).
+    var straightenHintAsset: URL?
     var pinchStart: CGRect?
     /// The last pointer offset that counted toward the active drag, to tell pushing from holding still.
     @ObservationIgnored var lastDragDelta: CGSize?
@@ -95,7 +124,7 @@ struct CropOverlay: View {
     var body: some View {
         GeometryReader { geometry in
             let framing = workspace.activeFraming
-            let frame = workspace.fittedCanvasFrame(in: geometry.size, displayScale: displayScale)
+            let frame = workspace.cropCanvasFrame(in: geometry.size, displayScale: displayScale)
             if frame.width > 0, frame.height > 0 {
                 let crop = workspace.cropRegion.rect
                 let screen = screenRect(for: crop, in: frame)
@@ -132,6 +161,26 @@ struct CropOverlay: View {
                             let safeScreen = screenRect(for: safeArea, in: frame)
                             context.stroke(Path(safeScreen), with: .color(Color.cyan.opacity(0.65)),
                                            style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                            if safeScreen.width >= 160, safeScreen.height >= 44 {
+                                let label = context.resolve(
+                                    Text("Stabilised area — framing outside it may show edges")
+                                        .font(LuttyTheme.captionFont.weight(.medium))
+                                        .foregroundStyle(.white)
+                                )
+                                let measured = label.measure(in: CGSize(width: max(80, safeScreen.width - 16), height: 24))
+                                let pillW = min(safeScreen.width - 8, measured.width + 12)
+                                let pillH = measured.height + 6
+                                let pillRect = CGRect(
+                                    x: safeScreen.midX - pillW / 2,
+                                    y: safeScreen.minY + 6,
+                                    width: pillW,
+                                    height: pillH
+                                )
+                                let pill = Path(roundedRect: pillRect, cornerRadius: LuttyTheme.badgeCornerRadius)
+                                context.fill(pill, with: .color(.black.opacity(0.68)))
+                                context.stroke(pill, with: .color(Color.cyan.opacity(0.65)), lineWidth: 0.75)
+                                context.draw(label, at: CGPoint(x: pillRect.midX, y: pillRect.midY), anchor: .center)
+                            }
                         }
                         context.stroke(Path(screen), with: .color(.white), lineWidth: 1)
                         drawGuides(in: screen, guide: workspace.cropGuide, context: &context)
@@ -197,12 +246,6 @@ struct CropOverlay: View {
                                      in: frame, framing: framing)
                             }
                     }
-                    if workspace.cropRegion.showsSize {
-                        badge { Text("\(pixels.width) × \(pixels.height)").monospacedDigit() }
-                            .position(x: screen.midX,
-                                      y: screen.height >= 72 ? screen.maxY - 18
-                                        : min(geometry.size.height - 14, screen.maxY + 18))
-                    }
                     if workspace.autoFraming {
                         badge {
                             HStack(spacing: 6) {
@@ -215,6 +258,24 @@ struct CropOverlay: View {
                 }
                 .coordinateSpace(name: "cropEditor")
             }
+        }
+        .confirmationDialog(
+            "Apply crop?",
+            isPresented: Binding(
+                get: { workspace.cropRegion.isPromptingDraftDecision },
+                set: { presented in
+                    if !presented, workspace.cropRegion.isPromptingDraftDecision {
+                        workspace.resolveCropDraftDecision(.keepEditing)
+                    }
+                }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Apply") { workspace.resolveCropDraftDecision(.apply) }
+            Button("Discard", role: .destructive) { workspace.resolveCropDraftDecision(.discard) }
+            Button("Keep Editing", role: .cancel) { workspace.resolveCropDraftDecision(.keepEditing) }
+        } message: {
+            Text("Your crop changes have not been applied. Apply them, discard them, or keep editing.")
         }
     }
 
@@ -388,6 +449,8 @@ struct CropOverlay: View {
     private func pinch(in frame: CGRect, framing: PictureFraming) -> some Gesture {
         MagnificationGesture()
             .onChanged { scale in
+                // Command-pinch is reserved for viewer zoom (UX-060); plain pinch resizes the crop box.
+                guard !NSEvent.modifierFlags.contains(.command) else { return }
                 let draft = workspace.cropRegion
                 let start = draft.pinchStart ?? draft.rect
                 draft.pinchStart = start

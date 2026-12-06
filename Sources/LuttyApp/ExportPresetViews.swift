@@ -2,7 +2,60 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-/// Photo | Video mode switcher, categorized 2-column preset grid, and saved user presets inside `Export › Export Presets`.
+/// Top-level `Photo | Video` switcher pinned above Export's collapsible sections (`IDEAS #5`).
+/// Governs Export Presets, Output Settings, privacy controls, and delivery details across the Export tab.
+struct ExportMediaModeHeader: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var tutorials: GuidedTutorials
+
+    var body: some View {
+        let mode = workspace.displayedExportMediaMode(tutorials: tutorials)
+        let selectedMediaKind: ExportMediaKind? = workspace.selection.map { GradeEngine.isVideo($0) ? .video : .photo }
+        VStack(alignment: .leading, spacing: 8) {
+            LuttySegments(
+                title: "Export media mode",
+                selection: Binding(
+                    get: { mode },
+                    set: { workspace.setExportMediaMode($0) }
+                ),
+                choices: ExportMediaKind.allCases.map { .init($0, $0.title) },
+                showsTitle: true,
+                symbol: { $0.systemImage },
+                detail: { $0 == .photo
+                    ? "Show photo export presets and still-image output settings."
+                    : "Show video export presets and video output settings."
+                }
+            )
+            .accessibilityValue(mode.title)
+            .accessibilityIdentifier("lutty.export.mediaMode")
+
+            if let selectedMediaKind, selectedMediaKind != mode {
+                HStack(spacing: 8) {
+                    Label(
+                        mode == .video
+                            ? "Showing Video export settings while a photo is selected."
+                            : "Showing Photo export settings while a video is selected.",
+                        systemImage: "info.circle"
+                    )
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    LuttyIconButton(
+                        title: selectedMediaKind == .photo ? "Switch to Photo" : "Switch to Video",
+                        systemImage: selectedMediaKind.systemImage,
+                        detail: "Switch Export to \(selectedMediaKind.title) settings for the selected file.",
+                        showsTitle: true
+                    ) {
+                        workspace.setExportMediaMode(selectedMediaKind)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Categorized 2-column preset grid and saved user presets inside `Export › Export Presets`.
 struct ExportPresetsGridView: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var tutorials: GuidedTutorials
@@ -14,63 +67,10 @@ struct ExportPresetsGridView: View {
         @Published var renamingPreset: UserExportPreset?
     }
 
-    /// Keeps any tutorial-targeted preset mounted so `.tutorialTarget(.preset(...))` always resolves.
-    private var displayedMediaMode: ExportMediaKind {
-        if case let .preset(expectedTarget) = tutorials.expected {
-            if !ExportTarget.presets(for: workspace.exportMediaMode).contains(expectedTarget) {
-                if ExportTarget.presets(for: .video).contains(expectedTarget) { return .video }
-                if ExportTarget.presets(for: .photo).contains(expectedTarget) { return .photo }
-            }
-        }
-        return workspace.exportMediaMode
-    }
-
     var body: some View {
-        let mode = displayedMediaMode
+        let mode = workspace.displayedExportMediaMode(tutorials: tutorials)
         let savedForMode = workspace.userExportPresets.filter { $0.mediaKind == mode }
-        let selectedMediaKind: ExportMediaKind? = workspace.selection.map { GradeEngine.isVideo($0) ? .video : .photo }
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                LuttySegments(
-                    title: "Export media mode",
-                    selection: Binding(
-                        get: { mode },
-                        set: { workspace.setExportMediaMode($0) }
-                    ),
-                    choices: ExportMediaKind.allCases.map { .init($0, $0.title) },
-                    symbol: \.systemImage,
-                    detail: { $0 == .photo ? "Show photo export presets." : "Show video export presets." }
-                )
-                .frame(width: 112)
-                Text("\(mode.title) Presets")
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                Spacer(minLength: 0)
-            }
-
-            if let selectedMediaKind, selectedMediaKind != mode {
-                HStack(spacing: 8) {
-                    Label(
-                        mode == .video
-                            ? "Showing Video presets while a photo is selected."
-                            : "Showing Photo presets while a video is selected.",
-                        systemImage: "info.circle"
-                    )
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    LuttyIconButton(
-                        title: selectedMediaKind == .photo ? "Switch to Photo" : "Switch to Video",
-                        systemImage: selectedMediaKind.systemImage,
-                        detail: "Switch Export Presets to \(selectedMediaKind.title) presets.",
-                        showsTitle: true
-                    ) {
-                        workspace.setExportMediaMode(selectedMediaKind)
-                    }
-                }
-            }
-
             if let loadError = UserExportPresetStore.shared.loadError {
                 Label(loadError, systemImage: "exclamationmark.triangle")
                     .font(LuttyTheme.secondaryFont)
@@ -198,17 +198,19 @@ struct ExportPresetsGridView: View {
         .accessibilityValue("Saved \(preset.mediaKind.title) preset based on \(baseTitle)")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .optionTooltip(preset.name, detail: "Saved \(preset.mediaKind.title.lowercased()) preset based on \(baseTitle). Right-click to rename or delete.")
-        .contextMenu {
-            Button("Rename…", systemImage: "pencil") {
+        .luttyContextMenu {
+            let menu = LuttyNativeMenu.menu(title: preset.name)
+            LuttyNativeMenu.addItem(to: menu, title: "Rename…", symbol: "pencil") {
                 presentation.renamingPreset = preset
             }
-            Button("Delete", systemImage: "trash", role: .destructive) {
+            LuttyNativeMenu.addItem(to: menu, title: "Delete", symbol: "trash") {
                 do {
                     try workspace.deleteUserExportPreset(id: preset.id)
                 } catch {
                     workspace.status = error.localizedDescription
                 }
             }
+            return menu
         }
     }
 }
@@ -272,22 +274,16 @@ struct PhotoOutputSettingsView: View {
                         choices: StillColorSpace.allCases.map { .init($0, $0.title) })
         } else if base == .customPhoto || base == .custom {
             CustomExportControls(settings: $workspace.customExport, showsStill: true,
-                                 showsVideo: false, targetSize: workspace.deliveryBudget.enabled)
+                                 showsVideo: false, targetSize: false)
         }
 
         if !base.isPrintPreset && base != .customPhoto && base != .custom {
             LuttyPicker("DPI", selection: $workspace.exportDPI, choices: Self.dpiChoices)
         }
-        if workspace.isInstagramStillTarget && !workspace.isVideo && !workspace.deliveryBudget.enabled {
+        if workspace.isInstagramStillTarget {
             Toggle("Fit under 8 MB", isOn: $workspace.instagramStillAutoFit)
         }
-        if workspace.isVideo && base == .posterFrame {
-            ReelCoverControls(workspace: workspace)
-        }
         CarouselSplitControls(workspace: workspace)
-        TargetSizeControls(budget: $workspace.deliveryBudget,
-                           isVideo: !workspace.outputsStillInExportInspector,
-                           plan: workspace.exportPreviewPlan)
     }
 
     @ViewBuilder
@@ -369,9 +365,11 @@ struct VideoOutputSettingsView: View {
                                  showsVideo: true, targetSize: workspace.deliveryBudget.enabled)
         }
         ReelCoverControls(workspace: workspace)
-        TargetSizeControls(budget: $workspace.deliveryBudget,
-                           isVideo: !workspace.outputsStillInExportInspector,
-                           plan: workspace.exportPreviewPlan)
+        if base != .posterFrame {
+            TargetSizeControls(budget: $workspace.deliveryBudget,
+                               isVideo: true,
+                               plan: workspace.exportPreviewPlan)
+        }
     }
 }
 

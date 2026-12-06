@@ -79,6 +79,12 @@ enum Page: String, CaseIterable {
         }
     }
 
+    /// Palette colour matching this tab's masthead artwork SVG (`IDEAS #2`).
+    @MainActor
+    var railAccentColor: Color {
+        LuttyTheme.railAccent(for: self)
+    }
+
     var detail: String {
         switch self {
         case .media: "Browse, filter, and cull photos and videos in the current folder."

@@ -76,6 +76,7 @@ enum TextCommands {
                     "id": overlay.id.uuidString,
                     "text": resolution.text,
                     "issues": try json(resolution.issues),
+                    "placeholder": overlay.isPlaceholderText,
                 ]
                 if let safeZoneCanvas {
                     let overlaps = SafeZoneLayout.overlappingRegions(

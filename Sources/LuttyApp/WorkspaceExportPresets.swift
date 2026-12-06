@@ -28,16 +28,22 @@ extension Workspace {
         return exportTarget
     }
 
-    /// Whether the active export preset and media selection output a still image in the Export inspector.
+    /// Whether the Export inspector is currently showing Photo (still) controls.
+    /// Governed directly by the top-level `Photo | Video` tab switcher (`IDEAS #5`).
     var outputsStillInExportInspector: Bool {
-        let base = activeExportBaseTarget
-        if base == .posterFrame { return true }
-        let supportsPhoto = base.supports(.photo)
-        let supportsVideo = base.supports(.video)
-        if supportsPhoto && !supportsVideo { return true }
-        if supportsVideo && !supportsPhoto { return false }
-        if selection != nil { return !isVideo }
-        return exportMediaMode == .photo
+        exportMediaMode == .photo
+    }
+
+    /// Resolves the displayed top-level `Photo | Video` mode, temporarily keeping any tutorial-targeted
+    /// preset mounted so `.tutorialTarget(.preset(...))` always resolves.
+    func displayedExportMediaMode(tutorials: GuidedTutorials) -> ExportMediaKind {
+        if case let .preset(expectedTarget) = tutorials.expected {
+            if !ExportTarget.presets(for: exportMediaMode).contains(expectedTarget) {
+                if ExportTarget.presets(for: .video).contains(expectedTarget) { return .video }
+                if ExportTarget.presets(for: .photo).contains(expectedTarget) { return .photo }
+            }
+        }
+        return exportMediaMode
     }
 
     func detachUserExportPresetIfNeeded() {
@@ -214,20 +220,20 @@ extension Workspace {
 
         // Target size / audio budget
         if let rawTarget = settings["targetBytes"], let bytes = Int64(rawTarget), bytes > 0 {
-            if !isVideoKind,
-               [.instagramFeed, .instagramPortrait, .instagramSquare, .instagramStory].contains(baseTarget),
-               bytes == InstagramPreflight.stillAutoFitTargetBytes {
-                deliveryBudget.enabled = false
-                instagramStillAutoFit = true
-            } else {
+            if isVideoKind {
                 deliveryBudget.enabled = true
                 let mb = Double(bytes) / 1_000_000.0
                 deliveryBudget.megabytes = ProductionExport.formatPOSIXDecimal(mb, maxFractionDigits: 2)
                 instagramStillAutoFit = false
+            } else {
+                deliveryBudget.enabled = false
+                instagramStillAutoFit =
+                    [.instagramFeed, .instagramPortrait, .instagramSquare, .instagramStory].contains(baseTarget)
+                    && bytes == InstagramPreflight.stillAutoFitTargetBytes
             }
         } else {
             deliveryBudget.enabled = false
-            instagramStillAutoFit = ProductionExport.parseBoolSetting(settings["autoFit8MB"] ?? "") == true
+            instagramStillAutoFit = !isVideoKind && ProductionExport.parseBoolSetting(settings["autoFit8MB"] ?? "") == true
         }
         if let rawAudio = settings["audioMode"], let audio = DeliveryBudget.Audio(rawValue: rawAudio.lowercased()) {
             deliveryBudget.audio = audio

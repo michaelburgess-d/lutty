@@ -92,6 +92,13 @@ final class SmartMaskSession: ObservableObject {
 
     var lastNonOffOverlay: MaskOverlayMode = .ruby
     var overlayExplicitlySet = false
+    /// Prior overlay saved when the user explicitly toggles overlay during a brush session (`UX-057`),
+    /// so leaving brush mode restores the user's chosen overlay.
+    var overlayBeforeBrush: MaskOverlayMode?
+    var overlayChangedDuringBrush = false
+    /// Distinct person counts seen for a layer in the active shot (`UX-212`), to flag changing crowd counts on video.
+    var observedPersonCounts: [UUID: Set<Int>] = [:]
+    var observedPersonCountShotID: UUID?
     var task: Task<Void, Never>?
     var hoverTask: Task<Void, Never>?
     var clickModelCheckTask: Task<Void, Never>?
@@ -137,6 +144,10 @@ final class SmartMaskSession: ObservableObject {
         if depthDownloadPromptLayerID != nil { depthDownloadPromptLayerID = nil }
         if overlay != .off { overlay = .off }
         overlayExplicitlySet = false
+        overlayBeforeBrush = nil
+        overlayChangedDuringBrush = false
+        if !observedPersonCounts.isEmpty { observedPersonCounts.removeAll() }
+        observedPersonCountShotID = nil
     }
 
     func cancelTracking(for layerID: UUID, finishingJobs jobs: BackgroundJobs?) {
@@ -203,6 +214,16 @@ struct SmartMaskRowContext {
     let refinement: (UUID, WritableKeyPath<SmartMaskRefinement, Double>) -> Binding<Double>
     let resetRefinement: (UUID) -> Void
     let overlay: Binding<MaskOverlayMode>
+    /// True when a Person mask hit Vision's >4-person combined-matte fallback (`UX-212`).
+    let isCrowdFallback: (UUID) -> Bool
+    /// True on video when the detected person count varies across frames of the tracked shot (`UX-212`).
+    let personCountVariesInShot: (UUID) -> Bool
+    /// Coverage fraction `0...1` of the resolved smart matte (`UX-057`), or `nil` when unresolved.
+    let coverageFraction: (UUID) -> Double?
+    /// Resolved smart matte image for the `32×18` matte thumbnail (`UX-057`), or `nil` when unresolved.
+    let matteThumbnail: (UUID) -> CGImage?
+    /// Selects a layer and enables the mask overlay when clicking its `32×18` matte thumbnail (`UX-057`).
+    let showMaskThumbnailOverlay: (UUID) -> Void
 }
 
 /// Key driving `.task(id:)` background matte resolution for the selected media.
@@ -364,7 +385,10 @@ extension Workspace {
         guard layer.hasActiveContent || isClick else { return nil }
 
         let effectiveMode: MaskOverlayMode
-        if isClick && !smartMaskSession.overlayExplicitlySet && !brushEditing {
+        if brushEditing && !smartMaskSession.overlayChangedDuringBrush && smartMaskSession.overlay == .off {
+            // Default to Ruby while painting (`UX-057`), returning to the user's chosen overlay on Done.
+            effectiveMode = .ruby
+        } else if isClick && !smartMaskSession.overlayExplicitlySet && !brushEditing {
             effectiveMode = .outline
         } else {
             effectiveMode = smartMaskSession.overlay
@@ -565,15 +589,87 @@ extension Workspace {
             overlay: Binding(
                 get: { [weak self] in self?.effectiveSmartMaskOverlayForControls ?? .off },
                 set: { [weak self] mode in self?.setSmartMaskOverlay(mode) }
-            )
+            ),
+            isCrowdFallback: { [weak self] id in self?.smartMaskIsCrowdFallback(for: id) ?? false },
+            personCountVariesInShot: { [weak self] id in self?.smartMaskPersonCountVariesInShot(for: id) ?? false },
+            coverageFraction: { [weak self] id in self?.smartMaskCoverageFraction(for: id) },
+            matteThumbnail: { [weak self] id in self?.smartMaskMatteThumbnail(for: id) },
+            showMaskThumbnailOverlay: { [weak self] id in self?.showMaskOverlayFromThumbnail(for: id) }
         )
     }
 
     private var effectiveSmartMaskOverlayForControls: MaskOverlayMode {
+        if brushEditing && !smartMaskSession.overlayChangedDuringBrush && smartMaskSession.overlay == .off {
+            return .ruby
+        }
         if activeClickMaskLayer != nil, !smartMaskSession.overlayExplicitlySet, !brushEditing {
             return .outline
         }
         return smartMaskSession.overlay
+    }
+
+    /// Restores the user's chosen mask overlay when exiting brush painting (`UX-057`).
+    func endBrushOverlayDefault() {
+        smartMaskSession.overlayChangedDuringBrush = false
+        if let prior = smartMaskSession.overlayBeforeBrush {
+            smartMaskSession.overlayBeforeBrush = nil
+            if smartMaskSession.overlay != prior {
+                smartMaskSession.overlay = prior
+            }
+        }
+    }
+
+    /// Selects `id` and turns on the mask overlay when clicking a layer's `32×18` matte thumbnail (`UX-057`).
+    func showMaskOverlayFromThumbnail(for id: UUID) {
+        selectStyleLayer(id)
+        if effectiveSmartMaskOverlayForControls == .off {
+            setSmartMaskOverlay(smartMaskSession.lastNonOffOverlay)
+        }
+    }
+
+    /// True when Vision fell back to a combined crowd matte (>4 people) on a ready Person mask (`UX-212`).
+    func smartMaskIsCrowdFallback(for id: UUID) -> Bool {
+        guard let layer = displayedStyleLayer(withID: id),
+              layer.mask == .smart,
+              layer.smartMask?.kind == .person,
+              case .ready(let count, let coverage, _, _, _) = smartMaskStatus(for: id),
+              coverage > 0 else { return false }
+        return count == 0 || count > SmartMaskConfig.maximumInstances
+    }
+
+    /// True on video when multiple distinct person counts were observed within the current shot (`UX-212`).
+    func smartMaskPersonCountVariesInShot(for id: UUID) -> Bool {
+        guard isVideo,
+              let layer = displayedStyleLayer(withID: id),
+              layer.mask == .smart,
+              layer.smartMask?.kind == .person else { return false }
+        if smartMaskSession.observedPersonCountShotID != activeShotPictureOwner {
+            smartMaskSession.observedPersonCountShotID = activeShotPictureOwner
+            smartMaskSession.observedPersonCounts.removeAll()
+        }
+        if case .ready(let count, let coverage, _, _, _) = smartMaskStatus(for: id), coverage > 0, count > 0 {
+            smartMaskSession.observedPersonCounts[id, default: []].insert(count)
+        }
+        return (smartMaskSession.observedPersonCounts[id]?.count ?? 0) > 1
+    }
+
+    /// Resolved coverage fraction `0...1` for a smart mask layer (`UX-057`).
+    func smartMaskCoverageFraction(for id: UUID) -> Double? {
+        guard case .ready(_, let coverage, _, _, _) = smartMaskStatus(for: id) else { return nil }
+        return coverage
+    }
+
+    /// Resolved grayscale `CGImage` for a smart mask layer's `32×18` matte thumbnail (`UX-057`).
+    func smartMaskMatteThumbnail(for id: UUID) -> CGImage? {
+        guard let layer = displayedStyleLayer(withID: id),
+              layer.mask == .smart,
+              let config = layer.smartMask else { return nil }
+        if config.kind == .depth {
+            let effectiveDepth = grade.depthMap ?? grade.smartMattes.matte(for: config)?.depthMap
+            return effectiveDepth?.resolvedImage(atEditedTime: isVideo ? playhead : nil, timeline: grade.timeline)?.image
+        }
+        guard let matte = grade.smartMattes.matte(for: config) else { return nil }
+        return matte.resolvedImage(atEditedTime: isVideo ? playhead : nil, timeline: grade.timeline)?.image ?? matte.image
     }
 
     /// Returns a copy of `grade` with runtime `smartMattes`, `stabilisationSolution`, and `depthMap` cleared so
@@ -628,7 +724,14 @@ extension Workspace {
     }
 
     func setSmartMaskOverlay(_ mode: MaskOverlayMode) {
-        smartMaskSession.overlayExplicitlySet = true
+        if brushEditing {
+            if !smartMaskSession.overlayChangedDuringBrush {
+                smartMaskSession.overlayBeforeBrush = smartMaskSession.overlay
+                smartMaskSession.overlayChangedDuringBrush = true
+            }
+        } else {
+            smartMaskSession.overlayExplicitlySet = true
+        }
         if mode != .off {
             smartMaskSession.lastNonOffOverlay = mode
         }

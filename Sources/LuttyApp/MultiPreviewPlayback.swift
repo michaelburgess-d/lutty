@@ -13,10 +13,15 @@ extension Workspace {
         LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
     }
 
-    /// Picture edits the current file on one canvas (it opens the crop as soon as the file is shown), and crop, brush
-    /// and text editing need one canvas, so they show Single until they end.
+    /// Active single-canvas tools (crop, retouch, brush, depth/cinematic focus picking, depth-mask picking,
+    /// and text overlay editing) need one canvas, so they show Single until they end (`B-B4`).
     var singleCanvasToolActive: Bool {
-        (page == .picture && selection != nil) || cropEditing || activeBrushMask != nil
+        cropEditing
+            || retouchEditing
+            || brushEditing
+            || depthSession.isPickingFocus
+            || depthSession.depthMaskPickLayerID != nil
+            || depthSession.cinematicFocus.isPickingSubject
             || (page == .text && selectedTextOverlay != nil)
     }
 
@@ -32,10 +37,20 @@ extension Workspace {
                                        currentIsSelected: currentIsSelected)
     }
 
+    /// True when Multi Preview is chosen with fewer than two selected items (0 or 1) and no single-canvas
+    /// tool is active, so the stage renders the explicit black instructional screen (`IDEAS #7`).
+    var showsMultiNeedsSelectionScreen: Bool {
+        MultiPreviewLayout.needsSelectionScreen(
+            arrangement: layout.arrangement,
+            fileCount: multiPreviewFiles.count,
+            singleCanvasToolActive: singleCanvasToolActive
+        )
+    }
+
     /// Why Multi, chosen, shows Single: the note in the preview's controls row, and the Multi icon's tooltip.
     var multiPreviewSingleReason: String {
         if batchSelection.count < 2 { return "Select two or more files for Multi" }
-        if page == .picture && selection != nil { return "Picture edits one file at a time" }
+        if singleCanvasToolActive { return "Single while editing on one canvas" }
         if !currentIsSelected { return "Showing the current file alone: it isn't selected." }
         return "Single while editing on one canvas"
     }
@@ -50,6 +65,8 @@ final class MultiPreviewCellModel: ObservableObject {
 
     @Published fileprivate(set) var image: CGImage?
     @Published fileprivate(set) var failure: String?
+    /// Native width-over-height aspect of the cell's media, used by `MultiPreviewLayout.dominantAspect` (`UX-032`).
+    @Published fileprivate(set) var contentAspect: CGFloat?
     /// The cell is playing, on its own or with the transport. The model republishes too, for Play Page.
     @Published fileprivate(set) var playing = false {
         didSet { if oldValue != playing { onPlayingChanged?() } }
@@ -196,6 +213,7 @@ final class MultiPreviewModel: ObservableObject {
     /// The files on the page, in order.
     private var files: [URL] = []
     private var cellSize = CGSize.zero
+    private var videoCellSize = CGSize.zero
     private var cache = MultiPreviewFrameCache<CGImage>(capacity: 18)
     private var preparedGrades: [URL: (fingerprint: Data, grade: Grade)] = [:]
     private var inFlight = 0
@@ -232,16 +250,19 @@ final class MultiPreviewModel: ObservableObject {
     // MARK: Page
 
     /// Shows `files` (the current page, in order) in cells of `size` pixels. Starts Multi on first use.
-    func update(files newFiles: [URL], cellSize size: CGSize) {
+    /// When `videoCellSize` is supplied, video cells render to that size so their dedicated bottom playback bar
+    /// never clips or shrinks the video frame (`IDEAS #8`).
+    func update(files newFiles: [URL], cellSize size: CGSize, videoCellSize: CGSize? = nil) {
         let activating = !isActive
         if activating { activate() }
+        let resolvedVideoSize = videoCellSize ?? size
         for (url, cell) in cells where !newFiles.contains(url) {
             cell.tearDown()
             cells[url] = nil
         }
         for url in newFiles where cells[url] == nil {
             let cell = MultiPreviewCellModel(url: url)
-            cell.renderSize = size
+            cell.renderSize = cell.isVideo ? resolvedVideoSize : size
             cell.onPlayingChanged = { [weak self] in
                 self?.objectWillChange.send()
                 self?.syncMultiPreviewPlaybackWithScheduler()
@@ -251,11 +272,15 @@ final class MultiPreviewModel: ObservableObject {
         files = newFiles
         syncMultiPreviewPlaybackWithScheduler()
         audio.keep(Set(newFiles))
-        if size != cellSize {
+        if size != cellSize || resolvedVideoSize != self.videoCellSize {
             cellSize = size
-            for cell in cells.values where cell.renderSize != size {
-                cell.renderSize = size
-                renderLatest(cell)
+            self.videoCellSize = resolvedVideoSize
+            for cell in cells.values {
+                let targetSize = cell.isVideo ? resolvedVideoSize : size
+                if cell.renderSize != targetSize {
+                    cell.renderSize = targetSize
+                    renderLatest(cell)
+                }
             }
         }
         if !activating {
@@ -322,6 +347,17 @@ final class MultiPreviewModel: ObservableObject {
                     guard let self else { return }
                     // Wait for the change to land, then route audio to the new current file.
                     DispatchQueue.main.async { MainActor.assumeIsolated { self.applyAudio() } }
+                }
+            }
+            .store(in: &watches)
+        // Hold-to-Compare applies to the current cell only (`UX-029`).
+        workspace.$compareMode.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if let current = self.workspace.selection, let cell = self.cells[current] {
+                        self.renderLatest(cell)
+                    }
                 }
             }
             .store(in: &watches)
@@ -522,6 +558,9 @@ final class MultiPreviewModel: ObservableObject {
                                                                             onCancel: { request.cancel() })
                 guard !Task.isCancelled, let self, let cell, self.cells[url] === cell else { return }
                 cell.still = (image, scale, input, lensCorrection)
+                if image.extent.height > 0 {
+                    cell.contentAspect = image.extent.width / image.extent.height
+                }
                 self.renderLatest(cell)
             } catch {
                 guard !Task.isCancelled, let cell else { return }
@@ -592,7 +631,11 @@ final class MultiPreviewModel: ObservableObject {
                 player.actionAtItemEnd = .pause
                 cell.prepared = prepared
                 cell.retimedCarrier = carrier
-                cell.geometry = VideoFrameGeometry(naturalSize: size, orientation: transform)
+                let frameGeometry = VideoFrameGeometry(naturalSize: size, orientation: transform)
+                cell.geometry = frameGeometry
+                if frameGeometry.bounds.height > 0 {
+                    cell.contentAspect = frameGeometry.bounds.width / frameGeometry.bounds.height
+                }
                 cell.hasHDRTransfer = VideoTransfer.of(descriptions).isHDR
                 cell.duration = resolvedDuration
                 cell.sourceDuration = sourceDuration
@@ -815,6 +858,22 @@ final class MultiPreviewModel: ObservableObject {
         let isProfileGrid = workspace.layout.multiStyle == .profileGrid
         let gridAspect: ProfileGridAspect? = isProfileGrid ? workspace.layout.profileGridAspect : nil
         let gridOffset: Double = (isProfileGrid && cell.isVideo) ? (grade.reelCover?.gridOffset ?? 0) : 0
+        // Hold-to-Compare applies to the current cell only (`UX-029`).
+        let activeCompare: String? = (cell.url == workspace.selection) ? workspace.compareMode : nil
+        var effectiveGrade = grade
+        if let activeCompare {
+            effectiveGrade.look = nil
+            effectiveGrade.styleLayers = []
+            effectiveGrade.shotMatch = nil
+            for sectionID in effectiveGrade.shotGrades.sectionIDs {
+                effectiveGrade.shotGrades.setShotMatch(nil, for: sectionID)
+            }
+            effectiveGrade.stabilisation.enabled = false
+            effectiveGrade.stabilisationSolution = nil
+            if activeCompare == "normalized" {
+                effectiveGrade.autoAdjustment = nil
+            }
+        }
         let request: MultiPreviewCell.Request
         var pictureOwner: UUID?
         if cell.isVideo {
@@ -822,7 +881,7 @@ final class MultiPreviewModel: ObservableObject {
             let highQuality = requested ?? !cell.isMoving
             if cell.inGap {
                 request = .init(source: CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: geometry.bounds.size)),
-                                grade: grade, time: cell.frameTime, size: cell.renderSize, isGap: true,
+                                grade: effectiveGrade, time: cell.frameTime, size: cell.renderSize, isGap: true,
                                 highQuality: highQuality, viewing: viewing,
                                 profileGridAspect: gridAspect, profileGridOffset: gridOffset)
             } else {
@@ -832,20 +891,20 @@ final class MultiPreviewModel: ObservableObject {
                 } else if let frameTime = cell.frameTime {
                     pictureOwner = ShotFrameOwner.sectionID(at: frameTime, in: cell.segments, mode: .point)
                 }
-                let cellGrade = grade.resolvingShotPicture(for: pictureOwner)
+                let cellGrade = effectiveGrade.resolvingShotPicture(for: pictureOwner)
                 let sourceIsHDR = ViewerSurface.isHighDynamicRange(
                     sourceIsTaggedHDR: cell.hasHDRTransfer,
                     input: cellGrade.input
                 ) && GradeEngine.receivesHDRInputTransform(pixels, input: cellGrade.input)
                 // Clean aperture and natural size, placed exactly as export places them.
-                request = .init(source: geometry.present(pixels, using: engine, input: grade.input), grade: cellGrade,
+                request = .init(source: geometry.present(pixels, using: engine, input: effectiveGrade.input), grade: cellGrade,
                                 time: cell.frameTime, size: cell.renderSize, highQuality: highQuality, viewing: viewing,
                                 profileGridAspect: gridAspect, profileGridOffset: gridOffset,
                                 sourceIsHDR: sourceIsHDR)
             }
         } else {
             guard let still = cell.still else { return }
-            var stillGrade = grade
+            var stillGrade = effectiveGrade
             // Render with the input the still was developed for, as the viewer does.
             stillGrade.input = still.input
             stillGrade.technicalLook = nil
@@ -857,6 +916,9 @@ final class MultiPreviewModel: ObservableObject {
         if request.highQuality {
             var stamp = fingerprint
             stamp += Data(viewing.rawValue.utf8)
+            if let activeCompare {
+                stamp += Data("|compare:\(activeCompare)".utf8)
+            }
             if let gridAspect {
                 stamp += Data("|grid:\(gridAspect.rawValue):\(Int((gridOffset * 1000).rounded()))".utf8)
             }

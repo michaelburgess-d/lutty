@@ -17,9 +17,8 @@ import SwiftUI
 //   seeded as a saved choice when it first appears, so closing or opening sections afterwards is remembered like
 //   any other choice. A palette jump or Collapse All also writes a saved choice, so it counts as the visit and no
 //   starting section is seeded on top of it. Opening a section never enters a mode: no starting section is a tool.
-// - **Reveals** (`LuttyDisclosure(revealed:)`) hold a section open for a tutorial step, a guided example or the
-//   style brush without saving anything. Bulk actions write the saved state underneath; when the reveal ends the
-//   section shows it. A reveal never counts as open for the chevron.
+// - **Reveals** (`LuttyDisclosure(revealed:)`) act as a one-shot expand trigger when flipping true (`IDEAS #1`),
+//   never a permanent collapse lock: the user can always collapse the section via its header or Collapse All.
 // - **Offscreen and conditional sections.** Only the current inspector is mounted. Bulk actions write the saved
 //   state of every registered section in scope, mounted or not, so a section that appears later is already right.
 //   Disclosures bound to a view's or a model's state (`expanded:`) apply `LuttySectionCommand` while mounted;
@@ -119,12 +118,13 @@ enum LuttySectionRegistry {
     ]
 
     private static let styles: [LuttySectionEntry] = [
+        .section("styles.library", .page(.looks)),
+        .section("styles.controls", .page(.looks)),
         .section("styles.layers", .page(.looks)),
         .section("styleLayers.settings", .page(.looks), .defaults(StyleLayerMenu.settingsExpandedKey)),
         .section("styles.mask", .page(.looks)),
-        .section("styles.controls", .page(.looks)),
-        .section("styles.library", .page(.looks)),
         .section("styles.source", .page(.looks)),
+        .section("styles.recipes", .page(.looks)),
         .group("styles.layer.texture", .page(.looks)),
         .group("styles.layer.maskRefine", .page(.looks)),
         .group("styles.controls.light", .page(.looks)),
@@ -137,23 +137,21 @@ enum LuttySectionRegistry {
 
     private static let picture: [LuttySectionEntry] = [
         .section("picture.crop", .page(.picture)),
-        // Opening enters Retouch (`Workspace.beginRetouch`), which can settle a crop draft; closing leaves it.
-        .section("picture.retouch", .page(.picture), .tool),
-        .section("picture.geometry", .page(.picture)),
+        .section("picture.perspective", .page(.picture)),
+        .section("picture.retouch", .page(.picture)),
         .section("picture.depth", .page(.picture)),
-        .section("picture.viewer", .page(.picture)),
         .section("picture.stabilisation", .page(.picture)),
         .group("picture.retouch.sourceTransform", .page(.picture)),
-        .group("picture.perspective", .page(.picture)),
+        .group("picture.depth.fineTune", .page(.picture)),
         .group("picture.depth.bokeh", .page(.picture)),
         .group("picture.stabilisation.advanced", .page(.picture)),
     ]
 
     private static let audio: [LuttySectionEntry] = [
-        .section("audio.track", .page(.audio)),
-        .section("audio.equalizer", .page(.audio)),
         .section("audio.level", .page(.audio)),
         .section("audio.cleanup", .page(.audio)),
+        .section("audio.equalizer", .page(.audio)),
+        .section("audio.track", .page(.audio)),
         .section("audio.match", .page(.audio)),
         .section("audio.waveform", .page(.audio)),
     ]
@@ -271,6 +269,7 @@ enum LuttySectionRegistry {
             .section("settings.editing.enhance", .settings(.editing)),
             .section("settings.editing.styles", .settings(.editing)),
             .section("settings.editing.brushes", .settings(.editing)),
+            .section("settings.editing.shotMatch", .settings(.editing)),
             .section("settings.editing.myAuto", .settings(.editing)),
             .section("settings.editing.places", .settings(.editing)),
             .section("settings.editing.export", .settings(.editing)),
@@ -319,9 +318,8 @@ enum LuttySectionRegistry {
     /// The one section open on a scope's first visit and after Reset UI, from plan 65's disclosure ladder table.
     /// Nil starts the scope fully collapsed (AI Generation, Updates, and the Settings subsections other than
     /// Interface have no starting section yet, and a stateful scope whose condition has passed falls back to the
-    /// person's remembered state). The ids are the sections as they exist today: Audio's Loudness is still titled
-    /// "Level", Text's Add Text is "Text Presets", Workflows' Record Steps is "Record", and Unify's Template is
-    /// "Style"; renaming the titles is each tab plan's work and needs no change here.
+    /// person's remembered state). Audio's Loudness uses `"audio.level"`, Text's Add Text uses `"text.presets"`,
+    /// Workflows' Record Steps uses `"workflows.record"`, and Unify's Template uses `"unify.style"`.
     static func startingSectionID(
         for scope: LuttySectionScope, state: LuttyStartingSectionState = .initial
     ) -> String? {
@@ -519,10 +517,12 @@ final class LuttySectionTracker: ObservableObject {
     }
 }
 
-/// One mounted disclosure's key in its tracker. A class, so `@StateObject` keeps it for the view's life; the app
-/// avoids `@State`.
+/// One mounted disclosure's key and one-shot reveal tracker. A class, so `@StateObject` keeps it for the view's
+/// life; the app avoids `@State`.
 final class LuttySectionReportToken: ObservableObject {
     let id = UUID()
+    var lastRevealed = false
+    var didCheckInitialReveal = false
 }
 
 private struct LuttySectionTrackerKey: EnvironmentKey {

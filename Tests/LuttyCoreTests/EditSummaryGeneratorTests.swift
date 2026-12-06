@@ -90,11 +90,15 @@ struct EditSummaryGeneratorTests {
     }
 
     @Test func textLayersFormatsCountAndEditsSegment() {
+        var singleGrade = Grade()
+        singleGrade.textOverlays = [TextOverlay(kind: .title)]
+        #expect(EditSummaryGenerator.sectionSummary(for: .textLayers, in: EditSummaryInput(grade: singleGrade)) == "1 layer")
+
         var grade = Grade()
         grade.textOverlays = [TextOverlay(kind: .title), TextOverlay(kind: .watermark)]
 
         let input = EditSummaryInput(grade: grade)
-        #expect(EditSummaryGenerator.sectionSummary(for: .textLayers, in: input) == "2")
+        #expect(EditSummaryGenerator.sectionSummary(for: .textLayers, in: input) == "2 layers")
 
         let line = EditSummaryGenerator.editsLine(for: input)
         #expect(line.segments.count == 1)
@@ -112,23 +116,36 @@ struct EditSummaryGeneratorTests {
         grade.audio.noiseReduction = 0.4
 
         let exactPresetInput = EditSummaryInput(grade: grade, selectedEQPreset: .voice)
-        #expect(EditSummaryGenerator.sectionSummary(for: .loudness, in: exactPresetInput) == "−14 LUFS")
-        #expect(EditSummaryGenerator.sectionSummary(for: .equaliser, in: exactPresetInput) == "Voice Boost")
+        #expect(EditSummaryGenerator.sectionSummary(for: .loudness, in: exactPresetInput) == "Normalised · Social −14 LUFS")
+        #expect(EditSummaryGenerator.sectionSummary(for: .equaliser, in: exactPresetInput) == "Speech Boost")
         #expect(EditSummaryGenerator.sectionSummary(for: .audioCleanup, in: exactPresetInput) == "Isolate Voice · Denoise 40%")
         #expect(EditSummaryGenerator.sectionSummary(for: .audioTrack, in: exactPresetInput) == nil)
 
-        // Modifying a band after selecting a preset yields "<Preset> · Modified"
-        grade.audio.bassDB += 2
-        let modifiedPresetInput = EditSummaryInput(grade: grade, selectedEQPreset: .voice)
-        #expect(EditSummaryGenerator.sectionSummary(for: .equaliser, in: modifiedPresetInput) == "Voice Boost · Modified")
+        // Modifying a band after selecting a preset yields "<Preset> · Modified" via audio.eqPresetID provenance
+        grade.audio.bassDB += 5
+        let modifiedPresetInput = EditSummaryInput(grade: grade)
+        #expect(EditSummaryGenerator.sectionSummary(for: .equaliser, in: modifiedPresetInput) == "Speech Boost · Modified")
 
-        // Automatic loudness target uses en-GB "Normalised"
+        // Automatic loudness target uses en-GB "Normalised" (and "Trim" when gain is also set)
         var autoLoudnessGrade = Grade()
         autoLoudnessGrade.audio.normalizeLoudness = true
         autoLoudnessGrade.audio.loudnessTarget = nil
         #expect(
             EditSummaryGenerator.sectionSummary(for: .loudness, in: EditSummaryInput(grade: autoLoudnessGrade))
                 == "Normalised"
+        )
+        autoLoudnessGrade.audio.gainDB = 1.5
+        #expect(
+            EditSummaryGenerator.sectionSummary(for: .loudness, in: EditSummaryInput(grade: autoLoudnessGrade))
+                == "Normalised · Trim +1.5 dB"
+        )
+
+        // Standalone gain without normalisation reads "Gain … dB"
+        var gainOnlyGrade = Grade()
+        gainOnlyGrade.audio.gainDB = 2.0
+        #expect(
+            EditSummaryGenerator.sectionSummary(for: .loudness, in: EditSummaryInput(grade: gainOnlyGrade))
+                == "Gain +2.0 dB"
         )
 
         // Track muted / removed

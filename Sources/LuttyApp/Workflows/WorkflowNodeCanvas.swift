@@ -878,12 +878,12 @@ struct WorkflowNodeCanvas: View {
                 .fill(LuttyTheme.inspector.opacity(0.95))
                 .overlay { Capsule().strokeBorder(tint.opacity(isSelected ? 0.95 : 0.75), lineWidth: isSelected ? 1.5 : 1) }
         }
-        .contextMenu {
-            if isEditable {
-                Button("Disconnect Wire", role: .destructive) {
-                    automation.disconnectGraphEdge(edge.id)
-                }
+        .luttyContextMenu(isEnabled: isEditable) {
+            let menu = LuttyNativeMenu.menu(title: "Wire")
+            LuttyNativeMenu.addItem(to: menu, title: "Disconnect Wire", symbol: "scissors") {
+                automation.disconnectGraphEdge(edge.id)
             }
+            return menu
         }
     }
 
@@ -1039,24 +1039,34 @@ struct WorkflowNodeCanvas: View {
                 setSelectedNodeID(node.id)
             }
             .gesture(nodeDragGesture(for: node))
-            .contextMenu {
-                if isEditable, !node.isInput {
-                    Button(node.enabled ? "Bypass Node (B)" : "Enable Node (B)") {
+            .luttyContextMenu(
+                isEnabled: isEditable && !node.isInput,
+                onOpen: {
+                    setSelectedNodeID(node.id)
+                },
+                makeMenu: {
+                    let menu = LuttyNativeMenu.menu(title: node.displayTitle)
+                    LuttyNativeMenu.addItem(
+                        to: menu,
+                        title: node.enabled ? "Bypass Node (B)" : "Enable Node (B)",
+                        symbol: node.enabled ? "pause.circle" : "power.circle"
+                    ) {
                         automation.toggleGraphNodeEnabled(node.id)
                     }
-                    Button("Duplicate Node (⌘D)") {
+                    LuttyNativeMenu.addItem(to: menu, title: "Duplicate Node (⌘D)", symbol: "plus.square.on.square") {
                         automation.duplicateGraphNode(node.id)
                     }
-                    Button("Tidy Layout") {
+                    LuttyNativeMenu.addItem(to: menu, title: "Tidy Layout", symbol: "rectangle.3.group") {
                         automation.tidyGraphLayout()
                         fitGraph()
                     }
-                    Divider()
-                    Button("Delete Node (⌫)", role: .destructive) {
+                    LuttyNativeMenu.addSeparator(to: menu)
+                    LuttyNativeMenu.addItem(to: menu, title: "Delete Node (⌫)", symbol: "trash") {
                         automation.deleteGraphNode(node.id, healConnections: true)
                     }
+                    return menu
                 }
-            }
+            )
 
             // Input port dot (left center, except `.input`)
             if !node.isInput {

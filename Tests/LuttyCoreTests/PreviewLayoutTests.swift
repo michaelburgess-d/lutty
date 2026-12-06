@@ -665,4 +665,68 @@ struct PreviewLayoutTests {
         )
         #expect(styles.preferences.lanes && styles.effectiveLanes && styles.showsLanes && styles.lanesHeight == 122)
     }
+
+    @Test func customTimelineLanesHeightAndExtraTrayHeightConserveHeightAndRespectMinimumCanvas() {
+        let size = CGSize(width: 840, height: 700)
+        let inputs = PreviewLayout.Inputs(
+            page: "media",
+            preferences: LayoutPreferences(selector: .strip, lanes: true),
+            mode: .editor,
+            media: .video,
+            hasLibraryMedia: true,
+            hasStoredMoments: true,
+            durationReady: true
+        )
+
+        // Default remains unchanged.
+        let baseline = PreviewLayout(in: size, inputs: inputs)
+        #expect(baseline.lanesHeight == 122)
+        #expect(baseline.extraTrayHeight == 0)
+        #expect(baseline.videoControlsHeight == PreviewLayout.transportHeight + 122)
+        #expect(abs(baseline.canvasHeight + baseline.trayHeight - size.height) < 0.001)
+
+        // Custom clip lanes height (e.g. Standard NLE stack with ruler + moments + 2 text rows + video + audio = 194 pt)
+        // plus extra tray banners/pills (e.g. 52 pt).
+        let expanded = PreviewLayout(
+            in: size,
+            inputs: inputs,
+            timelineLanesHeight: 194,
+            extraTrayHeight: 52
+        )
+        #expect(expanded.lanesHeight == 194)
+        #expect(expanded.extraTrayHeight == 52)
+        #expect(expanded.videoControlsHeight == PreviewLayout.transportHeight + 194)
+        #expect(expanded.trayHeight == PreviewLayout.transportHeight + 194 + 52 + expanded.filmstripHeight)
+        #expect(abs(expanded.canvasHeight + expanded.trayHeight - size.height) < 0.001)
+        #expect(abs(expanded.mediaSelectorTop + expanded.filmstripHeight - size.height) < 0.001)
+        #expect(expanded.canvasHeight < baseline.canvasHeight)
+
+        // Custom timelineLanesHeight is ignored when lanes are hidden, while extraTrayHeight (e.g. hidden-edits trace) still applies.
+        let collapsedInputs = PreviewLayout.Inputs(
+            page: "media",
+            preferences: LayoutPreferences(selector: .strip, lanes: false),
+            mode: .editor,
+            media: .video,
+            hasLibraryMedia: true
+        )
+        let collapsed = PreviewLayout(
+            in: size,
+            inputs: collapsedInputs,
+            timelineLanesHeight: 194,
+            extraTrayHeight: 24
+        )
+        #expect(!collapsed.showsLanes && collapsed.lanesHeight == 0)
+        #expect(collapsed.extraTrayHeight == 24)
+        #expect(collapsed.trayHeight == PreviewLayout.transportHeight + 24 + collapsed.filmstripHeight)
+        #expect(abs(collapsed.canvasHeight + collapsed.trayHeight - size.height) < 0.001)
+
+        // Short window still respects minimum canvas floor (>= 1 pt).
+        let short = PreviewLayout(
+            in: CGSize(width: 400, height: 260),
+            inputs: inputs,
+            timelineLanesHeight: 194,
+            extraTrayHeight: 52
+        )
+        #expect(short.canvasHeight >= 1)
+    }
 }

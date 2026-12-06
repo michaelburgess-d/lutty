@@ -499,11 +499,18 @@ extension Workspace {
         model.info.recordingMode = currentRecordingInfoMode
 
         let isReferenceTab = page == .settings || page == .help || page == .updates
-        model.info.identity = selection.map { url in
-            InfoIdentity(
+        if let url = selection {
+            model.info.identity = InfoIdentity(
                 fileName: url.lastPathComponent,
                 detail: isReferenceTab ? nil : currentIdentityDetail(for: url),
                 isEdited: isEdited(url),
+                muted: isReferenceTab
+            )
+        } else if let displayName = externalViewerDisplayName, !displayName.isEmpty {
+            model.info.identity = InfoIdentity(
+                fileName: "Viewer on \(displayName)",
+                detail: nil,
+                isEdited: false,
                 muted: isReferenceTab
             )
         }
@@ -674,6 +681,41 @@ extension Workspace {
                 tooltipDetail: "Crop mode is active. Click to focus Picture › Crop."
             )
         }
+        if cinematicFocusOverlayActive {
+            return InfoMode(
+                name: "Cinematic Focus",
+                detail: nil,
+                kind: .tool,
+                tooltipDetail: "Subject picking for Cinematic Focus is active. Click to cancel or press Esc."
+            )
+        }
+        if depthFocusOverlayActive || depthMaskPickOverlayActive {
+            return InfoMode(
+                name: "Pick Focus",
+                detail: nil,
+                kind: .tool,
+                tooltipDetail: "Depth focus picking is active. Click to cancel or press Esc."
+            )
+        }
+        if let compareMode {
+            let label = compareMode == "creative" ? "Before Styles" : "Original"
+            return InfoMode(
+                name: "Comparing",
+                detail: label,
+                kind: .tool,
+                tooltipDetail: compareMode == "creative"
+                    ? "Comparing before creative styles. Release Compare to return to the edited view."
+                    : "Comparing to the original picture. Release Compare to return to the edited view."
+            )
+        }
+        if isComparingMatchReference && viewerReferenceCompareAllowed {
+            return InfoMode(
+                name: "Comparing",
+                detail: "Reference",
+                kind: .tool,
+                tooltipDetail: "Comparing against the Shot Match reference. Press Esc to return to the edited view."
+            )
+        }
         return nil
     }
 
@@ -758,6 +800,9 @@ extension Workspace {
             let w = Int(sourceSize.width.rounded())
             let h = Int(sourceSize.height.rounded())
             parts.append("\(w)×\(h)")
+        }
+        if let displayName = externalViewerDisplayName, !displayName.isEmpty {
+            parts.append("Viewer on \(displayName)")
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }

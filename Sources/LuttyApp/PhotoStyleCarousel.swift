@@ -30,7 +30,7 @@ struct PhotoStyleCarousel: View {
                     let repeated = EditorLabels.repeatedTitles(styles.map(\.title))
                     ForEach(styles) { look in
                         StyleTile(title: look.title, look: look, workspace: workspace, photo: photo,
-                                  qualifier: workspace.styleQualifier(look, repeated: repeated))
+                                  qualifier: workspace.styleKindQualifier(look, repeated: repeated))
                             .frame(width: StyleTile.carouselWidth)
                     }
                 }

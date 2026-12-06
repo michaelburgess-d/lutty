@@ -321,8 +321,18 @@ struct MediaSelector: View {
         .popover(isPresented: $interaction.showsFilters, arrowEdge: .top) {
             SelectorFilterPopover(workspace: workspace)
         }
-        .contextMenu {
-            Button("Clear Filters", action: workspace.clearAllMediaFilters).disabled(!active)
+        .luttyContextMenu {
+            let menu = LuttyNativeMenu.menu(title: "Filter Media")
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Clear Filters",
+                symbol: "line.3.horizontal.decrease.circle",
+                enabled: active,
+                toolTip: active ? "Show every file in the library. The selection does not change." : "No filters are active."
+            ) {
+                workspace.clearAllMediaFilters()
+            }
+            return menu
         }
         .accessibilityLabel("Filter Media")
         .accessibilityValue(!active ? "Showing all media"
@@ -445,7 +455,9 @@ struct MediaSelector: View {
             ), arrowEdge: .top) {
                 recordAttachmentPopover(for: url)
             }
-            .contextMenu { tileMenu(url, role: role, selected: selected, current: current) }
+            .luttyContextMenu(isEnabled: role != .storyboardMembership) {
+                tileNativeMenu(url, role: role, selected: selected, current: current)
+            }
             .accessibilityLabel(title)
             .accessibilityHint(accessibilityHint(url, role: role, selected: selected))
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -919,7 +931,9 @@ struct MediaSelector: View {
             ), arrowEdge: .top) {
                 recordAttachmentPopover(for: url)
             }
-            .contextMenu { tileMenu(url, role: role, selected: selected, current: current) }
+            .luttyContextMenu(isEnabled: role != .storyboardMembership) {
+                tileNativeMenu(url, role: role, selected: selected, current: current)
+            }
             .accessibilityLabel(title)
             .accessibilityHint(accessibilityHint(url, role: role, selected: selected))
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -1267,100 +1281,104 @@ struct MediaSelector: View {
         .frame(width: 220)
     }
 
-    @ViewBuilder
-    private func tileMenu(_ url: URL, role: TraySelectorRole, selected: Bool, current: Bool) -> some View {
+    private func tileNativeMenu(_ url: URL, role: TraySelectorRole, selected: Bool, current: Bool) -> NSMenu? {
         switch role {
         case .choose:
-            Button(selected ? "Deselect" : "Select") { workspace.toggleSelection(url, extends: false) }
-            if !current {
-                Button("Show in Preview") { workspace.chooseMedia(url, modifiers: []) }
-            }
-            Button("Make Reel from Selection") { workspace.makeReelFromSelection() }
-                .disabled(workspace.batchSelection.isEmpty)
-            if workspace.batchSelection.count >= 2 {
-                Button("Compose Selected in Record › Composite…") {
-                    workspace.composeSelectedInComposite()
-                }
-            }
-            if MediaFormats.isVideo(url) {
-                Button("Open in Composite (Regions…)") { workspace.openInComposite(url) }
-            }
-            Divider()
-            MediaMarkMenu(current: workspace.workflow.mark(for: url), enabled: workspace.libraryMarksLoaded) { workspace.markMedia($0, urls: [url]) }
-            CullGroupMenu(workspace: workspace, cull: cull, url: url)
-            MediaVersionsMenu(workspace: workspace, versions: versions, url: url)
-            Divider()
-            Button("Quick Look Original", systemImage: "eye") { workspace.toggleQuickLookOriginal(url) }
-            Divider()
-            EditClipboardMenuItems(workspace: workspace, source: url, targets: workspace.editPasteTargets(clicked: url))
-            Divider()
-            ShotMatchTileMenuItems(workspace: workspace, url: url)
+            return MediaTileNativeMenu.chooseMenu(
+                workspace: workspace,
+                cull: cull,
+                versions: versions,
+                url: url,
+                selectable: true,
+                selected: selected,
+                current: current,
+                includeTrayActions: true
+            )
         case .storyboardMembership:
-            EmptyView()
+            return nil
         case .compositeSources:
             let composite = workspace.record.composite
             let inComposite = !composite.sources(matching: url).isEmpty
-            Menu("Add to Composite as") {
-                Button("Camera") { composite.addSourceURL(url, preferredRole: .camera) }
-                Button("Screen") { composite.addSourceURL(url, preferredRole: .screen) }
-                Button("Slides") { composite.addSourceURL(url, preferredRole: .content) }
-                Button("Background") { composite.addSourceURL(url, preferredRole: .background) }
-                Button("Voice") { composite.addSourceURL(url, preferredRole: .voice) }
-                Button("Music") { composite.addSourceURL(url, preferredRole: .music) }
+            let menu = LuttyNativeMenu.menu(title: workspace.mediaTitle(url))
+            LuttyNativeMenu.addSubmenu(to: menu, title: "Add to Composite as") { submenu in
+                LuttyNativeMenu.addItem(to: submenu, title: "Camera") { composite.addSourceURL(url, preferredRole: .camera) }
+                LuttyNativeMenu.addItem(to: submenu, title: "Screen") { composite.addSourceURL(url, preferredRole: .screen) }
+                LuttyNativeMenu.addItem(to: submenu, title: "Slides") { composite.addSourceURL(url, preferredRole: .content) }
+                LuttyNativeMenu.addItem(to: submenu, title: "Background") { composite.addSourceURL(url, preferredRole: .background) }
+                LuttyNativeMenu.addItem(to: submenu, title: "Voice") { composite.addSourceURL(url, preferredRole: .voice) }
+                LuttyNativeMenu.addItem(to: submenu, title: "Music") { composite.addSourceURL(url, preferredRole: .music) }
                 if MediaFormats.isStill(url) {
-                    Divider()
-                    Button("Image Overlay") { composite.addStudioImagePart(from: url) }
+                    LuttyNativeMenu.addSeparator(to: submenu)
+                    LuttyNativeMenu.addItem(to: submenu, title: "Image Overlay") { composite.addStudioImagePart(from: url) }
                 }
             }
             if let slotRole = selectedCompositeSlotRole() {
-                Button("Assign to Selected Layout Slot") {
+                LuttyNativeMenu.addItem(to: menu, title: "Assign to Selected Layout Slot") {
                     composite.addSourceURL(url, assignToSlotRole: slotRole)
                 }
             }
             if MediaFormats.isVideo(url) {
-                Button("Open as Single-Recording Composite (Regions…)") {
+                LuttyNativeMenu.addItem(to: menu, title: "Open as Single-Recording Composite (Regions…)") {
                     workspace.openInComposite(url)
                 }
             }
             if inComposite {
-                Button("Remove from Composite", role: .destructive) {
+                LuttyNativeMenu.addItem(to: menu, title: "Remove from Composite", symbol: "trash") {
                     composite.removeSources(matching: url)
                 }
             }
             if MediaFormats.isVideo(url) || MediaFormats.isStill(url) {
-                Divider()
-                Button("Grade / Trim Source in Editor…") {
+                LuttyNativeMenu.addSeparator(to: menu)
+                LuttyNativeMenu.addItem(to: menu, title: "Grade / Trim Source in Editor…") {
                     workspace.openSourceInEditorFromComposite(url)
                 }
             }
+            return menu
         case .recordAttachments:
             let rec = workspace.record
             let canEditAttachments = rec.phase == .idle
-            Button("Set as Background") { rec.setAttachment(url, for: .background) }
-                .disabled(!canEditAttachments)
-            Button("Set as Content") { rec.setContentAttachment(url) }
-                .disabled(!canEditAttachments)
-            Button("Set as Content 1") { rec.setAttachment(url, for: .content1) }
-                .disabled(!canEditAttachments)
-            Button("Set as Content 2") { rec.setAttachment(url, for: .content2) }
-                .disabled(!canEditAttachments)
+            let recordingReason = canEditAttachments ? nil : "Stop recording before changing attachments."
+            let menu = LuttyNativeMenu.menu(title: workspace.mediaTitle(url))
+            LuttyNativeMenu.addItem(to: menu, title: "Set as Background", symbol: "photo",
+                                    enabled: canEditAttachments, toolTip: recordingReason) {
+                rec.setAttachment(url, for: .background)
+            }
+            LuttyNativeMenu.addItem(to: menu, title: "Set as Content", symbol: "film",
+                                    enabled: canEditAttachments, toolTip: recordingReason) {
+                rec.setContentAttachment(url)
+            }
+            LuttyNativeMenu.addItem(to: menu, title: "Set as Content 1", symbol: "1.square",
+                                    enabled: canEditAttachments, toolTip: recordingReason) {
+                rec.setAttachment(url, for: .content1)
+            }
+            LuttyNativeMenu.addItem(to: menu, title: "Set as Content 2", symbol: "2.square",
+                                    enabled: canEditAttachments, toolTip: recordingReason) {
+                rec.setAttachment(url, for: .content2)
+            }
             if MediaFormats.isStill(url) {
-                Button("Add as Image Overlay") { rec.addImageOverlayAttachment(url) }
-                    .disabled(!canEditAttachments)
+                LuttyNativeMenu.addItem(to: menu, title: "Add as Image Overlay", symbol: "photo.badge.plus",
+                                        enabled: canEditAttachments, toolTip: recordingReason) {
+                    rec.addImageOverlayAttachment(url)
+                }
             }
-            Divider()
+            LuttyNativeMenu.addSeparator(to: menu)
             if let takeDir = rec.takeDirectory(containing: url) {
-                Button("Open Take in Review") { rec.openTakeInReview(takeDirectory: takeDir) }
+                LuttyNativeMenu.addItem(to: menu, title: "Open Take in Review", symbol: "play.rectangle") {
+                    rec.openTakeInReview(takeDirectory: takeDir)
+                }
             }
-            Button("Open in Composite") {
+            LuttyNativeMenu.addItem(to: menu, title: "Open in Composite", symbol: "rectangle.3.group") {
                 rec.section = .composite
                 rec.composite.addSourceURL(url)
             }
             if rec.attachmentBadge(for: url) != nil {
-                Divider()
-                Button("Remove Attachment", role: .destructive) { rec.clearAttachment(for: url) }
-                    .disabled(!canEditAttachments)
+                LuttyNativeMenu.addSeparator(to: menu)
+                LuttyNativeMenu.addItem(to: menu, title: "Remove Attachment", symbol: "trash",
+                                        enabled: canEditAttachments, toolTip: recordingReason) {
+                    rec.clearAttachment(for: url)
+                }
             }
+            return menu
         }
     }
 
@@ -1707,5 +1725,266 @@ private final class RecordChanges: ObservableObject {
                 .sink { [weak self] _ in self?.objectWillChange.send() }
                 .store(in: &cancellables)
         }
+    }
+}
+
+/// Shared native AppKit `NSMenu` builder for media tiles in `MediaPanel` and `MediaSelector` (`IDEAS #4`).
+@MainActor
+enum MediaTileNativeMenu {
+    static func chooseMenu(
+        workspace: Workspace,
+        cull: CullController,
+        versions: MediaVersionsController,
+        url: URL,
+        selectable: Bool,
+        selected: Bool,
+        current: Bool,
+        includeTrayActions: Bool
+    ) -> NSMenu {
+        let menu = LuttyNativeMenu.menu(title: workspace.mediaTitle(url))
+
+        if selectable {
+            LuttyNativeMenu.addItem(to: menu, title: selected ? "Deselect" : "Select") {
+                workspace.toggleSelection(url, extends: false)
+            }
+        }
+        if includeTrayActions {
+            if !current {
+                LuttyNativeMenu.addItem(to: menu, title: "Show in Preview") {
+                    workspace.chooseMedia(url, modifiers: [])
+                }
+            }
+            let hasSelection = !workspace.batchSelection.isEmpty
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Make Reel from Selection",
+                enabled: hasSelection,
+                toolTip: hasSelection ? "Create a Unify reel from the selected files." : "Select one or more files first."
+            ) {
+                workspace.makeReelFromSelection()
+            }
+            if workspace.batchSelection.count >= 2 {
+                LuttyNativeMenu.addItem(to: menu, title: "Compose Selected in Composite…") {
+                    workspace.composeSelectedInComposite()
+                }
+            }
+            if MediaFormats.isVideo(url) {
+                LuttyNativeMenu.addItem(to: menu, title: "Open in Composite (Regions…)") {
+                    workspace.openInComposite(url)
+                }
+            }
+        }
+        if selectable || includeTrayActions {
+            LuttyNativeMenu.addSeparator(to: menu)
+        }
+
+        // Triage marks
+        let currentMark = workspace.workflow.mark(for: url)
+        let marksLoaded = workspace.libraryMarksLoaded
+        for mark in MediaMark.allCases {
+            let isCurrentMark = mark == currentMark
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: mark.title,
+                symbol: mark.icon,
+                checked: isCurrentMark && mark != .unmarked,
+                enabled: marksLoaded && !isCurrentMark,
+                toolTip: !marksLoaded ? "Library marks are still loading." : nil
+            ) {
+                workspace.markMedia(mark, urls: [url])
+            }
+        }
+
+        // Cull burst group actions
+        if let group = cull.group(for: url) {
+            LuttyNativeMenu.addSeparator(to: menu)
+            let bestPicked = workspace.workflow.mark(for: group.bestURL) == .pick
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Pick Best in Group",
+                symbol: "star",
+                enabled: marksLoaded && !bestPicked,
+                toolTip: !marksLoaded ? "Library marks are still loading."
+                    : (bestPicked ? "Best shot in this group is already picked." : nil)
+            ) {
+                workspace.cullPickBest(inGroupOf: url)
+            }
+            let othersRejected = group.members.allSatisfy { $0 == url || workspace.workflow.mark(for: $0) == .reject }
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Reject Others in Group",
+                symbol: "xmark.circle",
+                enabled: marksLoaded && !othersRejected,
+                toolTip: !marksLoaded ? "Library marks are still loading."
+                    : (othersRejected ? "All other shots in this group are already rejected." : nil)
+            ) {
+                workspace.cullRejectOthers(keeping: url)
+            }
+        }
+
+        // Clip-version stack actions
+        if let stack = versions.stack(for: url) {
+            let member = versions.member(for: url)
+            let isKeeper = versions.isKeeper(url)
+            let hasDuplicates = stack.members.contains { MediaVersions.isFlaggedDuplicate($0, in: stack) }
+            let confirmedTrims = versions.confirmedTrimMembers(in: stack)
+
+            LuttyNativeMenu.addSeparator(to: menu)
+            let keeperPicked = workspace.workflow.mark(for: stack.keeperURL) == .pick
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Pick Keeper",
+                symbol: "film.stack",
+                enabled: marksLoaded && !keeperPicked,
+                toolTip: !marksLoaded ? "Library marks are still loading."
+                    : (keeperPicked ? "Keeper is already marked Pick." : nil)
+            ) {
+                workspace.pickVersionKeeper(for: url)
+            }
+            if hasDuplicates {
+                LuttyNativeMenu.addItem(
+                    to: menu,
+                    title: "Reject Duplicates in Stack",
+                    symbol: "xmark.circle",
+                    enabled: marksLoaded,
+                    toolTip: !marksLoaded ? "Library marks are still loading." : nil
+                ) {
+                    workspace.rejectVersionDuplicates(inStackOf: url)
+                }
+            }
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Reject Other Versions",
+                symbol: "minus.circle",
+                enabled: marksLoaded,
+                toolTip: !marksLoaded ? "Library marks are still loading." : nil
+            ) {
+                workspace.rejectOtherVersions(keeping: url)
+            }
+            if let member, member.isConfirmedTrim, member.range?.isValid == true {
+                LuttyNativeMenu.addItem(to: menu, title: "Add Trim Moment to Keeper", symbol: "bookmark.fill") {
+                    workspace.addTrimMoment(for: url)
+                }
+            } else if isKeeper, !confirmedTrims.isEmpty {
+                let trimTitle = confirmedTrims.count == 1
+                    ? "Add Trim Moment to Keeper"
+                    : "Add \(confirmedTrims.count) Trim Moments to Keeper"
+                LuttyNativeMenu.addItem(to: menu, title: trimTitle, symbol: "bookmark.fill") {
+                    workspace.addConfirmedTrimMoments(inStackOf: url)
+                }
+            }
+        }
+
+        // Preview & Composite shortcuts
+        LuttyNativeMenu.addSeparator(to: menu)
+        LuttyNativeMenu.addItem(to: menu, title: "Quick Look Original", symbol: "eye") {
+            workspace.toggleQuickLookOriginal(url)
+        }
+        if !includeTrayActions {
+            if workspace.batchSelection.count >= 2 {
+                LuttyNativeMenu.addItem(to: menu, title: "Compose Selected in Composite…") {
+                    workspace.composeSelectedInComposite()
+                }
+            }
+            if MediaFormats.isVideo(url) {
+                LuttyNativeMenu.addItem(to: menu, title: "Open in Composite (Regions…)") {
+                    workspace.openInComposite(url)
+                }
+            }
+        }
+
+        // Copy / Paste Edits
+        LuttyNativeMenu.addSeparator(to: menu)
+        let pasteTargets = selectable ? workspace.editPasteTargets(clicked: url) : Set<URL>()
+        let canPaste = !pasteTargets.isEmpty && workspace.canPasteEdits
+        let pasteDisabledReason = pasteTargets.isEmpty
+            ? "Add this item to the library before pasting edits."
+            : "Copy edits from another item first."
+        LuttyNativeMenu.addItem(to: menu, title: "Copy Edits", symbol: "doc.on.doc") {
+            workspace.copyEdits(from: url)
+        }
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: "Paste Edits",
+            symbol: "doc.on.clipboard",
+            enabled: canPaste,
+            toolTip: canPaste ? nil : pasteDisabledReason
+        ) {
+            workspace.pasteEdits(to: pasteTargets)
+        }
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: "Paste Edits Special…",
+            symbol: "list.bullet.clipboard",
+            enabled: canPaste,
+            toolTip: canPaste ? nil : pasteDisabledReason
+        ) {
+            workspace.pasteEditsSpecial(to: pasteTargets)
+        }
+        let previous = workspace.previousEditedMedia(excluding: url)
+        let previousTitle = previous.map { "Same as " + workspace.mediaTitle($0) } ?? "Same as Previous"
+        let canApplyPrevious = previous != nil && !EditClipboard.shared.applying
+            && pasteTargets.contains(where: { $0 != previous })
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: previousTitle,
+            symbol: "arrow.uturn.backward",
+            enabled: canApplyPrevious,
+            toolTip: canApplyPrevious ? nil : "Edit another item first."
+        ) {
+            workspace.applyPreviousEdits(to: pasteTargets, relativeTo: url)
+        }
+
+        // Shot Match actions (tray selector)
+        if includeTrayActions {
+            LuttyNativeMenu.addSeparator(to: menu)
+            let currentSelection = workspace.selection
+            let isMatchRunning = workspace.shotMatchState.isRunning
+            let canEditMatch = workspace.canEditActiveShotMatch
+            let matchTargetTitle: String = {
+                if workspace.isEditingShotPicture, let shot = workspace.activeShotPictureShot {
+                    return "Match Shot \(shot.index) to This"
+                }
+                return "Match Current File to This"
+            }()
+            let canUseReference = currentSelection != nil && canEditMatch && !isMatchRunning
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Use as Match Reference",
+                enabled: canUseReference,
+                toolTip: canUseReference
+                    ? "Choose this item as the reference in the Match to… picker."
+                    : (isMatchRunning ? "Wait for the current shot match to finish." : "Select a file to match first.")
+            ) {
+                workspace.openMatchPicker(pendingReference: url)
+            }
+            let canMatchCurrent = currentSelection != nil && currentSelection != url && canEditMatch && !isMatchRunning
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: matchTargetTitle,
+                enabled: canMatchCurrent,
+                toolTip: canMatchCurrent
+                    ? "Compute and apply a Match Layer on the item in the preview, using this item as the reference."
+                    : (currentSelection == url ? "This file is already the current preview." : "Select another file to match to this reference.")
+            ) {
+                workspace.matchCurrent(to: .file(url: url))
+            }
+            if workspace.batchSelection.count >= 2 {
+                let canMatchBatch = workspace.canMatchSelection(to: url) && !isMatchRunning
+                LuttyNativeMenu.addItem(
+                    to: menu,
+                    title: "Match All Selected to This",
+                    enabled: canMatchBatch,
+                    toolTip: canMatchBatch
+                        ? "Match every selected item to this reference frame. One Undo restores them all."
+                        : "Select at least one other file to match to this reference."
+                ) {
+                    workspace.matchSelectedMedia(to: .file(url: url), targets: workspace.batchSelection)
+                }
+            }
+        }
+
+        LuttyNativeMenu.trimTrailingSeparators(in: menu)
+        return menu
     }
 }

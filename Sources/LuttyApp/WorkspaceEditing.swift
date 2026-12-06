@@ -96,6 +96,8 @@ extension Workspace {
         next.textOverlays.append(overlay)
         edit("Add " + preset.kind.title, scope: .text, grade: next)
         selectedTextOverlay = overlay.id
+        LuttySectionRegistry.open("text.layers")
+        TextInlineEditFocusBus.shared.focus(overlay.id, selectAll: true)
     }
 
     func edit(_ label: String, scope: EditScope, grade next: Grade, resetCuts: Bool = false) {

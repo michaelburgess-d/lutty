@@ -326,4 +326,19 @@ struct EnhanceTests {
         #expect(!result.matchesChangedFields(for: .frame, in: current))
         #expect(result.reverting(.frame, in: current) == nil)
     }
+
+    @Test func statusPlansPlainLanguageStatesForPhotoAndVideoFrontDoor() {
+        let stillStatus = Enhance.status(for: Grade(), source: Self.still)
+        #expect(stillStatus.map(\.step) == [.audio])
+        #expect(stillStatus.map(\.state) == [.unavailable])
+
+        let videoStatus = Enhance.status(for: Grade(), source: Self.clip)
+        #expect(videoStatus.isEmpty)
+
+        var skipped = Enhance.Options()
+        skipped.declined = [.frame]
+        let videoWithDeclined = Enhance.status(for: Grade(), source: Self.clip, options: skipped)
+        #expect(videoWithDeclined.map(\.step) == [.frame])
+        #expect(videoWithDeclined.map(\.state) == [.off])
+    }
 }

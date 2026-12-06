@@ -84,7 +84,7 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                         .padding(.horizontal, LuttyTheme.paneInset)
                         .padding(.top, 6)
                 }
-                if page == .looks {
+                if page == .looks && workspace.showsStylesTargetHeader {
                     StylesEditingTargetHeader(workspace: workspace)
                         .padding(.horizontal, LuttyTheme.paneInset)
                         .padding(.top, 10)
@@ -147,9 +147,9 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
     }
 }
 
-/// Draggable 1 pt divider between Preview and Inspector (`UX-288`) with an invisible 6 pt hit strip centred on
-/// the line, `300...520 pt` range, light detents at `340` and `378 pt`, mirrored drag direction in left-bias
-/// mode (`UX-134`), double-click reset to automatic width, and horizontal resize cursor on hover.
+/// Draggable 1 pt divider between Preview and Inspector (`UX-288`, `IDEAS #6`) with an invisible 6 pt hit strip
+/// centred on the line, `300...520 pt` range, light detents at `368` and `396 pt`, mirrored drag direction in
+/// left-bias mode (`UX-134`), double-click reset to automatic width, and horizontal resize cursor on hover.
 @MainActor
 private struct InspectorResizeDivider: View {
     let workspace: Workspace

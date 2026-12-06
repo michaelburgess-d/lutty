@@ -24,6 +24,7 @@ struct StabilisationControls: View {
         LuttyDisclosure("Stabilisation", id: "picture.stabilisation",
                         systemImage: "camera.metering.center.weighted",
                         detail: headerDetail, busy: isAvailable && session.isAnalysing,
+                        expanded: isAvailable ? nil : .constant(false),
                         revealed: isAvailable && revealsStabilisation) {
             content
         }
@@ -36,7 +37,7 @@ struct StabilisationControls: View {
                 .foregroundStyle(LuttyTheme.accent)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
-                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
+                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.badgeCornerRadius) }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Reanalyse camera motion")
                 .optionTooltip("Reanalyse", detail: "Recompute motion analysis for this clip.")
@@ -44,6 +45,7 @@ struct StabilisationControls: View {
         }
         .resetAction(title: "Reset Stabilisation",
                      detail: "Turn off stabilisation and restore its default settings.",
+                     target: "off",
                      disabled: !workspace.canResetStabilisation) {
             workspace.resetStabilisation()
         }
@@ -138,28 +140,48 @@ struct StabilisationControls: View {
         }
     }
 
-    // MARK: - Idle
+    // MARK: - Idle (UX-069 pre-analysis controls + crop-cost feedforward)
 
     private var idleView: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                workspace.enableStabilisation()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "camera.metering.center.weighted")
-                    Text("Stabilise Video")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+        let defaultCropInPercent = Int((StabilisationSettings.defaultMaxZoom * 100).rounded())
+        let settings = workspace.grade.stabilisation
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    workspace.enableStabilisation()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "camera.metering.center.weighted")
+                        Text("Stabilise Video")
+                            .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(LuttyButtonStyle(prominent: true))
-            .accessibilityLabel("Enable video stabilisation")
-            .optionTooltip("Enable Stabilisation",
-                           detail: "Smooths handheld camera shake on-device using Vision motion analysis.",
-                           action: .toggleStabilisation)
-            .tutorialTarget(.stabilise, enabled: workspace.isVideo && workspace.selection != nil)
+                .buttonStyle(LuttyButtonStyle(prominent: true))
+                .accessibilityLabel("Enable video stabilisation")
+                .optionTooltip("Enable Stabilisation",
+                               detail: "Smooths handheld camera shake on-device using Vision motion analysis.",
+                               action: .toggleStabilisation)
+                .tutorialTarget(.stabilise, enabled: workspace.isVideo && workspace.selection != nil)
 
-            OnDeviceBadge(detail: badgeDetail)
+                Text("Steadies handheld shake by zooming in up to \(defaultCropInPercent)% (Max Crop-In, adjustable after analysis). Smooth keeps pans; Tripod locks the frame. Analysis runs in the background; settings stay undoable.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                OnDeviceBadge(detail: badgeDetail)
+            }
+
+            // Preview of ready controls disabled in place so enabling after analysis has zero layout jump (UX-069).
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Run Stabilise Video to adjust")
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .foregroundStyle(LuttyTheme.secondary)
+                stabilisationParametersGroup(settings: settings, includeAdvanced: false)
+                    .disabled(true)
+                    .opacity(0.55)
+            }
+            .optionTooltip("Stabilisation Settings", detail: "Run Stabilise Video to adjust Mode, Strength, Max Crop-In, and Framing.")
         }
     }
 
@@ -182,57 +204,77 @@ struct StabilisationControls: View {
                                action: .toggleStabilisation)
                 .tutorialTarget(.stabilise, enabled: !settings.enabled)
 
-            VStack(alignment: .leading, spacing: 10) {
-                LuttyFormRow("Mode") {
-                    Picker("Stabilisation mode", selection: modeBinding) {
-                        Text("Smooth").tag(StabilisationSettings.Mode.smooth)
-                        Text("Tripod").tag(StabilisationSettings.Mode.tripod)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .accessibilityLabel("Stabilisation mode")
-                    .accessibilityValue(settings.mode.title)
-                }
-                .optionTooltip("Mode",
-                               detail: "Smooth dampens hand shake while keeping pans and tilts. Tripod locks the frame to a single reference pose.")
+            stabilisationParametersGroup(settings: settings, includeAdvanced: true)
+                .disabled(!settings.enabled)
+                .opacity(settings.enabled ? 1 : 0.55)
 
-                if settings.mode == .smooth {
-                    stabilisationSlider(
-                        "Strength",
-                        accessibilityName: "Stabilisation strength",
-                        value: strengthBinding,
-                        range: StabilisationSettings.strengthRange,
-                        step: 0.01,
-                        readout: "\(Int((settings.strength * 100).rounded()))%",
-                        resetTo: StabilisationSettings.defaultStrength,
-                        detail: "Controls how aggressively camera movement is smoothed. Higher values require more zoom."
-                    )
+            if settings.enabled, let solution = workspace.activeStabilisationSolution {
+                if solution.clampedFrameCount > 0 {
+                    // No banner button: the remedy is the Max Crop-In slider directly above, named in the text.
+                    LuttyErrorBanner(driftWarningText(for: solution, maxZoom: settings.maxZoom))
                 }
+                Text(framingReadout(for: solution, settings: settings))
+                    .font(LuttyTheme.secondaryFont.monospacedDigit())
+                    .foregroundStyle(LuttyTheme.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Stabilisation framing summary")
+            }
+        }
+    }
 
+    private func stabilisationParametersGroup(settings: StabilisationSettings, includeAdvanced: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            LuttyFormRow("Mode") {
+                Picker("Stabilisation mode", selection: modeBinding) {
+                    Text("Smooth").tag(StabilisationSettings.Mode.smooth)
+                    Text("Tripod").tag(StabilisationSettings.Mode.tripod)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityLabel("Stabilisation mode")
+                .accessibilityValue(settings.mode.title)
+            }
+            .optionTooltip("Mode",
+                           detail: "Smooth dampens hand shake while keeping pans and tilts. Tripod locks the frame to a single reference pose.")
+
+            if settings.mode == .smooth {
                 stabilisationSlider(
-                    "Max Zoom",
-                    accessibilityName: "Maximum stabilisation zoom",
-                    value: maxZoomBinding,
-                    range: StabilisationSettings.maxZoomRange,
+                    "Strength",
+                    accessibilityName: "Stabilisation strength",
+                    value: strengthBinding,
+                    range: StabilisationSettings.strengthRange,
                     step: 0.01,
-                    readout: "\(Int((settings.maxZoom * 100).rounded()))%",
-                    resetTo: StabilisationSettings.defaultMaxZoom,
-                    detail: "Limits how far Lutty zooms in to hide warped edges. Extreme bumps softly relax instead of adding black bars."
+                    readout: "\(Int((settings.strength * 100).rounded()))%",
+                    resetTo: StabilisationSettings.defaultStrength,
+                    detail: "Controls how aggressively camera movement is smoothed. Higher values require more crop-in."
                 )
+            }
 
-                LuttyFormRow("Framing") {
-                    Picker("Stabilisation framing", selection: framingBinding) {
-                        Text("Crop to Fill").tag(StabilisationSettings.Framing.cropToFill)
-                        Text("Fit (Border)").tag(StabilisationSettings.Framing.keepFullFrame)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .accessibilityLabel("Stabilisation framing")
-                    .accessibilityValue(settings.framing.title)
+            stabilisationSlider(
+                "Max Crop-In",
+                accessibilityName: "Maximum stabilisation crop-in",
+                value: maxZoomBinding,
+                range: StabilisationSettings.maxZoomRange,
+                step: 0.01,
+                readout: "\(Int((settings.maxZoom * 100).rounded()))%",
+                resetTo: StabilisationSettings.defaultMaxZoom,
+                detail: "Limits how far Lutty crops in to hide warped edges. Extreme bumps softly relax instead of adding black bars."
+            )
+
+            LuttyFormRow("Framing") {
+                Picker("Stabilisation framing", selection: framingBinding) {
+                    Text("Crop to Fill").tag(StabilisationSettings.Framing.cropToFill)
+                    Text("Fit (Border)").tag(StabilisationSettings.Framing.keepFullFrame)
                 }
-                .optionTooltip("Framing",
-                               detail: "Crop to Fill zooms in by the minimum needed to hide black edges. Keep Full Frame shows raw warp edges.")
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityLabel("Stabilisation framing")
+                .accessibilityValue(settings.framing.title)
+            }
+            .optionTooltip("Framing",
+                           detail: "Crop to Fill crops in by the minimum needed to hide black edges. Fit (Border) shows raw warp edges.")
 
+            if includeAdvanced {
                 LuttyDisclosure("Rolling Shutter & Lock", id: "picture.stabilisation.advanced",
                                 detail: advancedDetail, level: .group) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -275,23 +317,10 @@ struct StabilisationControls: View {
                 }
                 .resetAction(title: "Reset Rolling Shutter & Lock",
                              detail: "Reset rolling shutter reduction and tripod reference lock.",
+                             target: "off",
                              disabled: !workspace.canResetStabilisationAdvanced) {
                     workspace.resetStabilisationAdvanced()
                 }
-            }
-            .disabled(!settings.enabled)
-            .opacity(settings.enabled ? 1 : 0.55)
-
-            if settings.enabled, let solution = workspace.activeStabilisationSolution {
-                if solution.clampedFrameCount > 0 {
-                    // No banner button: the remedy is the Max Zoom slider directly above, named in the text.
-                    LuttyErrorBanner(driftWarningText(for: solution, maxZoom: settings.maxZoom))
-                }
-                Text(framingReadout(for: solution, settings: settings))
-                    .font(LuttyTheme.secondaryFont.monospacedDigit())
-                    .foregroundStyle(LuttyTheme.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("Stabilisation framing summary")
             }
         }
     }
@@ -404,9 +433,9 @@ struct StabilisationControls: View {
             let end = formatTimestamp(max(startSec, endSec))
             let span = start == end ? start : "\(start)–\(end)"
             let extra = solution.clampedRanges.count > 1 ? " (+\(solution.clampedRanges.count - 1) more)" : ""
-            return "Drift exceeds \(budget)% zoom on \(span)\(extra); raise Max Zoom or trim clip"
+            return "Drift exceeds \(budget)% crop-in on \(span)\(extra); raise Max Crop-In or trim clip"
         }
-        return "Drift exceeds \(budget)% zoom on \(solution.clampedFrameCount) frames; raise Max Zoom or trim clip"
+        return "Drift exceeds \(budget)% crop-in on \(solution.clampedFrameCount) frames; raise Max Crop-In or trim clip"
     }
 
     private func formatTimestamp(_ seconds: Double) -> String {
@@ -472,7 +501,7 @@ private struct StabilisationUnavailableTooltip: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if active {
-            content.optionTooltip("Stabilisation", detail: "Video only. Select a video clip to stabilise handheld camera shake.")
+            content.optionTooltip("Stabilisation", detail: "Works on video clips. Select a video to use it.")
         } else {
             content
         }

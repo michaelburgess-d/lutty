@@ -44,7 +44,7 @@ enum RetouchOverlayCursor {
         // 1. Committed legacy spots & Plan 14 operations when overlays are shown
         if workspace.showRetouchSpots {
             drawLegacySpots(in: &context, mapping: mapping, workspace: workspace, session: session, accent: accent)
-            drawCommittedOperations(in: &context, mapping: mapping, workspace: workspace, currentTime: currentTime, accent: accent)
+            drawCommittedOperations(in: &context, mapping: mapping, workspace: workspace, session: session, currentTime: currentTime, accent: accent)
         }
 
         // 2. Pending legacy spot search ring
@@ -82,7 +82,7 @@ enum RetouchOverlayCursor {
         }
 
         // 6. Active brush cursor (or ⌥ target reticle) + live donor sample overlay preview
-        guard !session.spacePanHeld, session.donorDrag == nil else { return }
+        guard !session.spacePanHeld, session.donorDrag == nil, session.spotDrag == nil else { return }
 
         if let hover = session.hover,
            !overLegacyTarget,
@@ -315,7 +315,52 @@ enum RetouchOverlayCursor {
         }
     }
 
-    // MARK: - Committed Legacy Spots & Operations
+    // MARK: - Committed Legacy Spots & Operations (numbered overlays + UX-281 handles)
+
+    /// Position of the trailing edge resize handle on a placed spot's ring (UX-281).
+    static func spotEdgeHandlePoint(for outline: (path: Path, center: CGPoint, radius: CGFloat)) -> CGPoint {
+        CGPoint(x: outline.center.x + max(8, outline.radius), y: outline.center.y)
+    }
+
+    private static func drawSpotHandles(
+        for outline: (path: Path, center: CGPoint, radius: CGFloat),
+        color: Color,
+        in context: inout GraphicsContext
+    ) {
+        // Centre move handle
+        let centerDot = Path(ellipseIn: CGRect(x: outline.center.x - 3.5, y: outline.center.y - 3.5, width: 7, height: 7))
+        context.fill(centerDot, with: .color(color))
+        context.stroke(centerDot, with: .color(.black.opacity(0.75)), lineWidth: 1.2)
+        // Edge resize handle
+        let edge = spotEdgeHandlePoint(for: outline)
+        let edgeDot = Path(ellipseIn: CGRect(x: edge.x - 4, y: edge.y - 4, width: 8, height: 8))
+        context.fill(edgeDot, with: .color(.white))
+        context.stroke(edgeDot, with: .color(color), lineWidth: 1.6)
+    }
+
+    private static func drawNumberBadge(
+        _ number: Int,
+        near center: CGPoint,
+        radius: CGFloat,
+        selected: Bool,
+        accent: Color,
+        in context: inout GraphicsContext
+    ) {
+        let badgeCenter = CGPoint(x: center.x - max(8, radius * 0.72), y: center.y - max(8, radius * 0.72))
+        let resolved = context.resolve(
+            Text("\(number)")
+                .font(LuttyTheme.captionFont.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.white)
+        )
+        let size = resolved.measure(in: CGSize(width: 28, height: 18))
+        let w = max(15, size.width + 6)
+        let h = max(15, size.height + 2)
+        let rect = CGRect(x: badgeCenter.x - w / 2, y: badgeCenter.y - h / 2, width: w, height: h)
+        let shape = Path(roundedRect: rect, cornerRadius: LuttyTheme.badgeCornerRadius)
+        context.fill(shape, with: .color(selected ? accent.opacity(0.92) : .black.opacity(0.75)))
+        context.stroke(shape, with: .color(.white.opacity(selected ? 0.9 : 0.45)), lineWidth: 0.9)
+        context.draw(resolved, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
+    }
 
     private static func drawLegacySpots(
         in context: inout GraphicsContext,
@@ -325,16 +370,28 @@ enum RetouchOverlayCursor {
         accent: Color
     ) {
         let spots = workspace.grade.retouch
+        let opsOffset = workspace.grade.retouchOperations.count
         let selected = workspace.selectedRetouchSpot
-        let drag = session.donorDrag
-        for spot in spots {
+        let donorDrag = session.donorDrag
+        let spotDrag = session.spotDrag
+        for (idx, spot) in spots.enumerated() {
+            let targetID = EditableRetouchSpotTarget.legacy(spot.id)
             let isSelected = spot.id == selected
-            let radius = isSelected && session.sliderActive ? workspace.retouchBrush.spotRadius : spot.radius
-            let target = mapping.outline(center: spot.center, radius: radius)
-            ring(target.path, in: &context, color: isSelected ? accent : .white, width: isSelected ? 2 : 1.25)
+            let isHovered = session.hoveredSpotTarget == targetID
+            let activeDrag = spotDrag?.target == targetID ? spotDrag : nil
+            let center = activeDrag?.center ?? spot.center
+            let radius = activeDrag?.radius ?? (isSelected && session.sliderActive ? workspace.retouchBrush.spotRadius : spot.radius)
+            let target = mapping.outline(center: center, radius: radius)
+            let ringColor: Color = isSelected ? accent : .white
+            ring(target.path, in: &context, color: ringColor, width: isSelected || isHovered ? 2 : 1.25)
+            drawNumberBadge(opsOffset + idx + 1, near: target.center, radius: target.radius,
+                            selected: isSelected, accent: accent, in: &context)
+            if isSelected || isHovered {
+                drawSpotHandles(for: target, color: isSelected ? accent : .white, in: &context)
+            }
             guard isSelected else { continue }
-            var donorCenter = CGPoint(x: spot.center.x + spot.sourceOffset.x, y: spot.center.y + spot.sourceOffset.y)
-            if let drag, drag.spot == spot.id { donorCenter = drag.donor }
+            var donorCenter = CGPoint(x: center.x + spot.sourceOffset.x, y: center.y + spot.sourceOffset.y)
+            if let donorDrag, donorDrag.target == targetID { donorCenter = donorDrag.donor }
             let donor = mapping.outline(center: donorCenter, radius: radius)
             var link = Path()
             link.move(to: target.center)
@@ -352,29 +409,65 @@ enum RetouchOverlayCursor {
         in context: inout GraphicsContext,
         mapping: RetouchViewMapping,
         workspace: Workspace,
+        session: RetouchSession,
         currentTime: Double?,
         accent: Color
     ) {
         let selectedID = workspace.selectedRetouchOperation
-        for operation in workspace.grade.retouchOperations {
+        let spotDrag = session.spotDrag
+        let donorDrag = session.donorDrag
+        for (idx, operation) in workspace.grade.retouchOperations.enumerated() {
+            let number = idx + 1
+            let targetID = EditableRetouchSpotTarget.operation(operation.id)
             let isSelected = operation.id == selectedID
+            let isHovered = session.hoveredSpotTarget == targetID
             let active = operation.isActive(at: currentTime)
-            let baseColor: Color = isSelected ? accent : (active ? .white.opacity(0.65) : .white.opacity(0.28))
-            let width: CGFloat = isSelected ? 1.8 : 1.0
-            let dash: [CGFloat] = active ? (isSelected ? [] : [3, 3]) : [2, 4]
+            let baseColor: Color = isSelected ? accent : (isHovered ? .white : (active ? .white.opacity(0.65) : .white.opacity(0.28)))
+            let width: CGFloat = (isSelected || isHovered) ? 1.8 : 1.0
+            let dash: [CGFloat] = active ? ((isSelected || isHovered) ? [] : [3, 3]) : [2, 4]
+            let activeDrag = spotDrag?.target == targetID ? spotDrag : nil
 
             switch operation {
             case .spot(let spot):
-                let outline = mapping.outline(center: spot.center, radius: spot.radius)
+                let center = activeDrag?.center ?? spot.center
+                let radius = activeDrag?.radius ?? spot.radius
+                let outline = mapping.outline(center: center, radius: radius)
                 ring(outline.path, in: &context, color: baseColor, width: width, dash: dash)
+                drawNumberBadge(number, near: outline.center, radius: outline.radius,
+                                selected: isSelected, accent: accent, in: &context)
+                if isSelected || isHovered {
+                    drawSpotHandles(for: outline, color: isSelected ? accent : .white, in: &context)
+                }
             case .stroke(let stroke):
                 guard let first = stroke.points.first else { continue }
                 if stroke.points.count == 1 {
-                    let outline = mapping.outline(center: first.cgPoint, radius: stroke.radius)
+                    let center = activeDrag?.center ?? first.cgPoint
+                    let radius = activeDrag?.radius ?? stroke.radius
+                    let outline = mapping.outline(center: center, radius: radius)
                     ring(outline.path, in: &context, color: baseColor, width: width, dash: dash)
+                    drawNumberBadge(number, near: outline.center, radius: outline.radius,
+                                    selected: isSelected, accent: accent, in: &context)
+                    if (isSelected || isHovered), Workspace.isEditableSpotOperation(operation) {
+                        drawSpotHandles(for: outline, color: isSelected ? accent : .white, in: &context)
+                    }
+                    if isSelected, let offset = stroke.sourceOffset {
+                        var donor = CGPoint(x: center.x + Double(offset.x), y: center.y + Double(offset.y))
+                        if let donorDrag, donorDrag.target == targetID { donor = donorDrag.donor }
+                        if isInsideUnit(donor) {
+                            let donorOutline = mapping.outline(center: donor, radius: radius)
+                            var link = Path()
+                            link.move(to: donorOutline.center)
+                            link.addLine(to: outline.center)
+                            context.stroke(link, with: .color(.black.opacity(0.55)), style: StrokeStyle(lineWidth: 2.5, dash: [4, 3]))
+                            context.stroke(link, with: .color(accent), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                            ring(donorOutline.path, in: &context, color: accent, width: 1.4, dash: [5, 4])
+                            drawCrosshair(at: donorOutline.center, arm: 6, gap: 2, color: accent, in: &context)
+                        }
+                    }
                 } else {
                     var path = Path()
-                    path.move(to: mapping.viewPoint(fraction: first.cgPoint))
+                    let firstView = mapping.viewPoint(fraction: first.cgPoint)
+                    path.move(to: firstView)
                     for pt in stroke.points.dropFirst() {
                         path.addLine(to: mapping.viewPoint(fraction: pt.cgPoint))
                     }
@@ -382,22 +475,22 @@ enum RetouchOverlayCursor {
                                    style: StrokeStyle(lineWidth: width + 2, lineCap: .round, lineJoin: .round, dash: dash))
                     context.stroke(path, with: .color(baseColor),
                                    style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))
+                    drawNumberBadge(number, near: firstView, radius: 10, selected: isSelected, accent: accent, in: &context)
                     if isSelected {
                         let startRing = mapping.outline(center: first.cgPoint, radius: stroke.radius)
                         ring(startRing.path, in: &context, color: accent.opacity(0.75), width: 1.2, dash: [4, 3])
                     }
-                }
-                if isSelected, let offset = stroke.sourceOffset {
-                    let donor = CGPoint(x: first.x + Double(offset.x), y: first.y + Double(offset.y))
-                    if isInsideUnit(donor) {
-                        let donorView = mapping.viewPoint(fraction: donor)
-                        let startView = mapping.viewPoint(fraction: first.cgPoint)
-                        var link = Path()
-                        link.move(to: donorView)
-                        link.addLine(to: startView)
-                        context.stroke(link, with: .color(.black.opacity(0.55)), style: StrokeStyle(lineWidth: 2.5, dash: [4, 3]))
-                        context.stroke(link, with: .color(accent), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                        drawCrosshair(at: donorView, arm: 6, gap: 2, color: accent, in: &context)
+                    if isSelected, let offset = stroke.sourceOffset {
+                        let donor = CGPoint(x: first.x + Double(offset.x), y: first.y + Double(offset.y))
+                        if isInsideUnit(donor) {
+                            let donorView = mapping.viewPoint(fraction: donor)
+                            var link = Path()
+                            link.move(to: donorView)
+                            link.addLine(to: firstView)
+                            context.stroke(link, with: .color(.black.opacity(0.55)), style: StrokeStyle(lineWidth: 2.5, dash: [4, 3]))
+                            context.stroke(link, with: .color(accent), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                            drawCrosshair(at: donorView, arm: 6, gap: 2, color: accent, in: &context)
+                        }
                     }
                 }
             case .patch(let patch):
@@ -408,6 +501,7 @@ enum RetouchOverlayCursor {
                 for pt in verts.dropFirst() { path.addLine(to: pt) }
                 path.closeSubpath()
                 ring(path, in: &context, color: baseColor, width: width, dash: dash)
+                drawNumberBadge(number, near: centroid(of: verts), radius: 12, selected: isSelected, accent: accent, in: &context)
             }
         }
     }
@@ -453,7 +547,7 @@ enum RetouchOverlayCursor {
     ) {
         let resolved = context.resolve(
             Text(message)
-                .font(.system(size: 11, weight: .medium))
+                .font(LuttyTheme.captionFont.weight(.medium))
                 .foregroundStyle(.white)
         )
         let textSize = resolved.measure(in: CGSize(width: max(120, bounds.width - 24), height: 40))

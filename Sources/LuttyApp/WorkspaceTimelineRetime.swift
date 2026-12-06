@@ -79,27 +79,27 @@ extension Workspace {
         grade.textOverlays.contains { $0.start != nil || $0.end != nil }
     }
 
-    /// The section a speed change applies to: the selected section, else the one under the playhead.
+    /// The shot a speed change applies to: requires an explicit shot selection (`UX-082`)
+    /// so Shot Speed never silently edits a shot under the playhead when nothing is selected.
     var speedTarget: TimelineSegment? {
-        guard retimeUnavailableReason == nil else { return nil }
-        if let selectedTimelineSegment,
-           let selected = timelineSegments.first(where: { $0.id == selectedTimelineSegment }) {
-            return selected.isGap || selected.isFreeze ? nil : selected
+        guard retimeUnavailableReason == nil,
+              let selectedTimelineSegment,
+              let selected = timelineSegments.first(where: { $0.id == selectedTimelineSegment }) else {
+            return nil
         }
-        guard let segment = TimelineSegment.containing(playhead, in: timelineSegments),
-              !segment.isGap, !segment.isFreeze else { return nil }
-        return segment
+        return selected.isGap || selected.isFreeze ? nil : selected
     }
 
-    /// Explains why Speed cannot be set, for the menu and status line.
+    /// Explains why Shot Speed cannot be set, for the button tooltip, menu and status line (`UX-082`).
     var speedUnavailableReason: String? {
         if let reason = retimeUnavailableReason { return reason }
-        if let selectedTimelineSegment,
-           let selected = timelineSegments.first(where: { $0.id == selectedTimelineSegment }) {
-            if selected.isFreeze { return "A freeze frame holds one frame. Select a playing section to change its speed." }
-            if selected.isGap { return "A gap has no picture. Select a playing section to change its speed." }
+        guard let selectedTimelineSegment,
+              let selected = timelineSegments.first(where: { $0.id == selectedTimelineSegment }) else {
+            return "Select a shot first."
         }
-        return speedTarget == nil ? "Move the playhead onto a playing section, or select one." : nil
+        if selected.isFreeze { return "A freeze holds one frame. Select a shot to change its speed." }
+        if selected.isGap { return "A gap has no picture. Select a shot to change its speed." }
+        return nil
     }
 
     /// The rate of the current speed target, for checkmarks and badges.
@@ -161,8 +161,10 @@ extension Workspace {
         let currentRate = target.rationalRate ?? RationalRate(numerator: 1, denominator: 1)
         let targetAudio = audioMode ?? target.audioMode
         let targetMethod = slowMotionMethod ?? target.slowMotionMethod
+        let segments = timelineSegments
+        let shotName = SingleClipShotNaming.shotTitle(for: target, in: segments)
         guard currentRate != effectiveRate || target.ramp != nil || target.audioMode != targetAudio || target.slowMotionMethod != targetMethod else {
-            status = "This section already plays at \(Self.speedTitle(effectiveRate.value))."
+            status = "\(shotName) already plays at \(Self.speedTitle(effectiveRate.value))."
             return
         }
         stopTransport()
@@ -177,11 +179,11 @@ extension Workspace {
             slowMotionMethod: slowMotionMethod,
             sourceDuration: sourceDurationTime
         ) else {
-            status = "Could not set \(Self.speedTitle(effectiveRate.value)) on this section. It may be too short for that speed."
+            status = "Could not set \(Self.speedTitle(effectiveRate.value)) on \(shotName). It may be too short for that speed."
             return
         }
         applyOverlayRetiming(from: oldTimeline, to: &next, enabled: retimeOverlays)
-        edit("Set Speed (\(Self.speedTitle(effectiveRate.value)))", scope: .timeline, grade: next)
+        edit("Set Shot Speed \(Self.speedTitle(effectiveRate.value)) · \(shotName)", scope: .timeline, grade: next)
         if tutorials.run?.source == url { tutorials.perform(.speed) }
         selectedTimelineSegment = target.id
         let resume = sourceTime.flatMap {
@@ -189,7 +191,9 @@ extension Workspace {
         } ?? next.timeline.segments(sourceDuration: sourceDurationTime)
             .first(where: { $0.id == target.id })?.start ?? 0
         reloadTimeline(url, at: resume)
-        status = "Section set to \(Self.speedTitle(effectiveRate.value)). Undo to restore its previous speed."
+        let notice = "\(shotName) set to \(Self.speedTitle(effectiveRate.value)) — ⌘Z restores it."
+        lastCommandNotice = notice
+        status = notice
     }
 
     /// Set or clear a variable speed ramp on the target section.
@@ -210,6 +214,7 @@ extension Workspace {
         let sourceTime = oldTimeline.sourceTime(at: playhead, sourceDuration: sourceDuration)
         var next = grade
         next.timeline.rippleDelete = rippleDelete
+        let shotName = SingleClipShotNaming.shotTitle(for: target, in: timelineSegments)
         guard next.timeline.setSpeedRamp(
             segmentID: target.id,
             ramp: ramp,
@@ -217,11 +222,11 @@ extension Workspace {
             slowMotionMethod: slowMotionMethod,
             sourceDuration: sourceDurationTime
         ) else {
-            status = "Could not apply speed ramp to this section."
+            status = "Could not apply speed ramp to \(shotName)."
             return
         }
         applyOverlayRetiming(from: oldTimeline, to: &next, enabled: retimeOverlays)
-        let label = ramp == nil ? "Clear Speed Ramp" : "Set Speed Ramp"
+        let label = ramp == nil ? "Clear Speed Ramp · \(shotName)" : "Set Speed Ramp · \(shotName)"
         edit(label, scope: .timeline, grade: next)
         if tutorials.run?.source == url { tutorials.perform(.speed) }
         selectedTimelineSegment = target.id
@@ -230,7 +235,11 @@ extension Workspace {
         } ?? next.timeline.segments(sourceDuration: sourceDurationTime)
             .first(where: { $0.id == target.id })?.start ?? 0
         reloadTimeline(url, at: resume)
-        status = ramp == nil ? "Speed ramp cleared." : "Speed ramp applied. Undo to restore."
+        let notice = ramp == nil
+            ? "Speed ramp cleared on \(shotName)."
+            : "Speed ramp applied to \(shotName) — ⌘Z restores it."
+        lastCommandNotice = notice
+        status = notice
     }
 
     /// Resize a freeze frame's hold duration.
@@ -249,11 +258,15 @@ extension Workspace {
             return
         }
         applyOverlayRetiming(from: oldTimeline, to: &next, enabled: retimeOverlays)
-        edit("Resize Freeze Frame", scope: .timeline, grade: next)
+        // UX-086: remember the last-used hold length for subsequent Freeze Frame insertions.
+        LuttySettings.shared.freezeFrameDefaultSeconds = seconds
+        edit("Change Freeze Length", scope: .timeline, grade: next)
         let start = next.timeline.segments(sourceDuration: sourceDurationTime).first { $0.id == segmentID }?.start ?? playhead
         selectedTimelineSegment = segmentID
         reloadTimeline(url, at: start)
-        status = "Freeze frame set to \(Self.holdTitle(seconds))."
+        let notice = "Freeze length set to \(Self.holdTitle(seconds)) — ⌘Z restores it."
+        lastCommandNotice = notice
+        status = notice
     }
 
     /// Conform high-frame-rate footage 1:1 to a lower delivery frame rate, or pass nil to restore original speed.
@@ -293,27 +306,30 @@ extension Workspace {
         }
     }
 
-    /// Reset speed, ramp, pitch mode, and slow-motion method on the target section to 1× defaults.
+    /// Reset speed, ramp, pitch mode, and slow-motion method on the selected shot to 1× defaults (`UX-083`).
     func resetSelectedSegmentSpeed(retimeOverlays: Bool = true) {
         guard let url = selection, let target = speedTarget else { return }
+        let shotName = SingleClipShotNaming.shotTitle(for: target, in: timelineSegments)
         stopTransport()
         let oldTimeline = grade.timeline
         let sourceTime = oldTimeline.sourceTime(at: playhead, sourceDuration: sourceDuration)
         var next = grade
         next.timeline.rippleDelete = rippleDelete
         guard next.timeline.resetSpeed(segmentID: target.id, sourceDuration: sourceDurationTime) else {
-            status = "This section is already at 1× speed."
+            status = "\(shotName) is already at 1× speed."
             return
         }
         applyOverlayRetiming(from: oldTimeline, to: &next, enabled: retimeOverlays)
-        edit("Reset Segment Speed", scope: .timeline, grade: next)
+        edit("Reset Shot Speed · \(shotName)", scope: .timeline, grade: next)
         selectedTimelineSegment = target.id
         let resume = sourceTime.flatMap {
             next.timeline.editedTime(forSourceTime: $0, sourceDuration: sourceDuration)
         } ?? next.timeline.segments(sourceDuration: sourceDurationTime)
             .first(where: { $0.id == target.id })?.start ?? 0
         reloadTimeline(url, at: resume)
-        status = "Section speed reset to 1×."
+        let notice = "\(shotName) speed reset to 1×."
+        lastCommandNotice = notice
+        status = notice
     }
 
     /// Hold the frame at the playhead. Shift-F is bound to the default length.
@@ -366,33 +382,43 @@ extension Workspace {
             next.timeline.rippleDelete = rippleDelete
             TimelineEdits.syncShotGrades(&next.shotGrades, from: cuts, to: next.timeline)
             applyOverlayRetiming(from: cuts, to: &next, enabled: retimeOverlays)
-            edit("Insert Freeze Frame", scope: .timeline, grade: next)
+            let updatedSegments = updated.segments(sourceDuration: sourceLength)
+            let insertedFreeze = updatedSegments.first { $0.id == id }
+            let afterShot = insertedFreeze.flatMap { SingleClipShotNaming.precedingShotNumber(before: $0, in: updatedSegments) }
+            let historyLabel = afterShot.map { "Insert Freeze after Shot \($0)" } ?? "Insert Freeze"
+            LuttySettings.shared.freezeFrameDefaultSeconds = seconds
+            edit(historyLabel, scope: .timeline, grade: next)
             if tutorials.run?.source == selected { tutorials.perform(.freeze) }
-            let start = updated.segments(sourceDuration: sourceLength).first { $0.id == id }?.start
-                ?? editedTime.seconds
+            let start = insertedFreeze?.start ?? editedTime.seconds
             selectedTimelineSegment = id
             reloadTimeline(selected, at: start)
-            status = "Added a \(Self.holdTitle(seconds)) freeze frame. Undo to remove it."
+            let barLabel = SingleClipShotNaming.freezeBarLabel(duration: seconds)
+            let positionPhrase = afterShot.map { " after Shot \($0)" } ?? ""
+            let notice = "Added \(barLabel)\(positionPhrase) — double-click it to change its length or drag its edges; Delete removes it."
+            lastCommandNotice = notice
+            status = notice
         }
     }
 
     func removeSelectedFreezeFrame(retimeOverlays: Bool = true) {
         guard let url = selection, let freeze = selectedFreezeFrame else {
-            status = "Select a freeze frame to remove it."
+            status = "Select a freeze to remove it."
             return
         }
         stopTransport()
         let previousTimeline = grade.timeline
         var next = grade
         guard next.timeline.removeFreezeFrame(segmentID: freeze.id) else {
-            status = "This freeze frame has already been removed."
+            status = "This freeze has already been removed."
             return
         }
         TimelineEdits.syncShotGrades(&next.shotGrades, from: previousTimeline, to: next.timeline)
         applyOverlayRetiming(from: previousTimeline, to: &next, enabled: retimeOverlays)
-        edit("Remove Freeze Frame", scope: .timeline, grade: next)
+        edit("Remove Freeze", scope: .timeline, grade: next)
         selectedTimelineSegment = nil
         reloadTimeline(url, at: freeze.start)
-        status = "Freeze frame removed."
+        let notice = "Removed freeze — ⌘Z restores it."
+        lastCommandNotice = notice
+        status = notice
     }
 }

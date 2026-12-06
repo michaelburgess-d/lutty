@@ -6,10 +6,10 @@ import UniformTypeIdentifiers
 /// The Settings inspector's sections. Each holds collapsible subsections (`LuttyDisclosure`).
 enum SettingsSection: String, CaseIterable, Identifiable {
     case interface = "UI"
-    case editing = "Editing"
-    case models = "Models"
+    case editing = "Edit"
+    case models = "Plugins"
     case ai = "AI"
-    case shortcuts = "Shortcuts"
+    case shortcuts = "Keys"
 
     var id: Self { self }
 
@@ -24,10 +24,10 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Visible switcher label (`UX-018`): matches the glossary and accessibility name.
-    var word: String { title }
+    /// Concise single-row switcher label (`IDEAS #6`): `UI | Edit | Plugins | AI | Keys`.
+    var word: String { rawValue }
 
-    /// Full glossary name shown in the switcher, read aloud by VoiceOver, and shown in tooltips.
+    /// Full glossary name read aloud by VoiceOver, matched by search/palette, and shown in scope tooltips.
     var title: String {
         switch self {
         case .interface: "Interface"
@@ -41,16 +41,16 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .interface: "Theme, tooltips, layout and developer options."
-        case .editing: "Enhance, style previews, brush defaults, Remembered Tweaks, place names and media tools."
-        case .models: "On-device models: downloads, disk use and licences."
+        case .editing: "Enhance, style previews, brush defaults, Shot Match, Remembered Tweaks, place names and media tools."
+        case .models: "On-device models and plugins: downloads, disk use and licences."
         case .ai: "The models AI Generation offers."
         case .shortcuts: "Record, import and export keyboard shortcuts."
         }
     }
 }
 
-/// Settings, drawn in the inspector beside the shared preview. Every control is here: the section control, then
-/// that section's collapsible subsections, sized for the inspector's 340–378 pt width.
+/// Settings, drawn in the inspector beside the shared preview. Every control is here: the single-row section
+/// switcher, then that section's collapsible subsections, sized for the inspector's default 368–396 pt width.
 struct LuttySettingsPanel: View {
     @Binding var section: SettingsSection
     /// Supplies the model catalogs and saved choices for AI Generation.
@@ -104,11 +104,11 @@ struct LuttySettingsPanel: View {
             // section-inventory: header. The subsection switcher is the inspector's header, not a section: the
             // masthead chevron acts on the subsection it shows.
             VStack(alignment: .leading, spacing: 8) {
-                // The same words-as-title switcher as a grouped page title, such as "Media | AI".
+                // The same words-as-title switcher as a grouped page title, kept on one single horizontal row (`IDEAS #6`).
                 LuttyWordSwitcher(words: SettingsSection.allCases.map { choice in
                     LuttyWord(choice, title: choice.word, accessibilityTitle: choice.title, detail: choice.detail,
                               identifier: "lutty.settings.section." + choice.identifierKey)
-                }, current: section, fit: .pane, wraps: true, currentValue: "Current section") { section = $0 }
+                }, current: section, fit: .pane, wraps: false, currentValue: "Current section") { section = $0 }
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("Settings sections")
                     .accessibilityIdentifier("lutty.settings.sections")
@@ -899,9 +899,18 @@ struct LuttySettingsPanel: View {
                 brushDefaultsSettings
             }
             .resetAction(title: "Reset Brush Defaults",
-                         detail: "Restore factory brush size, hardness and feather defaults.",
-                         disabled: StyleBrushDefaults.allKeys.allSatisfy { !settings.isOverridden($0) }) {
+                         detail: "Restore factory Style and Retouch brush defaults.",
+                         disabled: !settings.hasCustomBrushDefaults) {
                 settings.resetBrushDefaults()
+            }
+            LuttyDisclosure("Shot Match", id: "settings.editing.shotMatch", systemImage: "rectangle.split.2x1") {
+                shotMatchSettings
+            }
+            .resetAction(title: "Reset Shot Match Defaults",
+                         detail: "Restore Include Reference Grade and Skin-Aware defaults.",
+                         disabled: !settings.isOverridden("editing.shotMatch.defaultMode")
+                             && !settings.isOverridden("editing.shotMatch.skinAwareWhenFacesFound")) {
+                settings.resetShotMatchDefaults()
             }
             LuttyDisclosure("Remembered Tweaks", id: "settings.editing.myAuto", systemImage: "wand.and.stars") {
                 PersonalAutoSettings(showsTitle: false)
@@ -942,13 +951,17 @@ struct LuttySettingsPanel: View {
 
     private var brushDefaultsSettings: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            Text("Style Brushes")
+                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.secondary)
+                .accessibilityAddTraits(.isHeader)
             LuttySettingSliderRow(key: StyleBrushDefaults.sizeKey,
                                   value: $settings.defaultBrushSize,
                                   fallbackRange: StyleBrushDefaults.sizeRange,
                                   fallbackStep: 0.005,
                                   fallbackResetTo: StyleBrushDefaults.factory.size,
                                   title: "Size",
-                                  accessibilityTitle: "Default brush size") {
+                                  accessibilityTitle: "Default style brush size") {
                 $0.formatted(.percent.precision(.fractionLength(0...1)))
             }
             LuttySettingSliderRow(key: StyleBrushDefaults.hardnessKey,
@@ -957,7 +970,7 @@ struct LuttySettingsPanel: View {
                                   fallbackStep: 0.05,
                                   fallbackResetTo: StyleBrushDefaults.factory.hardness,
                                   title: "Hardness",
-                                  accessibilityTitle: "Default brush hardness") {
+                                  accessibilityTitle: "Default style brush hardness") {
                 $0.formatted(.percent.precision(.fractionLength(0)))
             }
             LuttySettingSliderRow(key: StyleBrushDefaults.featherKey,
@@ -966,11 +979,108 @@ struct LuttySettingsPanel: View {
                                   fallbackStep: 0.05,
                                   fallbackResetTo: StyleBrushDefaults.factory.feather,
                                   title: "Feather",
-                                  accessibilityTitle: "Default brush feather") {
+                                  accessibilityTitle: "Default style brush feather") {
                 $0.formatted(.percent.precision(.fractionLength(0)))
             }
-            LuttyRowNote("New brush layers start with these, and the reset arrows beside the brush sliders "
-                         + "return to them. Size is relative to the picture's shorter side. Retouch tools keep their own size.")
+            LuttyRowNote("New style brush layers start with these. Size is diameter as a share of the picture's shorter side.")
+
+            Rectangle()
+                .fill(LuttyTheme.divider)
+                .frame(height: 1)
+                .accessibilityHidden(true)
+
+            Text("Retouch Brushes")
+                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.secondary)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(RetouchBrushFamily.allCases) { family in
+                retouchBrushFamilyControls(family)
+            }
+            LuttyRowNote("New retouch sessions start with each tool family's defaults, using the same shorter-side Size unit.")
+
+            LuttyIconButton(title: "Restore Brush Defaults",
+                            systemImage: "arrow.counterclockwise",
+                            detail: "Restore factory defaults for Style and Retouch brushes.",
+                            showsTitle: true) {
+                settings.resetBrushDefaults()
+            }
+            .disabled(!settings.hasCustomBrushDefaults)
+            .accessibilityIdentifier("lutty.settings.brushes.restoreDefaults")
+        }
+    }
+
+    private func retouchBrushFamilyControls(_ family: RetouchBrushFamily) -> some View {
+        let factory = RetouchBrushFamilyDefaults.factory(for: family)
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            Text(family.title)
+                .font(LuttyTheme.bodyFont.weight(.medium))
+                .foregroundStyle(LuttyTheme.primary)
+            LuttySettingSliderRow(
+                key: family.sizeKey,
+                value: Binding(
+                    get: { settings.retouchBrushSize(for: family) },
+                    set: { settings.setRetouchBrushSize($0, for: family) }
+                ),
+                fallbackRange: 0.005...0.30,
+                fallbackStep: 0.005,
+                fallbackResetTo: factory.size,
+                title: "Size",
+                accessibilityTitle: "\(family.title) default brush size"
+            ) {
+                $0.formatted(.percent.precision(.fractionLength(0...1)))
+            }
+            LuttySettingSliderRow(
+                key: family.hardnessKey,
+                value: Binding(
+                    get: { settings.retouchBrushHardness(for: family) },
+                    set: { settings.setRetouchBrushHardness($0, for: family) }
+                ),
+                fallbackRange: 0...1,
+                fallbackStep: 0.05,
+                fallbackResetTo: factory.hardness,
+                title: "Hardness",
+                accessibilityTitle: "\(family.title) default brush hardness"
+            ) {
+                $0.formatted(.percent.precision(.fractionLength(0)))
+            }
+            LuttySettingSliderRow(
+                key: family.opacityKey,
+                value: Binding(
+                    get: { settings.retouchBrushOpacity(for: family) },
+                    set: { settings.setRetouchBrushOpacity($0, for: family) }
+                ),
+                fallbackRange: 0.05...1,
+                fallbackStep: 0.05,
+                fallbackResetTo: factory.opacity,
+                title: "Opacity",
+                accessibilityTitle: "\(family.title) default brush opacity"
+            ) {
+                $0.formatted(.percent.precision(.fractionLength(0)))
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.settings.brushes.retouch.\(family.rawValue)")
+    }
+
+    private var shotMatchSettings: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            LuttySettingPickerRow(
+                key: "editing.shotMatch.defaultMode",
+                selection: $settings.shotMatchDefaultMode,
+                choices: [
+                    .init(.graded, "Include Reference Grade"),
+                    .init(.source, "Source Only"),
+                ],
+                title: "Default Mode"
+            )
+            .accessibilityIdentifier("lutty.settings.shotMatch.defaultMode")
+            LuttySettingToggleRow(
+                key: "editing.shotMatch.skinAwareWhenFacesFound",
+                isOn: $settings.shotMatchSkinAwareWhenFacesFound,
+                title: "Skin-Aware When Faces Found"
+            )
+            .accessibilityIdentifier("lutty.settings.shotMatch.skinAware")
+            LuttyRowNote("New matches start with these defaults. Existing saved matches keep their own settings.")
         }
     }
 

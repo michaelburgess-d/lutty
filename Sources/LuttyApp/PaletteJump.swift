@@ -44,11 +44,11 @@ extension PaletteDestination {
         case .styleLayers: "styles.layers"
         case .tonalRGB, .shotMatch: "styles.controls"
         case .sourceAuto, .personalAuto: "styles.source"
-        case .cropPresets, .autoFrame: "picture.crop"
+        case .cropPresets, .autoFrame, .cropScale, .straighten, .safeZoneGuide: "picture.crop"
+        case .perspective, .lensCorrection: "picture.perspective"
         case .stabilisation: "picture.stabilisation"
         case .retouch: "picture.retouch"
-        case .cropScale, .straighten, .perspective, .lensCorrection: "picture.geometry"
-        case .viewerZoom, .safeZoneGuide: "picture.viewer"
+        case .viewerZoom: nil
         case .audioEqualizer: "audio.equalizer"
         case .audioGain, .normalizeLoudness: "audio.level"
         case .audioDenoise, .voiceIsolation: "audio.cleanup"
@@ -83,7 +83,6 @@ extension PaletteDestination {
         case .saturation, .vibrance, .warmth, .tint: "styles.controls.color"
         case .tonalRGB: "styles.controls.rgb"
         case .definition, .noiseReduction, .sharpness, .vignette: "styles.controls.detail"
-        case .perspective, .lensCorrection: "picture.perspective"
         default: nil
         }
     }

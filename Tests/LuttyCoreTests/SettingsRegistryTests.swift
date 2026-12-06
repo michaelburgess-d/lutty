@@ -25,7 +25,7 @@ struct SettingsRegistryTests {
 
     @Test func schemaAndLegacyCompletenessGuard() throws {
         let all = SettingsRegistry.all
-        #expect(all.count == 44)
+        #expect(all.count == 55)
 
         var seenKeys: Set<String> = []
         for descriptor in all {
@@ -1101,5 +1101,85 @@ struct SettingsRegistryTests {
 
         // `choices` only extracts `.choice` descriptors.
         #expect(makeDescriptor(kind: .int(min: 1, max: 4, allowed: [1, 2, 4], unit: nil), defaultValue: .int(2)).choices == nil)
+    }
+
+    @Test func retouchBrushAndShotMatchDescriptorsAndRetiredSectionMigration() throws {
+        let retouchExpected: [(key: String, defaultValue: Double, range: ClosedRange<Double>, step: Double)] = [
+            ("editing.retouch.heal.size", 0.05, 0.005...0.30, 0.005),
+            ("editing.retouch.heal.hardness", 0.60, 0...1, 0.05),
+            ("editing.retouch.heal.opacity", 1.0, 0.05...1, 0.05),
+            ("editing.retouch.tone.size", 0.08, 0.005...0.30, 0.005),
+            ("editing.retouch.tone.hardness", 0.35, 0...1, 0.05),
+            ("editing.retouch.tone.opacity", 0.60, 0.05...1, 0.05),
+            ("editing.retouch.detail.size", 0.06, 0.005...0.30, 0.005),
+            ("editing.retouch.detail.hardness", 0.50, 0...1, 0.05),
+            ("editing.retouch.detail.opacity", 0.80, 0.05...1, 0.05),
+        ]
+        for expected in retouchExpected {
+            let descriptor = try #require(SettingsRegistry.descriptor(for: expected.key), "Missing \(expected.key)")
+            #expect(descriptor.section == .editing)
+            #expect(!descriptor.affectsRendering)
+            #expect(descriptor.doubleSliderSpec == SettingDescriptor.DoubleSliderSpec(
+                range: expected.range,
+                step: expected.step,
+                unit: nil,
+                defaultValue: expected.defaultValue
+            ))
+        }
+        let retouchSearchKeys = Set(SettingsRegistry.search("retouch").map(\.key))
+        #expect(Set(retouchExpected.map(\.key)).isSubset(of: retouchSearchKeys))
+
+        let modeDescriptor = try #require(SettingsRegistry.descriptor(for: "editing.shotMatch.defaultMode"))
+        #expect(modeDescriptor.section == .editing && !modeDescriptor.affectsRendering)
+        #expect(modeDescriptor.defaultValue == .string("graded"))
+        #expect(modeDescriptor.choices?.map(\.value) == ["graded", "source"])
+        #expect(try SettingsRegistry.parseCLIValue("SOURCE", for: "editing.shotMatch.defaultMode") == .string("source"))
+        #expect(throws: Error.self) {
+            _ = try SettingsRegistry.parseCLIValue("invalid", for: "editing.shotMatch.defaultMode")
+        }
+
+        let skinDescriptor = try #require(SettingsRegistry.descriptor(for: "editing.shotMatch.skinAwareWhenFacesFound"))
+        #expect(skinDescriptor.section == .editing && !skinDescriptor.affectsRendering)
+        #expect(skinDescriptor.defaultValue == .bool(true))
+        #expect(try SettingsRegistry.parseCLIValue("off", for: "editing.shotMatch.skinAwareWhenFacesFound") == .bool(false))
+
+        let matchSearchKeys = Set(SettingsRegistry.search("match").map(\.key))
+        #expect(matchSearchKeys.contains("editing.shotMatch.defaultMode"))
+        #expect(matchSearchKeys.contains("editing.shotMatch.skinAwareWhenFacesFound"))
+        #expect(SettingsRegistry.search("skin").contains { $0.key == "editing.shotMatch.skinAwareWhenFacesFound" })
+
+        // Retired Picture section ID migration (`UX-060`, `UX-061`).
+        let migratedExpanded = SettingsMigration.migrateRetiredSectionIDs(
+            collapsed: ["picture.viewer", "styles.source"],
+            expanded: ["picture.geometry", "picture.crop"]
+        )
+        #expect(migratedExpanded.changed)
+        #expect(migratedExpanded.collapsed == ["styles.source"])
+        #expect(migratedExpanded.expanded == ["picture.crop", "picture.perspective"])
+
+        let migratedCollapsed = SettingsMigration.migrateRetiredSectionIDs(
+            collapsed: ["picture.geometry"],
+            expanded: ["picture.viewer"]
+        )
+        #expect(migratedCollapsed.changed)
+        #expect(migratedCollapsed.collapsed == ["picture.perspective"])
+        #expect(migratedCollapsed.expanded.isEmpty)
+
+        // Explicit saved choice for `picture.perspective` is never overwritten by retired `picture.geometry`.
+        let preserved = SettingsMigration.migrateRetiredSectionIDs(
+            collapsed: ["picture.perspective"],
+            expanded: ["picture.geometry"]
+        )
+        #expect(preserved.changed)
+        #expect(preserved.collapsed == ["picture.perspective"])
+        #expect(preserved.expanded.isEmpty)
+
+        let unchanged = SettingsMigration.migrateRetiredSectionIDs(
+            collapsed: ["styles.source"],
+            expanded: ["picture.crop"]
+        )
+        #expect(!unchanged.changed)
+        #expect(unchanged.collapsed == ["styles.source"])
+        #expect(unchanged.expanded == ["picture.crop"])
     }
 }

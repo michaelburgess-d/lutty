@@ -255,6 +255,40 @@ public enum SettingsMigration {
         }
     }
 
+    /// Migrates retired inspector section IDs in persisted collapsed/expanded sets (`UX-060`, `UX-061`).
+    ///
+    /// - `picture.viewer` was retired when Viewer Zoom moved to the transport Preview group and is removed.
+    /// - `picture.geometry` was retired when Perspective & Lens was promoted to `picture.perspective`; its saved
+    ///   state carries forward to `picture.perspective` only when `picture.perspective` has no explicit choice.
+    public static func migrateRetiredSectionIDs(
+        collapsed: Set<String>,
+        expanded: Set<String>
+    ) -> (collapsed: Set<String>, expanded: Set<String>, changed: Bool) {
+        var nextCollapsed = collapsed
+        var nextExpanded = expanded
+        var changed = false
+
+        if nextCollapsed.remove("picture.viewer") != nil { changed = true }
+        if nextExpanded.remove("picture.viewer") != nil { changed = true }
+
+        let hadGeometryCollapsed = nextCollapsed.remove("picture.geometry") != nil
+        let hadGeometryExpanded = nextExpanded.remove("picture.geometry") != nil
+        if hadGeometryCollapsed || hadGeometryExpanded {
+            changed = true
+            let hasPerspectiveChoice = nextCollapsed.contains("picture.perspective")
+                || nextExpanded.contains("picture.perspective")
+            if !hasPerspectiveChoice {
+                if hadGeometryExpanded {
+                    nextExpanded.insert("picture.perspective")
+                } else if hadGeometryCollapsed {
+                    nextCollapsed.insert("picture.perspective")
+                }
+            }
+        }
+
+        return (nextCollapsed, nextExpanded, changed)
+    }
+
     private static func parseLegacyEnhanceSteps(_ raw: String, allowed: [String], stripFrame: Bool) -> [String] {
         var chosen = Set(
             raw.split(separator: ",")

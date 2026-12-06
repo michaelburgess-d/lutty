@@ -1,17 +1,43 @@
 import LuttyCore
 import SwiftUI
 
-/// The clip's transport: Play, the scrub bar, the time and the playback speed. It fills the row up to the frame
-/// actions and the preview's controls at the right (`WorkspaceTray`).
+/// The clip's Playback group (`UX-025`, `UX-027`): Play/Pause, coarse progress/scrubber, single clickable
+/// timecode, and **Preview Speed**. Sits at the leading end of the transport row in `WorkspaceTray`,
+/// separated from the Preview (view-only) and Act-on-file groups by consequence.
 struct TransportView: View {
     @ObservedObject var workspace: Workspace
-    /// For a narrow column: the time shows the playhead alone and the speed becomes a menu, so the scrub bar and
-    /// the preview's controls keep their room.
+    /// Compact tier (`UX-025`): drops total duration from timecode and collapses Preview Speed to a menu.
     var compact = false
+    /// When timeline lanes are visible (`UX-027`), demotes the transport bar to a thin progress bar with
+    /// coarse click-to-seek (no competing circular thumb). Hiding lanes restores full scrubber styling.
+    var lanesShown = false
+    /// Minimum width for the progress/scrub bar.
+    var minimumScrubWidth: CGFloat? = nil
 
     static let playWidth: CGFloat = LuttyTheme.playButtonSize.width
 
     var body: some View {
+        let isEditedDuration = workspace.sourceDuration > 0 && abs(workspace.duration - workspace.sourceDuration) > 0.05
+        let timeLabel: String = if compact {
+            timecode(workspace.playhead)
+        } else if isEditedDuration {
+            "\(timecode(workspace.playhead)) / \(timecode(workspace.duration)) edited"
+        } else {
+            "\(timecode(workspace.playhead)) / \(timecode(workspace.duration))"
+        }
+        let timeTooltip: String = {
+            var parts: [String] = []
+            if workspace.multiPreviewEffective, let currentName = workspace.selection?.lastPathComponent {
+                parts.append("Times are for \(currentName); Play plays the page.")
+            }
+            if isEditedDuration {
+                parts.append("\(timecode(workspace.sourceDuration)) source.")
+            }
+            parts.append("Click to return to start (Home).")
+            return parts.joined(separator: " ")
+        }()
+        let scrubMin = minimumScrubWidth ?? (compact ? 44 : TimelineControl.comfortableWidth)
+
         HStack(spacing: 6) {
             TrayIconButton(title: workspace.playing ? "Pause" : "Play",
                            systemImage: workspace.playing ? "pause.fill" : "play.fill",
@@ -20,76 +46,60 @@ struct TransportView: View {
                            size: LuttyTheme.playButtonSize,
                            action: workspace.togglePlayback)
                 .tutorialTarget(.play)
-            if !compact && workspace.columnRegions.selectorCollapsed, let file = workspace.selection {
-                MaxWidthLayout(maxWidth: 130) {
-                    Text(file.lastPathComponent)
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .layoutPriority(-1)
-                .help(file.lastPathComponent)
+
+            TimelineControl(
+                workspace: workspace,
+                minimumWidth: scrubMin,
+                isDemoted: lanesShown
+            )
+            .tutorialTarget(.scrub)
+
+            Button {
+                workspace.scrub(to: 0, precise: true)
+            } label: {
+                Text(timeLabel)
+                    .font(LuttyTheme.captionFont.monospaced())
+                    .monospacedDigit()
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 3)
+                    .frame(minHeight: TrayIconButton.rowSize.height)
+                    .contentShape(Rectangle())
             }
-            TimelineControl(workspace: workspace, minimumWidth: compact ? 44 : 65)
-                .tutorialTarget(.scrub)
-                .sliderReset("Playhead", value: Binding(get: { workspace.playhead },
-                    set: { workspace.scrub(to: $0, precise: true) }), to: 0)
-            Text(compact ? timecode(workspace.playhead)
-                 : "\(timecode(workspace.playhead)) / \(timecode(workspace.duration))")
-                .font(.system(size: 11, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .accessibilityLabel("Playhead \(timecode(workspace.playhead)) of \(timecode(workspace.duration))")
+            .buttonStyle(.plain)
+            .accessibilityLabel("Playhead \(timecode(workspace.playhead)) of \(timecode(workspace.duration))")
+            .accessibilityHint("Click to return to start.")
+            .optionTooltip("Timecode", detail: timeTooltip)
+
             if compact {
                 SpeedMenu(speed: $workspace.speed)
             } else {
                 Divider().frame(height: 16)
                 SpeedControl(speed: $workspace.speed)
-                    .sliderReset("Playback Speed", value: $workspace.speed, to: 1)
-                    .frame(height: 27)
+                    .frame(height: TrayIconButton.rowSize.height)
             }
-            TransportMomentsMenu(workspace: workspace)
         }
         .padding(.leading, 8)
-        .padding(.trailing, compact ? 2 : 8)
+        .padding(.trailing, compact ? 2 : 6)
         .frame(height: PreviewLayout.transportHeight)
     }
 
     private func timecode(_ seconds: Double) -> String {
-        let tenths = Int((max(0, seconds) * 10).rounded(.down))
+        let tenths = Int((max(0, seconds.isFinite ? seconds : 0) * 10).rounded(.down))
         return "\(tenths / 600):" + String(format: "%02d.%d", tenths / 10 % 60, tenths % 10)
     }
 }
 
-/// Sizes a single child to its natural width up to `maxWidth` without greedily expanding short labels.
-private struct MaxWidthLayout: Layout {
-    let maxWidth: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let subview = subviews.first else { return .zero }
-        let cap = proposal.width.map { min($0, maxWidth) } ?? maxWidth
-        let size = subview.sizeThatFits(ProposedViewSize(width: cap, height: proposal.height))
-        return CGSize(width: min(size.width, cap), height: size.height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard let subview = subviews.first else { return }
-        subview.place(
-            at: CGPoint(x: bounds.minX, y: bounds.midY),
-            anchor: .leading,
-            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
-        )
-    }
-}
-
-private struct TimelineControl: View {
+/// Transport progress / scrub bar (`UX-027`).
+/// When timeline lanes are visible (`isDemoted == true`), renders as a clean thin progress bar with
+/// coarse click-to-seek (no competing thumb). When lanes are hidden, restores the circular scrubber thumb.
+struct TimelineControl: View {
     @ObservedObject var workspace: Workspace
     var minimumWidth: CGFloat = 65
+    var isDemoted: Bool = false
     /// The width the scrub bar asks for when the row chooses how much else to show (`WorkspaceTray`'s
-    /// `ViewThatFits`): the row drops detail before the bar gets shorter than this.
+    /// `ViewThatFits`): the row drops detail before the bar gets shorter than this (`UX-025`).
     static let comfortableWidth: CGFloat = 120
 
     var body: some View {
@@ -98,13 +108,15 @@ private struct TimelineControl: View {
             let time = workspace.duration > 0 ? workspace.playhead / workspace.duration : 0
             let position = width * min(1, max(0, time))
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.16))
+                Capsule().fill(LuttyTheme.primary.opacity(0.16))
                     .frame(width: width, height: 3)
-                Capsule().fill(Color.accentColor)
+                Capsule().fill(LuttyTheme.accent)
                     .frame(width: position, height: 3)
-                Circle().fill(workspace.scrubbing ? Color.accentColor : .white)
-                    .frame(width: 7, height: 7)
-                    .offset(x: position - 3.5)
+                if !isDemoted {
+                    Circle().fill(workspace.scrubbing ? LuttyTheme.accent : LuttyTheme.primary)
+                        .frame(width: 7, height: 7)
+                        .offset(x: position - 3.5)
+                }
             }
             .padding(.leading, 4)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -117,18 +129,25 @@ private struct TimelineControl: View {
                 .onEnded { value in
                     workspace.endScrubbing(at: seconds(at: value.location.x, width: width))
                 })
-
         }
         .frame(minWidth: minimumWidth, idealWidth: max(minimumWidth, Self.comfortableWidth), maxWidth: .infinity)
         .frame(height: 25)
-        .accessibilityLabel("Playhead")
+        .accessibilityLabel(isDemoted ? "Playback progress" : "Playhead")
         .accessibilityValue("\(workspace.playhead.formatted(.number.precision(.fractionLength(2)))) seconds")
         .accessibilityAdjustableAction { direction in
             let increment = max(0.1, workspace.duration / 100)
             let next = workspace.playhead + (direction == .increment ? increment : -increment)
             if direction == .increment || direction == .decrement { workspace.scrub(to: next, precise: true) }
         }
-        .help("Drag or click to scrub")
+        .accessibilityAction(named: "Reset Playhead") {
+            workspace.scrub(to: 0, precise: true)
+        }
+        .optionTooltip(
+            isDemoted ? "Playback Progress" : "Playhead",
+            detail: isDemoted
+                ? "Shows playback position. Click to jump coarsely; use the timeline ruler below for precise scrubbing."
+                : "Drag or click to scrub the current clip."
+        )
     }
 
     private func seconds(at x: CGFloat, width: CGFloat) -> Double {
@@ -136,9 +155,11 @@ private struct TimelineControl: View {
     }
 }
 
-/// The playback speed as a menu of the same rates, for a narrow transport row.
+/// Preview Speed as a compact menu of the same rates for narrow transport widths (`UX-027`).
 private struct SpeedMenu: View {
     @Binding var speed: Double
+
+    static let tooltipDetail = "How fast the preview plays. Never exported; Shot Speed on the timeline changes the video."
 
     var body: some View {
         let speedText = speed.formatted(.number.precision(.fractionLength(0...2)))
@@ -151,60 +172,134 @@ private struct SpeedMenu: View {
                     if rate == speed { Label(title, systemImage: "checkmark") } else { Text(title) }
                 }
             }
+            Divider()
+            Button("Reset to 1×") { speed = 1 }
+                .disabled(speed == 1)
         } label: {
             Text("\(speedText)×")
                 .font(LuttyTheme.secondaryFont.weight(.medium))
                 .monospacedDigit()
+                .foregroundStyle(speed == 1 ? LuttyTheme.secondary : LuttyTheme.accent)
                 .lineLimit(1)
+                .padding(.horizontal, 4)
+                .frame(minHeight: TrayIconButton.rowSize.height)
+                .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .accessibilityLabel("Playback speed")
+        .accessibilityLabel("Preview Speed")
         .accessibilityValue("\(speedText) times")
-        .help("Preview playback speed (not exported). Use the timeline Speed control to retime the clip.")
+        .optionTooltip("Preview Speed", detail: Self.tooltipDetail)
     }
 }
 
+/// Full-width **Preview Speed** dotted-stop control (`UX-027`): shows hovered/dragged rate under the pointer,
+/// labels the readout `"1× preview"`, and resets to `1×` when the readout is clicked (removing the standalone reset icon).
 private struct SpeedControl: View {
     @Binding var speed: Double
     private let rates = PlaybackRates.forward
+    @StateObject private var interaction = SpeedInteractionState()
+
+    @MainActor
+    private final class SpeedInteractionState: ObservableObject {
+        @Published var hoveredIndex: Int? = nil
+        @Published var draggingIndex: Int? = nil
+    }
 
     var body: some View {
         let speedText = speed.formatted(.number.precision(.fractionLength(0...2)))
         let trackWidth = 76.0
         let inset = 4.0
         let lineWidth = trackWidth - 2 * inset
-        let step = lineWidth / Double(rates.count - 1)
+        let step = lineWidth / Double(max(1, rates.count - 1))
         let selected = rates.firstIndex(of: speed)
-        HStack(spacing: 6) {
+        let activeStop = interaction.draggingIndex ?? interaction.hoveredIndex
+
+        HStack(spacing: 5) {
             ZStack {
-                Capsule().fill(.white.opacity(0.18))
+                Capsule().fill(LuttyTheme.primary.opacity(0.18))
                     .frame(width: lineWidth, height: 2)
                 ForEach(rates.indices, id: \.self) { index in
-                    Circle().fill(index == selected ? Color.white : Color.secondary)
-                        .frame(width: index == selected ? 8 : 3, height: index == selected ? 8 : 3)
-                        .position(x: inset + Double(index) * step, y: 13.5)
+                    let isSelected = index == selected
+                    let isHovered = index == activeStop
+                    Circle()
+                        .fill(isSelected ? LuttyTheme.primary : (isHovered ? LuttyTheme.accent : LuttyTheme.secondary))
+                        .frame(width: isSelected ? 8 : (isHovered ? 5.5 : 3), height: isSelected ? 8 : (isHovered ? 5.5 : 3))
+                        .position(x: inset + Double(index) * step, y: 14)
                 }
             }
-            .frame(width: trackWidth, height: 27)
+            .frame(width: trackWidth, height: TrayIconButton.rowSize.height)
             .contentShape(Rectangle())
+            .overlay(alignment: .topLeading) {
+                if let activeStop, rates.indices.contains(activeStop) {
+                    let rate = rates[activeStop]
+                    let rateText = rate.formatted(.number.precision(.fractionLength(0...2))) + "×"
+                    let x = inset + Double(activeStop) * step
+                    Text(rateText)
+                        .font(LuttyTheme.captionFont.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(LuttyTheme.primary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                                .strokeBorder(LuttyTheme.divider, lineWidth: 1)
+                        }
+                        .fixedSize()
+                        .offset(x: max(0, min(trackWidth - 28, x - 14)), y: -16)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let location):
+                    let idx = Int(((location.x - inset) / step).rounded())
+                    interaction.hoveredIndex = min(rates.count - 1, max(0, idx))
+                case .ended:
+                    interaction.hoveredIndex = nil
+                }
+            }
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { value in
-                    let index = Int(((value.location.x - inset) / step).rounded())
-                    let rate = rates[min(rates.count - 1, max(0, index))]
+                    let idx = min(rates.count - 1, max(0, Int(((value.location.x - inset) / step).rounded())))
+                    interaction.draggingIndex = idx
+                    let rate = rates[idx]
                     if speed != rate { speed = rate }
+                }
+                .onEnded { _ in
+                    interaction.draggingIndex = nil
                 })
-            Text("\(speedText)×")
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.9)
-                .frame(width: 36, alignment: .leading)
+            .contextMenu {
+                Button("Reset Preview Speed to 1×") { speed = 1 }
+                    .disabled(speed == 1)
+            }
+
+            Button {
+                speed = 1
+            } label: {
+                Text("\(speedText)× preview")
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(speed == 1 ? LuttyTheme.secondary : LuttyTheme.accent)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 2)
+                    .frame(minHeight: TrayIconButton.rowSize.height)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Reset Preview Speed to 1×")
+            .optionTooltip(
+                "Preview Speed",
+                detail: speed == 1
+                    ? SpeedMenu.tooltipDetail
+                    : "Click to reset Preview Speed to 1×. " + SpeedMenu.tooltipDetail
+            )
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Playback speed")
-        .accessibilityValue("\(speedText) times")
+        .accessibilityLabel("Preview Speed")
+        .accessibilityValue("\(speedText) times preview")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: speed = PlaybackRates.forwardStep(from: speed, by: 1)
@@ -212,6 +307,9 @@ private struct SpeedControl: View {
             @unknown default: break
             }
         }
-        .help("Preview playback speed (not exported). Use the timeline Speed control to retime the clip.")
+        .accessibilityAction(named: "Reset Preview Speed") {
+            speed = 1
+        }
+        .optionTooltip("Preview Speed", detail: SpeedMenu.tooltipDetail)
     }
 }

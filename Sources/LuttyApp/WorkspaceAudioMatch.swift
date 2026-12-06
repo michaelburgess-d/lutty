@@ -3,11 +3,36 @@ import Foundation
 import LuttyCore
 import SwiftUI
 
-// Match Audio in the app (Plans/22-match-audio.md): Batch › Audio › Match Audio… and Audio › Match › Match to….
+// Match Audio in the app (Plans/22-match-audio.md): Batch › Audio › Match Audio… and
+// Audio › Match to Another Clip › Match to….
 // Both sheets measure their clips off the main actor with `AudioMatchProfiler` (cached in `AnalysisCache`), then
 // solve a read-only `BatchAudioMatch.Preview` synchronously, so moving a slider never measures again. Apply checks
 // the preview against the live library, file revisions, timelines and audio settings, and commits every changed
 // clip as one undoable step. Nothing is written when anything changed since the clips were measured.
+
+/// Session-only provenance tracker for `highPassHz` values written by Match Audio (`UX-074`).
+/// Lets Audio › Cleanup show `"Set by Match"` while a clip's cutoff still equals Match Audio's chosen value,
+/// and clears automatically when the user toggles Reduce Rumble, adjusts Cutoff, or resets Cleanup.
+@MainActor
+final class AudioMatchRumbleTracker: ObservableObject {
+    static let shared = AudioMatchRumbleTracker()
+    @Published private var matchedHighPassHz: [URL: Double] = [:]
+
+    func record(hz: Double, for clip: URL) {
+        matchedHighPassHz[clip.standardizedFileURL] = hz
+    }
+
+    func clear(for clip: URL?) {
+        guard let clip else { return }
+        matchedHighPassHz.removeValue(forKey: clip.standardizedFileURL)
+    }
+
+    func isSetByMatch(currentHz: Double?, for clip: URL?) -> Bool {
+        guard let clip, let currentHz,
+              let recorded = matchedHighPassHz[clip.standardizedFileURL] else { return false }
+        return abs(currentHz - recorded) < 0.01
+    }
+}
 
 /// One clip to measure, captured on the main actor.
 private struct AudioMatchProfileRequest: Sendable {
@@ -676,6 +701,11 @@ extension Workspace {
         if commit.hasChanges {
             applyGradeChanges(commit.historyChanges, grades: commit.changedGrades, label: commit.label,
                               scope: commit.scope, recordAutomation: !recordSetStep)
+            for row in preview.rows where row.disposition == .matched {
+                if row.adjustment.highPassHz != nil, let hz = row.after.highPassHz {
+                    AudioMatchRumbleTracker.shared.record(hz: hz, for: row.clip)
+                }
+            }
             // A match that changed nothing records no step, so a workflow never replays a degenerate one.
             if recordSetStep, automation.recordingAsset != nil {
                 automation.captureAudioMatch(transaction: transaction, title: label)

@@ -32,7 +32,7 @@ public enum TextPreset: String, CaseIterable, Sendable, Identifiable {
         switch self {
         case .openingTitle: "Opening Title"
         case .blackCard: "Black Card"
-        case .colorCard: "Color Card"
+        case .colorCard: "Colour Card"
         case .editorialTitle: "Editorial"
         case .chapterTitle: "Chapter"
         case .endCard: "End Card"
@@ -43,7 +43,7 @@ public enum TextPreset: String, CaseIterable, Sendable, Identifiable {
         case .dateStamp: "Date"
         case .signature: "Signature"
         case .copyright: "Copyright"
-        case .stamp: "Center Stamp"
+        case .stamp: "Centre Stamp"
         case .proofMark: "Proof"
         case .studioMark: "Studio"
         }
@@ -149,5 +149,16 @@ public enum TextPreset: String, CaseIterable, Sendable, Identifiable {
             text.alignment = .left
         }
         return text
+    }
+}
+
+public extension TextOverlay {
+    /// True when this layer came from a built-in preset and its words still equal that preset's unedited
+    /// default text (`UX-078`, `UX-107`). Derived read-only check; never persisted in recipes.
+    var isPlaceholderText: Bool {
+        guard let presetID, let preset = TextPreset(rawValue: presetID) else { return false }
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return trimmed == preset.overlay().content.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

@@ -61,6 +61,8 @@ final class TextCanvasInteraction {
     }
 
     func begin(at point: CGPoint, clickCount: Int = 1, workspace: Workspace) -> Bool {
+        // Control-click opens the AppKit context menu (`menu(for:)`) and must never start a text drag (`IDEAS #4`).
+        if let event = NSApp.currentEvent, event.modifierFlags.contains(.control) { return false }
         guard let key, workspace.page == .text, workspace.selection == key.asset else { return false }
         let selected = items.first { $0.overlay.id == workspace.selectedTextOverlay }
         let corner = selected.flatMap {
@@ -84,10 +86,20 @@ final class TextCanvasInteraction {
     }
 
     /// Selects the topmost overlay under a right-click and returns it with its frame in view coordinates.
-    /// A click on empty canvas, or during a drag, returns nil so the preview shows no text menu.
+    /// A click on empty canvas, or during an active drag, returns nil so the preview shows no text menu.
     func contextTarget(at point: CGPoint, workspace: Workspace) -> (id: UUID, bounds: CGRect)? {
-        guard drag == nil, let key, workspace.page == .text, workspace.selection == key.asset,
-              let hit = TextOverlayHitTest.topmost(at: point, in: items),
+        if let activeDrag = drag {
+            // Suppress context menus only while actively moving/resizing; clear stale untouched drags (`IDEAS #4`).
+            guard !activeDrag.touched else { return nil }
+            drag = nil
+        }
+        guard let key, workspace.page == .text, workspace.selection == key.asset else { return nil }
+        let selected = items.first { $0.overlay.id == workspace.selectedTextOverlay }
+        let selectedHandleHit: Item? = selected.flatMap { candidate in
+            TextOverlayLayout.Corner.nearest(to: point, in: candidate.bounds, tolerance: Self.handleTolerance) != nil
+                ? candidate : nil
+        }
+        guard let hit = TextOverlayHitTest.topmost(at: point, in: items) ?? selectedHandleHit,
               workspace.grade.textOverlays.contains(where: { $0.id == hit.overlay.id }) else { return nil }
         workspace.beginTextPreviewEdit(hit.overlay.id)
         decoration.outline = hit.bounds
@@ -125,9 +137,15 @@ final class TextCanvasInteraction {
         if let target = drag.editOnRelease, !drag.touched,
            workspace.page == .text, workspace.selection == drag.asset,
            workspace.grade.textOverlays.contains(target.overlay) {
-            // Double-click edits; deleting stays an explicit, undoable command (Delete key or the text menu).
+            // Double-click focuses the inline editor when the inspector is visible, and opens the
+            // Adjust Text… popover when the inspector is hidden (e.g. Expand Preview) (`UX-078`).
             workspace.selectedTextOverlay = target.overlay.id
-            requestEdit?(target.overlay.id, target.bounds)
+            if workspace.layout.isShown(.inspector) && !workspace.previewFullscreen {
+                LuttySectionRegistry.open("text.layers")
+                TextInlineEditFocusBus.shared.focus(target.overlay.id, selectAll: false)
+            } else {
+                requestEdit?(target.overlay.id, target.bounds)
+            }
         } else {
             workspace.commitTextPreviewEdit(drag.preview, replacing: drag.item.overlay,
                                             on: drag.asset, resized: drag.corner != nil)

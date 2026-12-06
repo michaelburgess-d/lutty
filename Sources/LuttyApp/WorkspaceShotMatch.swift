@@ -90,8 +90,104 @@ struct ShotMatchWorkspaceState: Equatable {
     var singleLastSummary: String?
     var batchErrorMessage: String?
     var batchLastSummary: String?
+    /// True while toggling Skin-Aware re-solves off the main actor from cached statistics (`UX-213`, `UX-280`).
+    var isUpdatingSkinAware = false
 
     var isRunning: Bool { phase != .idle }
+}
+
+/// Pure warning predicates for Shot Match reference frames and shared creative Styles (`UX-213`, `UX-280`).
+enum ShotMatchReferenceWarning: Equatable, Sendable {
+    case nearBlack
+    case veryDark
+    case clipped
+    case flat
+
+    var pickerMessage: String {
+        switch self {
+        case .nearBlack:
+            "This frame is nearly black — scrub to a representative frame or Import Still Reference…"
+        case .veryDark:
+            "This frame is very dark, so the match may be weak. Scrub to a representative frame or Import Still Reference…"
+        case .clipped:
+            "This frame is heavily clipped — scrub to a representative frame for a cleaner match."
+        case .flat:
+            "This frame has almost no tone range — scrub to a representative frame."
+        }
+    }
+}
+
+enum ShotMatchReferenceDiagnostics {
+    /// Evaluates luminance statistics of a candidate reference thumbnail to flag unusable frames before commit
+    /// (`UX-213`, `UX-280`). Pure CPU inspection on a small 32×18 sample grid.
+    static func frameWarning(for image: CGImage) -> ShotMatchReferenceWarning? {
+        let w = 32, h = 18
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .low
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        let count = Double(w * h)
+        var sum = 0.0
+        var sumSq = 0.0
+        var clippedPixels = 0
+        for i in 0..<(w * h) {
+            let offset = i * 4
+            let r = Double(pixels[offset]) / 255.0
+            let g = Double(pixels[offset + 1]) / 255.0
+            let b = Double(pixels[offset + 2]) / 255.0
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            sum += luma
+            sumSq += luma * luma
+            if luma > 0.96 { clippedPixels += 1 }
+        }
+        let mean = sum / count
+        let variance = max(0, sumSq / count - mean * mean)
+        let stdDev = sqrt(variance)
+        if mean < 0.035 { return .nearBlack }
+        if mean < 0.08 { return .veryDark }
+        if mean > 0.94 || Double(clippedPixels) / count > 0.75 { return .clipped }
+        if stdDev < 0.015 { return .flat }
+        return nil
+    }
+
+    /// Returns the display name of a creative style shared between target and reference grades when matching
+    /// in `.graded` mode (`UX-213`, `UX-280`), so the UI can warn without silently flipping modes.
+    static func sharedCreativeStyleName(
+        targetGrade: Grade,
+        referenceGrade: Grade,
+        referenceMode: ShotMatchReference.Mode
+    ) -> String? {
+        guard referenceMode == .graded else { return nil }
+        let targetStyles = activeCreativeStyleNames(in: targetGrade)
+        let refStyles = activeCreativeStyleNames(in: referenceGrade)
+        for (key, name) in targetStyles where refStyles[key] != nil {
+            return name
+        }
+        return nil
+    }
+
+    private static func activeCreativeStyleNames(in grade: Grade) -> [String: String] {
+        var found: [String: String] = [:]
+        if let look = grade.look, grade.strength > 0 {
+            let key = look.stockLook?.rawValue ?? look.title.lowercased()
+            found[key] = look.title
+        }
+        for layer in grade.styleLayers where layer.enabled && layer.strength > 0 && !layer.isAdjustmentLayer {
+            if let key = layer.styleKey {
+                found[key] = layer.name
+            }
+        }
+        return found
+    }
 }
 
 /// Non-published task and job handles owned by `Workspace` for Shot Match operations.
@@ -101,8 +197,10 @@ final class ShotMatchRuntime {
     var spinnerTask: Task<Void, Never>?
     var jobTask: Task<Void, Never>?
     var previewTask: Task<Void, Never>?
+    var skinAwareTask: Task<Void, Never>?
     var requestID: UInt64 = 0
     var previewRequestID: UInt64 = 0
+    var skinAwareRequestID: UInt64 = 0
     var jobID: UUID?
 }
 
@@ -255,12 +353,15 @@ extension Workspace {
     /// undoable, Automation-recorded `.styles` edit.
     func applyShotMatch(
         from reference: ShotMatchReferenceSource,
-        referenceMode: ShotMatchReference.Mode = .graded,
+        referenceMode: ShotMatchReference.Mode? = nil,
         options: ShotMatchOptions = ShotMatchOptions(),
-        skinAwareMode: ShotMatchSkinAwareMode = .auto,
+        skinAwareMode: ShotMatchSkinAwareMode? = nil,
         shotSectionID: UUID? = nil,
         openComparison: Bool = true
     ) {
+        let resolvedReferenceMode = referenceMode ?? LuttySettings.shared.shotMatchDefaultMode
+        let resolvedSkinAwareMode = skinAwareMode
+            ?? (LuttySettings.shared.shotMatchSkinAwareWhenFacesFound ? .auto : .off)
         guard let targetURL = selection else {
             shotMatchState.singleErrorMessage = "Select a photo or video to match."
             status = "Select a photo or video to match."
@@ -361,9 +462,9 @@ extension Workspace {
                     try await matcher.matchWithResult(
                         target: targetInput,
                         reference: referenceInput,
-                        referenceMode: referenceMode,
+                        referenceMode: resolvedReferenceMode,
                         options: options,
-                        skinAwareMode: skinAwareMode
+                        skinAwareMode: resolvedSkinAwareMode
                     )
                 }
             }
@@ -378,7 +479,7 @@ extension Workspace {
                 targetURL: targetURL,
                 targetShotID: targetShotID,
                 reference: resolvedRef,
-                referenceMode: referenceMode,
+                referenceMode: resolvedReferenceMode,
                 openComparison: openComparison
             )
         }
@@ -416,10 +517,13 @@ extension Workspace {
     func matchSelectedMedia(
         to reference: ShotMatchReferenceSource,
         targets explicitTargets: Set<URL>? = nil,
-        referenceMode: ShotMatchReference.Mode = .graded,
+        referenceMode: ShotMatchReference.Mode? = nil,
         options: ShotMatchOptions = ShotMatchOptions(),
-        skinAwareMode: ShotMatchSkinAwareMode = .auto
+        skinAwareMode: ShotMatchSkinAwareMode? = nil
     ) {
+        let resolvedReferenceMode = referenceMode ?? LuttySettings.shared.shotMatchDefaultMode
+        let resolvedSkinAwareMode = skinAwareMode
+            ?? (LuttySettings.shared.shotMatchSkinAwareWhenFacesFound ? .auto : .off)
         guard let initialRef = resolveShotMatchReference(
             reference,
             defaultTargetURL: selection,
@@ -505,7 +609,7 @@ extension Workspace {
                 return await Result {
                     let preparedReference = try await matcher.prepareReference(
                         referenceInput,
-                        referenceMode: referenceMode,
+                        referenceMode: resolvedReferenceMode,
                         useCache: true
                     )
                     try await withThrowingTaskGroup(of: (Int, Result<ShotMatchLayer, Error>).self) { group in
@@ -523,7 +627,7 @@ extension Workspace {
                                         target: input,
                                         preparedReference: preparedReference,
                                         options: options,
-                                        skinAwareMode: skinAwareMode,
+                                        skinAwareMode: resolvedSkinAwareMode,
                                         useCache: true
                                     ).layer
                                     return (index, .success(layer))
@@ -652,12 +756,112 @@ extension Workspace {
         }
     }
 
+    /// Returns the shared creative style name when both the active target and `referenceURL` use the same
+    /// creative Style in `.graded` mode (`UX-213`, `UX-280`), or `nil` when there is no conflict.
+    func shotMatchSharedStyleName(
+        for referenceURL: URL,
+        referenceMode: ShotMatchReference.Mode
+    ) -> String? {
+        guard referenceMode == .graded else { return nil }
+        let refGrade = resolvedGrade(for: referenceURL)
+        return ShotMatchReferenceDiagnostics.sharedCreativeStyleName(
+            targetGrade: grade,
+            referenceGrade: refGrade,
+            referenceMode: referenceMode
+        )
+    }
+
+    /// Shared creative style name for the currently applied Shot Match layer, if any (`UX-213`, `UX-280`).
+    var activeShotMatchSharedStyleName: String? {
+        guard let layer = activeShotMatch,
+              layer.reference.referenceMode == .graded,
+              let path = layer.reference.path, !path.isEmpty else { return nil }
+        let refURL = URL(fileURLWithPath: path).standardizedFileURL
+        return shotMatchSharedStyleName(for: refURL, referenceMode: .graded)
+    }
+
+    /// Toggles `Skin-Aware` immediately (keeping controls responsive) and re-solves off the main actor from
+    /// cached statistics while showing `"Updating match…"` on the card header (`UX-213`, `UX-280`).
     func setShotMatchSkinAware(_ enabled: Bool, shotSectionID: UUID? = nil) {
         updateShotMatch(
             shotSectionID: shotSectionID,
             label: enabled ? "Enable Skin-Aware Match" : "Disable Skin-Aware Match",
             coalescing: false
         ) { $0.options.skinAware = enabled }
+
+        guard let targetURL = selection,
+              let layer = activeShotMatch,
+              let path = layer.reference.path, !path.isEmpty else { return }
+
+        let refURL = URL(fileURLWithPath: path).standardizedFileURL
+        let scope = resolvedTargetScope(explicitShotID: shotSectionID)
+        guard scope.valid else { return }
+        let targetShotID = scope.shotID
+        let targetGrade = grade
+        let refGrade = resolvedGrade(for: refURL)
+        let referenceMode = layer.reference.referenceMode
+        let options = layer.options
+        let frameTime = layer.reference.frameTime
+        let refShotID = layer.reference.shotSectionID
+        let skinMode: ShotMatchSkinAwareMode = enabled ? .on : .off
+
+        shotMatchRuntime.skinAwareTask?.cancel()
+        shotMatchRuntime.skinAwareRequestID &+= 1
+        let requestID = shotMatchRuntime.skinAwareRequestID
+        shotMatchState.isUpdatingSkinAware = true
+
+        shotMatchRuntime.skinAwareTask = Task { [weak self] in
+            guard let self else { return }
+            let targetInput = ShotMatchInput(url: targetURL, grade: targetGrade, frameTime: nil, shotSectionID: targetShotID)
+            let refInput = ShotMatchInput(url: refURL, grade: refGrade, frameTime: frameTime, shotSectionID: refShotID)
+            let work = Task.detached(priority: .userInitiated) {
+                let matcher = ShotMatcher(engine: GradeEngine(), useCache: true)
+                return await Result {
+                    try await matcher.matchWithResult(
+                        target: targetInput,
+                        reference: refInput,
+                        referenceMode: referenceMode,
+                        options: options,
+                        skinAwareMode: skinMode
+                    )
+                }
+            }
+            let outcome = await withTaskCancellationHandler(
+                operation: { await work.value },
+                onCancel: { work.cancel() }
+            )
+            guard self.shotMatchRuntime.skinAwareRequestID == requestID, !Task.isCancelled else { return }
+            self.shotMatchState.isUpdatingSkinAware = false
+            guard self.selection == targetURL,
+                  case .success(let solved) = outcome else { return }
+            // Preserve user's fine-tune offsets while updating computed parameters without stacking an extra undo entry.
+            var next = self.grade
+            if let targetShotID {
+                guard var current = next.shotGrades.shotMatch(for: targetShotID),
+                      current.options.skinAware == enabled else { return }
+                var updated = solved.layer.parameters
+                updated.exposureEVDelta = current.parameters.exposureEVDelta
+                updated.warmthDelta = current.parameters.warmthDelta
+                updated.tintDelta = current.parameters.tintDelta
+                updated.contrastDelta = current.parameters.contrastDelta
+                current.parameters = updated
+                current.reference = solved.layer.reference
+                next.shotGrades.setShotMatch(current, for: targetShotID)
+            } else {
+                guard var current = next.shotMatch,
+                      current.options.skinAware == enabled else { return }
+                var updated = solved.layer.parameters
+                updated.exposureEVDelta = current.parameters.exposureEVDelta
+                updated.warmthDelta = current.parameters.warmthDelta
+                updated.tintDelta = current.parameters.tintDelta
+                updated.contrastDelta = current.parameters.contrastDelta
+                current.parameters = updated
+                current.reference = solved.layer.reference
+                next.shotMatch = current
+            }
+            self.grade = next
+            self.viewerRedraw.send()
+        }
     }
 
     func setShotMatchSkinProtection(_ value: Double, shotSectionID: UUID? = nil) {

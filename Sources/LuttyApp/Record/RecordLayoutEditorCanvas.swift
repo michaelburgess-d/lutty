@@ -451,9 +451,22 @@ struct RecordLayoutEditorCanvas: View {
                     studio.onCommitPreviewedLayout("Move \(layer.name)")
                 }
         )
-        .contextMenu {
-            partContextMenu(for: layer)
-        }
+        .luttyContextMenu(
+            isEnabled: true,
+            hitTest: { point, size in
+                RecordSlotShape(shape: layer.shape)
+                    .path(in: CGRect(origin: .zero, size: size))
+                    .contains(point)
+            },
+            onOpen: {
+                if studio.isEditable {
+                    studio.onSelectPart(layer.id)
+                }
+            },
+            makeMenu: {
+                partNativeContextMenu(for: layer)
+            }
+        )
     }
 
     // MARK: - 8-Point Resize Handles
@@ -668,219 +681,276 @@ struct RecordLayoutEditorCanvas: View {
         }
     }
 
-    // MARK: - 7-Group Right-Click Studio Context Menu
+    // MARK: - 7-Group Right-Click Studio Context Menu (Native AppKit NSMenu, IDEAS #4)
 
-    @ViewBuilder
-    private func partContextMenu(for layer: CanvasLayer) -> some View {
+    @MainActor
+    private func partNativeContextMenu(for layer: CanvasLayer) -> NSMenu {
         let id = layer.id
+        let editable = studio.isEditable
+        let unlocked = editable && !layer.isLocked
+        let notEditableReason = editable ? nil : "Stop recording to edit the layout."
+        let resizeDisabledReason: String? = !editable
+            ? "Stop recording to edit the layout."
+            : (layer.isLocked ? "Unlock this layer to resize or move it." : nil)
+
+        let menu = LuttyNativeMenu.menu(title: layer.name)
 
         // Group 1: Quick Resize & Snap
-        Menu("Quick Resize & Snap") {
-            Button("Fill Canvas") { studio.applyQuickResize(.fillCanvas, to: id) }
-            Button("Fit Inside Canvas") { studio.applyQuickResize(.fitInsideCanvas(), to: id) }
-            Divider()
-            Button("Half Left") { studio.applyQuickResize(.halfLeft, to: id) }
-            Button("Half Right") { studio.applyQuickResize(.halfRight, to: id) }
-            Button("Top Half") { studio.applyQuickResize(.topHalf, to: id) }
-            Button("Bottom Half") { studio.applyQuickResize(.bottomHalf, to: id) }
-            Button("Left 1/3") { studio.applyQuickResize(.leftThird, to: id) }
-            Button("Right 2/3") { studio.applyQuickResize(.rightTwoThirds, to: id) }
-            Divider()
-            Menu("Quarter Corner") {
-                Button("Top Left") { studio.applyQuickResize(.quarterCorner(.topLeft), to: id) }
-                Button("Top Right") { studio.applyQuickResize(.quarterCorner(.topRight), to: id) }
-                Button("Bottom Left") { studio.applyQuickResize(.quarterCorner(.bottomLeft), to: id) }
-                Button("Bottom Right") { studio.applyQuickResize(.quarterCorner(.bottomRight), to: id) }
+        LuttyNativeMenu.addSubmenu(
+            to: menu,
+            title: "Quick Resize & Snap",
+            enabled: unlocked,
+            toolTip: resizeDisabledReason
+        ) { submenu in
+            LuttyNativeMenu.addItem(to: submenu, title: "Fill Canvas") { studio.applyQuickResize(.fillCanvas, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Fit Inside Canvas") { studio.applyQuickResize(.fitInsideCanvas(), to: id) }
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addItem(to: submenu, title: "Half Left") { studio.applyQuickResize(.halfLeft, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Half Right") { studio.applyQuickResize(.halfRight, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Top Half") { studio.applyQuickResize(.topHalf, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Bottom Half") { studio.applyQuickResize(.bottomHalf, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Left 1/3") { studio.applyQuickResize(.leftThird, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Right 2/3") { studio.applyQuickResize(.rightTwoThirds, to: id) }
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "Quarter Corner") { cornerMenu in
+                LuttyNativeMenu.addItem(to: cornerMenu, title: "Top Left") { studio.applyQuickResize(.quarterCorner(.topLeft), to: id) }
+                LuttyNativeMenu.addItem(to: cornerMenu, title: "Top Right") { studio.applyQuickResize(.quarterCorner(.topRight), to: id) }
+                LuttyNativeMenu.addItem(to: cornerMenu, title: "Bottom Left") { studio.applyQuickResize(.quarterCorner(.bottomLeft), to: id) }
+                LuttyNativeMenu.addItem(to: cornerMenu, title: "Bottom Right") { studio.applyQuickResize(.quarterCorner(.bottomRight), to: id) }
             }
-            Menu("PiP Small") {
-                pipCornerItems(size: .small, id: id)
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "PiP Small") { pipMenu in
+                addPiPCornerItems(to: pipMenu, size: .small, id: id)
             }
-            Menu("PiP Medium") {
-                pipCornerItems(size: .medium, id: id)
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "PiP Medium") { pipMenu in
+                addPiPCornerItems(to: pipMenu, size: .medium, id: id)
             }
-            Menu("PiP Large") {
-                pipCornerItems(size: .large, id: id)
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "PiP Large") { pipMenu in
+                addPiPCornerItems(to: pipMenu, size: .large, id: id)
             }
-            Divider()
-            Button("Centre Horizontally") { studio.applyQuickResize(.centerHorizontally, to: id) }
-            Button("Centre Vertically") { studio.applyQuickResize(.centerVertically, to: id) }
-            Button("Match Source Aspect") {
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addItem(to: submenu, title: "Centre Horizontally") { studio.applyQuickResize(.centerHorizontally, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Centre Vertically") { studio.applyQuickResize(.centerVertically, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Match Source Aspect") {
                 let sourceSize = studio.sourceSizeForPart(id) ?? CGSize(width: 16, height: 9)
                 studio.applyQuickResize(.matchSourceAspect(sourceSize: sourceSize), to: id)
             }
             if !layer.isCustomPart {
-                Button("Reset Part to Template") { studio.onResetPart(id) }
+                LuttyNativeMenu.addItem(to: submenu, title: "Reset Part to Template") { studio.onResetPart(id) }
             }
         }
-        .disabled(!studio.isEditable || layer.isLocked)
 
         // Group 2: Layer Order
-        Menu("Layer Order") {
-            Button("Bring to Front") { studio.bringToFront(id) }
-            Button("Bring Forward") { studio.bringForward(id) }
-            Button("Send Backward") { studio.sendBackward(id) }
-            Button("Send to Back") { studio.sendToBack(id) }
+        LuttyNativeMenu.addSubmenu(to: menu, title: "Layer Order", enabled: editable, toolTip: notEditableReason) { submenu in
+            LuttyNativeMenu.addItem(to: submenu, title: "Bring to Front") { studio.bringToFront(id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Bring Forward") { studio.bringForward(id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Send Backward") { studio.sendBackward(id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Send to Back") { studio.sendToBack(id) }
         }
-        .disabled(!studio.isEditable)
 
         // Group 3: Change Shape (all 6 variants + quick radii)
-        Menu("Change Shape") {
-            Button("Rectangle") { studio.setShape(.rectangle, for: id) }
-            Button("Rounded (Small 4%)") { studio.setShape(.rounded(cornerFraction: 0.04), for: id) }
-            Button("Rounded (Medium 8%)") { studio.setShape(.rounded(cornerFraction: 0.08), for: id) }
-            Button("Rounded (Large 16%)") { studio.setShape(.rounded(cornerFraction: 0.16), for: id) }
-            Divider()
-            Button("Circle") { studio.setShape(.circle, for: id) }
-            Button("Oval / Ellipse") { studio.setShape(.ellipse, for: id) }
-            Button("Squircle") { studio.setShape(.squircle(cornerFraction: CompositeSlotShape.defaultSquircleCornerFraction), for: id) }
-            Button("Capsule / Pill") { studio.setShape(.pill, for: id) }
-            Divider()
-            Button("Match Source Circle (1:1)") { studio.setMatchSourceCircle(for: id) }
-            Button("Clear Shape") { studio.setShape(.rectangle, for: id) }
+        let currentShape = studio.shape(of: id) ?? layer.shape
+        LuttyNativeMenu.addSubmenu(to: menu, title: "Change Shape", enabled: editable, toolTip: notEditableReason) { submenu in
+            LuttyNativeMenu.addItem(to: submenu, title: "Rectangle", checked: currentShape == .rectangle) {
+                studio.setShape(.rectangle, for: id)
+            }
+            LuttyNativeMenu.addItem(to: submenu, title: "Rounded (Small 4%)", checked: currentShape == .rounded(cornerFraction: 0.04)) {
+                studio.setShape(.rounded(cornerFraction: 0.04), for: id)
+            }
+            LuttyNativeMenu.addItem(to: submenu, title: "Rounded (Medium 8%)", checked: currentShape == .rounded(cornerFraction: 0.08)) {
+                studio.setShape(.rounded(cornerFraction: 0.08), for: id)
+            }
+            LuttyNativeMenu.addItem(to: submenu, title: "Rounded (Large 16%)", checked: currentShape == .rounded(cornerFraction: 0.16)) {
+                studio.setShape(.rounded(cornerFraction: 0.16), for: id)
+            }
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addItem(to: submenu, title: "Circle", checked: currentShape == .circle) {
+                studio.setShape(.circle, for: id)
+            }
+            LuttyNativeMenu.addItem(to: submenu, title: "Oval / Ellipse", checked: currentShape == .ellipse) {
+                studio.setShape(.ellipse, for: id)
+            }
+            let defaultSquircle = CompositeSlotShape.squircle(cornerFraction: CompositeSlotShape.defaultSquircleCornerFraction)
+            LuttyNativeMenu.addItem(to: submenu, title: "Squircle", checked: currentShape == defaultSquircle) {
+                studio.setShape(defaultSquircle, for: id)
+            }
+            LuttyNativeMenu.addItem(to: submenu, title: "Capsule / Pill", checked: currentShape == .pill) {
+                studio.setShape(.pill, for: id)
+            }
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addItem(to: submenu, title: "Match Source Circle (1:1)") { studio.setMatchSourceCircle(for: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Clear Shape") { studio.setShape(.rectangle, for: id) }
         }
-        .disabled(!studio.isEditable)
 
         // Group 4: Framing & Source
-        Menu("Framing & Source") {
-            Button {
+        let currentFit = studio.fit(of: id)
+        LuttyNativeMenu.addSubmenu(to: menu, title: "Framing & Source", enabled: editable, toolTip: notEditableReason) { submenu in
+            LuttyNativeMenu.addItem(to: submenu, title: "Fill Slot (Crop)", checked: currentFit == .fill) {
                 studio.setFit(.fill, for: id)
-            } label: {
-                if studio.fit(of: id) == .fill { Label("Fill Slot (Crop)", systemImage: "checkmark") }
-                else { Text("Fill Slot (Crop)") }
             }
-            Button {
+            LuttyNativeMenu.addItem(to: submenu, title: "Fit Whole Source", checked: currentFit == .fit) {
                 studio.setFit(.fit, for: id)
-            } label: {
-                if studio.fit(of: id) == .fit { Label("Fit Whole Source", systemImage: "checkmark") }
-                else { Text("Fit Whole Source") }
             }
-            Divider()
-            Button {
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addItem(to: submenu, title: "Flip Horizontal (Mirror)", checked: studio.isMirrored(id)) {
                 studio.toggleMirror(id)
-            } label: {
-                if studio.isMirrored(id) { Label("Flip Horizontal (Mirror)", systemImage: "checkmark") }
-                else { Text("Flip Horizontal (Mirror)") }
             }
-
             if let role = layer.role,
                (role == .focus || role == .secondary),
                !studio.assignableSources.isEmpty,
                let assignSource = studio.onAssignSource {
-                Divider()
-                Menu("Assign Source") {
-                    Button("Auto") { assignSource(role, nil) }
-                    ForEach(studio.assignableSources, id: \.id) { source in
-                        Button(source.label) { assignSource(role, source.id) }
+                LuttyNativeMenu.addSeparator(to: submenu)
+                LuttyNativeMenu.addSubmenu(to: submenu, title: "Assign Source") { sourceMenu in
+                    LuttyNativeMenu.addItem(to: sourceMenu, title: "Auto") { assignSource(role, nil) }
+                    for source in studio.assignableSources {
+                        LuttyNativeMenu.addItem(to: sourceMenu, title: source.label) { assignSource(role, source.id) }
                     }
                 }
             }
-
             if layer.role == .focus, let setFocusRegion = studio.onSetFocusRegion {
-                Menu("Zoom to Focus Region") {
-                    ForEach(CompositeFocusRegionPreset.allCases) { preset in
-                        Button(preset.rawValue) { setFocusRegion(preset.rect) }
+                LuttyNativeMenu.addSubmenu(to: submenu, title: "Zoom to Focus Region") { regionMenu in
+                    for preset in CompositeFocusRegionPreset.allCases {
+                        LuttyNativeMenu.addItem(to: regionMenu, title: preset.rawValue) { setFocusRegion(preset.rect) }
                     }
                 }
             }
         }
-        .disabled(!studio.isEditable)
 
         // Group 5: Style
-        Menu("Style") {
-            Menu("Apply Style") {
-                Section("Built-in") {
-                    ForEach(RecordPartStyle.builtIn) { style in
-                        Button(style.name) { studio.onApplyStyle(style, id) }
-                    }
+        LuttyNativeMenu.addSubmenu(to: menu, title: "Style", enabled: editable, toolTip: notEditableReason) { submenu in
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "Apply Style") { styleMenu in
+                LuttyNativeMenu.addSectionHeader(to: styleMenu, title: "Built-in")
+                for style in RecordPartStyle.builtIn {
+                    LuttyNativeMenu.addItem(to: styleMenu, title: style.name) { studio.onApplyStyle(style, id) }
                 }
                 if !studio.userStyles.isEmpty {
-                    Section("Saved Styles") {
-                        ForEach(studio.userStyles) { style in
-                            Button(style.name) { studio.onApplyStyle(style, id) }
-                        }
+                    LuttyNativeMenu.addSeparator(to: styleMenu)
+                    LuttyNativeMenu.addSectionHeader(to: styleMenu, title: "Saved Styles")
+                    for style in studio.userStyles {
+                        LuttyNativeMenu.addItem(to: styleMenu, title: style.name) { studio.onApplyStyle(style, id) }
                     }
                 }
             }
-            Divider()
-            Button("Copy Part Style") { studio.onCopyStyle(id) }
-            Button("Paste Part Style") { studio.onPasteStyle(id) }
-                .disabled(studio.copiedStyle == nil)
-            Button("Save Selection as Style") {
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addItem(to: submenu, title: "Copy Part Style") { studio.onCopyStyle(id) }
+            let hasCopiedStyle = studio.copiedStyle != nil
+            LuttyNativeMenu.addItem(
+                to: submenu,
+                title: "Paste Part Style",
+                enabled: hasCopiedStyle,
+                toolTip: hasCopiedStyle ? nil : "Copy a part style first."
+            ) {
+                studio.onPasteStyle(id)
+            }
+            LuttyNativeMenu.addItem(to: submenu, title: "Save Selection as Style") {
                 studio.onSaveStyle(id, "\(layer.name) Style")
             }
         }
-        .disabled(!studio.isEditable)
 
         // Group 6: Visual Border & Effects
-        Menu("Visual Border & Effects") {
-            Menu("Visual Border Frame") {
-                Button("None") { studio.setVisualBorder(nil, for: id) }
-                Divider()
-                ForEach(RecordBuiltInBorders.catalog) { item in
-                    Button(item.title) {
+        LuttyNativeMenu.addSubmenu(to: menu, title: "Visual Border & Effects", enabled: editable, toolTip: notEditableReason) { submenu in
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "Visual Border Frame") { frameMenu in
+                LuttyNativeMenu.addItem(to: frameMenu, title: "None", checked: studio.visualBorder(of: id) == nil) {
+                    studio.setVisualBorder(nil, for: id)
+                }
+                LuttyNativeMenu.addSeparator(to: frameMenu)
+                for item in RecordBuiltInBorders.catalog {
+                    LuttyNativeMenu.addItem(
+                        to: frameMenu,
+                        title: item.title,
+                        checked: studio.visualBorder(of: id)?.assetID == item.id
+                    ) {
                         var next = studio.visualBorder(of: id) ?? VisualBorderSpec()
                         next.assetID = item.id
                         next.relativePath = nil
                         studio.setVisualBorder(next, for: id)
                     }
                 }
-                Divider()
-                Button("Set Visual Border Image…") {
+                LuttyNativeMenu.addSeparator(to: frameMenu)
+                LuttyNativeMenu.addItem(to: frameMenu, title: "Set Visual Border Image…") {
                     studio.presentVisualBorderPanel(for: id)
                 }
             }
-            Button("Clear Visual Border") { studio.setVisualBorder(nil, for: id) }
-                .disabled(studio.visualBorder(of: id) == nil)
-            Divider()
-            Menu("Solid Border") {
-                Button("Off") { studio.setSolidBorder(nil, for: id) }
-                Button("Hairline Dark") { studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.004, colorHex: "#2A2E37"), for: id) }
-                Button("Hairline White") { studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.004, colorHex: "#FFFFFF66"), for: id) }
-                Button("Accent Ring") { studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.010, colorHex: "#38BDF8"), for: id) }
-                Button("Bold White") { studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.012, colorHex: "#FFFFFF"), for: id) }
+            let hasVisualBorder = studio.visualBorder(of: id) != nil
+            LuttyNativeMenu.addItem(
+                to: submenu,
+                title: "Clear Visual Border",
+                enabled: hasVisualBorder,
+                toolTip: hasVisualBorder ? nil : "No visual border is applied."
+            ) {
+                studio.setVisualBorder(nil, for: id)
             }
-            Menu("Soft Shadow") {
-                ForEach(RecordStudioShadowPreset.allCases) { preset in
-                    Button(preset.rawValue) { studio.setShadow(preset.spec, for: id) }
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "Solid Border") { borderMenu in
+                LuttyNativeMenu.addItem(to: borderMenu, title: "Off") { studio.setSolidBorder(nil, for: id) }
+                LuttyNativeMenu.addItem(to: borderMenu, title: "Hairline Dark") {
+                    studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.004, colorHex: "#2A2E37"), for: id)
+                }
+                LuttyNativeMenu.addItem(to: borderMenu, title: "Hairline White") {
+                    studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.004, colorHex: "#FFFFFF66"), for: id)
+                }
+                LuttyNativeMenu.addItem(to: borderMenu, title: "Accent Ring") {
+                    studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.010, colorHex: "#38BDF8"), for: id)
+                }
+                LuttyNativeMenu.addItem(to: borderMenu, title: "Bold White") {
+                    studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.012, colorHex: "#FFFFFF"), for: id)
                 }
             }
-            Menu("Backdrop") {
-                ForEach(CompositeBackdropStyle.allCases, id: \.self) { style in
-                    Button(style.displayName) { studio.setBackdrop(style, for: id) }
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "Soft Shadow") { shadowMenu in
+                for preset in RecordStudioShadowPreset.allCases {
+                    LuttyNativeMenu.addItem(to: shadowMenu, title: preset.rawValue) { studio.setShadow(preset.spec, for: id) }
+                }
+            }
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "Backdrop") { backdropMenu in
+                for style in CompositeBackdropStyle.allCases {
+                    LuttyNativeMenu.addItem(to: backdropMenu, title: style.displayName) { studio.setBackdrop(style, for: id) }
                 }
             }
         }
-        .disabled(!studio.isEditable)
 
-        Divider()
+        LuttyNativeMenu.addSeparator(to: menu)
 
         // Group 7: Manage
         if layer.isCustomPart {
-            Button("Duplicate Part") { studio.duplicateCustomPart(id) }
-                .disabled(!studio.isEditable)
+            LuttyNativeMenu.addItem(to: menu, title: "Duplicate Part", enabled: editable, toolTip: notEditableReason) {
+                studio.duplicateCustomPart(id)
+            }
         }
-        Button(layer.isLocked ? "Unlock Position" : "Lock Position") {
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: layer.isLocked ? "Unlock Position" : "Lock Position",
+            enabled: editable,
+            toolTip: notEditableReason
+        ) {
             studio.toggleLock(id)
         }
-        .disabled(!studio.isEditable)
-        Button(layer.isHidden ? "Show Part" : "Hide Part") {
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: layer.isHidden ? "Show Part" : "Hide Part",
+            enabled: editable,
+            toolTip: notEditableReason
+        ) {
             studio.toggleHidden(id)
         }
-        .disabled(!studio.isEditable)
         if layer.isCustomPart {
-            Button("Delete Custom Part", role: .destructive) {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Delete Custom Part",
+                symbol: "trash",
+                enabled: unlocked,
+                toolTip: resizeDisabledReason
+            ) {
                 studio.deleteCustomPart(id)
             }
-            .disabled(!studio.isEditable || layer.isLocked)
         }
+        return menu
     }
 
-    @ViewBuilder
-    private func pipCornerItems(size: CompositePiPSize, id: String) -> some View {
-        Button("Top Left") { studio.applyQuickResize(.pip(size, .topLeft), to: id) }
-        Button("Top Right") { studio.applyQuickResize(.pip(size, .topRight), to: id) }
-        Button("Bottom Left") { studio.applyQuickResize(.pip(size, .bottomLeft), to: id) }
-        Button("Bottom Right") { studio.applyQuickResize(.pip(size, .bottomRight), to: id) }
+    @MainActor
+    private func addPiPCornerItems(to menu: NSMenu, size: CompositePiPSize, id: String) {
+        LuttyNativeMenu.addItem(to: menu, title: "Top Left") { studio.applyQuickResize(.pip(size, .topLeft), to: id) }
+        LuttyNativeMenu.addItem(to: menu, title: "Top Right") { studio.applyQuickResize(.pip(size, .topRight), to: id) }
+        LuttyNativeMenu.addItem(to: menu, title: "Bottom Left") { studio.applyQuickResize(.pip(size, .bottomLeft), to: id) }
+        LuttyNativeMenu.addItem(to: menu, title: "Bottom Right") { studio.applyQuickResize(.pip(size, .bottomRight), to: id) }
     }
 
     // MARK: - Keyboard Handling

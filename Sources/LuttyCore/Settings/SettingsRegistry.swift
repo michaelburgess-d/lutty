@@ -68,8 +68,8 @@ public enum SettingsRegistry {
             section: .editing,
             order: 32,
             title: "Default brush size",
-            summary: "Sets the radius new mask brushes start with, as a fraction of the picture's shorter side.",
-            searchTerms: ["brush", "default", "mask", "paint", "adjustment brush", "style layer", "size", "radius"],
+            summary: "Sets the diameter new mask brushes start with, as a fraction of the picture's shorter side.",
+            searchTerms: ["brush", "default", "mask", "paint", "adjustment brush", "style layer", "size", "diameter", "radius"],
             kind: .double(min: 0.005, max: 0.2, step: 0.005, unit: nil),
             defaultValue: .double(0.05)
         ),
@@ -168,6 +168,119 @@ public enum SettingsRegistry {
             kind: .int(min: 10, max: 1000, allowed: nil, unit: nil),
             defaultValue: .int(100),
             flags: [.needsRestart]
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.heal.size",
+            section: .editing,
+            order: 100,
+            title: "Heal & Clone default brush size",
+            summary: "Default diameter for Heal, Spot Heal, Clone, Patch, and Red-Eye brushes as a share of the picture's shorter side.",
+            searchTerms: ["retouch", "brush", "default", "heal", "spot heal", "clone", "size", "diameter"],
+            kind: .double(min: 0.005, max: 0.30, step: 0.005, unit: nil),
+            defaultValue: .double(0.05)
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.heal.hardness",
+            section: .editing,
+            order: 101,
+            title: "Heal & Clone default brush hardness",
+            summary: "Default edge hardness for Heal and Clone retouch brushes.",
+            searchTerms: ["retouch", "brush", "default", "heal", "clone", "hardness", "edge", "soft"],
+            kind: .double(min: 0, max: 1, step: 0.05, unit: nil),
+            defaultValue: .double(0.60)
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.heal.opacity",
+            section: .editing,
+            order: 102,
+            title: "Heal & Clone default brush opacity",
+            summary: "Default stroke opacity for Heal and Clone retouch brushes.",
+            searchTerms: ["retouch", "brush", "default", "heal", "clone", "opacity", "strength"],
+            kind: .double(min: 0.05, max: 1, step: 0.05, unit: nil),
+            defaultValue: .double(1.0)
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.tone.size",
+            section: .editing,
+            order: 103,
+            title: "Dodge, Burn & Sponge default brush size",
+            summary: "Default diameter for Dodge, Burn, and Sponge retouch brushes as a share of the picture's shorter side.",
+            searchTerms: ["retouch", "brush", "default", "dodge", "burn", "sponge", "tone", "size", "diameter"],
+            kind: .double(min: 0.005, max: 0.30, step: 0.005, unit: nil),
+            defaultValue: .double(0.08)
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.tone.hardness",
+            section: .editing,
+            order: 104,
+            title: "Dodge, Burn & Sponge default brush hardness",
+            summary: "Default edge hardness for Dodge, Burn, and Sponge retouch brushes.",
+            searchTerms: ["retouch", "brush", "default", "dodge", "burn", "sponge", "tone", "hardness", "edge"],
+            kind: .double(min: 0, max: 1, step: 0.05, unit: nil),
+            defaultValue: .double(0.35)
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.tone.opacity",
+            section: .editing,
+            order: 105,
+            title: "Dodge, Burn & Sponge default brush opacity",
+            summary: "Default stroke opacity for Dodge, Burn, and Sponge retouch brushes.",
+            searchTerms: ["retouch", "brush", "default", "dodge", "burn", "sponge", "tone", "opacity"],
+            kind: .double(min: 0.05, max: 1, step: 0.05, unit: nil),
+            defaultValue: .double(0.60)
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.detail.size",
+            section: .editing,
+            order: 106,
+            title: "Smooth, Blur & Sharpen default brush size",
+            summary: "Default diameter for Smooth, Blur, Sharpen, and Clarity retouch brushes as a share of the picture's shorter side.",
+            searchTerms: ["retouch", "brush", "default", "smooth", "blur", "sharpen", "clarity", "detail", "size", "diameter"],
+            kind: .double(min: 0.005, max: 0.30, step: 0.005, unit: nil),
+            defaultValue: .double(0.06)
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.detail.hardness",
+            section: .editing,
+            order: 107,
+            title: "Smooth, Blur & Sharpen default brush hardness",
+            summary: "Default edge hardness for Smooth, Blur, Sharpen, and Clarity retouch brushes.",
+            searchTerms: ["retouch", "brush", "default", "smooth", "blur", "sharpen", "clarity", "detail", "hardness"],
+            kind: .double(min: 0, max: 1, step: 0.05, unit: nil),
+            defaultValue: .double(0.50)
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.detail.opacity",
+            section: .editing,
+            order: 108,
+            title: "Smooth, Blur & Sharpen default brush opacity",
+            summary: "Default stroke opacity for Smooth, Blur, Sharpen, and Clarity retouch brushes.",
+            searchTerms: ["retouch", "brush", "default", "smooth", "blur", "sharpen", "clarity", "detail", "opacity"],
+            kind: .double(min: 0.05, max: 1, step: 0.05, unit: nil),
+            defaultValue: .double(0.80)
+        ),
+        SettingDescriptor(
+            key: "editing.shotMatch.defaultMode",
+            section: .editing,
+            order: 110,
+            title: "Shot Match default mode",
+            summary: "Whether Shot Match includes the reference's colour grade or matches its ungraded source by default.",
+            searchTerms: ["shot", "match", "reference", "grade", "graded", "source", "colour", "color", "mode", "default"],
+            kind: .choice([
+                SettingChoice(value: "graded", title: "Include Reference Grade", summary: "Match exposure and colour to the reference's graded appearance."),
+                SettingChoice(value: "source", title: "Source Only", summary: "Match exposure and colour to the reference's ungraded source frame."),
+            ]),
+            defaultValue: .string("graded")
+        ),
+        SettingDescriptor(
+            key: "editing.shotMatch.skinAwareWhenFacesFound",
+            section: .editing,
+            order: 112,
+            title: "Skin-Aware when faces are found",
+            summary: "Automatically enables Skin-Aware protection during Shot Match when Vision detects faces in the target or reference.",
+            searchTerms: ["shot", "match", "skin", "skin-aware", "faces", "portrait", "auto", "colour", "color"],
+            kind: .bool,
+            defaultValue: .bool(true)
         ),
 
         // MARK: - Export

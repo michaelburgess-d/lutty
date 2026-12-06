@@ -11,14 +11,66 @@ import UniformTypeIdentifiers
 /// selection and decoding stills and video for the viewer.
 @MainActor
 extension Workspace {
+    /// Directory containing bundled sample media and styles (`--samples` override or `Lutty.app/Contents/Resources/Samples`).
+    var bundledSamplesDirectory: URL? {
+        let arguments = CommandLine.arguments
+        if let index = arguments.firstIndex(of: "--samples"), arguments.indices.contains(index + 1) {
+            return URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
+        }
+        return Bundle.main.resourceURL?.appending(path: "Samples")
+    }
+
+    /// True when bundled sample media folders exist on disk and can be loaded on demand (`IDEAS #3`).
+    var hasBundledExamples: Bool {
+        guard let samples = bundledSamplesDirectory else { return false }
+        let fm = FileManager.default
+        return fm.fileExists(atPath: samples.appending(path: "Media").path)
+            || fm.fileExists(atPath: samples.appending(path: "Extra").path)
+    }
+
+    /// Initial app launch bootstrap: restores library state and bundled looks without auto-populating
+    /// bundled sample media on normal interactive launch (`IDEAS #3`). Explicit capture, CLI, tutorial,
+    /// `--examples`, and `--samples` launch paths still load examples automatically.
+    func loadStartup() async {
+        let arguments = CommandLine.arguments
+        let autoLoadExamples = arguments.contains("--capture-receipt")
+            || arguments.contains("--capture-tutorial")
+            || arguments.contains("--tutorial")
+            || arguments.contains("--examples")
+            || arguments.contains("--samples")
+        await performStartup(loadBundledExampleMedia: autoLoadExamples)
+    }
+
+    /// Loads bundled sample photos and videos on demand (or runs full startup including examples
+    /// when invoked directly before startup completes, e.g. from tests or scripts) (`IDEAS #3`).
     func loadExamples() async {
-        guard !loadedExamples else { return }
+        if !loadedExamples {
+            await performStartup(loadBundledExampleMedia: true)
+            return
+        }
         if let loadExamplesTask {
             await loadExamplesTask.value
             return
         }
         let task = Task {
-            await restoreLibraryAndExamples()
+            await loadBundledExamplesIfNeeded()
+        }
+        loadExamplesTask = task
+        await task.value
+        loadExamplesTask = nil
+    }
+
+    private func performStartup(loadBundledExampleMedia: Bool) async {
+        guard !loadedExamples else { return }
+        if let loadExamplesTask {
+            await loadExamplesTask.value
+            if loadBundledExampleMedia {
+                await loadBundledExamplesIfNeeded()
+            }
+            return
+        }
+        let task = Task {
+            await restoreLibraryAndExamples(loadBundledExampleMedia: loadBundledExampleMedia)
             installKeyboardControls()
             observeStyleFiles()
             loadedExamples = true
@@ -28,7 +80,30 @@ extension Workspace {
         loadExamplesTask = nil
     }
 
-    private func restoreLibraryAndExamples() async {
+    private func loadBundledExamplesIfNeeded() async {
+        guard let samples = bundledSamplesDirectory,
+              FileManager.default.fileExists(atPath: samples.path) else { return }
+        let looksDirectory = samples.appending(path: "Looks")
+        let hasLooks = FileManager.default.fileExists(atPath: looksDirectory.path)
+        if examples.isEmpty {
+            let exampleFolders = [samples.appending(path: "Media"), samples.appending(path: "Extra")]
+            examples = await Task.detached(priority: .utility) {
+                exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
+            }.value
+        }
+        let missingExamples = examples.filter { !media.contains($0) }
+        var toAdd: [URL] = []
+        if hasLooks { toAdd.append(looksDirectory) }
+        toAdd.append(contentsOf: missingExamples)
+        if !toAdd.isEmpty {
+            await addAndWait(toAdd)
+        }
+        if selection == nil, let first = examples.first(where: { media.contains($0) }) {
+            select(first)
+        }
+    }
+
+    private func restoreLibraryAndExamples(loadBundledExampleMedia: Bool) async {
         let arguments = CommandLine.arguments
         func value(_ name: String) -> String? {
             guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else { return nil }
@@ -37,11 +112,7 @@ extension Workspace {
         captureReceipt = value("--capture-receipt").map { URL(fileURLWithPath: $0) }
         captureContent = value("--capture-content").map { URL(fileURLWithPath: $0) }
         captureTargetTime = value("--capture-time").flatMap(Double.init)
-        let samples = if let index = arguments.firstIndex(of: "--samples"), arguments.indices.contains(index + 1) {
-            URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
-        } else {
-            Bundle.main.resourceURL?.appending(path: "Samples")
-        }
+        let samples = bundledSamplesDirectory
         if captureReceipt == nil {
             await loadLibrary(samplesDirectory: samples)
         } else {
@@ -57,11 +128,20 @@ extension Workspace {
             record.section = section
         }
         if let samples, FileManager.default.fileExists(atPath: samples.path) {
-            let exampleFolders = [samples.appending(path: "Media"), samples.appending(path: "Extra")]
-            examples = await Task.detached(priority: .utility) {
-                exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
-            }.value
-            await addAndWait([samples.appending(path: "Looks")] + examples)
+            let looksDirectory = samples.appending(path: "Looks")
+            let hasLooks = FileManager.default.fileExists(atPath: looksDirectory.path)
+            if loadBundledExampleMedia {
+                let exampleFolders = [samples.appending(path: "Media"), samples.appending(path: "Extra")]
+                examples = await Task.detached(priority: .utility) {
+                    exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
+                }.value
+                await addAndWait((hasLooks ? [looksDirectory] : []) + examples)
+            } else if hasLooks {
+                await addAndWait([looksDirectory], styleOnly: true)
+                if media.isEmpty {
+                    status = "Open a folder or drop files to start."
+                }
+            }
         }
         if let filePath = value("--capture-file") {
             let file = URL(fileURLWithPath: filePath).standardizedFileURL
@@ -90,7 +170,7 @@ extension Workspace {
             generation.selectMode(mode, persist: false)
             if value("--capture-file") != nil { generation.clearJobPreview() }
         }
-        if isCaptureSession, let name = value("--capture-tutorial"), let guide = TutorialGuide(rawValue: name) {
+        if let name = value("--capture-tutorial") ?? value("--tutorial"), let guide = TutorialGuide(rawValue: name) {
             page = .help
             beginTutorial(guide)
         }
@@ -101,6 +181,15 @@ extension Workspace {
     /// first, and a library filter that would hide one is cleared. Single-file steps still open their example from
     /// Media, so a sample named only by an `example` step is not added.
     func beginTutorial(_ guide: TutorialGuide) {
+        if examples.isEmpty, let samplesDir = bundledSamplesDirectory,
+           FileManager.default.fileExists(atPath: samplesDir.path) {
+            let exampleFolders = [samplesDir.appending(path: "Media"), samplesDir.appending(path: "Extra")]
+            examples = exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
+            let looksDir = samplesDir.appending(path: "Looks")
+            if FileManager.default.fileExists(atPath: looksDir.path) {
+                add([looksDir], styleOnly: true)
+            }
+        }
         let names = Set(guide.steps.filter { $0.action.kind != .example }.flatMap(\.samples))
         let samples = examples.filter { names.contains($0.deletingPathExtension().lastPathComponent) }
         let kinds = Set(guide.steps.map(\.action.kind))
@@ -160,6 +249,12 @@ extension Workspace {
     }
 
     func openFolder(_ url: URL, completion: (() -> Void)? = nil) {
+        if cropDraftNeedsConfirmation {
+            leaveCropOrConfirm { [weak self] in
+                self?.openFolder(url, completion: completion)
+            }
+            return
+        }
         folderScan?.cancel()
         missingReconcileTask?.cancel()
         missingReconcileTask = nil
@@ -769,6 +864,12 @@ extension Workspace {
     func select(_ url: URL?) {
         if page == .generation, generationLoaded, url != nil { generation.clearJobPreview() }
         guard selection != url else { return }
+        if url != nil, cropDraftNeedsConfirmation {
+            leaveCropOrConfirm { [weak self] in
+                self?.select(url)
+            }
+            return
+        }
         let styleWarning = reloadChangedStyleFiles()
         if let profile = LuttyProfiler.active {
             let kind = url.map { GradeEngine.isVideo($0) ? "video" : "still" } ?? "none"
@@ -785,7 +886,7 @@ extension Workspace {
         selectedTimelineSegment = nil
         selectedMomentID = nil
         momentMarkerFocused = false
-        styleBrush.enabled = false
+        endBrushing()
         frameRevision += 1
         loadedAutoKey = nil
         if let selection { decisions[selection] = gradeWithoutSmartMattes() }

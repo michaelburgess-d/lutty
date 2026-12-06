@@ -1,8 +1,8 @@
 import LuttyCore
 import SwiftUI
 
-/// Audio › Match › Match to…: matches the current clip's level and tone to a reference clip, which stays exactly as
-/// it is. The change is one undoable step on the current clip.
+/// Audio › Match to Another Clip › Match to…: matches the current clip's level and tone to a reference clip,
+/// which stays exactly as it is. The change is one undoable step on the current clip.
 struct AudioMatchToSheet: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var controller: AudioMatchToController

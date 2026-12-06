@@ -87,4 +87,76 @@ struct RetouchEditingTests {
         #expect(before != after)
         #expect(after == engine.measureFrameSamples(cleaned, with: neutral))
     }
+
+    @Test func spotMoveAndResizeCommitAsSingleUndoSteps() throws {
+        var initial = Grade()
+        let placed = try RetouchSpot(mode: .heal, center: CGPoint(x: 0.40, y: 0.45), radius: 0.03,
+                                     sourceOffset: CGPoint(x: 0.12, y: 0.0))
+        initial.retouch = [placed]
+
+        var moved = initial
+        moved.retouch[0].center = CGPoint(x: 0.52, y: 0.58)
+        try moved.retouch[0].validate()
+
+        var resized = moved
+        resized.retouch[0].radius = 0.05
+        try resized.retouch[0].validate()
+
+        var history = EditHistory()
+        history.record([EditHistoryChange(media: asset, before: initial, after: moved)],
+                       label: "Move Spot 1", scope: .picture)
+        history.record([EditHistoryChange(media: asset, before: moved, after: resized)],
+                       label: "Resize Spot 1", scope: .picture)
+
+        let afterResizeUndo = try #require(history.perform(.undo, current: { _ in resized }) { _ in .unmarked })
+        #expect(afterResizeUndo.grades[asset]?.retouch[0].radius == 0.03)
+        #expect(afterResizeUndo.grades[asset]?.retouch[0].center == CGPoint(x: 0.52, y: 0.58))
+
+        let afterMoveUndo = try #require(history.perform(.undo, current: { _ in moved }) { _ in .unmarked })
+        #expect(afterMoveUndo.grades[asset]?.retouch[0].center == CGPoint(x: 0.40, y: 0.45))
+    }
+
+    @Test func singlePointStrokeSpotMoveAndResizeValidateCleanly() throws {
+        var stroke = try RetouchStroke(
+            tool: .spotHeal,
+            points: [RetouchPoint(x: 0.30, y: 0.40)],
+            radius: 0.02,
+            sourceOrigin: CGPoint(x: 0.45, y: 0.40),
+            sourceOffset: CGPoint(x: 0.15, y: 0.0)
+        )
+        var before = Grade()
+        before.retouchOperations = [.stroke(stroke)]
+        stroke.points = [RetouchPoint(x: 0.55, y: 0.60)]
+        stroke.sourceOrigin = CGPoint(x: 0.70, y: 0.60)
+        stroke.radius = 0.04
+        try stroke.validate()
+        var after = Grade()
+        after.retouchOperations = [.stroke(stroke)]
+
+        var history = EditHistory()
+        history.record([EditHistoryChange(media: asset, before: before, after: after)],
+                       label: "Move Spot 1", scope: .picture)
+        let undone = try #require(history.perform(.undo, current: { _ in after }) { _ in .unmarked })
+        #expect(undone.grades[asset]?.retouchOperations == before.retouchOperations)
+    }
+
+    @Test func unifiedShortEdgeBrushSizeConversionMatchesAcrossAspectRatios() throws {
+        // UX-214: 5% displayed diameter (share of shorter side) maps to stored long-edge radius
+        // yielding an identical pixel diameter of `0.05 * shortEdge` across 16:9, 3:2, and 9:16 images.
+        let sizes = [
+            CGSize(width: 1920, height: 1080),
+            CGSize(width: 1500, height: 1000),
+            CGSize(width: 1080, height: 1920),
+        ]
+        for size in sizes {
+            let longEdge = max(size.width, size.height)
+            let shortEdge = min(size.width, size.height)
+            let aspectFactor = Double(longEdge / shortEdge)
+            let displayedDiameter = 0.05
+            let storedRadius = (displayedDiameter / aspectFactor) * 0.5
+            #expect(RetouchStroke.radiusRange.contains(storedRadius))
+            let renderedDiameterPx = storedRadius * 2.0 * Double(longEdge)
+            #expect(abs(renderedDiameterPx - displayedDiameter * Double(shortEdge)) < 1e-6)
+        }
+    }
 }

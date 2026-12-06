@@ -104,7 +104,7 @@ private struct SafeZoneCanvas: View {
         guard maxPillWidth >= 40 else { return }
         let resolved = context.resolve(
             Text(note)
-                .font(.system(size: 10, weight: .medium))
+                .font(LuttyTheme.captionFont.weight(.medium))
                 .foregroundColor(.white)
         )
         let maxTextWidth = max(0, maxPillWidth - 14)
@@ -156,7 +156,7 @@ private struct SafeZoneCanvas: View {
         let title = region.role.label(for: geometry.guide)
         let resolved = context.resolve(
             Text(title)
-                .font(.system(size: 10, weight: .semibold))
+                .font(LuttyTheme.captionFont.weight(.semibold))
                 .foregroundColor(.white.opacity(0.92))
         )
         let textSize = resolved.measure(in: rect.size)

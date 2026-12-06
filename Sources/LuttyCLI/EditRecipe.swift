@@ -403,9 +403,27 @@ struct EditRecipe {
                 highPassHz = try highPassFrequency(value)
             }
         }
-        var edits = try updating(equalized, with: updates, optional: ["loudnessTarget", "highPassHz"])
+        var eqPresetID = equalized.eqPresetID
+        if let value = updates.removeValue(forKey: "eqPresetID") {
+            if value is NSNull {
+                eqPresetID = nil
+            } else if let raw = value as? String {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    eqPresetID = nil
+                } else if let preset = AudioEQPreset.parse(trimmed) {
+                    eqPresetID = preset == .flat ? nil : preset.rawValue
+                } else {
+                    throw CLIError.usage("Unknown EQ preset '\(raw)'. Run audio presets to list them.")
+                }
+            } else {
+                throw CLIError.usage("eqPresetID must be an EQ preset identifier or null.")
+            }
+        }
+        var edits = try updating(equalized, with: updates, optional: ["loudnessTarget", "highPassHz", "eqPresetID"])
         edits.loudnessTarget = target
         edits.highPassHz = highPassHz
+        edits.eqPresetID = eqPresetID
         guard edits.isValid else {
             throw CLIError.usage("Audio gain must be between -24 and 12 dB, EQ between -12 and 12 dB, noise reduction between 0 and 1, and high-pass between 20 and 200 Hz.")
         }

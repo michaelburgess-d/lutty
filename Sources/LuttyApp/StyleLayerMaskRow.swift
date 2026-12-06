@@ -93,6 +93,10 @@ struct StyleLayerMaskRow: View {
         return min(count, SmartMaskConfig.maximumInstances)
     }
 
+    private var isCrowdFallback: Bool {
+        context.isCrowdFallback(layer.id)
+    }
+
     private var extraCameraMattes: [SmartMaskKind] {
         session.availableCameraMattes.filter(\.isCameraAuxiliary)
     }
@@ -157,8 +161,13 @@ struct StyleLayerMaskRow: View {
                 }
             }
 
-            if detectedPersonCount >= 2 {
+            if isCrowdFallback {
+                crowdFallbackRow
+            } else if detectedPersonCount >= 2 {
                 personChips(count: detectedPersonCount)
+                if context.personCountVariesInShot(layer.id) {
+                    LuttyRowNote("People count changes in this shot — chips use the first frame.")
+                }
             }
 
             if layer.mask == .smart {
@@ -220,13 +229,13 @@ struct StyleLayerMaskRow: View {
                 Text(currentTitle).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(LuttyTheme.captionFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.secondary)
             }
             .foregroundStyle(LuttyTheme.primary)
             .padding(.horizontal, 9)
             .frame(maxWidth: .infinity, minHeight: LuttyTheme.formControlHeight)
-            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
             .contentShape(Rectangle())
         }
         .menuIndicator(.hidden)
@@ -327,7 +336,7 @@ struct StyleLayerMaskRow: View {
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "scope")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(LuttyTheme.captionFont.weight(.semibold))
                             .accessibilityHidden(true)
                         Text(picking ? "Picking…" : "Pick")
                             .font(LuttyTheme.secondaryFont.weight(picking ? .semibold : .regular))
@@ -335,11 +344,11 @@ struct StyleLayerMaskRow: View {
                     }
                     .foregroundStyle(picking ? LuttyTheme.accent : LuttyTheme.primary)
                     .frame(maxWidth: .infinity, minHeight: 24)
-                    .background { LuttyTheme.optionSurface(selected: picking, cornerRadius: 5) }
-                    .contentShape(RoundedRectangle(cornerRadius: 5))
+                    .background { LuttyTheme.optionSurface(selected: picking, cornerRadius: LuttyTheme.badgeCornerRadius) }
+                    .contentShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                 }
                 .buttonStyle(.plain)
-                .optionTooltip("Pick Depth", detail: "Click anywhere in the preview to center this depth mask range on that depth.")
+                .optionTooltip("Pick Depth", detail: "Click anywhere in the preview to centre this depth mask range on that depth.")
                 .accessibilityLabel("Pick depth range in viewer")
                 .accessibilityAddTraits(picking ? .isSelected : [])
             }
@@ -388,8 +397,8 @@ struct StyleLayerMaskRow: View {
                 .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, minHeight: 24)
-                .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: 5) }
-                .contentShape(RoundedRectangle(cornerRadius: 5))
+                .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: LuttyTheme.badgeCornerRadius) }
+                .contentShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -403,29 +412,29 @@ struct StyleLayerMaskRow: View {
                 Button {
                     context.analyzeDepth(.shot, false)
                 } label: {
-                    Text("Analyze Shot")
+                    Text("Analyse Shot")
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: true))
-                .optionTooltip("Analyze Shot Depth", detail: "Stabilize shared depth across this shot.")
+                .optionTooltip("Analyse Shot Depth", detail: "Stabilises shared depth across this shot.")
 
                 Button {
                     context.analyzeDepth(.clip, false)
                 } label: {
-                    Text("Analyze Clip")
+                    Text("Analyse Clip")
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                 }
                 .buttonStyle(LuttyButtonStyle())
-                .optionTooltip("Analyze Whole Clip Depth", detail: "Stabilize shared depth across the entire clip.")
+                .optionTooltip("Analyse Whole Clip Depth", detail: "Stabilises shared depth across the whole clip.")
             } else if !fullyStabilized {
                 Button {
                     context.analyzeDepth(.clip, false)
                 } label: {
-                    Text("Analyze Clip")
+                    Text("Analyse Clip")
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                 }
                 .buttonStyle(LuttyButtonStyle())
-                .optionTooltip("Analyze Whole Clip Depth", detail: "Stabilize shared depth across the entire clip.")
+                .optionTooltip("Analyse Whole Clip Depth", detail: "Stabilises shared depth across the whole clip.")
             }
             Spacer(minLength: 0)
         }
@@ -467,7 +476,7 @@ struct StyleLayerMaskRow: View {
         case .analysing:
             return AnalysisStatusInput(state: .analysing(fraction: nil), feature: "Smart Mask", subject: "mask",
                                        analysingLabel: status.message, fromCamera: cameraOrigin)
-        case .ready(_, _, let isVideo, _, let frameRemoved):
+        case .ready(let instanceCount, _, let isVideo, _, let frameRemoved):
             let trackedSummary = isDepthLayer
                 ? context.depthTrackSummary().map(AnalysisStatusInput.depthSummaryDetail)
                 : context.trackedRangeSummary(layer.id)
@@ -475,8 +484,14 @@ struct StyleLayerMaskRow: View {
                 return AnalysisStatusInput(state: .outdated, feature: "Smart Mask", subject: "mask",
                                            detail: "Frame outside cut", fromCamera: cameraOrigin)
             }
+            let singlePersonDetail: String? = (layer.smartMask?.kind == .person && instanceCount == 1 && !isCrowdFallback)
+                ? "1 person"
+                : nil
+            let detail = [singlePersonDetail, trackedSummary ?? (isVideo ? "Current frame only" : nil)]
+                .compactMap { $0 }
+                .joined(separator: " · ")
             return AnalysisStatusInput(state: .ready(cached: false), feature: "Smart Mask", subject: "mask",
-                                       detail: trackedSummary ?? (isVideo ? "Current frame only" : nil),
+                                       detail: detail.isEmpty ? nil : detail,
                                        fromCamera: cameraOrigin)
         case .failed(let reason):
             return AnalysisStatusInput(state: .failed(message: reason), feature: "Smart Mask", subject: "mask",
@@ -624,19 +639,19 @@ struct StyleLayerMaskRow: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: currentOverlay == .off ? "square.dashed" : "square.on.square.dashed")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(LuttyTheme.captionFont.weight(.medium))
                         .foregroundStyle(currentOverlay == .off ? LuttyTheme.secondary : LuttyTheme.accent)
                     Text(currentOverlay == .off ? "Overlay" : "Overlay: \(currentOverlay.title)")
                         .font(LuttyTheme.secondaryFont.weight(currentOverlay == .off ? .regular : .medium))
                         .lineLimit(1)
                     Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
+                        .font(LuttyTheme.captionFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.secondary)
                 }
                 .foregroundStyle(currentOverlay == .off ? LuttyTheme.primary : LuttyTheme.accent)
                 .padding(.horizontal, 8)
                 .frame(minHeight: 26)
-                .background { LuttyTheme.optionSurface(selected: currentOverlay != .off, cornerRadius: 6) }
+                .background { LuttyTheme.optionSurface(selected: currentOverlay != .off, cornerRadius: LuttyTheme.fieldCornerRadius) }
                 .contentShape(Rectangle())
             }
             .menuIndicator(.hidden)
@@ -714,7 +729,26 @@ struct StyleLayerMaskRow: View {
         .accessibilityElement(children: .contain)
     }
 
-    // MARK: - Person Instance Chips
+    // MARK: - Person Instance Chips & Crowd Fallback (`UX-212`)
+
+    private var crowdFallbackRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("More than 4 people — masking everyone. Use Click to pick one person.")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                context.choose(layer.id, .click)
+            } label: {
+                Text("Use Click")
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+            }
+            .buttonStyle(LuttyButtonStyle())
+            .optionTooltip("Use Click", detail: "Switches this mask to Click so you can pick an individual person in the preview. ⌘Z restores it.")
+            .accessibilityLabel("Use Click to pick one person")
+        }
+        .accessibilityElement(children: .contain)
+    }
 
     private func personChips(count: Int) -> some View {
         let selected = Set(layer.smartMask?.instances ?? [])
@@ -752,8 +786,8 @@ struct StyleLayerMaskRow: View {
                 .lineLimit(1)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: 6) }
-                .contentShape(RoundedRectangle(cornerRadius: 6))
+                .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: LuttyTheme.fieldCornerRadius) }
+                .contentShape(RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
@@ -799,8 +833,18 @@ struct StyleLayerMaskRow: View {
         let canResetRefinement = (layer.smartMask?.refinement ?? SmartMaskRefinement()) != SmartMaskRefinement()
             || !layer.strokes.isEmpty
 
-        return LuttyDisclosure("Refine Mask", id: "styles.layer.maskRefine", level: .group,
-                               defaultExpanded: false, revealed: brushBinding.wrappedValue) {
+        let refineDetail: String? = {
+            var count = 0
+            if (layer.smartMask?.refinement.feather ?? 0) != 0 { count += 1 }
+            if (layer.smartMask?.refinement.expand ?? 0) != 0 { count += 1 }
+            if layer.smartMask?.refinement.fineEdges == true { count += 1 }
+            if !layer.strokes.isEmpty { count += 1 }
+            guard count > 0 else { return nil }
+            return count == 1 ? "1 adjusted" : "\(count) adjusted"
+        }()
+
+        return LuttyDisclosure("Refine Mask", id: "styles.layer.maskRefine", detail: refineDetail,
+                               level: .group, defaultExpanded: false, revealed: brushBinding.wrappedValue) {
             LuttySlider(
                 title: "Edge Feather",
                 value: feather,

@@ -35,6 +35,51 @@ extension Workspace {
         page == .looks && styleBrush.enabled && selectedStyleLayerDecision != nil
     }
 
+    /// True when the pinned Styles target bar should appear (`UX-049`): only when there is a target choice
+    /// (at least one adjustment layer or multiple shots / active shot offsets) or while brush painting.
+    var showsStylesTargetHeader: Bool {
+        isStyleBrushTargetActive
+            || grade.styleLayers.contains(where: \.isAdjustmentLayer)
+            || shotPictureShots.count > 1
+            || isEditingShotPicture
+    }
+
+    /// Adjustment layers in top-first display order for the Styles target switcher menu (`UX-049`).
+    var adjustmentLayersTopFirst: [StyleLayerDecision] {
+        grade.styleLayers.filter(\.isAdjustmentLayer).reversed()
+    }
+
+    /// Switches Adjustments to a specific adjustment layer from the pinned target menu (`UX-049`).
+    func selectAdjustmentTarget(_ id: UUID) {
+        endBrushing()
+        if isEditingShotPicture {
+            pictureEditScope = .clip
+        }
+        selectStyleLayer(id)
+    }
+
+    /// Switches Adjustments to the active shot under the playhead from the pinned target menu (`UX-049`).
+    func selectShotOffsetsTarget() {
+        endBrushing()
+        if isEditingAdjustmentLayer {
+            selectedStyleLayer = nil
+        }
+        pictureEditScope = .shot
+    }
+
+    /// Stops brush painting cleanly, restoring the user's prior mask overlay mode (`UX-057`).
+    func endBrushing() {
+        StylesBrushConflictNotice.shared.clear()
+        let wasBrushing = styleBrush.enabled
+        if wasBrushing {
+            styleBrush.enabled = false
+        }
+        endBrushOverlayDefault()
+        if wasBrushing {
+            viewerRedraw.send()
+        }
+    }
+
     /// Concise title for the pinned target bar at the top of the Styles inspector.
     var editingTargetTitle: String {
         if isStyleBrushTargetActive, let layer = selectedStyleLayerDecision {
@@ -66,14 +111,15 @@ extension Workspace {
         return "circle.lefthalf.filled"
     }
 
-    /// Steps the active style brush radius by `steps * 0.005`, clamped to `StyleBrushDefaults.sizeRange`.
+    /// Steps the active style brush diameter by `steps * 0.01` (1% of the picture's shorter side),
+    /// clamped to `StyleBrushSettings.diameterRange`.
     func stepStyleBrushSize(by steps: Int) {
-        let range = StyleBrushDefaults.sizeRange
+        let range = StyleBrushSettings.diameterRange
         let next = StyleBrushDefaults.snap(
-            min(range.upperBound, max(range.lowerBound, styleBrush.radius + Double(steps) * 0.005))
+            min(range.upperBound, max(range.lowerBound, styleBrush.diameter + Double(steps) * 0.01))
         )
-        guard next != styleBrush.radius else { return }
-        styleBrush.radius = next
+        guard abs(next - styleBrush.diameter) > 1e-9 else { return }
+        styleBrush.diameter = next
         viewerRedraw.send()
     }
 
@@ -105,9 +151,12 @@ extension Workspace {
         )
     }
 
-    /// Returns Style Controls to Whole Image and stops painting so edits never land on the wrong target.
+    /// Returns Adjustments to Whole Image and stops painting so edits never land on the wrong target.
     func selectWholeImageTarget() {
-        styleBrush.enabled = false
+        endBrushing()
+        if isEditingShotPicture {
+            pictureEditScope = .clip
+        }
         if isEditingAdjustmentLayer {
             selectedStyleLayer = nil
         }
@@ -169,11 +218,13 @@ extension Workspace {
     /// Enters brush painting mode. Fresh brush layers start from the configured Settings defaults;
     /// resuming an existing layer keeps the live session brush.
     func beginBrushing(fresh: Bool, erases: Bool = false) {
+        StylesBrushConflictNotice.shared.clear()
         if fresh {
             styleBrush.apply(LuttySettings.shared.brushDefaults)
         }
         styleBrush.erases = erases
         styleBrush.enabled = true
+        viewerRedraw.send()
     }
 
     /// Creates a new neutral adjustment brush layer, selects it, enters paint mode, and opens the
@@ -208,10 +259,14 @@ extension Workspace {
         name: String
     ) -> String? {
         guard selection != nil else { return "Select media before moving adjustments to a brush." }
-        cancelStylePreview()
+        StyleTileHoverController.shared.cancel(in: self)
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseName = trimmed.isEmpty ? "Adjustment Brush" : trimmed
-        let layerName = nextAdjustmentBrushName(base: baseName, in: grade.styleLayers)
+        let baseName: String = if trimmed.isEmpty || trimmed == "Adjustment Brush" {
+            StyleStackEditing.contentBasedBrushName(for: grade.picture, controls: controls)
+        } else {
+            trimmed
+        }
+        let layerName = StyleStackEditing.uniqueLayerName(base: baseName, in: grade.styleLayers)
         do {
             let moved = try AdjustmentBrushTransfer.move(
                 controls,
@@ -226,11 +281,16 @@ extension Workspace {
             if page != .looks { page = .looks }
             LuttySectionRegistry.open("styles.layers")
             LuttySectionRegistry.open("styles.controls")
-            let groups = Set(controls.map(\.groupName))
-            if groups.contains("Light") { LuttySectionRegistry.open("styles.controls.light") }
-            if groups.contains("Color") { LuttySectionRegistry.open("styles.controls.color") }
-            if groups.contains("RGB") { LuttySectionRegistry.open("styles.controls.rgb") }
-            if groups.contains("Detail") { LuttySectionRegistry.open("styles.controls.detail") }
+            if controls.contains(where: { [.exposure, .brilliance, .contrast, .highlights, .shadows, .blackPoint].contains($0) }) {
+                LuttySectionRegistry.open("styles.controls.light")
+            }
+            if controls.contains(where: { [.saturation, .vibrance, .warmth, .tint].contains($0) }) {
+                LuttySectionRegistry.open("styles.controls.color")
+            }
+            if controls.contains(.rgb) { LuttySectionRegistry.open("styles.controls.rgb") }
+            if controls.contains(where: { [.definition, .noiseReduction, .sharpness, .vignette].contains($0) }) {
+                LuttySectionRegistry.open("styles.controls.detail")
+            }
             status = fillMask
                 ? "Moved adjustments to \(layerName) (filled mask). Brush out where you don’t want them."
                 : "Moved adjustments to \(layerName). Paint on the picture to reveal them."
@@ -284,7 +344,7 @@ extension Workspace {
             sourceAdjustments = grade.picture.withoutVignette
         }
         guard sourceAdjustments != PictureAdjustments() else {
-            throw LuttyError.message("Adjust at least one Light, Color, RGB or Detail control before saving a custom style.")
+            throw LuttyError.message("Adjust at least one Light, Colour, RGB or Detail control before saving a custom style.")
         }
         let now = Date()
         if let existingIndex = customStyles.firstIndex(where: { $0.name.caseInsensitiveCompare(validName) == .orderedSame }) {
@@ -311,7 +371,14 @@ extension Workspace {
     /// or brush layer. Commits 1 undoable edit.
     func applyCustomAdjustmentStyle(_ style: CustomAdjustmentStyle, mode: CustomStyleApplyMode) {
         guard selection != nil else { return }
-        cancelStylePreview()
+        StyleTileHoverController.shared.cancel(in: self)
+        if brushEditing, mode == .only {
+            let notice = "Finish painting to change styles"
+            StylesBrushConflictNotice.shared.pulse(notice)
+            status = notice
+            return
+        }
+        let previousCount = displayedStyleLayers.wrappedValue.count
         var settings = grade
         let layer: StyleLayerDecision
         let label: String
@@ -339,6 +406,14 @@ extension Workspace {
             label = "Brush Out " + style.name
         }
         edit(label, scope: .styles, grade: settings)
+        if mode == .only, previousCount >= 2 {
+            StylesUndoNotices.shared.show(
+                "Replaced \(previousCount) layers",
+                systemImage: "square.3.layers.3d"
+            ) { [weak self] in
+                self?.performHistory(.undo)
+            }
+        }
         selectedStyleLayer = layer.id
         if page != .looks { page = .looks }
         LuttySectionRegistry.open("styles.controls")
@@ -346,7 +421,7 @@ extension Workspace {
             beginBrushing(fresh: true)
             LuttySectionRegistry.open("styles.layers")
         } else {
-            styleBrush.enabled = false
+            endBrushing()
         }
     }
 

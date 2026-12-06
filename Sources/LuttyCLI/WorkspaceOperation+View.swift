@@ -263,6 +263,7 @@ extension WorkspaceOperation {
         let preview = PreviewLayout(in: CGSize(width: width, height: height), inputs: effectiveInputs)
         let preferences = preview.preferences
         let gallery = state.view.gallery
+        let timelineHeightClass: NLELane.HeightClass = height < 800 ? .compact : .standard
         var layout: [String: Any] = [
             "page": effectivePage, "surface": preview.surface.rawValue, "previewMode": preview.mode.rawValue,
             "showsInspector": preview.showsInspector,
@@ -272,6 +273,7 @@ extension WorkspaceOperation {
             "selectorRole": preview.selectorRole.rawValue,
             "showsLanes": preview.showsLanes,
             "lanesHeight": preview.lanesHeight,
+            "timelineHeightClass": timelineHeightClass.rawValue,
             "showsStyleCarousel": preview.showsStyleCarousel,
             "previewGallery": gallery.rawValue,
             "side": preview.side.rawValue,

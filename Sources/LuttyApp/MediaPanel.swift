@@ -179,20 +179,46 @@ struct MediaPanel: View {
         let examples = guidedExample.map { wanted in [wanted.url] + visibleExamples.filter { $0 != wanted.url } }
             ?? visibleExamples
         let librarySet = Set(workspace.media)
-        if !examples.isEmpty {
+        if !workspace.examples.isEmpty || workspace.hasBundledExamples {
             // Whether the section is open is a layout choice; whether Unify and the palette offer the examples is
             // `showExamples`, the toggle inside, so Collapse All and Reset UI never change what they offer.
-            LuttyDisclosure("Examples", id: "media.examples", revealed: guidedExample != nil) {
-                Toggle("Offer Examples in Unify and Search", isOn: $workspace.showExamples)
-                    .optionTooltip("Offer Examples in Unify and Search",
-                                   detail: "List these examples in Unify and in the command palette's results.")
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                    ForEach(examples, id: \.self) { file in
-                        let mark = workspace.workflow.mark(for: file)
-                        MediaTile(workspace: workspace, url: file, analysis: cull.analyses[file],
-                                  isBest: cull.isBest(file), mark: mark, selectable: librarySet.contains(file),
-                                  dimReject: workspace.cullActive && mark == .reject, example: true,
-                                  guidedKind: guidedExample?.url == file ? guidedExample?.kind : nil)
+            LuttyDisclosure("Examples", id: "media.examples",
+                            detail: examples.isEmpty ? nil : "\(examples.count)",
+                            revealed: guidedExample != nil) {
+                if workspace.examples.isEmpty {
+                    Text("Try Lutty with bundled sample photos and videos. Examples stay out of your library until you load them.")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    LuttyIconButton(
+                        title: "Load Examples",
+                        systemImage: "photo.on.rectangle.angled",
+                        detail: "Load Lutty's bundled sample photos and videos to try editing without opening a folder.",
+                        prominent: true,
+                        showsTitle: true
+                    ) {
+                        Task { await workspace.loadExamples() }
+                    }
+                    .accessibilityIdentifier("lutty.media.load-examples")
+                } else {
+                    Toggle("Offer Examples in Unify and Search", isOn: $workspace.showExamples)
+                        .optionTooltip("Offer Examples in Unify and Search",
+                                       detail: "List these examples in Unify and in the command palette's results.")
+                    if examples.isEmpty {
+                        Text("No example files match the current filter.")
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                            ForEach(examples, id: \.self) { file in
+                                let mark = workspace.workflow.mark(for: file)
+                                MediaTile(workspace: workspace, url: file, analysis: cull.analyses[file],
+                                          isBest: cull.isBest(file), mark: mark, selectable: librarySet.contains(file),
+                                          dimReject: workspace.cullActive && mark == .reject, example: true,
+                                          guidedKind: guidedExample?.url == file ? guidedExample?.kind : nil)
+                            }
+                        }
                     }
                 }
             }
@@ -502,25 +528,17 @@ private struct MediaTile: View {
             workspace.openExample(url)
             workspace.page = .picture
         })
-        .contextMenu {
-            if selectable {
-                Button(selected ? "Deselect" : "Select") { workspace.toggleSelection(url, extends: false) }
-                Divider()
-            }
-            MediaMarkMenu(current: mark, enabled: workspace.libraryMarksLoaded) { workspace.markMedia($0, urls: [url]) }
-            CullGroupMenu(workspace: workspace, cull: workspace.cull, url: url)
-            MediaVersionsMenu(workspace: workspace, versions: workspace.versions, url: url)
-            Divider()
-            Button("Quick Look Original", systemImage: "eye") { workspace.toggleQuickLookOriginal(url) }
-            if workspace.batchSelection.count >= 2 {
-                Button("Compose Selected in Record › Composite…") { workspace.composeSelectedInComposite() }
-            }
-            if MediaFormats.isVideo(url) {
-                Button("Open in Composite (Regions…)") { workspace.openInComposite(url) }
-            }
-            Divider()
-            EditClipboardMenuItems(workspace: workspace, source: url,
-                                   targets: selectable ? workspace.editPasteTargets(clicked: url) : [])
+        .luttyContextMenu {
+            MediaTileNativeMenu.chooseMenu(
+                workspace: workspace,
+                cull: workspace.cull,
+                versions: workspace.versions,
+                url: url,
+                selectable: selectable,
+                selected: selected,
+                current: current,
+                includeTrayActions: false
+            )
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
         .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, placeNames: workspace.placeNames,

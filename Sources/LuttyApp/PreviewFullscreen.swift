@@ -9,8 +9,8 @@ struct PreviewFullscreenButton: View {
         // A plain icon, like the other controls below the preview (`PreviewControls`).
         TrayIconButton(title: full ? "Exit Full Screen" : "Full Screen Preview",
                        systemImage: full ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                       detail: full ? "Show the media selector, inspector and rail again. Escape does the same."
-                           : "Hide the media selector, inspector and rail. Press Escape to return.",
+                       detail: full ? "Show the media selector, Inspector and rail again. Esc returns."
+                           : "Fills the screen with the picture. Esc returns.",
                        active: full, action: workspace.togglePreviewFullscreen)
             .disabled(workspace.selection == nil)
             .accessibilityIdentifier("lutty.stage.fullscreen")

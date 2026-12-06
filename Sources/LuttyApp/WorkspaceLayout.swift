@@ -96,6 +96,10 @@ extension Workspace {
     func resetLayout() {
         inspectorAutoRevealed = false
         surfaceLanesOverride = nil
+        nleTimelineState.resetHeightClassOverrides()
+        if loadedRecord != nil {
+            compositeNLETimelineState.resetHeightClassOverrides()
+        }
         changeLayout { $0.reset() }
         multiPreview.layoutStyleChanged()
     }

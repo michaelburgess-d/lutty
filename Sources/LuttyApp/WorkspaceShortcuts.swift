@@ -21,7 +21,8 @@ extension Workspace {
             Task { @MainActor in
                 self?.shortcuts.cancelHeld()
                 self?.compareMode = nil
-                self?.cancelStylePreview()
+                if let self { StyleTileHoverController.shared.cancel(in: self) }
+                TextPresetHoverPreviewHost.shared.cancel()
                 self?.retouchSession.optionKeyHeld = false
                 self?.retouchSession.spacePanHeld = false
                 if self?.retouchSession.temporaryCompareActive == true {
@@ -45,7 +46,7 @@ extension Workspace {
             isNativeVideo: selection.map { isVideo && !MediaFormats.isMatroska($0) } ?? false,
             cropEditing: cropEditing,
             retouchEditing: retouchEditing,
-            selectedTimelineSegment: selectedTimelineSegment != nil,
+            selectedTimelineSegment: selectedTimelineSegment != nil || nleTimelineState.selectedTransitionID != nil,
             selectedTextOverlay: selectedTextOverlay != nil,
             hasSelectedMoment: hasSelectedMoment,
             hasSelectedSuggestedMoment: hasSelectedSuggestedMoment,
@@ -123,6 +124,10 @@ extension Workspace {
                     endMatchReferenceComparison()
                     return true
                 }
+                if cinematicFocusOverlayActive {
+                    endChoosingCinematicFocus()
+                    return true
+                }
                 if page == .picture, isPickingDepthFocus {
                     endPickingDepthFocus()
                     return true
@@ -132,13 +137,24 @@ extension Workspace {
                     return true
                 }
                 if page == .looks, styleBrush.enabled {
-                    styleBrush.enabled = false
-                    viewerRedraw.send()
+                    endBrushing()
                     return true
                 }
                 if clickMaskOverlayActive, smartMaskSession.hoverPreviewMatte != nil {
                     clearClickHoverPreview()
                     return true
+                }
+                if styleHoverPreview != nil || hasPendingStylePreview {
+                    StyleTileHoverController.shared.cancel(in: self)
+                    return true
+                }
+                if TextPresetHoverPreviewHost.shared.hasActivePreview
+                    || TextPresetHoverPreviewHost.shared.scheduler.pending != nil {
+                    TextPresetHoverPreviewHost.shared.cancel()
+                    return true
+                }
+                if page == .looks || hasPhotoStyles {
+                    StyleTileHoverController.shared.cancel(in: self)
                 }
             }
         }
@@ -290,6 +306,14 @@ extension Workspace {
     }
 
     func canPerformShortcut(_ action: ShortcutAction) -> Bool {
+        if activeCanvasModeLockReason != nil {
+            switch action {
+            case .enhance, .grabFrame, .copyFrame, .compareCreative, .compareNormalized:
+                return false
+            default:
+                break
+            }
+        }
         if action == .toggleTimelineLanes {
             return columnRegions.transport.supportsLanes
         }
@@ -308,7 +332,7 @@ extension Workspace {
         case .playPause: page == .unify ? unify.canTogglePlayback : true
         // Styles and Media focus their inspector's search; every other tab with media focuses the media selector's.
         case .focusSearch: page == .media || page == .looks || showsTraySelector
-        case .deleteSection: canDeleteTimelineSegment
+        case .deleteSection: nleTimelineState.selectedTransitionID != nil || canDeleteTimelineSegment
         case .freezeFrame: canInsertFreezeFrame
         case .openSegmentSpeed: speedTarget != nil || selectedFreezeFrame != nil
         case .resetSegmentSpeed: speedTarget != nil
@@ -414,7 +438,21 @@ extension Workspace {
         case .markPick: markCurrent(.pick)
         case .markReject: markCurrent(.reject)
         case .clearMark: markCurrent(.unmarked)
-        case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster,
+        case .previousFrame:
+            if columnRegions.transport == .clip, columnRegions.showsLanes,
+               nleTimelineState.selectedTransitionID != nil || selectedTimelineSegment != nil {
+                nudgeSelectedTimelineEdge(frames: -1)
+            } else {
+                performTransportShortcut(action)
+            }
+        case .nextFrame:
+            if columnRegions.transport == .clip, columnRegions.showsLanes,
+               nleTimelineState.selectedTransitionID != nil || selectedTimelineSegment != nil {
+                nudgeSelectedTimelineEdge(frames: 1)
+            } else {
+                performTransportShortcut(action)
+            }
+        case .playPause, .stop, .slower, .faster,
              .shuttleReverse, .shuttleForward, .fastReverse, .fastForward:
             performTransportShortcut(action)
         case .addSelectionToComposite:
@@ -440,11 +478,16 @@ extension Workspace {
         case .keepMoment: if let id = selectedMomentID { keepMoment(id) }
         case .dismissMoment: if let id = selectedMomentID { dismissMoment(id) }
         case .keepOnlyMoments: keepOnlyMoments()
-        case .deleteSection: deleteTimelineSegment()
+        case .deleteSection:
+            if let joinID = nleTimelineState.selectedTransitionID {
+                removeTimelineCut(joinID: joinID)
+            } else if let selectedID = selectedTimelineSegment {
+                deleteTimelineShotWithConfirmation(selectedID)
+            }
         case .rippleDelete: rippleDelete.toggle()
         case .resetCuts: resetTimeline()
         case .crop: if cropEditing { finishCrop() } else { beginCrop() }
-        case .retouch: if retouchEditing { endRetouch(resumeCrop: true) } else { beginRetouch() }
+        case .retouch: if retouchEditing { endRetouch(resumeCrop: false) } else { beginRetouch() }
         case .nextRetouchSource: cycleOrResetRetouchSource()
         case .smallerRetouchBrush:
             if brushEditing { stepStyleBrushSize(by: -1) } else { stepRetouchSize(by: -1) }
@@ -479,7 +522,7 @@ extension Workspace {
             } else {
                 grade.picture = PictureAdjustments()
             }
-        case .disableStyle: changeSelectedLayer { $0.enabled = false }; styleBrush.enabled = false
+        case .disableStyle: changeSelectedLayer { $0.enabled = false }; endBrushing()
         case .toggleBrush:
             if let layer = grade.styleLayers.first(where: { $0.id == selectedStyleLayer }),
                layer.enabled && layer.hasActiveContent {
@@ -490,7 +533,11 @@ extension Workspace {
                 if layer.mask == .smart {
                     clearClickHoverPreview()
                 }
-                styleBrush.enabled.toggle()
+                if styleBrush.enabled {
+                    endBrushing()
+                } else {
+                    beginBrushing(fresh: false)
+                }
             }
         case .undoStroke:
             if let id = selectedStyleLayer,
@@ -525,7 +572,7 @@ extension Workspace {
         case .pasteEditsSpecial: pasteEditsSpecial()
         case .sameAsPrevious: applyPreviousEdits()
         case .commandPalette: openCommandPalette()
-        case .enhance: enhanceCurrent()
+        case .enhance: triggerEnhanceShortcut()
         case .cycleMediaSelector: cycleSelectorSize()
         case .toggleMediaSelector: toggleLayoutRegion(.selector)
         case .toggleInspector: toggleLayoutRegion(.inspector)
@@ -621,6 +668,10 @@ extension Workspace {
             }
         }
         guard !canPerformShortcut(action) else { return nil }
+        if let lockReason = activeCanvasModeLockReason,
+           [.enhance, .grabFrame, .copyFrame, .compareCreative, .compareNormalized].contains(action) {
+            return lockReason
+        }
         if page == .unify, action.scope == .video { return "On Unify only Play or Pause works" }
         return switch action {
         case .focusSearch: "Needs media in the library"
@@ -698,6 +749,12 @@ extension Workspace {
     }
 
     func navigateMedia(by direction: Int, extending: Bool) {
+        if cropDraftNeedsConfirmation {
+            leaveCropOrConfirm { [weak self] in
+                self?.navigateMedia(by: direction, extending: extending)
+            }
+            return
+        }
         // Cull mode moves through what its grid shows: the filter's files, one tile per collapsed stack.
         if navigateCull(by: direction, extending: extending) { return }
         if versionStacksActive, let current = selection {
@@ -750,10 +807,16 @@ extension Workspace {
     }
 
     private func zoomToActual() {
-        guard !cropEditing, viewportSize.width > 0, viewportSize.height > 0, sourceSize.width > 0 else { return }
-        let crop = grade.normalizedCrop(for: sourceSize)
-        zoom = min(8, max(0.15, max(crop.width * sourceSize.width / viewportSize.width,
-                                     crop.height * sourceSize.height / viewportSize.height)))
+        guard viewportSize.width > 0, viewportSize.height > 0, sourceSize.width > 0 else { return }
+        let extent: CGSize
+        if cropEditing {
+            extent = activeFraming.canvas.size
+        } else {
+            let crop = grade.normalizedCrop(for: sourceSize)
+            extent = CGSize(width: crop.width * sourceSize.width, height: crop.height * sourceSize.height)
+        }
+        guard extent.width > 0, extent.height > 0 else { return }
+        zoom = min(8, max(0.15, max(extent.width / viewportSize.width, extent.height / viewportSize.height)))
         pan = .zero
         requestViewerRedraw()
     }

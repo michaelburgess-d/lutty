@@ -265,6 +265,17 @@ extension Workspace {
         return grade.autoMode.resolved(for: context.source, input: context.input) != .off
     }
 
+    /// Single-predicate availability for Remember My Tweaks (`UX-053`, `UXP-9`).
+    var personalAutoRememberAvailability: ActionAvailability {
+        guard selection != nil else {
+            return .disabled(item: "Remember My Tweaks", requirement: "open or select a file first")
+        }
+        guard personalAutoIsOn else {
+            return .disabled(item: "Remember My Tweaks", requirement: "turn on Normalise Source, then move a slider")
+        }
+        return .enabled
+    }
+
     var personalAutoBaseline: PersonalAutoBaseline? { selection.flatMap { personalAutoBaselines[$0] } }
 
     /// The current preference when it differs from the item's stored copy and Auto is on.

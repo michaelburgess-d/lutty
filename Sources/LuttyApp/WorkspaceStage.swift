@@ -22,13 +22,19 @@ struct WorkspaceStage: View {
 
     private var previewCanvas: some View {
         let multi = workspace.multiPreviewEffective
-        let generationJob = multi ? nil : workspace.activeGenerationPreviewJob
+        let multiNeedsSelection = !multi && workspace.showsMultiNeedsSelectionScreen
+        let hideSingleOverlays = multi || multiNeedsSelection
+        let generationJob = hideSingleOverlays ? nil : workspace.activeGenerationPreviewJob
         return ZStack {
             Color.black
             if multi {
                 // Multi replaces the Viewer, which is rebuilt when Single returns (plan 56, MultiPreview.swift).
                 MultiPreview(workspace: workspace)
                     .devLabel("MultiPreview", row: 1)
+            } else if multiNeedsSelection {
+                // Explicit black instructional screen when Multi is chosen with < 2 selected items (`IDEAS #7`).
+                MultiNeedsSelectionView(workspace: workspace)
+                    .devLabel("MultiNeedsSelection", row: 1)
             } else if let generationJob {
                 GenerationStagePreview(workspace: workspace, model: workspace.generation, job: generationJob)
                     .id(generationJob.id)
@@ -51,20 +57,21 @@ struct WorkspaceStage: View {
                 }
                 emptyStage
             }
-            if !multi, generationJob == nil, workspace.matchReferenceSession != nil { ViewerReferenceOverlay(workspace: workspace) }
-            if !multi, generationJob == nil, workspace.selection != nil, !workspace.cropEditing, workspace.viewerReferenceComparison == nil,
+            if !hideSingleOverlays, generationJob == nil, workspace.matchReferenceSession != nil { ViewerReferenceOverlay(workspace: workspace) }
+            if !hideSingleOverlays, generationJob == nil, workspace.selection != nil, !workspace.cropEditing, workspace.viewerReferenceComparison == nil,
                !(workspace.page == .export && (workspace.isCarouselSplitActive || workspace.exportPreviewPlan?.carouselSplit != nil)) {
                 SafeZoneOverlayView(workspace: workspace)
             }
-            if !multi, generationJob == nil, workspace.page == .export, workspace.selection != nil, !workspace.cropEditing,
+            if !hideSingleOverlays, generationJob == nil, workspace.page == .export, workspace.selection != nil, !workspace.cropEditing,
                workspace.viewerReferenceComparison == nil, workspace.exportPreviewPlan?.carouselSplit != nil {
                 CarouselSplitOverlay(workspace: workspace)
             }
-            if workspace.cropEditing { CropOverlay(workspace: workspace) }
-            if workspace.retouchEditing, !workspace.cropEditing, workspace.page == .picture, workspace.selection != nil {
+            if !hideSingleOverlays, workspace.cropEditing { CropOverlay(workspace: workspace) }
+            if !hideSingleOverlays, workspace.retouchEditing, !workspace.cropEditing, workspace.page == .picture, workspace.selection != nil {
                 RetouchCanvas(workspace: workspace)
             }
-            if let mask = workspace.activeBrushMask {
+            if !hideSingleOverlays, let mask = workspace.activeBrushMask {
+                let deliveredCrop = brushDeliveredCrop
                 GeometryReader { proxy in
                     StyleBrushCanvas(pictureFrame: workspace.fittedCanvasFrame(in: proxy.size,
                                                                                displayScale: displayScale),
@@ -72,19 +79,36 @@ struct WorkspaceStage: View {
                                      transformStack: { workspace.currentBrushTransformStack },
                                      stabilisationSession: workspace.stabilisationSession,
                                      redrawPublisher: workspace.viewerRedraw.eraseToAnyPublisher(),
-                                     brush: workspace.styleBrush, mask: mask, onStroke: workspace.addStroke)
+                                     brush: workspace.styleBrush, mask: mask,
+                                     deliveredCropRect: deliveredCrop.rect,
+                                     deliveredCropLabel: deliveredCrop.label,
+                                     onStroke: workspace.addStroke)
                 }
             }
-            if !multi, generationJob == nil, workspace.page == .looks, workspace.selection != nil {
+            if !hideSingleOverlays, generationJob == nil, workspace.page == .looks, workspace.selection != nil {
                 SmartMaskOverlay(workspace: workspace)
             }
-            if !multi, generationJob == nil, (workspace.page == .picture || workspace.page == .looks), workspace.selection != nil {
+            if !hideSingleOverlays, generationJob == nil, (workspace.page == .picture || workspace.page == .looks), workspace.selection != nil {
                 DepthFocusOverlay(workspace: workspace)
             }
         }
         // The Info overlay, at the anchor the person chose. It hides while cropping, so it never covers the crop's
         // corner handles. The preview's controls are below the canvas, not over it.
         .previewOverlays(workspace)
+    }
+
+    /// Delivered crop outline and ratio label passed to `StyleBrushCanvas` while brushing on a cropped file (`UX-057`).
+    private var brushDeliveredCrop: (rect: CGRect?, label: String?) {
+        let rect = workspace.grade.normalizedCrop(for: workspace.sourceSize)
+        guard CropGeometry.isValid(rect), rect != CropGeometry.full else { return (nil, nil) }
+        let label: String = switch workspace.grade.crop {
+        case .original: "Crop"
+        case .custom:
+            workspace.grade.effectiveCropRatio.map { "\(FrameCrop.formatRatio($0)) crop" } ?? "Custom crop"
+        default:
+            "\(workspace.grade.crop.rawValue) crop"
+        }
+        return (rect, label)
     }
 
     /// The canvas before anything is selected, the same on every stage tab and Batch: what to do, and labelled

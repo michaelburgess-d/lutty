@@ -153,4 +153,19 @@ struct MultiPreviewCellTests {
         try #require(drawn)
         return bytes
     }
+
+    @Test func dominantAspectStacksLandscapeClipsAndDefaultsMixedPages() {
+        let landscape = MultiPreviewLayout.dominantAspect(for: [16.0 / 9.0, 16.0 / 9.0], profileGridFallback: 3.0 / 4.0)
+        #expect(abs(landscape - (16.0 / 9.0)) < 0.001)
+        // With 2 landscape clips in a 16:9 area, 1 column × 2 rows yields larger picture area than 2×1 tall columns.
+        let grid = MultiPreviewLayout.grid(for: 2, in: CGSize(width: 800, height: 600), contentAspect: landscape)
+        #expect(grid.columns == 1 && grid.rows == 2)
+
+        // Mixed landscape + portrait falls back to the Profile Grid ratio.
+        let mixed = MultiPreviewLayout.dominantAspect(for: [16.0 / 9.0, 9.0 / 16.0], profileGridFallback: 4.0 / 5.0)
+        #expect(abs(mixed - 0.8) < 0.001)
+
+        // Empty list falls back to 1.0 (square default).
+        #expect(MultiPreviewLayout.dominantAspect(for: []) == 1.0)
+    }
 }

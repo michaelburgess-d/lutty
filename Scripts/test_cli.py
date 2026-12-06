@@ -444,7 +444,7 @@ def audio_editing(cli, root):
     cli.call("audio", "set", '{"leftEQ":null}')
     assert "leftEQ" not in cli.call("audio", "show")
     presets = {item["id"]: item for item in cli.call("audio", "presets", without_workspace=True)}
-    assert {"flat", "treble", "bass", "w", "v", "voice", "jazz", "rock", "classical"} <= presets.keys()
+    assert {"flat", "treble", "bass", "w", "v", "voice", "jazz", "rock", "classical", "lessboomy"} <= presets.keys()
     cli.call("audio", "preset", "voice", "--channel", "left")
     voice = cli.call("audio", "show")
     assert voice["leftEQ"]["highMidDB"] == presets["voice"]["gains"]["highMidDB"]
@@ -453,6 +453,22 @@ def audio_editing(cli, root):
     flat = cli.call("audio", "show")
     assert "leftEQ" not in flat and "rightEQ" not in flat and flat["leftMuted"]
     assert flat["bassDB"] == flat["midDB"] == flat["trebleDB"] == 0
+    assert "eqPresetID" not in flat
+    # Wave 3 (UX-072): lessboomy EQ preset and optional eqPresetID provenance in audio CLI JSON.
+    cli.call("audio", "preset", "lessboomy")
+    less_boomy = cli.call("audio", "show")
+    assert less_boomy["bassDB"] == -6 and less_boomy["lowMidDB"] == -3 and less_boomy["midDB"] == 0, less_boomy
+    assert less_boomy["eqPresetID"] == "lessboomy", less_boomy
+    cli.call("audio", "set", '{"bassDB":-4}')
+    modified_eq = cli.call("audio", "show")
+    assert modified_eq["bassDB"] == -4 and modified_eq["eqPresetID"] == "lessboomy", modified_eq
+    cli.call("audio", "set", '{"eqPresetID":null}')
+    assert "eqPresetID" not in cli.call("audio", "show")
+    cli.call("audio", "set", '{"eqPresetID":"less-boomy"}')
+    assert cli.call("audio", "show")["eqPresetID"] == "lessboomy"
+    cli.call("audio", "set", '{"eqPresetID":"unknown-curve"}', expected=("E_USAGE", 2))
+    cli.call("audio", "preset", "flat")
+    assert "eqPresetID" not in cli.call("audio", "show")
     cli.call("audio", "set", '{"removed":true}')
     job = cli.call("export", "run", root / "out", "--preset", "whatsapp-480p")["jobs"][0]
     assert job["status"] == "done", job
@@ -554,6 +570,9 @@ def media_preview_layout(cli, root):
     cli.call("media", "add", photo, clip)
     cli.call("media", "select", clip)
     video = cli.call("view", "layout", "--width", 840, "--height", 700)
+    assert video["timelineHeightClass"] == "compact", video
+    tall_video = cli.call("view", "layout", "--width", 840, "--height", 860)
+    assert tall_video["timelineHeightClass"] == "standard", tall_video
     # Filtering the library down to zero items keeps the selector and tray anchored.
     cli.call("media", "filter", "--search", "nonexistent-xyz")
     filtered = cli.call("view", "layout", "--width", 840, "--height", 700)
@@ -5517,7 +5536,7 @@ def text_tokens(cli, root):
     assert digest(cli.workspace) == before
     assert not (root / "analysis").exists()
     assert len(listed["overlays"]) == 1 and listed["overlays"][0]["content"] == template, listed
-    assert listed["resolved"] == [{"id": overlay_id, "text": "2026-07-14 Tokyo 1", "issues": []}], listed
+    assert listed["resolved"] == [{"id": overlay_id, "text": "2026-07-14 Tokyo 1", "issues": [], "placeholder": False}], listed
 
     # Render via `view render` and `export run` (custom PNG), verify pixel parity and frozen recipe context.
     viewer_png = root / "viewer-tokens.png"
@@ -5577,13 +5596,13 @@ def text_tokens(cli, root):
     cli.call("media", "select", harbor)
     added3 = cli.call("text", "add", "--content", "{place} #{index}")
     id3 = added3["overlay"]["id"]
-    assert cli.call("text", "list")["resolved"] == [{"id": id3, "text": "Kyoto #3", "issues": []}]
+    assert cli.call("text", "list")["resolved"] == [{"id": id3, "text": "Kyoto #3", "issues": [], "placeholder": False}]
 
     cli.call("media", "filter", "--search", "Kyoto")
     filtered_list = cli.call("media", "list")
     assert [item["name"] for item in filtered_list["items"]] == ["03-harbor.jpg"], filtered_list
     filtered_text = cli.call("text", "list")
-    assert filtered_text["resolved"] == [{"id": id3, "text": "Kyoto #1", "issues": []}], filtered_text
+    assert filtered_text["resolved"] == [{"id": id3, "text": "Kyoto #1", "issues": [], "placeholder": False}], filtered_text
 
     filtered_view = root / "viewer-kyoto-filtered.png"
     cli.call("view", "render", filtered_view, "--width", 160, "--height", 90)
@@ -5661,6 +5680,20 @@ def text_tokens(cli, root):
     retry_pixels = decode_rgba_pixels(Path(finished_retry["output"]), 160, 90)
     retry_diff = max(abs(a - b) for a, b in zip(viewer_pixels, retry_pixels))
     assert retry_diff <= 2, f"retried export differs from original frozen render by {retry_diff}/255"
+
+    # Wave 3 (UX-078): derived read-only `placeholder` flag on `text list` resolved entries.
+    cli.call("media", "filter", "--search", "")
+    cli.call("media", "select", plain)
+    preset_added = cli.call("text", "add", "--preset", "opening-title")
+    preset_id = preset_added["overlay"]["id"]
+    assert "placeholder" not in preset_added["overlay"], preset_added
+    preset_listed = cli.call("text", "list")
+    preset_resolved = next(item for item in preset_listed["resolved"] if item["id"] == preset_id)
+    assert preset_resolved["placeholder"] is True, preset_resolved
+    cli.call("text", "set", preset_id, json.dumps({"content": "Custom Opening"}))
+    edited_listed = cli.call("text", "list")
+    edited_resolved = next(item for item in edited_listed["resolved"] if item["id"] == preset_id)
+    assert edited_resolved["placeholder"] is False, edited_resolved
 
 
 def smart_masks(cli, root):
@@ -5970,6 +6003,7 @@ def shot_match(cli, root):
     assert dry_row["strength"] == 0.9 and dry_row["toneStrength"] == 0.85
     assert dry_row["colorStrength"] == 0.8 and dry_row["skinAware"] is False
     assert dry_row["skinProtection"] == 0.5 and dry_row["elapsedMs"] >= 0
+    assert isinstance(dry_apply.get("warnings"), list) and any("tone range" in w for w in dry_apply["warnings"]), dry_apply
 
     # 3. Apply commits match (dry-run did not write to AnalysisCache), populates grade show, and hits cache on repeat
     applied = cli.call(
@@ -6254,6 +6288,21 @@ def shot_match(cli, root):
     unmatched_key = cli.call("ui", "action", "key", "--value", json.dumps({"key": "v", "option": True}))["state"]
     assert unmatched_key.get("shortcutAction") is None and unmatched_key.get("matchReference") is None
 
+    # Wave 3 (UX-280): `grade match apply --dry-run` warnings for near-black reference and shared creative Style.
+    near_black = root / "near-black.png"
+    make_png(near_black, "0x020202")
+    near_black_dry = cli.call("grade", "match", "apply", "--reference", near_black, "--dry-run")
+    assert any("nearly black" in w for w in near_black_dry.get("warnings", [])), near_black_dry
+
+    cli.call("media", "select", hero)
+    cli.call("look", "select", "warm")
+    cli.call("media", "select", second)
+    cli.call("look", "select", "warm")
+    shared_graded = cli.call("grade", "match", "apply", "--reference", hero, "--reference-mode", "graded", "--dry-run")
+    assert any("Warm" in w and "source" in w for w in shared_graded.get("warnings", [])), shared_graded
+    shared_source = cli.call("grade", "match", "apply", "--reference", hero, "--reference-mode", "source", "--dry-run")
+    assert not any("Warm" in w for w in shared_source.get("warnings", [])), shared_source
+
 
 def settings(cli, root):
     listed = cli.call("settings", "list", without_workspace=True)
@@ -6330,6 +6379,38 @@ def settings(cli, root):
     assert cli.call("settings", "get", "appearance.notifications.longJobs", without_workspace=True)["value"] is False
     cli.call("settings", "reset", "appearance.notifications.longJobs", without_workspace=True)
     assert cli.call("settings", "get", "appearance.notifications.longJobs", without_workspace=True)["value"] is True
+
+    # Wave 3 settings: editing.retouch.* (UX-214) and editing.shotMatch.* (UX-280)
+    wave3_retouch_keys = [
+        f"editing.retouch.{family}.{prop}"
+        for family in ("heal", "tone", "detail")
+        for prop in ("size", "hardness", "opacity")
+    ]
+    assert set(wave3_retouch_keys).issubset(keys), sorted(set(wave3_retouch_keys) - keys)
+    assert {"editing.shotMatch.defaultMode", "editing.shotMatch.skinAwareWhenFacesFound"}.issubset(keys), keys
+
+    heal_size = cli.call("settings", "get", "editing.retouch.heal.size", without_workspace=True)
+    assert heal_size["value"] == 0.05 and heal_size["affectsRendering"] is False, heal_size
+    cli.call("settings", "set", "editing.retouch.heal.size", "0.12", without_workspace=True)
+    assert cli.call("settings", "get", "editing.retouch.heal.size", without_workspace=True)["value"] == 0.12
+    cli.call("settings", "set", "editing.retouch.heal.size", "0.9", expected=("E_USAGE", 2), without_workspace=True)
+    cli.call("settings", "reset", "editing.retouch.heal.size", without_workspace=True)
+    assert cli.call("settings", "get", "editing.retouch.heal.size", without_workspace=True)["isOverridden"] is False
+
+    sm_mode = cli.call("settings", "get", "editing.shotMatch.defaultMode", without_workspace=True)
+    assert sm_mode["value"] == "graded" and sm_mode["default"] == "graded", sm_mode
+    cli.call("settings", "set", "editing.shotMatch.defaultMode", "source", without_workspace=True)
+    assert cli.call("settings", "get", "editing.shotMatch.defaultMode", without_workspace=True)["value"] == "source"
+    cli.call("settings", "set", "editing.shotMatch.defaultMode", "invalid", expected=("E_USAGE", 2), without_workspace=True)
+    cli.call("settings", "reset", "editing.shotMatch.defaultMode", without_workspace=True)
+    assert cli.call("settings", "get", "editing.shotMatch.defaultMode", without_workspace=True)["value"] == "graded"
+
+    sm_skin = cli.call("settings", "get", "editing.shotMatch.skinAwareWhenFacesFound", without_workspace=True)
+    assert sm_skin["value"] is True and sm_skin["default"] is True, sm_skin
+    cli.call("settings", "set", "editing.shotMatch.skinAwareWhenFacesFound", "false", without_workspace=True)
+    assert cli.call("settings", "get", "editing.shotMatch.skinAwareWhenFacesFound", without_workspace=True)["value"] is False
+    cli.call("settings", "reset", "editing.shotMatch.skinAwareWhenFacesFound", without_workspace=True)
+    assert cli.call("settings", "get", "editing.shotMatch.skinAwareWhenFacesFound", without_workspace=True)["value"] is True
 
     # Valid sets across types
     set_theme = cli.call("settings", "set", "appearance.theme", "graphite", without_workspace=True)
@@ -10284,6 +10365,60 @@ def nle_timeline(cli, root):
     cli.call("timeline", "inspect", "--file", str(corrupt_still), expected=("E_MEDIA", 1))
     cli.call("timeline", "inspect", "--file", str(deleted_still), expected=("E_MEDIA", 1))
     cli.call("timeline", "inspect", "--file", str(deleted_video), expected=("E_MEDIA", 1))
+
+    # 10. Wave 3 (UX-080, UX-087, UX-243): `timeline trim`, `timeline remove-cut`, `timeline close-gap`, undo/redo,
+    #     and `view layout` `timelineHeightClass`.
+    cli.call("media", "select", str(clip))
+    cli.call("timeline", "reset")
+    compact_layout = cli.call("view", "layout", "--width", 840, "--height", 700)
+    standard_layout = cli.call("view", "layout", "--width", 840, "--height", 860)
+    assert compact_layout["timelineHeightClass"] == "compact", compact_layout
+    assert standard_layout["timelineHeightClass"] == "standard", standard_layout
+
+    cli.call("timeline", "split", "0.6")
+    split_segs = cli.call("timeline", "list")["segments"]
+    assert len(split_segs) == 2, split_segs
+
+    # Interior roll via `timeline trim` + undo/redo.
+    rolled = cli.call("timeline", "trim", "0", "--edge", "trailing", "--delta", "0.2")
+    assert rolled["trimKind"] == "interiorRoll", rolled
+    assert abs(rolled["segments"][0]["end"] - 0.8) < 0.05, rolled
+    assert abs(rolled["duration"] - 1.2) < 0.05, rolled
+    cli.call("history", "undo")
+    undone_roll = cli.call("timeline", "list")
+    assert abs(undone_roll["segments"][0]["end"] - 0.6) < 0.05, undone_roll
+    cli.call("history", "redo")
+    redone_roll = cli.call("timeline", "list")
+    assert abs(redone_roll["segments"][0]["end"] - 0.8) < 0.05, redone_roll
+
+    # Head trim via `timeline trim` + undo.
+    head_trimmed = cli.call("timeline", "trim", "0", "--edge", "leading", "--delta", "0.2")
+    assert head_trimmed["trimKind"] == "headTrim", head_trimmed
+    assert abs(head_trimmed["duration"] - 1.0) < 0.05, head_trimmed
+    cli.call("history", "undo")
+    assert abs(cli.call("timeline", "list")["duration"] - 1.2) < 0.05
+
+    # Cut healing via `timeline remove-cut` using `timeline inspect` join ID + undo.
+    snap_before_heal = cli.call("timeline", "inspect")
+    join_id = snap_before_heal["transitions"][0]["id"]
+    healed = cli.call("timeline", "remove-cut", join_id)
+    assert len(healed["segments"]) == 1, healed
+    assert healed["survivingID"] == healed["segments"][0]["id"], healed
+    assert abs(healed["duration"] - 1.2) < 0.05, healed
+    cli.call("history", "undo")
+    assert len(cli.call("timeline", "list")["segments"]) == 2
+
+    # Retained gap + `timeline close-gap` + undo.
+    segs_for_gap = cli.call("timeline", "list")["segments"]
+    cli.call("timeline", "delete", segs_for_gap[0]["id"], "--keep-gap")
+    gapped_segs = cli.call("timeline", "list")["segments"]
+    gap_seg = next(seg for seg in gapped_segs if seg["isGap"])
+    closed = cli.call("timeline", "close-gap", gap_seg["id"])
+    assert closed["closedGapID"] == gap_seg["id"], closed
+    assert all(not seg["isGap"] for seg in closed["segments"]), closed
+    assert closed["duration"] < 1.0, closed
+    cli.call("history", "undo")
+    assert any(seg["isGap"] for seg in cli.call("timeline", "list")["segments"])
 
 
 def photo_export_presets(cli, root):

@@ -90,32 +90,16 @@ extension Workspace {
         )
     }
 
-    /// The named curve the current EQ most plausibly started from, so a tweaked preset reads
-    /// `"Voice · Modified"` in summaries. The curve must sit strictly nearer that preset than
-    /// Flat and within a tight total band distance of it (see below); anything else returns
-    /// `nil` and summaries show the per-band gains instead. Split left/right curves return
-    /// `nil` so the generator keeps its `"Custom · Split L/R"` wording, and a flat EQ needs
-    /// no origin at all.
+    /// The named curve the current EQ started from, resolved via `AudioEQPreset.provenance(for:)`
+    /// (which honours persisted `audio.eqPresetID` first and falls back to exact or nearest-curve matching
+    /// for older recipes). Flat or fully custom curves return `nil`.
     private static func equaliserOriginPreset(for audio: AudioEdits) -> AudioEQPreset? {
-        guard audio.hasEQAdjustments, audio.leftEQ == nil, audio.rightEQ == nil else { return nil }
-        let current = AudioEdits.EQBand.allCases.map { audio.eqGain(for: $0, channel: .both) }
-        guard let nearest = AudioEQPreset.allCases
-            .filter({ $0 != .flat })
-            .min(by: { lhs, rhs in
-                Self.bandDistance(current, lhs.gains) < Self.bandDistance(current, rhs.gains)
-            }) else { return nil }
-        // The 2 dB cap is total (summed absolute) band distance. The closest two presets
-        // (Classical and Jazz, and V and Rock) sit 3 dB apart in total, so 2 dB admits a small
-        // tweak of the origin (one band by 2 dB, or two bands by 1 dB) while the curve stays
-        // nearer that preset than any other preset is. Beyond it, the curve is custom.
-        let nearestDistance = Self.bandDistance(current, nearest.gains)
-        let flatDistance = Self.bandDistance(current, AudioEQPreset.flat.gains)
-        guard nearestDistance < flatDistance, nearestDistance <= 2.0 else { return nil }
-        return nearest
-    }
-
-    private static func bandDistance(_ gains: [Double], _ presetGains: [Double]) -> Double {
-        zip(gains, presetGains).reduce(0) { $0 + abs($1.0 - $1.1) }
+        switch AudioEQPreset.provenance(for: audio) {
+        case .exact(let preset), .modified(let preset):
+            return preset
+        case .flat, .custom:
+            return nil
+        }
     }
 }
 

@@ -517,8 +517,9 @@ struct WorkspaceHistory: Codable {
                  "style layers move", "style layers remove",
                  "mask set", "mask click", "mask track", "mask clear": self = .styles
             case "audio set", "audio preset", "audio match": self = .audio
-            case "timeline split", "timeline speed", "timeline ramp", "timeline conform", "timeline freeze", "timeline delete", "timeline reset", "shots split",
-                 "media moments keep-only":
+            case "timeline split", "timeline speed", "timeline ramp", "timeline conform", "timeline freeze",
+                 "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset",
+                 "shots split", "media moments keep-only":
                 self = .timeline
             case "shots grade set", "shots grade reset": self = .shotGrades
             case "grade match apply", "grade match set", "grade match remove": self = .shotMatch
@@ -1307,6 +1308,8 @@ struct WorkspaceHistory: Codable {
                     case "timeline ramp": "Set Speed Ramp"
                     case "timeline conform": "Conform Frame Rate"
                     case "timeline freeze": "Insert Freeze Frame"
+                    case "timeline trim": "Trim Timeline"
+                    case "timeline close-gap": "Close Gap"
                     default: id
                     }
                     history.append(Entry(sequence: history.sequence, command: id, scope: .timeline, label: label,
