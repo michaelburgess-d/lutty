@@ -190,10 +190,10 @@ enum MaskCommands {
             let expand = try command["expand"].map {
                 try command.number($0, in: SmartMaskRefinement.expandRange, label: "expand")
             } ?? 0.0
-            let fineEdges = try parseFineEdges(command["fine-edges"]) ?? false
+            let fineEdges = try command["fine-edges"].map { try parseCLIBool($0, option: "fine-edges", command: command) } ?? false
 
-            let sourceTime = try await resolveSourceTime(command: command, source: source, file: file,
-                                                         decision: decision, state: state)
+            let sourceTime = try await state.resolveSourceTime(command: command, source: source, file: file,
+                                                               decision: decision)
             let prompts = try parsePrompts(command: command, sourceTime: sourceTime)
             if kind == "click" && prompts.isEmpty {
                 throw CLIError.usage("Click masks require at least one --point X,Y,+|-, --points LIST, or --box X,Y,W,H.")
@@ -260,9 +260,9 @@ enum MaskCommands {
             }
             let start = ContinuousClock.now
             let existingConfig = layers[layerIndex].mask == .smart ? layers[layerIndex].smartMask : nil
-            let sourceTime = try await resolveSourceTime(command: command, source: source, file: file,
-                                                         decision: decision, state: state,
-                                                         fallback: existingConfig?.sourceTime)
+            let sourceTime = try await state.resolveSourceTime(command: command, source: source, file: file,
+                                                               decision: decision,
+                                                               fallback: existingConfig?.sourceTime)
             let newPrompts = try parsePrompts(command: command, sourceTime: sourceTime)
             let clearPrompts = command["clear-prompts"] != nil
             var combinedPrompts: [SmartMaskPrompt] = if clearPrompts || existingConfig?.kind != .click {
@@ -283,7 +283,7 @@ enum MaskCommands {
             let expand = try command["expand"].map {
                 try command.number($0, in: SmartMaskRefinement.expandRange, label: "expand")
             } ?? baseRefinement.expand
-            let fineEdges = try parseFineEdges(command["fine-edges"]) ?? baseRefinement.fineEdges
+            let fineEdges = try command["fine-edges"].map { try parseCLIBool($0, option: "fine-edges", command: command) } ?? baseRefinement.fineEdges
 
             let config = SmartMaskConfig(
                 kind: .click,
@@ -335,9 +335,9 @@ enum MaskCommands {
             let scopeRaw = command["scope"] ?? MaskTrackScope.segment.rawValue
             let scopeName = try command.choice(scopeRaw, from: MaskTrackScope.allCases.map(\.rawValue), label: "scope")
             let scope = MaskTrackScope(rawValue: scopeName) ?? .segment
-            let anchorSourceTime = try await resolveSourceTime(
+            let anchorSourceTime = try await state.resolveSourceTime(
                 command: command, source: source, file: file,
-                decision: decision, state: state, fallback: config.sourceTime
+                decision: decision, fallback: config.sourceTime
             )
             let grade = try decision.grade(library: state.styleURLs)
             if config.kind == .depth {
@@ -627,40 +627,6 @@ enum MaskCommands {
         }
         let preStyle = engine.preStyleImage(rawCI, with: preparedGrade, at: editedTime)
         return MaskEdgeRefinement.makeGuideImage(from: preStyle, width: width, height: height)
-    }
-
-    private static func resolveSourceTime(
-        command: Invocation,
-        source: URL,
-        file: String,
-        decision: Decision,
-        state: WorkspaceState,
-        fallback: Double? = nil
-    ) async throws -> Double? {
-        guard GradeEngine.isVideo(source) else { return nil }
-        let info = try await GradeEngine.videoInfo(source)
-        let timeline = decision.timeline ?? TimelineEdits()
-        if let rawTime = command["time"] {
-            let editedTime = try command.number(rawTime, in: 0...86_400, label: "time")
-            guard let mapped = timeline.sourceTime(at: editedTime, sourceDuration: info.duration) else {
-                throw CLIError.usage("The requested time falls outside playable video or inside a gap.")
-            }
-            return mapped
-        }
-        if let fallback { return fallback }
-        let editedTime = file == state.current ? state.transport.time : 0
-        return timeline.sourceTime(at: editedTime, sourceDuration: info.duration)
-            ?? timeline.segments(sourceDuration: info.duration).first(where: { !$0.isGap })?.sourceStart
-            ?? 0
-    }
-
-    private static func parseFineEdges(_ raw: String?) throws -> Bool? {
-        guard let raw else { return nil }
-        switch raw.lowercased() {
-        case "on", "true", "1": return true
-        case "off", "false", "0": return false
-        default: throw CLIError.usage("--fine-edges must be on or off.")
-        }
     }
 
     private static func parsePrompts(command: Invocation, sourceTime: Double?) throws -> [SmartMaskPrompt] {

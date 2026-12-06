@@ -140,7 +140,7 @@ struct UnifyBrowser: View {
         return VStack(spacing: 16) {
             if filteredOut {
                 Image(systemName: "line.3.horizontal.decrease.circle")
-                    .font(.system(size: 36))
+                    .font(.largeTitle)
                     .foregroundStyle(LuttyTheme.secondary)
                     .accessibilityHidden(true)
 
@@ -211,7 +211,7 @@ struct UnifyBrowser: View {
                     .frame(maxWidth: 440)
             } else {
                 Image(systemName: "film.stack")
-                    .font(.system(size: 36))
+                    .font(.largeTitle)
                     .foregroundStyle(LuttyTheme.secondary)
                     .accessibilityHidden(true)
 
@@ -324,37 +324,37 @@ private struct GhostStoryboardStrip: View {
                 ForEach(Array(placeholders.enumerated()), id: \.offset) { offset, tile in
                     if offset > 0 {
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(LuttyTheme.captionFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.secondary.opacity(0.45))
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         ZStack {
-                            RoundedRectangle(cornerRadius: 4)
+                            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                                 .fill(LuttyTheme.primary.opacity(0.06))
                                 .overlay {
-                                    RoundedRectangle(cornerRadius: 4)
+                                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                                         .strokeBorder(LuttyTheme.divider, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                                 }
                             Image(systemName: tile.symbol)
-                                .font(.system(size: 16))
+                                .font(LuttyTheme.bodyFont)
                                 .foregroundStyle(LuttyTheme.secondary.opacity(0.5))
                         }
                         .frame(width: 96, height: 54)
                         .overlay(alignment: .topLeading) {
                             Text("\(tile.number)")
-                                .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                .font(LuttyTheme.microFont.weight(.bold).monospacedDigit())
                                 .foregroundStyle(LuttyTheme.secondary)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
-                                .background(LuttyTheme.rail.opacity(0.85), in: RoundedRectangle(cornerRadius: 3))
+                                .background(LuttyTheme.rail.opacity(0.85), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                                 .padding(4)
                         }
                         Text(tile.label)
-                            .font(.system(size: 10))
+                            .font(LuttyTheme.microFont)
                             .foregroundStyle(LuttyTheme.secondary.opacity(0.65))
                     }
                     .padding(5)
-                    .background(LuttyTheme.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 7))
+                    .background(LuttyTheme.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
                 }
             }
             if let hoveredTemplate {
@@ -436,7 +436,7 @@ private struct UnifyPreview: View {
                     if unify.isStale {
                         staleOverlay
                     } else if let error = unify.stillError, !unify.isUpdating {
-                        problem(error).padding(12).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+                        problem(error).padding(12).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
                     }
                 } else {
                     placeholder
@@ -489,7 +489,7 @@ private struct UnifyPreview: View {
         let reason = unify.statusError ?? "Planning failed."
         return VStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 22))
+                .font(LuttyTheme.titleFont)
                 .foregroundStyle(LuttyTheme.warning)
                 .accessibilityHidden(true)
             Text("Couldn't update: \(reason) Showing the previous version.")
@@ -515,7 +515,7 @@ private struct UnifyPreview: View {
             }
         }
         .padding(14)
-        .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
+        .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
     }
 
     @ViewBuilder
@@ -532,7 +532,7 @@ private struct UnifyPreview: View {
             } else {
                 switch unify.status {
                 case .empty:
-                    Image(systemName: Page.unify.icon).font(.system(size: 30)).foregroundStyle(LuttyTheme.secondary)
+                    Image(systemName: Page.unify.icon).font(.largeTitle).foregroundStyle(LuttyTheme.secondary)
                         .accessibilityLabel("Preview")
                 case let .analyzing(done, total):
                     ProgressView(value: Double(done), total: Double(max(1, total))).frame(width: 220)
@@ -709,23 +709,17 @@ private struct UnifyDraftRenderProgress: View {
     }
 }
 
-/// Local view-only filter state for `UnifyStoryboard` (CLT lacks SwiftUIMacros, so no `@State`).
-@MainActor
-private final class UnifyStoryboardFilterState: ObservableObject {
-    @Published var onlyOtherFolders = false
-}
-
 private struct UnifyStoryboard: View {
     /// Room for the header and one row of segment tiles; the preview takes the rest of the column.
     static let preferredHeight: CGFloat = 196
 
     @ObservedObject var workspace: Workspace
     @ObservedObject var unify: UnifyWorkspace
-    @StateObject private var filterState = UnifyStoryboardFilterState()
+    @StateObject private var onlyOtherFolders = BoolBox(false)
 
     var body: some View {
         let outsideSet = Set(workspace.unifySelectionOutsideLibrary)
-        let filteringOtherFolders = filterState.onlyOtherFolders && !outsideSet.isEmpty
+        let filteringOtherFolders = onlyOtherFolders.value && !outsideSet.isEmpty
         let canDrag = draggable && !filteringOtherFolders
         let showsEnd = showsEndSlot && !filteringOtherFolders
         VStack(alignment: .leading, spacing: 6) {
@@ -828,8 +822,8 @@ private struct UnifyStoryboard: View {
         .padding(.top, 8)
         .background(LuttyTheme.rail)
         .onChange(of: outsideSet.isEmpty) { _, isEmpty in
-            if isEmpty, filterState.onlyOtherFolders {
-                filterState.onlyOtherFolders = false
+            if isEmpty, onlyOtherFolders.value {
+                onlyOtherFolders.value = false
             }
         }
     }
@@ -874,16 +868,16 @@ private struct UnifyStoryboard: View {
                 }
             }
             if outsideCount > 0 {
-                let showingOnlyOther = filterState.onlyOtherFolders
+                let showingOnlyOther = onlyOtherFolders.value
                 HStack(spacing: 6) {
                     Image(systemName: "folder.badge.questionmark")
-                        .font(.system(size: 11))
+                        .font(LuttyTheme.captionFont)
                         .foregroundStyle(showingOnlyOther ? LuttyTheme.accent : LuttyTheme.secondary)
                         .accessibilityHidden(true)
                     Button(showingOnlyOther
                            ? "Showing \(outsideCount) from other folders — Show All"
                            : "\(outsideCount) from other folders — Show") {
-                        filterState.onlyOtherFolders.toggle()
+                        onlyOtherFolders.value.toggle()
                     }
                     .buttonStyle(LuttyLinkButtonStyle())
                     .fixedSize()
@@ -984,7 +978,7 @@ private struct UnifyStoryboard: View {
             }
         } label: {
             Image(systemName: "ellipsis.circle")
-                .font(.system(size: 13))
+                .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
@@ -1001,7 +995,7 @@ private struct UnifyStoryboard: View {
         let orientationWord = mismatch.clipsArePortrait ? "portrait" : "landscape"
         return HStack(spacing: 8) {
             Image(systemName: "rectangle.portrait.rotate")
-                .font(.system(size: 11))
+                .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.accent)
                 .accessibilityHidden(true)
             Text("\(mismatch.mismatchedCount) of \(mismatch.totalCount) files are \(orientationWord) — Switch to \(mismatch.suggestedLabel)?")
@@ -1031,9 +1025,9 @@ private struct UnifyStoryboard: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 5)
-        .background(LuttyTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+        .background(LuttyTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
         .overlay {
-            RoundedRectangle(cornerRadius: 6)
+            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
                 .strokeBorder(LuttyTheme.accent.opacity(0.28), lineWidth: 1)
         }
     }
@@ -1053,12 +1047,6 @@ private struct UnifyStoryboard: View {
     }
 }
 
-/// Hover tracker for individual storyboard tiles (CLT lacks SwiftUIMacros, so no `@State`).
-@MainActor
-private final class UnifyTileHoverState: ObservableObject {
-    @Published var isHovered = false
-}
-
 /// One planned storyboard tile: clean shot numbering (or explicit Title/End badge), crisp file title + timing,
 /// visible `×` remove affordance on hover/selection, and rich transition/grading details in the hover tooltip (UX-044).
 private struct UnifyStoryboardTile: View {
@@ -1070,7 +1058,7 @@ private struct UnifyStoryboardTile: View {
     let totalShots: Int
     let isOutsideLibrary: Bool
     let draggable: Bool
-    @StateObject private var hover = UnifyTileHoverState()
+    @StateObject private var hover = LuttyHoverBox()
 
     private var url: URL? {
         segment.item.flatMap { prepared.keys.indices.contains($0) ? prepared.keys[$0].url : nil }
@@ -1111,7 +1099,7 @@ private struct UnifyStoryboardTile: View {
                         .frame(width: thumbWidth, height: 70)
                         .frame(maxWidth: .infinity)
                         .background(Color.black)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                         .overlay(alignment: .topLeading) { badges }
                         Text(primaryCaption)
                             .font(LuttyTheme.captionFont.weight(.medium))
@@ -1124,9 +1112,9 @@ private struct UnifyStoryboardTile: View {
                     .frame(width: cardWidth, alignment: .leading)
                     .padding(5)
                     .background(selected ? Color.accentColor.opacity(0.19) : Color.primary.opacity(0.05),
-                                in: RoundedRectangle(cornerRadius: 7))
+                                in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 7).strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                        RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius).strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 1.5)
                     }
                     .contentShape(Rectangle())
                 }
@@ -1323,7 +1311,7 @@ private struct UnifyProvisionalTile: View {
     let index: Int
     let isOutsideLibrary: Bool
     let draggable: Bool
-    @StateObject private var hover = UnifyTileHoverState()
+    @StateObject private var hover = LuttyHoverBox()
 
     private var issue: String? { unify.issues[url] }
 
@@ -1352,7 +1340,7 @@ private struct UnifyProvisionalTile: View {
                         }
                     }
                     .frame(width: 124, height: 70)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                     .overlay(alignment: .topLeading) {
                         Text("\(shotNumber)")
                             .font(LuttyTheme.captionFont.weight(.bold).monospacedDigit())
@@ -1368,7 +1356,7 @@ private struct UnifyProvisionalTile: View {
                 }
                 .frame(width: 124, alignment: .leading)
                 .padding(5)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Shot \(shotNumber) of \(unify.selection.count), \(workspace.mediaTitle(url)), \(kind.lowercased())")
                 .help(tooltipText)
@@ -1425,7 +1413,7 @@ private struct SourceReordering: ViewModifier {
     let url: URL?
     @ObservedObject var unify: UnifyWorkspace
     let enabled: Bool
-    @StateObject private var drop = UnifyDropTarget()
+    @StateObject private var dropTargeted = BoolBox(false)
 
     func body(content: Content) -> some View {
         if let url {
@@ -1433,20 +1421,20 @@ private struct SourceReordering: ViewModifier {
             let last = unify.selection.last == url
             content
                 .overlay {
-                    if drop.targeted {
-                        RoundedRectangle(cornerRadius: 7).fill(Color.accentColor.opacity(0.18))
-                            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Color.accentColor, lineWidth: 2.5) }
+                    if dropTargeted.value {
+                        RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius).fill(Color.accentColor.opacity(0.18))
+                            .overlay { RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius).strokeBorder(Color.accentColor, lineWidth: 2.5) }
                             .allowsHitTesting(false)
                     }
                 }
                 .modifier(ConditionalDraggable(url: url, enabled: enabled))
                 .dropDestination(for: String.self) { paths, _ in
-                    drop.targeted = false
+                    dropTargeted.value = false
                     guard enabled, let path = paths.first,
                           let dragged = unify.selection.first(where: { $0.path == path }) else { return false }
                     unify.move(dragged, onto: url)
                     return true
-                } isTargeted: { drop.targeted = enabled && $0 }
+                } isTargeted: { dropTargeted.value = enabled && $0 }
                 .contextMenu {
                     Button("Move to Start") { unify.move(url, by: -unify.selection.count) }
                         .disabled(!enabled || first)
@@ -1483,37 +1471,31 @@ private struct SourceReordering: ViewModifier {
     }
 }
 
-/// Whether a drag is over a storyboard drop target, for its highlight.
-@MainActor
-private final class UnifyDropTarget: ObservableObject {
-    @Published var targeted = false
-}
-
 /// A slot after the last photo or clip: dropping a source here makes it play last, before any end card.
 private struct EndDropZone: View {
     @ObservedObject var unify: UnifyWorkspace
     let beforeEndCard: Bool
-    @StateObject private var drop = UnifyDropTarget()
+    @StateObject private var dropTargeted = BoolBox(false)
 
     var body: some View {
         VStack(spacing: 4) {
-            Image(systemName: "arrow.right.to.line").font(.system(size: 16))
-            Text("Drop Here to Play Last").font(.system(size: 11)).multilineTextAlignment(.center)
+            Image(systemName: "arrow.right.to.line").font(LuttyTheme.bodyFont)
+            Text("Drop Here to Play Last").font(LuttyTheme.captionFont).multilineTextAlignment(.center)
         }
-        .foregroundStyle(drop.targeted ? Color.accentColor : LuttyTheme.secondary)
+        .foregroundStyle(dropTargeted.value ? Color.accentColor : LuttyTheme.secondary)
         .frame(width: 84, height: 104)
-        .background(drop.targeted ? Color.accentColor.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+        .background(dropTargeted.value ? Color.accentColor.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
         .overlay {
-            RoundedRectangle(cornerRadius: 7)
-                .strokeBorder(drop.targeted ? Color.accentColor : LuttyTheme.secondary.opacity(0.5),
-                              style: StrokeStyle(lineWidth: drop.targeted ? 2.5 : 1, dash: drop.targeted ? [] : [4, 3]))
+            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                .strokeBorder(dropTargeted.value ? Color.accentColor : LuttyTheme.secondary.opacity(0.5),
+                              style: StrokeStyle(lineWidth: dropTargeted.value ? 2.5 : 1, dash: dropTargeted.value ? [] : [4, 3]))
         }
         .dropDestination(for: String.self) { paths, _ in
-            drop.targeted = false
+            dropTargeted.value = false
             guard let path = paths.first, let dragged = unify.selection.first(where: { $0.path == path }) else { return false }
             unify.move(dragged, before: nil)
             return true
-        } isTargeted: { drop.targeted = $0 }
+        } isTargeted: { dropTargeted.value = $0 }
         .help(beforeEndCard ? "Drop a photo or video here to play it last, just before the end card."
               : "Drop a photo or video here to play it last.")
         .accessibilityElement(children: .ignore)

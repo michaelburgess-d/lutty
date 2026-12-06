@@ -1315,41 +1315,16 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if state.view.page == "record" { state.view.recordSection = "stream" }
         case .addSelectionToComposite:
             guard !state.selected.isEmpty else { return }
-            var project = state.compositeProject ?? CompositeProject(
+            let project = state.compositeProject ?? CompositeProject(
                 name: "Untitled Composite",
                 sources: [],
                 customLayouts: [],
                 scenes: [CompositeScene(id: "scene-1", startSeconds: 0, layoutID: "presenter")]
             )
-            let wasEmpty = project.sources.isEmpty
-            var existingPaths = Set(project.sources.map { $0.resolvedURL().standardizedFileURL.path })
-            var existingIDs = Set(project.sources.map(\.id))
-            for rawPath in state.selected {
-                let url = URL(fileURLWithPath: WorkspaceState.path(rawPath)).standardizedFileURL
-                guard !existingPaths.contains(url.path) else { continue }
-                let role = CompositeProject.inferSourceRole(for: url, existingSources: project.sources)
-                let sourceID = CompositeProject.uniqueSourceID(for: role, existing: existingIDs)
-                existingIDs.insert(sourceID)
-                existingPaths.insert(url.path)
-                let isStill = MediaFormats.isStill(url)
-                project.sources.append(CompositeSource(
-                    id: sourceID,
-                    path: url.path,
-                    role: role,
-                    label: url.deletingPathExtension().lastPathComponent,
-                    isStillImage: isStill,
-                    hasAudio: !isStill
-                ))
+            let selectedURLs = state.selected.map {
+                URL(fileURLWithPath: WorkspaceState.path($0)).standardizedFileURL
             }
-            if wasEmpty && !project.sources.isEmpty {
-                let layoutID = CompositeProject.recommendedStarterLayoutID(for: project.sources)
-                if project.scenes.isEmpty {
-                    project.scenes = [CompositeScene(id: "scene-1", startSeconds: 0, layoutID: layoutID)]
-                } else {
-                    project.scenes[0].layoutID = layoutID
-                }
-            }
-            state.compositeProject = project
+            state.compositeProject = project.addingSmartSources(selectedURLs).project
             try await applyNavigation(.navigate(page: "record"))
             state.view.recordSection = "composite"
             try await applyNavigation(.stopPlayback)

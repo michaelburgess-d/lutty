@@ -290,16 +290,14 @@ struct CanvasModeBar: View {
         }
         .accessibilityIdentifier("lutty.stage.modeBar")
 
-        if model.isPassive {
-            return AnyView(content
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Stage")
-                .accessibilityValue(model.headline))
-        }
-        return AnyView(content
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Canvas mode")
-            .accessibilityValue(model.isDirty ? "\(model.headline). Modified, not applied." : model.headline))
+        return content
+            .accessibilityElement(children: model.isPassive ? .combine : .contain)
+            .accessibilityLabel(model.isPassive ? "Stage" : "Canvas mode")
+            .accessibilityValue(
+                model.isPassive
+                    ? model.headline
+                    : (model.isDirty ? "\(model.headline). Modified, not applied." : model.headline)
+            )
     }
 
     private func actionButton(_ action: CanvasModeBarModel.Action, prominent: Bool,

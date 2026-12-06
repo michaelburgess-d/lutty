@@ -10,8 +10,8 @@ enum LuttyTimeFormat {
     private static let maxSeconds: Double = 359_999_999
 
     private static func clamped(_ seconds: Double) -> Double {
-        guard seconds.isFinite else { return 0 }
-        return min(maxSeconds, max(0, seconds))
+        guard seconds.isFinite, seconds > 0 else { return 0 }
+        return min(maxSeconds, seconds)
     }
 
     /// Formats `seconds` as `M:SS` under one hour, or `H:MM:SS` at one hour and above.

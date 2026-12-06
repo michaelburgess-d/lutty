@@ -216,7 +216,8 @@ public actor SmartMaskResolver {
         let useCameraAuxiliary = prepared.useCameraAuxiliary
         let fingerprintDesc = prepared.fingerprint.map { String(describing: $0) } ?? source.standardizedFileURL.path
 
-        let matte = try await inFlight.run(key: digest, priority: .userInitiated) {
+        let snapshotGeneration = snapshot?.generation
+        let matte = try await inFlight.run(key: digest, priority: .userInitiated) { [weak self] in
             try Task.checkCancellation()
             let input = try await Self.analysisInput(
                 source: source,
@@ -261,7 +262,7 @@ public actor SmartMaskResolver {
             } else {
                 result = try provider.matte(kind: kind, instances: normalizedInstances, image: input.image)
             }
-            return SmartMatte(
+            let computed = SmartMatte(
                 key: digest,
                 image: result.image,
                 instanceCount: result.instanceCount,
@@ -271,9 +272,12 @@ public actor SmartMaskResolver {
                 modelID: resolvedModelID,
                 origin: result.origin
             )
+            // Persist before releasing coalesced waiters so a following caller never misses
+            // memory/disk cache and late cancellation cannot drop the computed result.
+            await self?.recordComputedMatte(computed, prepared: prepared, source: source, generation: snapshotGeneration)
+            return computed
         }
 
-        recordComputedMatte(matte, prepared: prepared, source: source, generation: snapshot?.generation)
         return (attachingTrack(matte), false)
     }
 

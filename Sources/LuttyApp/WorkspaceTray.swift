@@ -445,24 +445,30 @@ private struct WorkspaceTrayTimelineStack: View {
     @StateObject private var pinchState = NLEPinchGestureState()
     @FocusState private var timelineFocused: Bool
 
-    var body: some View {
+    private struct TrackContext {
+        let metrics: WorkspaceTray.TimelineMetrics
+        let snapshot: NLETimelineSnapshot
+        let interaction: NLETimelineActionHandler
+        let snapTargets: [NLESnapTarget]
+        let leadingWidth: CGFloat
+        let trailingWidth: CGFloat
+        let segments: [TimelineSegment]
+        let suggestions: [VisibleShotSuggestion]
+        let videoItems: [NLEVideoItem]
+        let videoJoins: [NLETransitionItem]
+        let freezeSilentSpans: [NLETimeRange]
+        let audioItems: [NLEAudioItem]
+        let overlayItems: [NLEOverlayItem]
+        let momentActions: MomentsLaneActions
+    }
+
+    private func makeTrackContext() -> TrackContext {
         let metrics = WorkspaceTray.timelineMetrics(
             for: workspace,
             windowHeight: windowHeight,
             showsMoments: layout.showsMomentsLane
         )
-        let isCompact = metrics.isCompact
-        let hasOverlays = metrics.hasOverlays
-        let showsMoments = metrics.showsMoments
         let hasCuts = workspace.timelineSegments.count > 1
-
-        let rulerHeight = metrics.rulerHeight
-        let momentsHeight = metrics.momentsHeight
-        let overlaysHeight = metrics.overlaysHeight
-        let videoHeight = metrics.videoHeight
-        let audioHeight = metrics.audioHeight
-        let totalHeight = metrics.totalHeight
-
         let snapshot = workspace.nleTimelineSnapshot(playheadTime: 0)
         let interaction = workspace.makeNLETimelineInteraction()
         let snapTargets = NLETimelineGeometry.snapTargets(from: snapshot, includePlayhead: false)
@@ -477,9 +483,6 @@ private struct WorkspaceTrayTimelineStack: View {
             hasCuts: hasCuts,
             availableWidth: availableWidth
         )
-        let segments = workspace.timelineSegments
-        let suggestions = workspace.visibleShotSuggestions
-
         let videoLane = snapshot.lane(for: .video)
         let videoItems: [NLEVideoItem] = videoLane?.items.compactMap { item in
             if case .video(let video) = item { return video }
@@ -489,17 +492,14 @@ private struct WorkspaceTrayTimelineStack: View {
         let freezeSilentSpans: [NLETimeRange] = videoItems
             .filter { $0.kind == .freeze }
             .map(\.timeRange)
-
         let audioItems: [NLEAudioItem] = snapshot.lane(for: .audio)?.items.compactMap { item in
             if case .audio(let audio) = item { return audio }
             return nil
         } ?? []
-
         let overlayItems: [NLEOverlayItem] = snapshot.lane(for: .overlays)?.items.compactMap { item in
             if case .overlay(let overlay) = item { return overlay }
             return nil
         } ?? []
-
         let momentActions = MomentsLaneActions(
             select: workspace.selectMoment,
             seek: { workspace.scrub(to: $0, precise: true) },
@@ -511,358 +511,37 @@ private struct WorkspaceTrayTimelineStack: View {
             cutToMoment: workspace.cutToMoment,
             markerFocusChanged: { workspace.momentMarkerFocused = $0 }
         )
+        return TrackContext(
+            metrics: metrics,
+            snapshot: snapshot,
+            interaction: interaction,
+            snapTargets: snapTargets,
+            leadingWidth: leadingWidth,
+            trailingWidth: trailingWidth,
+            segments: workspace.timelineSegments,
+            suggestions: workspace.visibleShotSuggestions,
+            videoItems: videoItems,
+            videoJoins: videoJoins,
+            freezeSilentSpans: freezeSilentSpans,
+            audioItems: audioItems,
+            overlayItems: overlayItems,
+            momentActions: momentActions
+        )
+    }
 
-        let upperRailHeight = max(0, totalHeight - audioHeight)
+    var body: some View {
+        let ctx = makeTrackContext()
+        let totalHeight = ctx.metrics.totalHeight
 
         HStack(alignment: .top, spacing: TimelineLaneLayout.columnSpacing) {
-            // 1. Calm vertical LHS rail (58 pt): Zoom −/+ cells, clear Edit ▾ menu, and Audio Mute cell (`A1-13`).
-            VStack(alignment: .center, spacing: 0) {
-                VStack(alignment: .center, spacing: 0) {
-                    NLEZoomToolbarControls(
-                        state: nleState,
-                        duration: workspace.duration,
-                        frameRate: snapshot.frameRate,
-                        canZoom: snapshot.capabilities.canZoom,
-                        canSnap: snapshot.capabilities.canSnap,
-                        compact: true,
-                        verticalGrid: true,
-                        anchorTimeProvider: { workspace.playhead }
-                    )
+            leadingTrackColumn(ctx: ctx)
 
-                    LuttyDivider()
-                        .frame(width: 28)
-                        .padding(.vertical, 3)
-
-                    TimelineEditorLeadingControls(
-                        workspace: workspace,
-                        compact: true,
-                        showsMoments: showsMoments,
-                        hasOverlays: hasOverlays,
-                        onAddMoment: { momentActions.add?(workspace.playhead) },
-                        onAddText: { workspace.addTextOverlay(.openingTitle) }
-                    )
-
-                    Spacer(minLength: 0)
-                }
-                .frame(width: leadingWidth, height: upperRailHeight, alignment: .top)
-
-                LuttyDivider()
-                    .frame(width: 28)
-
-                AudioTimelineLeadingControls(workspace: workspace, compact: true)
-                    .frame(width: leadingWidth, height: max(0, audioHeight - 1), alignment: .center)
-            }
-            .frame(width: leadingWidth, height: totalHeight, alignment: .top)
-            .clipped()
-
-            // 2. Center synchronized horizontal ScrollView with continuous playhead
             GeometryReader { proxy in
-                let viewportWidth = max(1, proxy.size.width)
-                let pps = nleState.effectivePixelsPerSecond(
-                    duration: workspace.duration,
-                    viewportWidth: viewportWidth,
-                    frameRate: snapshot.frameRate
-                )
-                let contentWidth = nleState.contentWidth(
-                    duration: workspace.duration,
-                    viewportWidth: viewportWidth,
-                    frameRate: snapshot.frameRate
-                )
-                let window = nleState.visibleXWindow(
-                    contentWidth: contentWidth,
-                    viewportWidth: viewportWidth,
-                    overscanPoints: 256
-                )
-                let hasVideoBadges = videoItems.contains { !$0.shotOnlyEffects.isEmpty }
-                let suggestionHeight = hasVideoBadges
-                    ? max(8, videoHeight - (isCompact ? NLETimelineLayout.compactBadgeStripHeight : NLETimelineLayout.standardBadgeStripHeight))
-                    : videoHeight
-
-                ScrollView(.horizontal, showsIndicators: !nleState.isFitted) {
-                    ZStack(alignment: .topLeading) {
-                        NLEHorizontalScrollBridge(
-                            state: nleState,
-                            pendingScrollOffset: nleState.pendingScrollOffset
-                        )
-                        .frame(width: 0, height: 0)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-
-                        VStack(spacing: 0) {
-                            WorkspaceTrayRulerTrack(
-                                workspace: workspace,
-                                frameRate: snapshot.frameRate,
-                                pixelsPerSecond: pps,
-                                contentWidth: contentWidth,
-                                viewportWidth: viewportWidth,
-                                height: rulerHeight,
-                                beatGrid: snapshot.beatGrid,
-                                snapTargets: snapTargets,
-                                snappingEnabled: nleState.snappingEnabled && snapshot.capabilities.canSnap,
-                                canScrub: snapshot.capabilities.canScrub,
-                                state: nleState,
-                                interaction: interaction
-                            )
-
-                            if showsMoments {
-                                WorkspaceTrayMomentsTrack(
-                                    workspace: workspace,
-                                    actions: momentActions,
-                                    pixelsPerSecond: pps,
-                                    width: contentWidth,
-                                    rowHeight: momentsHeight
-                                )
-                                .devLabel("MomentsLane")
-                            }
-
-                            if hasOverlays {
-                                NLEOverlayLaneView(
-                                    items: overlayItems,
-                                    duration: workspace.duration,
-                                    pixelsPerSecond: pps,
-                                    contentWidth: contentWidth,
-                                    height: overlaysHeight,
-                                    compact: isCompact,
-                                    snapTargets: snapTargets,
-                                    snappingEnabled: nleState.snappingEnabled && snapshot.capabilities.canSnap,
-                                    state: nleState,
-                                    onSelectItem: { id in
-                                        timelineFocused = true
-                                        interaction.selectItem(id: id)
-                                    },
-                                    onMoveOverlay: { id, delta in
-                                        interaction.moveOverlay(id: id, delta: delta)
-                                    },
-                                    onTrimOverlay: { id, edge, delta in
-                                        interaction.trimOverlay(id: id, edge: edge, delta: delta)
-                                    },
-                                    itemNativeMenu: { overlay in
-                                        textOverlayNativeMenu(for: overlay)
-                                    }
-                                )
-                            }
-
-                            NLEVideoLaneView(
-                                items: videoItems,
-                                joins: videoJoins,
-                                duration: workspace.duration,
-                                pixelsPerSecond: pps,
-                                contentWidth: contentWidth,
-                                viewportWidth: viewportWidth,
-                                height: videoHeight,
-                                capabilities: snapshot.capabilities,
-                                compact: isCompact,
-                                singleClipDifferenceBadges: true,
-                                fileWideEffects: snapshot.fileWideEffects,
-                                snapTargets: snapTargets,
-                                snappingEnabled: nleState.snappingEnabled && snapshot.capabilities.canSnap,
-                                emptyLaneHint: "Drag the ends to trim · Split (B) to cut · drag a cut to move it",
-                                state: nleState,
-                                filmstripLoader: filmstripLoader,
-                                interaction: interaction,
-                                itemAccessibilityLabel: { item in
-                                    if let uuid = item.segmentUUID,
-                                       let seg = segments.first(where: { $0.id == uuid }) {
-                                        return TimelineEditor.sectionLabel(seg, in: workspace)
-                                    }
-                                    return item.title
-                                },
-                                onBodySingleClick: { laneX in
-                                    timelineFocused = true
-                                    let scale = CGFloat(pps)
-                                    if let suggestion = ShotSuggestionTicks.hit(CGFloat(laneX), in: suggestions, scale: scale) {
-                                        workspace.selectShotSuggestion(suggestion)
-                                    } else {
-                                        let t = NLETimelineGeometry.time(forX: laneX, pixelsPerSecond: pps, duration: workspace.duration)
-                                        if let segment = TimelineSegment.containing(t, in: segments) {
-                                            // UX-082: click selects the shot and moves playhead to the click point.
-                                            workspace.selectedTimelineSegment = segment.id
-                                            workspace.nleTimelineState.selectedTransitionID = nil
-                                            workspace.scrub(to: t, precise: true)
-                                        }
-                                    }
-                                },
-                                onBodyDoubleClickItem: { item in
-                                    timelineFocused = true
-                                    if let uuid = item.segmentUUID,
-                                       let seg = segments.first(where: { $0.id == uuid }) {
-                                        workspace.selectTimelineSegment(seg)
-                                        if seg.isFreeze {
-                                            // UX-081 / UX-086: double-clicking a freeze opens Freeze Length popover.
-                                            workspace.showingSegmentSpeedPopover = true
-                                        } else {
-                                            // UX-081: double-clicking a shot selects and zooms to it (NEVER deletes!).
-                                            nleState.zoomToRange(
-                                                item.timeRange,
-                                                duration: workspace.duration,
-                                                viewportWidth: viewportWidth,
-                                                frameRate: snapshot.frameRate
-                                            )
-                                        }
-                                    }
-                                },
-                                itemNativeMenu: { item in
-                                    if let uuid = item.segmentUUID,
-                                       let seg = segments.first(where: { $0.id == uuid }) {
-                                        return ShotContextMenuItems.nsMenu(workspace: workspace, segment: seg)
-                                    }
-                                    return EmptyTimelineLaneContextMenuItems.nsMenu(workspace: workspace, nleState: nleState)
-                                },
-                                emptyLaneNativeMenu: {
-                                    EmptyTimelineLaneContextMenuItems.nsMenu(workspace: workspace, nleState: nleState)
-                                },
-                                coverageOverlay: {
-                                    if workspace.duration > 0 {
-                                        let scale = CGFloat(pps)
-                                        ZStack(alignment: .topLeading) {
-                                            if let coverage = workspace.smartMaskTimelineCoverage {
-                                                SmartMaskTimelineCoverageBar(
-                                                    coverage: coverage,
-                                                    width: contentWidth,
-                                                    scale: scale,
-                                                    windowStartX: window.startX,
-                                                    windowWidth: window.width
-                                                )
-                                            } else if let depthCoverage = workspace.depthTimelineCoverage, !depthCoverage.spans.isEmpty {
-                                                DepthTimelineCoverageBar(
-                                                    coverage: depthCoverage,
-                                                    width: contentWidth,
-                                                    scale: scale,
-                                                    windowStartX: window.startX,
-                                                    windowWidth: window.width
-                                                )
-                                            }
-                                            if let depthCoverage = workspace.depthTimelineCoverage, !depthCoverage.keyframes.isEmpty {
-                                                DepthFocusKeyframeMarkers(
-                                                    keyframes: depthCoverage.keyframes,
-                                                    width: contentWidth,
-                                                    height: videoHeight,
-                                                    scale: scale,
-                                                    bottomInset: hasVideoBadges ? (isCompact ? NLETimelineLayout.compactBadgeStripHeight : NLETimelineLayout.standardBadgeStripHeight) : 0,
-                                                    windowStartX: window.startX,
-                                                    windowWidth: window.width
-                                                )
-                                            }
-                                        }
-                                    }
-                                },
-                                suggestedCutsOverlay: {
-                                    if workspace.duration > 0, !suggestions.isEmpty {
-                                        ShotSuggestionTicks(
-                                            workspace: workspace,
-                                            suggestions: suggestions,
-                                            scale: CGFloat(pps),
-                                            height: suggestionHeight
-                                        )
-                                    }
-                                }
-                            )
-                            .devLabel("TimelineEditor")
-
-                            NLEAudioLaneView(
-                                items: audioItems,
-                                duration: workspace.duration,
-                                pixelsPerSecond: pps,
-                                contentWidth: contentWidth,
-                                viewportWidth: viewportWidth,
-                                height: audioHeight,
-                                snapTargets: snapTargets,
-                                snappingEnabled: nleState.snappingEnabled && snapshot.capabilities.canSnap,
-                                canScrub: snapshot.capabilities.canScrub,
-                                compact: isCompact,
-                                canToggleBypass: snapshot.capabilities.canToggleEffectBypass,
-                                silentSpans: freezeSilentSpans,
-                                showsSourceTag: true,
-                                laneNativeMenu: {
-                                    audioLaneNativeMenu()
-                                },
-                                state: nleState,
-                                interaction: interaction
-                            )
-                            .devLabel("AudioTimeline")
-                        }
-
-                        WorkspaceTrayPlayheadOverlay(
-                            workspace: workspace,
-                            nleState: nleState,
-                            pixelsPerSecond: pps,
-                            contentWidth: contentWidth,
-                            viewportWidth: viewportWidth,
-                            frameRate: snapshot.frameRate,
-                            height: totalHeight
-                        )
-                    }
-                    .frame(width: contentWidth, height: totalHeight, alignment: .topLeading)
-                }
-                .gesture(
-                    MagnificationGesture()
-                        .onChanged { value in
-                            guard snapshot.capabilities.canZoom, workspace.duration > 0 else { return }
-                            if pinchState.basePPS == nil {
-                                pinchState.basePPS = nleState.effectivePixelsPerSecond(
-                                    duration: workspace.duration,
-                                    viewportWidth: viewportWidth,
-                                    frameRate: snapshot.frameRate
-                                )
-                            }
-                            if let base = pinchState.basePPS {
-                                nleState.setZoom(
-                                    scaleFactor: Double(value),
-                                    basePPS: base,
-                                    duration: workspace.duration,
-                                    viewportWidth: viewportWidth,
-                                    frameRate: snapshot.frameRate,
-                                    anchorTime: nleState.hoveredTime ?? workspace.playhead
-                                )
-                            }
-                        }
-                        .onEnded { _ in
-                            pinchState.basePPS = nil
-                        }
-                )
-                .onAppear {
-                    if abs(nleState.lastViewportWidth - viewportWidth) > 0.5 {
-                        nleState.lastViewportWidth = viewportWidth
-                    }
-                }
-                .onChange(of: viewportWidth) { _, nextWidth in
-                    if abs(nleState.lastViewportWidth - nextWidth) > 0.5 {
-                        nleState.lastViewportWidth = nextWidth
-                    }
-                }
+                timelineTracksCanvas(ctx: ctx, viewportWidth: max(1, proxy.size.width))
             }
             .frame(height: totalHeight)
 
-            // 3. Sleek vertical trailing controls column (~42 pt; Compact Timeline button retired)
-            VStack(alignment: .center, spacing: 0) {
-                Color.clear
-                    .frame(width: trailingWidth, height: rulerHeight)
-                    .accessibilityHidden(true)
-
-                if showsMoments {
-                    WorkspaceTrayMomentsTrailing(workspace: workspace, actions: momentActions)
-                        .frame(width: trailingWidth, height: momentsHeight, alignment: .center)
-                }
-
-                if hasOverlays {
-                    let count = workspace.grade.textOverlays.count
-                    let titleText = count == 1 ? "1 title" : "\(count) titles"
-                    Text("\(count)")
-                        .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: trailingWidth, height: overlaysHeight, alignment: .center)
-                        .accessibilityLabel(titleText)
-                        .help(titleText)
-                }
-
-                TimelineEditorTrailingControls(workspace: workspace, nleState: nleState, compact: true)
-                    .frame(width: trailingWidth, height: videoHeight, alignment: .center)
-
-                AudioTimelineTrailingControls(workspace: workspace, compact: true)
-                    .frame(width: trailingWidth, height: audioHeight, alignment: .center)
-            }
-            .frame(width: trailingWidth, alignment: .center)
-            .clipped()
+            trailingTrackColumn(ctx: ctx)
         }
         .font(LuttyTheme.secondaryFont)
         .controlSize(.small)
@@ -906,6 +585,420 @@ private struct WorkspaceTrayTimelineStack: View {
         .onDisappear {
             filmstripLoader.cancelAll()
         }
+    }
+
+    // 1. Calm vertical LHS rail (58 pt): Zoom −/+ cells, clear Edit ▾ menu, and Audio Mute cell (`A1-13`).
+    private func leadingTrackColumn(ctx: TrackContext) -> some View {
+        let upperRailHeight = max(0, ctx.metrics.totalHeight - ctx.metrics.audioHeight)
+        return VStack(alignment: .center, spacing: 0) {
+            VStack(alignment: .center, spacing: 0) {
+                NLEZoomToolbarControls(
+                    state: nleState,
+                    duration: workspace.duration,
+                    frameRate: ctx.snapshot.frameRate,
+                    canZoom: ctx.snapshot.capabilities.canZoom,
+                    canSnap: ctx.snapshot.capabilities.canSnap,
+                    compact: true,
+                    verticalGrid: true,
+                    anchorTimeProvider: { workspace.playhead }
+                )
+
+                LuttyDivider()
+                    .frame(width: 28)
+                    .padding(.vertical, 3)
+
+                TimelineEditorLeadingControls(
+                    workspace: workspace,
+                    compact: true,
+                    showsMoments: ctx.metrics.showsMoments,
+                    hasOverlays: ctx.metrics.hasOverlays,
+                    onAddMoment: { ctx.momentActions.add?(workspace.playhead) },
+                    onAddText: { workspace.addTextOverlay(.openingTitle) }
+                )
+
+                Spacer(minLength: 0)
+            }
+            .frame(width: ctx.leadingWidth, height: upperRailHeight, alignment: .top)
+
+            LuttyDivider()
+                .frame(width: 28)
+
+            AudioTimelineLeadingControls(workspace: workspace, compact: true)
+                .frame(width: ctx.leadingWidth, height: max(0, ctx.metrics.audioHeight - 1), alignment: .center)
+        }
+        .frame(width: ctx.leadingWidth, height: ctx.metrics.totalHeight, alignment: .top)
+        .clipped()
+    }
+
+    // 2. Center synchronized horizontal ScrollView with continuous playhead
+    private func timelineTracksCanvas(ctx: TrackContext, viewportWidth: CGFloat) -> some View {
+        let pps = nleState.effectivePixelsPerSecond(
+            duration: workspace.duration,
+            viewportWidth: viewportWidth,
+            frameRate: ctx.snapshot.frameRate
+        )
+        let contentWidth = nleState.contentWidth(
+            duration: workspace.duration,
+            viewportWidth: viewportWidth,
+            frameRate: ctx.snapshot.frameRate
+        )
+        let window = nleState.visibleXWindow(
+            contentWidth: contentWidth,
+            viewportWidth: viewportWidth,
+            overscanPoints: 256
+        )
+
+        return ScrollView(.horizontal, showsIndicators: !nleState.isFitted) {
+            ZStack(alignment: .topLeading) {
+                NLEHorizontalScrollBridge(
+                    state: nleState,
+                    pendingScrollOffset: nleState.pendingScrollOffset
+                )
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+
+                VStack(spacing: 0) {
+                    WorkspaceTrayRulerTrack(
+                        workspace: workspace,
+                        frameRate: ctx.snapshot.frameRate,
+                        pixelsPerSecond: pps,
+                        contentWidth: contentWidth,
+                        viewportWidth: viewportWidth,
+                        height: ctx.metrics.rulerHeight,
+                        beatGrid: ctx.snapshot.beatGrid,
+                        snapTargets: ctx.snapTargets,
+                        snappingEnabled: nleState.snappingEnabled && ctx.snapshot.capabilities.canSnap,
+                        canScrub: ctx.snapshot.capabilities.canScrub,
+                        state: nleState,
+                        interaction: ctx.interaction
+                    )
+
+                    if ctx.metrics.showsMoments {
+                        WorkspaceTrayMomentsTrack(
+                            workspace: workspace,
+                            actions: ctx.momentActions,
+                            pixelsPerSecond: pps,
+                            width: contentWidth,
+                            rowHeight: ctx.metrics.momentsHeight
+                        )
+                        .devLabel("MomentsLane")
+                    }
+
+                    if ctx.metrics.hasOverlays {
+                        timelineOverlayLane(ctx: ctx, pps: pps, contentWidth: contentWidth)
+                    }
+
+                    timelineVideoLane(
+                        ctx: ctx,
+                        pps: pps,
+                        contentWidth: contentWidth,
+                        viewportWidth: viewportWidth,
+                        window: window
+                    )
+
+                    timelineAudioLane(
+                        ctx: ctx,
+                        pps: pps,
+                        contentWidth: contentWidth,
+                        viewportWidth: viewportWidth
+                    )
+                }
+
+                WorkspaceTrayPlayheadOverlay(
+                    workspace: workspace,
+                    nleState: nleState,
+                    pixelsPerSecond: pps,
+                    contentWidth: contentWidth,
+                    viewportWidth: viewportWidth,
+                    frameRate: ctx.snapshot.frameRate,
+                    height: ctx.metrics.totalHeight
+                )
+            }
+            .frame(width: contentWidth, height: ctx.metrics.totalHeight, alignment: .topLeading)
+        }
+        .gesture(pinchZoomGesture(ctx: ctx, viewportWidth: viewportWidth))
+        .onAppear {
+            if abs(nleState.lastViewportWidth - viewportWidth) > 0.5 {
+                nleState.lastViewportWidth = viewportWidth
+            }
+        }
+        .onChange(of: viewportWidth) { _, nextWidth in
+            if abs(nleState.lastViewportWidth - nextWidth) > 0.5 {
+                nleState.lastViewportWidth = nextWidth
+            }
+        }
+    }
+
+    private func timelineOverlayLane(
+        ctx: TrackContext,
+        pps: Double,
+        contentWidth: CGFloat
+    ) -> some View {
+        NLEOverlayLaneView(
+            items: ctx.overlayItems,
+            duration: workspace.duration,
+            pixelsPerSecond: pps,
+            contentWidth: contentWidth,
+            height: ctx.metrics.overlaysHeight,
+            compact: ctx.metrics.isCompact,
+            snapTargets: ctx.snapTargets,
+            snappingEnabled: nleState.snappingEnabled && ctx.snapshot.capabilities.canSnap,
+            state: nleState,
+            onSelectItem: { id in
+                timelineFocused = true
+                ctx.interaction.selectItem(id: id)
+            },
+            onMoveOverlay: { id, delta in
+                ctx.interaction.moveOverlay(id: id, delta: delta)
+            },
+            onTrimOverlay: { id, edge, delta in
+                ctx.interaction.trimOverlay(id: id, edge: edge, delta: delta)
+            },
+            itemNativeMenu: { overlay in
+                textOverlayNativeMenu(for: overlay)
+            }
+        )
+    }
+
+    private func timelineVideoLane(
+        ctx: TrackContext,
+        pps: Double,
+        contentWidth: CGFloat,
+        viewportWidth: CGFloat,
+        window: (startX: CGFloat, width: CGFloat)
+    ) -> some View {
+        let isCompact = ctx.metrics.isCompact
+        let videoHeight = ctx.metrics.videoHeight
+        let hasVideoBadges = ctx.videoItems.contains { !$0.shotOnlyEffects.isEmpty }
+        let suggestionHeight = hasVideoBadges
+            ? max(8, videoHeight - (isCompact ? NLETimelineLayout.compactBadgeStripHeight : NLETimelineLayout.standardBadgeStripHeight))
+            : videoHeight
+
+        return NLEVideoLaneView(
+            items: ctx.videoItems,
+            joins: ctx.videoJoins,
+            duration: workspace.duration,
+            pixelsPerSecond: pps,
+            contentWidth: contentWidth,
+            viewportWidth: viewportWidth,
+            height: videoHeight,
+            capabilities: ctx.snapshot.capabilities,
+            compact: isCompact,
+            singleClipDifferenceBadges: true,
+            fileWideEffects: ctx.snapshot.fileWideEffects,
+            snapTargets: ctx.snapTargets,
+            snappingEnabled: nleState.snappingEnabled && ctx.snapshot.capabilities.canSnap,
+            emptyLaneHint: "Drag the ends to trim · Split (B) to cut · drag a cut to move it",
+            state: nleState,
+            filmstripLoader: filmstripLoader,
+            interaction: ctx.interaction,
+            itemAccessibilityLabel: { item in
+                if let uuid = item.segmentUUID,
+                   let seg = ctx.segments.first(where: { $0.id == uuid }) {
+                    return TimelineEditor.sectionLabel(seg, in: workspace)
+                }
+                return item.title
+            },
+            onBodySingleClick: { laneX in
+                timelineFocused = true
+                let scale = CGFloat(pps)
+                if let suggestion = ShotSuggestionTicks.hit(CGFloat(laneX), in: ctx.suggestions, scale: scale) {
+                    workspace.selectShotSuggestion(suggestion)
+                } else {
+                    let t = NLETimelineGeometry.time(forX: laneX, pixelsPerSecond: pps, duration: workspace.duration)
+                    if let segment = TimelineSegment.containing(t, in: ctx.segments) {
+                        // UX-082: click selects the shot and moves playhead to the click point.
+                        workspace.selectedTimelineSegment = segment.id
+                        workspace.nleTimelineState.selectedTransitionID = nil
+                        workspace.scrub(to: t, precise: true)
+                    }
+                }
+            },
+            onBodyDoubleClickItem: { item in
+                timelineFocused = true
+                if let uuid = item.segmentUUID,
+                   let seg = ctx.segments.first(where: { $0.id == uuid }) {
+                    workspace.selectTimelineSegment(seg)
+                    if seg.isFreeze {
+                        // UX-081 / UX-086: double-clicking a freeze opens Freeze Length popover.
+                        workspace.showingSegmentSpeedPopover = true
+                    } else {
+                        // UX-081: double-clicking a shot selects and zooms to it (NEVER deletes!).
+                        nleState.zoomToRange(
+                            item.timeRange,
+                            duration: workspace.duration,
+                            viewportWidth: viewportWidth,
+                            frameRate: ctx.snapshot.frameRate
+                        )
+                    }
+                }
+            },
+            itemNativeMenu: { item in
+                if let uuid = item.segmentUUID,
+                   let seg = ctx.segments.first(where: { $0.id == uuid }) {
+                    return ShotContextMenuItems.nsMenu(workspace: workspace, segment: seg)
+                }
+                return EmptyTimelineLaneContextMenuItems.nsMenu(workspace: workspace, nleState: nleState)
+            },
+            emptyLaneNativeMenu: {
+                EmptyTimelineLaneContextMenuItems.nsMenu(workspace: workspace, nleState: nleState)
+            },
+            coverageOverlay: {
+                videoCoverageOverlay(
+                    pps: pps,
+                    contentWidth: contentWidth,
+                    videoHeight: videoHeight,
+                    hasVideoBadges: hasVideoBadges,
+                    isCompact: isCompact,
+                    window: window
+                )
+            },
+            suggestedCutsOverlay: {
+                if workspace.duration > 0, !ctx.suggestions.isEmpty {
+                    ShotSuggestionTicks(
+                        workspace: workspace,
+                        suggestions: ctx.suggestions,
+                        scale: CGFloat(pps),
+                        height: suggestionHeight
+                    )
+                }
+            }
+        )
+        .devLabel("TimelineEditor")
+    }
+
+    @ViewBuilder
+    private func videoCoverageOverlay(
+        pps: Double,
+        contentWidth: CGFloat,
+        videoHeight: CGFloat,
+        hasVideoBadges: Bool,
+        isCompact: Bool,
+        window: (startX: CGFloat, width: CGFloat)
+    ) -> some View {
+        if workspace.duration > 0 {
+            let scale = CGFloat(pps)
+            ZStack(alignment: .topLeading) {
+                if let coverage = workspace.smartMaskTimelineCoverage {
+                    SmartMaskTimelineCoverageBar(
+                        coverage: coverage,
+                        width: contentWidth,
+                        scale: scale,
+                        windowStartX: window.startX,
+                        windowWidth: window.width
+                    )
+                } else if let depthCoverage = workspace.depthTimelineCoverage, !depthCoverage.spans.isEmpty {
+                    DepthTimelineCoverageBar(
+                        coverage: depthCoverage,
+                        width: contentWidth,
+                        scale: scale,
+                        windowStartX: window.startX,
+                        windowWidth: window.width
+                    )
+                }
+                if let depthCoverage = workspace.depthTimelineCoverage, !depthCoverage.keyframes.isEmpty {
+                    DepthFocusKeyframeMarkers(
+                        keyframes: depthCoverage.keyframes,
+                        width: contentWidth,
+                        height: videoHeight,
+                        scale: scale,
+                        bottomInset: hasVideoBadges ? (isCompact ? NLETimelineLayout.compactBadgeStripHeight : NLETimelineLayout.standardBadgeStripHeight) : 0,
+                        windowStartX: window.startX,
+                        windowWidth: window.width
+                    )
+                }
+            }
+        }
+    }
+
+    private func timelineAudioLane(
+        ctx: TrackContext,
+        pps: Double,
+        contentWidth: CGFloat,
+        viewportWidth: CGFloat
+    ) -> some View {
+        NLEAudioLaneView(
+            items: ctx.audioItems,
+            duration: workspace.duration,
+            pixelsPerSecond: pps,
+            contentWidth: contentWidth,
+            viewportWidth: viewportWidth,
+            height: ctx.metrics.audioHeight,
+            snapTargets: ctx.snapTargets,
+            snappingEnabled: nleState.snappingEnabled && ctx.snapshot.capabilities.canSnap,
+            canScrub: ctx.snapshot.capabilities.canScrub,
+            compact: ctx.metrics.isCompact,
+            canToggleBypass: ctx.snapshot.capabilities.canToggleEffectBypass,
+            silentSpans: ctx.freezeSilentSpans,
+            showsSourceTag: true,
+            laneNativeMenu: {
+                audioLaneNativeMenu()
+            },
+            state: nleState,
+            interaction: ctx.interaction
+        )
+        .devLabel("AudioTimeline")
+    }
+
+    private func pinchZoomGesture(ctx: TrackContext, viewportWidth: CGFloat) -> some Gesture {
+        MagnificationGesture()
+            .onChanged { value in
+                guard ctx.snapshot.capabilities.canZoom, workspace.duration > 0 else { return }
+                if pinchState.basePPS == nil {
+                    pinchState.basePPS = nleState.effectivePixelsPerSecond(
+                        duration: workspace.duration,
+                        viewportWidth: viewportWidth,
+                        frameRate: ctx.snapshot.frameRate
+                    )
+                }
+                if let base = pinchState.basePPS {
+                    nleState.setZoom(
+                        scaleFactor: Double(value),
+                        basePPS: base,
+                        duration: workspace.duration,
+                        viewportWidth: viewportWidth,
+                        frameRate: ctx.snapshot.frameRate,
+                        anchorTime: nleState.hoveredTime ?? workspace.playhead
+                    )
+                }
+            }
+            .onEnded { _ in
+                pinchState.basePPS = nil
+            }
+    }
+
+    // 3. Sleek vertical trailing controls column (~42 pt; Compact Timeline button retired)
+    private func trailingTrackColumn(ctx: TrackContext) -> some View {
+        VStack(alignment: .center, spacing: 0) {
+            Color.clear
+                .frame(width: ctx.trailingWidth, height: ctx.metrics.rulerHeight)
+                .accessibilityHidden(true)
+
+            if ctx.metrics.showsMoments {
+                WorkspaceTrayMomentsTrailing(workspace: workspace, actions: ctx.momentActions)
+                    .frame(width: ctx.trailingWidth, height: ctx.metrics.momentsHeight, alignment: .center)
+            }
+
+            if ctx.metrics.hasOverlays {
+                let count = workspace.grade.textOverlays.count
+                let titleText = count == 1 ? "1 title" : "\(count) titles"
+                Text("\(count)")
+                    .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .frame(width: ctx.trailingWidth, height: ctx.metrics.overlaysHeight, alignment: .center)
+                    .accessibilityLabel(titleText)
+                    .help(titleText)
+            }
+
+            TimelineEditorTrailingControls(workspace: workspace, nleState: nleState, compact: true)
+                .frame(width: ctx.trailingWidth, height: ctx.metrics.videoHeight, alignment: .center)
+
+            AudioTimelineTrailingControls(workspace: workspace, compact: true)
+                .frame(width: ctx.trailingWidth, height: ctx.metrics.audioHeight, alignment: .center)
+        }
+        .frame(width: ctx.trailingWidth, alignment: .center)
+        .clipped()
     }
 
     private func textOverlayNativeMenu(for overlay: NLEOverlayItem) -> NSMenu? {

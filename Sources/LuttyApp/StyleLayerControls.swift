@@ -68,14 +68,14 @@ struct StyleLayerChoice: Identifiable, Equatable {
 }
 
 /// Compact stack list rendered inside `StylesPanel`'s `Style Layers` section (Plan 34, `UX-047`, `UX-057`, `UX-058`).
-struct StyleLayerControls: View {
+struct StyleLayerControls<RowMenu: View>: View {
     @Binding var layers: [StyleLayerDecision]
     @Binding var selectedID: UUID?
     @Binding var brush: StyleBrushSettings
     /// Optional smart-mask context for `32×18` matte thumbnails, coverage read-outs, and click-to-show-overlay (`UX-057`).
     var smartMasks: SmartMaskRowContext? = nil
     /// The context and overflow menu for a layer's row: the same adjustments its library tile offers.
-    var rowMenu: ((StyleLayerDecision) -> AnyView)?
+    var rowMenu: ((StyleLayerDecision) -> RowMenu)?
     var onRowFocusChanged: (Bool) -> Void = { _ in }
     /// Optional native AppKit context menu builder for a layer row (e.g. supplying `onSaveCustomStyle`).
     /// Falls back to `StyleLayerMenu.nsMenu(workspace:layer:)` when `rowMenu` is present.
@@ -85,13 +85,33 @@ struct StyleLayerControls: View {
     @EnvironmentObject private var workspace: Workspace
     @FocusState private var focusedRowID: UUID?
 
+    init(
+        layers: Binding<[StyleLayerDecision]>,
+        selectedID: Binding<UUID?>,
+        brush: Binding<StyleBrushSettings>,
+        smartMasks: SmartMaskRowContext? = nil,
+        rowMenu: ((StyleLayerDecision) -> RowMenu)?,
+        onRowFocusChanged: @escaping (Bool) -> Void = { _ in },
+        rowNativeMenu: (@MainActor (StyleLayerDecision) -> NSMenu?)? = nil,
+        onDeleteLayer: ((StyleLayerDecision) -> Void)? = nil
+    ) {
+        _layers = layers
+        _selectedID = selectedID
+        _brush = brush
+        self.smartMasks = smartMasks
+        self.rowMenu = rowMenu
+        self.onRowFocusChanged = onRowFocusChanged
+        self.rowNativeMenu = rowNativeMenu
+        self.onDeleteLayer = onDeleteLayer
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if layers.isEmpty {
-                Text("No layers yet. Double-click a style, or use Add to brush a change onto part of the picture.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyEmptyState(
+                    "No layers yet. Double-click a style, or use Add to brush a change onto part of the picture.",
+                    systemImage: nil
+                )
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(layers.reversed().enumerated()), id: \.element.id) { offset, layer in
@@ -285,6 +305,29 @@ struct StyleLayerControls: View {
     private func update(_ id: UUID, transform: (inout StyleLayerDecision) -> Void) {
         guard let index = layers.firstIndex(where: { $0.id == id }) else { return }
         transform(&layers[index])
+    }
+}
+
+extension StyleLayerControls where RowMenu == EmptyView {
+    init(
+        layers: Binding<[StyleLayerDecision]>,
+        selectedID: Binding<UUID?>,
+        brush: Binding<StyleBrushSettings>,
+        smartMasks: SmartMaskRowContext? = nil,
+        onRowFocusChanged: @escaping (Bool) -> Void = { _ in },
+        rowNativeMenu: (@MainActor (StyleLayerDecision) -> NSMenu?)? = nil,
+        onDeleteLayer: ((StyleLayerDecision) -> Void)? = nil
+    ) {
+        self.init(
+            layers: layers,
+            selectedID: selectedID,
+            brush: brush,
+            smartMasks: smartMasks,
+            rowMenu: nil,
+            onRowFocusChanged: onRowFocusChanged,
+            rowNativeMenu: rowNativeMenu,
+            onDeleteLayer: onDeleteLayer
+        )
     }
 }
 

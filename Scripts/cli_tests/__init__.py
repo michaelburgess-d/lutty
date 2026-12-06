@@ -1,0 +1,131 @@
+"""Modular CLI black-box test suite for Lutty."""
+
+from .fixtures import (
+    decode_rgba_pixels,
+    dms_rationals,
+    encode_png_bytes,
+    make_video,
+    tiny_png,
+    write_alpha_cutout_ring_png,
+    write_jpeg_with_camera,
+    write_jpeg_with_exif,
+    write_jpeg_with_gps,
+    write_png,
+    write_solid_gray_png,
+    write_solid_png,
+    write_solid_rgba_png,
+    write_tone_wav,
+)
+from .harness import (
+    CHART,
+    CLI,
+    COOL,
+    NEEDS_FFMPEG_SCENARIOS,
+    NO_FFMPEG_TOOLS_SCENARIOS,
+    NO_SAMPLES_SCENARIOS,
+    PHOTO,
+    ROOT,
+    SAMPLES,
+    WARM,
+    Pending,
+    build_cli,
+    digest,
+    ffprobe_movie,
+    probe,
+    run_scenarios,
+    setup,
+    visual,
+)
+from .test_automation_gen import (
+    automation_enhance,
+    automation_moments,
+    automation_workflow_graph,
+    cleanup_quotes,
+    generation_contract,
+    preview_and_tutorial,
+)
+from .test_contract import (
+    cli_parity,
+    command_palette,
+    contract,
+    hardening,
+    models_store,
+    settings,
+    updates_cli,
+)
+from .test_export import (
+    bundled_examples,
+    export_quick,
+    export_sets,
+    exports,
+    instagram_carousel,
+    instagram_grid_cover_notes,
+    instagram_workflow,
+    photo_export_presets,
+)
+from .test_grading import (
+    adjustment_brushes,
+    batch_apply,
+    crop_geometry_history,
+    depth_effects,
+    grade_and_view,
+    history_compound,
+    one_press_enhance,
+    personal_auto_camera_tags,
+    personal_auto_preferences,
+    retouch_brushes,
+    shot_match,
+    smart_masks,
+    stabilization,
+    text_tokens,
+)
+from .test_media import (
+    analyse_on_open,
+    concurrent,
+    cull,
+    custom_layout,
+    media,
+    media_missing,
+    media_places,
+    media_preview_layout,
+    media_versions,
+)
+from .test_record_composite import (
+    composite_cli,
+    composite_regions_cli,
+    record_cli,
+    record_layout_studio_cli,
+    record_tray_integration,
+    stream_cli,
+)
+from .test_timeline_audio import (
+    audio_editing,
+    audio_match,
+    auto_moments,
+    manual_moments,
+    nle_timeline,
+    speed_ramps_conform,
+    transport,
+)
+
+PROTOTYPE = [
+    contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
+    generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
+    hardening,
+    command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,
+    personal_auto_camera_tags, automation_enhance, automation_workflow_graph, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets, photo_export_presets,
+    cull, record_cli, record_tray_integration, composite_cli, composite_regions_cli, record_layout_studio_cli, stream_cli, models_store, text_tokens, smart_masks, depth_effects, settings, instagram_workflow,
+    instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli, media_missing, stabilization, retouch_brushes, nle_timeline,
+]
+
+__all__ = [
+    "CHART", "CLI", "COOL", "NEEDS_FFMPEG_SCENARIOS", "NO_FFMPEG_TOOLS_SCENARIOS",
+    "NO_SAMPLES_SCENARIOS", "PHOTO", "PROTOTYPE", "ROOT", "SAMPLES", "WARM",
+    "Pending", "build_cli", "decode_rgba_pixels", "digest", "dms_rationals",
+    "encode_png_bytes", "ffprobe_movie", "make_video", "probe", "run_scenarios",
+    "setup", "tiny_png", "visual", "write_alpha_cutout_ring_png",
+    "write_jpeg_with_camera", "write_jpeg_with_exif", "write_jpeg_with_gps",
+    "write_png", "write_solid_gray_png", "write_solid_png",
+    "write_solid_rgba_png", "write_tone_wav",
+    *(fn.__name__ for fn in PROTOTYPE),
+]

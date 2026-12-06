@@ -1,0 +1,398 @@
+import LuttyCore
+import SwiftUI
+
+/// Settings › Interface tab (`UX-118`, `UX-121`, `UX-122`, `UX-125`, `UX-256`):
+/// Appearance, General, Tooltips, Layout (with Overlays), and Advanced.
+struct SettingsInterfaceSection: View {
+    let layout: LayoutPreferenceAdapter
+    let onRequestSectionReset: (_ sectionTitle: String, _ overriddenCount: Int, _ perform: @escaping () -> Void) -> Void
+
+    @ObservedObject private var settings = LuttySettings.shared
+    @EnvironmentObject private var workspace: Workspace
+
+    private static let appearanceKeys = ["appearance.theme", "appearance.showArt", "appearance.notifications.longJobs"]
+    private static let generalKeys = ["general.startPage", "general.reopenLastFolder", "general.recentFolders.limit", "appearance.tips.enabled"]
+    private static let tooltipKeys = ["appearance.tooltips.visibility", "appearance.tooltips.delay", "appearance.tooltips.duration"]
+    private static let layoutKeys = [
+        "appearance.layout.showLanes", "appearance.layout.selector", "appearance.layout.gridFraction",
+        "appearance.layout.side", "appearance.layout.previewArrangement", "appearance.layout.multiPerPage",
+        "appearance.layout.multiStyle", "appearance.layout.profileGridAspect",
+        "appearance.layout.infoOverlayAnchor", "appearance.layout.infoOverlayHidden",
+    ]
+    private static let interfaceAdvancedKeys = [
+        "appearance.viewer.sdrViewingTransform", "appearance.viewer.surface", "cache.preview.maxMB", "cache.mkv.maxMB",
+    ]
+
+    private var extraInterfaceAdvancedDescriptors: [SettingDescriptor] {
+        SettingsRegistry.all.filter { descriptor in
+            !LuttySettingsPanel.explicitlyPlacedKeys.contains(descriptor.key)
+                && (descriptor.section == .appearance || descriptor.section == .general
+                    || (descriptor.section == .advanced && descriptor.key.hasPrefix("appearance.")))
+        }
+        .sorted { ($0.order, $0.key) < ($1.order, $1.key) }
+    }
+
+    var body: some View {
+        let appearanceOverrides = settings.overriddenCount(forKeys: Self.appearanceKeys)
+        let generalOverrides = settings.overriddenCount(forKeys: Self.generalKeys)
+        let tooltipOverrides = settings.overriddenCount(forKeys: Self.tooltipKeys)
+        let layoutOverrides = settings.overriddenCount(forKeys: Self.layoutKeys)
+        let extraAdvanced = extraInterfaceAdvancedDescriptors
+        let allInterfaceAdvancedKeys = Self.interfaceAdvancedKeys + extraAdvanced.map(\.key)
+        let interfaceAdvancedOverrides = settings.overriddenCount(forKeys: allInterfaceAdvancedKeys)
+        let layoutSummary = "\(MediaSelector.title(layout.current.selector.resolvedAppSize)) · \(layout.current.side == .left ? "Left" : "Right")"
+        let startPageTitle = startPageChoices.first { $0.id == settings.startPage }?.title ?? "Media"
+
+        VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
+            LuttyDisclosure("Appearance", id: "settings.ui.appearance", systemImage: "circle.lefthalf.filled",
+                            detail: LuttySettingsPanel.disclosureDetail(settings.appearance.title, overrides: appearanceOverrides)) {
+                appearanceControls
+            }
+            .resetAction(title: "Reset Appearance",
+                         detail: "Restore Near Black theme, Tab Artwork, and notification defaults.",
+                         disabled: appearanceOverrides == 0) {
+                onRequestSectionReset("Appearance", appearanceOverrides) {
+                    settings.resetAppearance()
+                }
+            }
+
+            LuttyDisclosure("General", id: "settings.interface.general", systemImage: "gearshape",
+                            detail: LuttySettingsPanel.disclosureDetail(startPageTitle, overrides: generalOverrides)) {
+                generalControls
+            }
+            .resetAction(title: "Reset General",
+                         detail: "Restore Media start page, Reopen Last Folder, Recent Folders limit, and Timely Tips.",
+                         disabled: generalOverrides == 0) {
+                onRequestSectionReset("General", generalOverrides) {
+                    settings.resetGeneral()
+                }
+            }
+
+            LuttyDisclosure("Tooltips", id: "settings.ui.tooltips", systemImage: "text.bubble",
+                            detail: LuttySettingsPanel.disclosureDetail(settings.tooltips.visibility.title, overrides: tooltipOverrides)) {
+                tooltipControls
+            }
+            .resetAction(title: "Reset Tooltips",
+                         detail: "Restore default tooltip visibility and timing.",
+                         disabled: tooltipOverrides == 0 && settings.tooltips == TooltipPreferences()) {
+                onRequestSectionReset("Tooltips", tooltipOverrides) {
+                    settings.resetTooltips()
+                }
+            }
+
+            LuttyDisclosure("Layout", id: "settings.ui.layout", systemImage: "rectangle.3.group",
+                            detail: LuttySettingsPanel.disclosureDetail(layoutSummary, overrides: layoutOverrides)) {
+                layoutControls
+            }
+            .resetAction(title: "Reset Layout",
+                         detail: "Restore the default selector, lanes, inspector, preview and overlays.",
+                         disabled: layout.current == LayoutPreferences.defaults && layoutOverrides == 0) {
+                onRequestSectionReset("Layout", layoutOverrides) {
+                    layout.change { $0.reset() }
+                }
+            }
+
+            LuttyDisclosure("Advanced", id: "settings.interface.advanced", systemImage: "gearshape.2",
+                            detail: LuttySettingsPanel.disclosureDetail(interfaceAdvancedOverrides == 0 ? "Default" : nil, overrides: interfaceAdvancedOverrides)) {
+                interfaceAdvancedControls(extraDescriptors: extraAdvanced)
+            }
+            .resetAction(title: "Reset Advanced Interface Settings",
+                         detail: "Restore default viewer surface, SDR viewing transform, and disk cache budgets.",
+                         disabled: interfaceAdvancedOverrides == 0) {
+                onRequestSectionReset("Interface Advanced", interfaceAdvancedOverrides) {
+                    _ = try? settings.reset(keys: allInterfaceAdvancedKeys)
+                }
+            }
+        }
+    }
+
+    private var startPageChoices: [LuttyChoice<String>] {
+        if let choices = SettingsRegistry.descriptor(for: "general.startPage")?.choices, !choices.isEmpty {
+            return choices.map { LuttyChoice($0.value, $0.title) }
+        }
+        return [
+            LuttyChoice("media", "Media"),
+            LuttyChoice("lastUsed", "Last Used Tab"),
+            LuttyChoice("looks", "Styles"),
+            LuttyChoice("picture", "Picture"),
+            LuttyChoice("audio", "Audio"),
+            LuttyChoice("text", "Text"),
+            LuttyChoice("unify", "Unify"),
+            LuttyChoice("batch", "Batch"),
+            LuttyChoice("export", "Export"),
+        ]
+    }
+
+    private var generalControls: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            LuttySettingPickerRow(
+                key: "general.startPage",
+                selection: $settings.startPage,
+                choices: startPageChoices,
+                title: "Start Page"
+            )
+            .accessibilityIdentifier("lutty.settings.general.startPage")
+            LuttyRowNote("Record and Settings are never restored automatically on launch.")
+            LuttySettingToggleRow(
+                key: "general.reopenLastFolder",
+                isOn: $settings.reopenLastFolder,
+                title: "Reopen Last Folder"
+            )
+            .accessibilityIdentifier("lutty.settings.general.reopenLastFolder")
+            LuttySettingIntRow(
+                key: "general.recentFolders.limit",
+                value: Binding(
+                    get: { settings.recentFoldersLimit },
+                    set: { settings.recentFoldersLimit = $0 }
+                ),
+                fallbackRange: 0...50,
+                fallbackStep: 1,
+                title: "Recent folders limit"
+            )
+            .accessibilityIdentifier("lutty.settings.general.recentFoldersLimit")
+            LuttySettingToggleRow(
+                key: "appearance.tips.enabled",
+                isOn: $settings.showTimelyTips,
+                title: "Show Timely Tips"
+            )
+            .accessibilityIdentifier("lutty.settings.general.timelyTips")
+        }
+    }
+
+    private var appearanceControls: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            LuttySettingPickerRow(key: "appearance.theme",
+                                  selection: $settings.appearance,
+                                  choices: LuttyAppearance.allCases.map { .init($0, $0.title) })
+            HStack(alignment: .top, spacing: LuttyTheme.rowSpacing) {
+                themeSwatch("Canvas", color: LuttyTheme.canvas)
+                themeSwatch("Inspector", color: LuttyTheme.inspector)
+                themeSwatch("Tooltips", color: LuttyTheme.raised)
+            }
+            LuttySettingToggleRow(key: "appearance.showArt", isOn: $settings.showArt, title: "Tab Artwork")
+            LuttySettingToggleRow(key: "appearance.notifications.longJobs", isOn: $settings.notifyLongJobs)
+        }
+    }
+
+    /// The workspace layout (plans 56 & 57, `UX-019`, `UX-125`, `UX-134`): Inspector is a read-only link row
+    /// pointing to `View › Hide Inspector (⌥⌘I)` so Settings can never hide itself (`UX-125`).
+    private var layoutControls: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            let preferences = layout.current
+            LuttySettingLinkRow(
+                key: "appearance.layout.showInspector",
+                title: "Inspector",
+                valueText: preferences.isShown(.inspector) ? "Shown" : "Hidden",
+                scope: "App",
+                caption: "Hide with View › Hide Inspector (\(shortcutHint(.toggleInspector))).",
+                allowReset: false
+            )
+            .accessibilityIdentifier("lutty.settings.layout.inspectorLink")
+            LuttySettingToggleRow(key: "appearance.layout.showLanes",
+                                  isOn: Binding(
+                                      get: { workspace.columnRegions.effectiveLanes },
+                                      set: { next in
+                                          if next != workspace.columnRegions.effectiveLanes {
+                                              workspace.toggleLayoutRegion(.lanes)
+                                          }
+                                      }
+                                  ),
+                                  title: "Timeline",
+                                  isOverriddenOverride: preferences.lanes != LayoutPreferences.defaults.lanes,
+                                  onReset: { layout.change { $0.setShown(LayoutPreferences.defaults.lanes, .lanes) } })
+            LuttySettingPickerRow(key: "appearance.layout.selector",
+                                  selection: layout.binding({ $0.selector.resolvedAppSize }, { $0.setSelector($1) }),
+                                  choices: SelectorSize.appCases.map { .init($0, MediaSelector.title($0)) },
+                                  title: "Media Selector",
+                                  isOverriddenOverride: preferences.selector.resolvedAppSize != LayoutPreferences.defaults.selector,
+                                  onReset: { layout.change { $0.setSelector(LayoutPreferences.defaults.selector) } })
+            LuttySettingSliderRow(key: "appearance.layout.gridFraction",
+                                  value: layout.binding({ $0.gridFraction }, { $0.setGridFraction($1) }),
+                                  fallbackRange: LayoutPreferences.gridFractionRange,
+                                  fallbackStep: LayoutPreferences.gridFractionStep,
+                                  fallbackResetTo: LayoutPreferences.defaultGridFraction,
+                                  title: "Grid share",
+                                  isOverriddenOverride: abs(preferences.gridFraction - LayoutPreferences.defaultGridFraction) > 0.001) {
+                $0.formatted(.percent.precision(.fractionLength(0)))
+            }
+            .disabled(preferences.selector != .grid)
+            .opacity(preferences.selector == .grid ? 1.0 : 0.5)
+            if preferences.selector == .grid {
+                LuttyRowNote("The grid takes " + preferences.gridFraction.formatted(.percent.precision(.fractionLength(0)))
+                             + " of the column. The preview keeps at least 120 points.")
+            }
+            LuttySettingPickerRow(key: "appearance.layout.side",
+                                  selection: layout.binding({ $0.side }, { $0.setSide($1) }),
+                                  choices: [.init(.right, "Right"), .init(.left, "Left")],
+                                  title: "Side",
+                                  isOverriddenOverride: preferences.side != LayoutPreferences.defaults.side,
+                                  onReset: { layout.change { $0.setSide(LayoutPreferences.defaults.side) } })
+                .accessibilityIdentifier("lutty.settings.layout.side")
+            LuttySettingPickerRow(key: "appearance.layout.previewArrangement",
+                                  selection: layout.binding({ $0.arrangement }, { $0.setArrangement($1) }),
+                                  choices: [.init(.single, "Single"), .init(.multi, "Multi")],
+                                  title: "Preview",
+                                  isOverriddenOverride: preferences.arrangement != LayoutPreferences.defaults.arrangement,
+                                  onReset: { layout.change { $0.setArrangement(LayoutPreferences.defaults.arrangement) } })
+            let perPageValues = SettingsRegistry.descriptor(for: "appearance.layout.multiPerPage")?.allowedIntChoices
+                ?? LayoutPreferences.multiPerPageChoices
+            LuttySettingPickerRow(key: "appearance.layout.multiPerPage",
+                                  selection: layout.binding({ $0.multiPerPage }, { $0.setMultiPerPage($1) }),
+                                  choices: perPageValues.map { .init($0, "\($0)") },
+                                  title: "Cells per page",
+                                  isOverriddenOverride: preferences.multiPerPage != LayoutPreferences.defaults.multiPerPage,
+                                  onReset: { layout.change { $0.setMultiPerPage(LayoutPreferences.defaults.multiPerPage) } })
+            LuttySettingPickerRow(key: "appearance.layout.multiStyle",
+                                  selection: layout.binding({ $0.multiStyle }, { $0.setMultiStyle($1) }),
+                                  choices: [.init(.compare, "Compare"), .init(.profileGrid, "Profile Grid")],
+                                  title: "Multi-preview style",
+                                  isOverriddenOverride: preferences.multiStyle != LayoutPreferences.defaults.multiStyle,
+                                  onReset: { layout.change { $0.setMultiStyle(LayoutPreferences.defaults.multiStyle) } })
+            LuttySettingPickerRow(key: "appearance.layout.profileGridAspect",
+                                  selection: layout.binding({ $0.profileGridAspect }, { $0.setProfileGridAspect($1) }),
+                                  choices: [.init(.threeByFour, "3:4"), .init(.fourByFive, "4:5"), .init(.square, "1:1")],
+                                  title: "Profile Grid aspect",
+                                  isOverriddenOverride: preferences.profileGridAspect != LayoutPreferences.defaults.profileGridAspect,
+                                  onReset: { layout.change { $0.setProfileGridAspect(LayoutPreferences.defaults.profileGridAspect) } })
+            ForEach(PreviewOverlay.allCases, id: \.self) { overlay in
+                overlayRow(overlay)
+            }
+            LuttyToggleRow(title: "Show 3:4 grid crop on Reel guide",
+                           isOn: layout.binding({ $0.showReelGridCrop }, { $0.setShowReelGridCrop($1) }))
+        }
+    }
+
+    private func overlayRow(_ overlay: PreviewOverlay) -> some View {
+        let anchor = layout.binding({ $0.placement(for: overlay).anchor }, { $0.moveOverlay(overlay, to: $1) })
+        let hidden = layout.binding({ $0.placement(for: overlay).hidden }, { $0.setOverlayHidden($1, for: overlay) })
+        return VStack(alignment: .leading, spacing: 6) {
+            if overlay == .info {
+                LuttySettingPickerRow(
+                    key: "appearance.layout.infoOverlayAnchor",
+                    selection: anchor,
+                    choices: OverlayAnchor.allCases.map { .init($0, $0.title) },
+                    title: "\(overlay.title) overlay",
+                    detail: overlay.detail,
+                    isOverriddenOverride: layout.current.placement(for: .info).anchor != PreviewOverlay.info.defaultPlacement.anchor,
+                    onReset: { layout.change { $0.moveOverlay(.info, to: PreviewOverlay.info.defaultPlacement.anchor) } }
+                )
+                LuttySettingToggleRow(
+                    key: "appearance.layout.infoOverlayHidden",
+                    isOn: hidden,
+                    title: "Hidden",
+                    tooltipTitle: "Hide \(overlay.title) Overlay",
+                    isOverriddenOverride: layout.current.placement(for: .info).hidden != PreviewOverlay.info.defaultPlacement.hidden,
+                    onReset: { layout.change { $0.setOverlayHidden(PreviewOverlay.info.defaultPlacement.hidden, for: .info) } }
+                )
+            } else {
+                LuttyPicker("\(overlay.title) overlay", selection: anchor,
+                            choices: OverlayAnchor.allCases.map { .init($0, $0.title) },
+                            accessibilityTitle: "\(overlay.title) overlay position")
+                    .optionTooltip("\(overlay.title) Overlay", detail: overlay.detail)
+                LuttyToggleRow(title: "Hidden", isOn: hidden,
+                               tooltipTitle: "Hide \(overlay.title) Overlay", detail: nil)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.settings.overlay.\(overlay.rawValue)")
+    }
+
+    private func interfaceAdvancedControls(extraDescriptors: [SettingDescriptor]) -> some View {
+        let viewerSurfaceChoices: [LuttyChoice<String>] = SettingsRegistry.descriptor(for: "appearance.viewer.surface")?.choices?.map {
+            LuttyChoice($0.value, $0.title)
+        } ?? [
+            .init("auto", "Automatic"),
+            .init("sdr", "Half-Float SDR"),
+            .init("10bit", "10-Bit SDR"),
+            .init("8bit", "8-Bit Dithered"),
+        ]
+        let sdrLabel = settings.sdrViewingTransform == .bt1886 ? "BT.1886" : "Standard"
+
+        return VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            LuttySettingLinkRow(
+                key: "appearance.viewer.sdrViewingTransform",
+                title: "SDR Viewing Transform",
+                valueText: sdrLabel,
+                scope: "App",
+                caption: "Change from View › SDR Viewing. Applies to the preview without altering exports."
+            )
+            LuttySettingPickerRow(
+                key: "appearance.viewer.surface",
+                selection: $settings.viewerSurface,
+                choices: viewerSurfaceChoices,
+                title: "Viewer drawable surface"
+            )
+            LuttySettingIntRow(
+                key: "cache.preview.maxMB",
+                value: Binding(
+                    get: { settings.previewCacheMaxMB },
+                    set: { settings.previewCacheMaxMB = $0 }
+                ),
+                title: "Preview disk cache",
+                choices: LuttySettingIntRow.cacheSizeChoices(current: settings.previewCacheMaxMB, presets: [512, 1024, 2048, 4096, 8192, 16384])
+            )
+            LuttySettingIntRow(
+                key: "cache.mkv.maxMB",
+                value: Binding(
+                    get: { settings.mkvCacheMaxMB },
+                    set: { settings.mkvCacheMaxMB = $0 }
+                ),
+                title: "MKV prepared-video cache",
+                choices: LuttySettingIntRow.cacheSizeChoices(current: settings.mkvCacheMaxMB, presets: [1024, 2048, 5120, 10240, 20480, 40960])
+            )
+            ForEach(extraDescriptors) { descriptor in
+                LuttyRegistrySettingRow(descriptor: descriptor)
+            }
+        }
+    }
+
+    private func shortcutHint(_ action: ShortcutAction) -> String {
+        settings.shortcuts.bindings(for: action).first.map(\.display) ?? "⌥⌘I"
+    }
+
+    private func themeSwatch(_ title: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                .fill(color)
+                .frame(height: 34)
+                .overlay {
+                    RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius).strokeBorder(LuttyTheme.divider)
+                }
+                .accessibilityHidden(true)
+            Text(title)
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var tooltipControls: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            LuttySettingPickerRow(key: "appearance.tooltips.visibility",
+                                  selection: $settings.tooltips.visibility,
+                                  choices: TooltipPreferences.Visibility.allCases.map { .init($0, $0.title) },
+                                  title: "Tooltips")
+            LuttySettingSliderRow(key: "appearance.tooltips.delay",
+                                  value: $settings.tooltips.delay,
+                                  fallbackRange: 0...2,
+                                  fallbackStep: 0.1,
+                                  fallbackResetTo: TooltipPreferences().delay,
+                                  title: "Hover delay",
+                                  accessibilityTitle: "Tooltip Hover Delay") { LuttySettingsPanel.formatSeconds($0) }
+            LuttySettingSliderRow(key: "appearance.tooltips.duration",
+                                  value: $settings.tooltips.duration,
+                                  fallbackRange: 0.5...5,
+                                  fallbackStep: 0.1,
+                                  fallbackResetTo: TooltipPreferences().duration,
+                                  title: "Time before fading",
+                                  accessibilityTitle: "Tooltip Display Time") { LuttySettingsPanel.formatSeconds($0) }
+                .disabled(settings.tooltips.visibility != .timed)
+                .opacity(settings.tooltips.visibility == .timed ? 1.0 : 0.5)
+            Label("Hover to preview", systemImage: "cursorarrow")
+                .padding(7)
+                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.badgeCornerRadius) }
+                .optionTooltip("Tooltip Preview", detail: "This uses the current timing and appearance.")
+        }
+    }
+}

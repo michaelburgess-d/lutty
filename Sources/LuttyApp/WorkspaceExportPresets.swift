@@ -53,7 +53,7 @@ extension Workspace {
 
     /// Safe filename slug derived from a built-in or `user:<slug>` preset ID.
     static func exportPresetFilenameSlug(_ presetID: String) -> String {
-        presetID.replacingOccurrences(of: ":", with: "-")
+        ProductionExport.presetFilenameSlug(presetID)
     }
 
     func exportPresetTitle(for presetID: String) -> String {
@@ -655,7 +655,7 @@ extension Workspace {
                 if decision.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
                     decision.textTokenContext = textTokenContext(for: source)
                 }
-                let slug = Self.exportPresetFilenameSlug(presetID)
+                let slug = ProductionExport.presetFilenameSlug(presetID)
                 for ext in formats {
                     let stem = source.deletingPathExtension().lastPathComponent + "__" + slug
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))

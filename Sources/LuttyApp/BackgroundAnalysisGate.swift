@@ -129,32 +129,22 @@ final class BackgroundAnalysisGate {
     func attachScheduler() async {
         guard respectScheduler, isActive else { return }
         let epoch = runEpoch
-        let initialReason = await AnalysisScheduler.shared.currentSystemPauseReason()
-        guard isActive, runEpoch == epoch else { return }
-        schedulerPauseReason = initialReason
-        evaluateState()
-
-        let handlerID = await AnalysisScheduler.shared.addEventHandler { [weak self] _, event in
-            switch event {
-            case .paused, .resumed:
-                Task { @MainActor [weak self] in
-                    guard let self, self.isActive, self.runEpoch == epoch else { return }
-                    let systemReason = await AnalysisScheduler.shared.currentSystemPauseReason()
-                    guard self.isActive, self.runEpoch == epoch else { return }
-                    self.schedulerPauseReason = systemReason
-                    self.evaluateState()
-                }
-            default:
-                break
+        let (observerID, initialReason) = await AnalysisScheduler.shared.addSystemPauseObserver { [weak self] systemReason in
+            Task { @MainActor [weak self] in
+                guard let self, self.isActive, self.runEpoch == epoch else { return }
+                self.schedulerPauseReason = systemReason
+                self.evaluateState()
             }
         }
         if isActive, runEpoch == epoch {
-            schedulerEventHandlerID = handlerID
+            schedulerEventHandlerID = observerID
             teardownBag.storeCleanup("schedulerEventHandler") {
-                Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
+                Task { await AnalysisScheduler.shared.removeSystemPauseObserver(observerID) }
             }
+            schedulerPauseReason = initialReason
+            evaluateState()
         } else {
-            await AnalysisScheduler.shared.removeEventHandler(handlerID)
+            await AnalysisScheduler.shared.removeSystemPauseObserver(observerID)
         }
     }
 
@@ -178,7 +168,7 @@ final class BackgroundAnalysisGate {
         if let handlerID = schedulerEventHandlerID {
             schedulerEventHandlerID = nil
             teardownBag.removeCleanup("schedulerEventHandler")
-            Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
+            Task { await AnalysisScheduler.shared.removeSystemPauseObserver(handlerID) }
         }
         waiters.resumeAll(returning: false)
     }

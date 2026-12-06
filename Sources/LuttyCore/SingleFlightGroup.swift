@@ -28,7 +28,7 @@ package final class CancellableContinuationGate<Value: Sendable>: @unchecked Sen
                 case .resolved(let result):
                     return result
                 case .waiting:
-                    return nil
+                    preconditionFailure("CancellableContinuationGate.wait() called more than once")
                 }
             }
             if let earlyResult {
@@ -112,18 +112,29 @@ package final class SingleFlightGroup<Key: Hashable & Sendable, Value: Sendable>
         }
     }
 
-    /// Cancels and removes the currently active in-flight operation for `key`, if any.
-    /// Any suspended waiters for that flight immediately resume with `CancellationError()`.
+    /// Cancels and removes all in-flight operations for `key` (both active and superseded).
+    /// Any suspended waiters for those flights immediately resume with `CancellationError()`.
     package func cancel(for key: Key) {
-        let removed: Flight? = state.withLock { current in
-            guard let flightID = current.activeByKey.removeValue(forKey: key) else { return nil }
-            return current.flights.removeValue(forKey: flightID)
+        let removed: [Flight] = state.withLock { current in
+            current.activeByKey.removeValue(forKey: key)
+            let matchingIDs = current.flights.compactMap { $0.value.key == key ? $0.key : nil }
+            return matchingIDs.compactMap { current.flights.removeValue(forKey: $0) }
         }
-        guard let removed else { return }
-        removed.task?.cancel()
-        for gate in removed.waiters.values {
-            gate.cancel()
+        for flight in removed {
+            flight.task?.cancel()
+            for gate in flight.waiters.values {
+                gate.cancel()
+            }
         }
+    }
+
+    /// Synchronous handle returned by `startOrJoin(...)` so actor-isolated callers can atomically
+    /// register/supersede a flight before their first `await` suspension point.
+    package struct RegisteredFlight: Sendable {
+        fileprivate let flightID: UUID
+        fileprivate let waiterID: UUID
+        fileprivate let gate: CancellableContinuationGate<Value>
+        fileprivate let leaveOnce: @Sendable () -> Void
     }
 
     /// Runs or joins an in-flight operation for `key`.
@@ -144,9 +155,9 @@ package final class SingleFlightGroup<Key: Hashable & Sendable, Value: Sendable>
         )
     }
 
-    /// Runs or joins an in-flight operation for `key` with shared per-flight observer context
-    /// (such as progress/checkpoint hubs shared across coalesced waiters).
-    package func run<Context: Sendable>(
+    /// Synchronously registers (or joins) an in-flight operation for `key` without suspending.
+    /// When `coalesce == false`, any existing flights for `key` are atomically superseded and cancelled.
+    package func startOrJoin<Context: Sendable>(
         key: Key,
         coalesce: Bool = true,
         priority: TaskPriority? = .userInitiated,
@@ -154,20 +165,26 @@ package final class SingleFlightGroup<Key: Hashable & Sendable, Value: Sendable>
         onJoin: (UUID, Context) -> Void,
         onLeave: @escaping @Sendable (UUID, Context) -> Void,
         operation: @escaping @Sendable (Context) async throws -> Value
-    ) async throws -> Value {
+    ) throws -> RegisteredFlight {
         try Task.checkCancellation()
 
         let waiterID = UUID()
         let gate = CancellableContinuationGate<Value>()
 
-        let (flightID, context, isCreator): (UUID, Context, Bool) = state.withLock { current in
+        let (flightID, context, isCreator, superseded): (UUID, Context, Bool, [Flight]) = state.withLock { current in
             if coalesce,
                let existingID = current.activeByKey[key],
                var existing = current.flights[existingID],
                let existingContext = existing.context as? Context {
                 existing.waiters[waiterID] = gate
                 current.flights[existingID] = existing
-                return (existingID, existingContext, false)
+                return (existingID, existingContext, false, [])
+            }
+
+            var cancelledFlights: [Flight] = []
+            if !coalesce {
+                let matchingIDs = current.flights.compactMap { $0.value.key == key ? $0.key : nil }
+                cancelledFlights = matchingIDs.compactMap { current.flights.removeValue(forKey: $0) }
             }
 
             let flightID = UUID()
@@ -181,7 +198,14 @@ package final class SingleFlightGroup<Key: Hashable & Sendable, Value: Sendable>
             )
             current.flights[flightID] = flight
             current.activeByKey[key] = flightID
-            return (flightID, context, true)
+            return (flightID, context, true, cancelledFlights)
+        }
+
+        for oldFlight in superseded {
+            oldFlight.task?.cancel()
+            for oldGate in oldFlight.waiters.values {
+                oldGate.cancel()
+            }
         }
 
         // Register waiter observers before launching the worker task (for the creator)
@@ -224,18 +248,55 @@ package final class SingleFlightGroup<Key: Hashable & Sendable, Value: Sendable>
             }
         }
 
+        return RegisteredFlight(
+            flightID: flightID,
+            waiterID: waiterID,
+            gate: gate,
+            leaveOnce: leaveOnce
+        )
+    }
+
+    /// Awaits a previously registered flight, ensuring `onLeave` runs on completion or cancellation.
+    package func awaitFlight(_ registered: RegisteredFlight) async throws -> Value {
         defer {
-            leaveOnce()
+            registered.leaveOnce()
         }
 
         let value = try await withTaskCancellationHandler {
-            try await gate.wait()
+            try await registered.gate.wait()
         } onCancel: {
-            leaveOnce()
-            self.cancelWaiter(flightID: flightID, waiterID: waiterID, fallbackGate: gate)
+            registered.leaveOnce()
+            self.cancelWaiter(
+                flightID: registered.flightID,
+                waiterID: registered.waiterID,
+                fallbackGate: registered.gate
+            )
         }
         try Task.checkCancellation()
         return value
+    }
+
+    /// Runs or joins an in-flight operation for `key` with shared per-flight observer context
+    /// (such as progress/checkpoint hubs shared across coalesced waiters).
+    package func run<Context: Sendable>(
+        key: Key,
+        coalesce: Bool = true,
+        priority: TaskPriority? = .userInitiated,
+        makeContext: @Sendable () -> Context,
+        onJoin: (UUID, Context) -> Void,
+        onLeave: @escaping @Sendable (UUID, Context) -> Void,
+        operation: @escaping @Sendable (Context) async throws -> Value
+    ) async throws -> Value {
+        let registered = try startOrJoin(
+            key: key,
+            coalesce: coalesce,
+            priority: priority,
+            makeContext: makeContext,
+            onJoin: onJoin,
+            onLeave: onLeave,
+            operation: operation
+        )
+        return try await awaitFlight(registered)
     }
 
     private func cancelWaiter(

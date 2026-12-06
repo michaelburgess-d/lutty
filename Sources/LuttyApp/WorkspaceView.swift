@@ -685,12 +685,7 @@ private struct SettingsInspectorRecoveryView: View {
     let obscuresEmptyStage: Bool
     let showInspector: () -> Void
     @ObservedObject private var settings = LuttySettings.shared
-    @StateObject private var hover = HoverState()
-
-    @MainActor
-    private final class HoverState: ObservableObject {
-        @Published var isHovered = false
-    }
+    @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
         let shortcut = settings.shortcuts.bindings(for: .toggleInspector).first?.display ?? "⌥⌘I"

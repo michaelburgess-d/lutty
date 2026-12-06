@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import LuttyCore
 import Observation
@@ -49,31 +48,5 @@ final class RecordMeterStore {
             systemAudioLevel = nil
         }
         systemAudioMeterBallistics.reset()
-    }
-}
-
-/// Property wrapper preserving `RecordWorkspace.$elapsed` source compatibility for legacy Combine
-/// subscribers (such as `WorkspaceComposite.recordLiveTrayObserver`) without broadcasting 1 Hz
-/// `RecordWorkspace.objectWillChange` or `Workspace.objectWillChange` storms.
-///
-/// SwiftUI views reading `record.elapsed` or `record.elapsedText` automatically observe
-/// `RecordMeterStore.elapsed` via Swift Observation.
-@propertyWrapper
-struct RecordMeterElapsedForwarding {
-    private let store: RecordMeterStore
-    let projectedValue: AnyPublisher<TimeInterval, Never> = Empty(completeImmediately: false).eraseToAnyPublisher()
-
-    init(store: RecordMeterStore) {
-        self.store = store
-    }
-
-    @MainActor
-    var wrappedValue: TimeInterval {
-        get { store.elapsed }
-        nonmutating set {
-            if store.elapsed != newValue {
-                store.elapsed = newValue
-            }
-        }
     }
 }

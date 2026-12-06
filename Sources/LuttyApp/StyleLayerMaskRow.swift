@@ -6,11 +6,11 @@ import SwiftUI
 /// on-device / `"From camera"` status, video tracking progress & cut-boundary banner, Click prompt controls,
 /// `Invert` toggle, preview `Overlay` menu, person instance chips, and `Refine Mask` (`Feather`, `Expand`,
 /// `Fine Edges`, `Refine with Brush`).
-struct StyleLayerMaskRow: View {
+struct StyleLayerMaskRow<BrushRefinement: View>: View {
     let layer: StyleLayerDecision
     let context: SmartMaskRowContext
     var onEditingChanged: (Bool) -> Void = { _ in }
-    var brushRefinementContent: (() -> AnyView)? = nil
+    var brushRefinementContent: (() -> BrushRefinement)?
     @ObservedObject private var session: SmartMaskSession
     @ObservedObject private var depthSession: DepthSession
     @ObservedObject private var models: ModelStoreController
@@ -19,12 +19,27 @@ struct StyleLayerMaskRow: View {
         layer: StyleLayerDecision,
         context: SmartMaskRowContext,
         onEditingChanged: @escaping (Bool) -> Void = { _ in },
-        brushRefinementContent: (() -> AnyView)? = nil
+        @ViewBuilder brushRefinementContent: @escaping () -> BrushRefinement
     ) {
         self.layer = layer
         self.context = context
         self.onEditingChanged = onEditingChanged
         self.brushRefinementContent = brushRefinementContent
+        _session = ObservedObject(wrappedValue: context.session)
+        _depthSession = ObservedObject(wrappedValue: context.depthSession)
+        _models = ObservedObject(wrappedValue: context.models)
+    }
+
+    fileprivate init(
+        layer: StyleLayerDecision,
+        context: SmartMaskRowContext,
+        onEditingChanged: @escaping (Bool) -> Void,
+        optionalBrushRefinement: (() -> BrushRefinement)?
+    ) {
+        self.layer = layer
+        self.context = context
+        self.onEditingChanged = onEditingChanged
+        self.brushRefinementContent = optionalBrushRefinement
         _session = ObservedObject(wrappedValue: context.session)
         _depthSession = ObservedObject(wrappedValue: context.depthSession)
         _models = ObservedObject(wrappedValue: context.models)
@@ -853,5 +868,20 @@ struct StyleLayerMaskRow: View {
                      disabled: !canResetRefinement) {
             context.resetRefinement(layer.id)
         }
+    }
+}
+
+extension StyleLayerMaskRow where BrushRefinement == EmptyView {
+    init(
+        layer: StyleLayerDecision,
+        context: SmartMaskRowContext,
+        onEditingChanged: @escaping (Bool) -> Void = { _ in }
+    ) {
+        self.init(
+            layer: layer,
+            context: context,
+            onEditingChanged: onEditingChanged,
+            optionalBrushRefinement: nil
+        )
     }
 }

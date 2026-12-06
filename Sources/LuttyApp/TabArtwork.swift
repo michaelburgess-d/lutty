@@ -256,12 +256,7 @@ struct LuttySectionsChevron: View {
     let page: Page
     @EnvironmentObject private var workspace: Workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @StateObject private var hover = HoverState()
-
-    @MainActor
-    private final class HoverState: ObservableObject {
-        @Published var isHovered = false
-    }
+    @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
         let scope = tracker.scope(for: page, isComposite: workspace.isCompositeActive)
@@ -489,11 +484,6 @@ private struct WordSwitcherFlowLayout: Layout {
     }
 }
 
-@MainActor
-private final class SwitcherWordHoverState: ObservableObject {
-    @Published var isHovered = false
-}
-
 /// One word of a switcher (`UX-018`): persistent accent underline when active, option-surface pill on hover/press
 /// when inactive, and keyboard-focusable with Space/Return activation.
 private struct LuttySwitcherWord<Value: Hashable>: View {
@@ -508,7 +498,7 @@ private struct LuttySwitcherWord<Value: Hashable>: View {
 
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @Environment(\.colorSchemeContrast) private var contrast
-    @StateObject private var hover = SwitcherWordHoverState()
+    @StateObject private var hover = LuttyHoverBox()
     @FocusState private var isFocused: Bool
 
     var body: some View {

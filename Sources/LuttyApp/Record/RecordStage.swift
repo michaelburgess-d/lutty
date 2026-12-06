@@ -76,7 +76,7 @@ private struct RecordSetupStage: View {
                     } else if record.phase == .preparing || record.phase == .starting {
                         ProgressView(record.phase == .starting ? "Starting…" : "Checking permissions…")
                             .padding(16)
-                            .background(LuttyTheme.inspector.opacity(0.9), in: RoundedRectangle(cornerRadius: 10))
+                            .background(LuttyTheme.inspector.opacity(0.9), in: RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius))
                     }
                 }
             if !record.hasCompletedTake || !record.hasAnySource {
@@ -247,7 +247,7 @@ private struct RecordSetupStage: View {
                 .accessibilityHint("Stops the countdown without recording.")
         }
         .padding(24)
-        .background(LuttyTheme.inspector.opacity(0.88), in: RoundedRectangle(cornerRadius: 14))
+        .background(LuttyTheme.inspector.opacity(0.88), in: RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Starting, recording starts in \(count)")
     }
@@ -468,7 +468,7 @@ struct RecordLayoutPreview: View {
         } else {
             Rectangle().fill(slot.filled ? LuttyTheme.raised : LuttyTheme.inspector)
             VStack(spacing: 4) {
-                Image(systemName: slot.symbol).font(.system(size: 18))
+                Image(systemName: slot.symbol).font(LuttyTheme.sectionFont)
                 Text(slot.title).font(LuttyTheme.secondaryFont).lineLimit(1).truncationMode(.middle)
             }
             .foregroundStyle(slot.filled ? LuttyTheme.primary : LuttyTheme.secondary)
@@ -490,7 +490,7 @@ struct RecordLayoutPreview: View {
             Rectangle().fill(LuttyTheme.inspector)
             if slot.role == .card {
                 VStack(spacing: 4) {
-                    Image(systemName: slot.symbol).font(.system(size: 18))
+                    Image(systemName: slot.symbol).font(LuttyTheme.sectionFont)
                     Text(slot.title).font(LuttyTheme.secondaryFont)
                 }
                 .foregroundStyle(LuttyTheme.secondary)
@@ -500,7 +500,7 @@ struct RecordLayoutPreview: View {
                 } label: {
                     VStack(spacing: 6) {
                         Image(systemName: slot.symbol)
-                            .font(.system(size: 18))
+                            .font(LuttyTheme.sectionFont)
                             .foregroundStyle(LuttyTheme.secondary)
                         Text(actionLabel)
                             .font(LuttyTheme.secondaryFont.weight(.medium))
@@ -618,7 +618,7 @@ struct RecordLayoutPreview: View {
                             .foregroundStyle(LuttyTheme.primary)
                     }
                     .padding(10)
-                    .background(LuttyTheme.inspector.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
+                    .background(LuttyTheme.inspector.opacity(0.85), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
                 case .paused:
                     stateBadge(symbol: "pause.circle", title: "Screen Preview Paused", color: LuttyTheme.warning)
                 case .occluded:
@@ -743,7 +743,7 @@ struct RecordLayoutPreview: View {
         ZStack {
             Rectangle().fill(LuttyTheme.inspector)
             VStack(spacing: 4) {
-                Image(systemName: symbol).font(.system(size: 18))
+                Image(systemName: symbol).font(LuttyTheme.sectionFont)
                 Text(title)
                     .font(LuttyTheme.secondaryFont)
                     .multilineTextAlignment(.center)
@@ -767,7 +767,7 @@ struct RecordLayoutPreview: View {
             Button(action: action) {
                 VStack(spacing: 5) {
                     Image(systemName: symbol)
-                        .font(.system(size: 18))
+                        .font(LuttyTheme.sectionFont)
                         .foregroundStyle(color)
                     Text(title)
                         .font(LuttyTheme.secondaryFont.weight(.semibold))
@@ -1010,11 +1010,11 @@ struct RecordLevelMeter: View {
                 Button {
                     onClearClip?()
                 } label: {
-                    RoundedRectangle(cornerRadius: 2.5)
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                         .fill(isClipped ? LuttyTheme.live : LuttyTheme.inspector)
                         .frame(width: 10, height: stereo ? 14 : 8)
                         .overlay {
-                            RoundedRectangle(cornerRadius: 2.5)
+                            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                                 .strokeBorder(isClipped ? LuttyTheme.live.opacity(0.9) : LuttyTheme.divider, lineWidth: 1)
                         }
                 }

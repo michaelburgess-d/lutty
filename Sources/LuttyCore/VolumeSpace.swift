@@ -22,8 +22,11 @@ public enum VolumeSpace: Sendable {
 
     /// Available bytes on the volume that holds `url`, or its nearest existing ancestor on the same
     /// volume. Returns `nil` when `url` lies on an unmounted volume or capacity cannot be read.
+    /// Pass `includePurgeable: false` when conservative non-purgeable free space is required
+    /// (for example, live capture headroom and out-of-space diagnostics).
     public static func availableBytes(
         for url: URL,
+        includePurgeable: Bool = true,
         fileManager: FileManager = .default
     ) -> Int64? {
         guard let ancestor = nearestExistingAncestor(
@@ -34,7 +37,7 @@ public enum VolumeSpace: Sendable {
         ) else {
             return nil
         }
-        return volumeCapacity(at: ancestor)
+        return volumeCapacity(at: ancestor, includePurgeable: includePurgeable)
     }
 
     package static func isUnmountedVolumePath(
@@ -138,15 +141,18 @@ public enum VolumeSpace: Sendable {
         return standardized
     }
 
-    private static func volumeCapacity(at url: URL) -> Int64? {
-        guard let values = try? url.resourceValues(forKeys: [
-            .volumeAvailableCapacityForImportantUsageKey,
-            .volumeAvailableCapacityKey,
-        ]) else {
+    private static func volumeCapacity(at url: URL, includePurgeable: Bool) -> Int64? {
+        let keys: Set<URLResourceKey> = includePurgeable
+            ? [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
+            : [.volumeAvailableCapacityKey]
+        guard let values = try? url.resourceValues(forKeys: keys) else {
             return nil
         }
-        let important = values.volumeAvailableCapacityForImportantUsage
         let standard = values.volumeAvailableCapacity.map(Int64.init)
+        guard includePurgeable else {
+            return standard
+        }
+        let important = values.volumeAvailableCapacityForImportantUsage
         if let important, important > 0 {
             return important
         }

@@ -51,12 +51,6 @@ struct PrimaryActionHeader: View {
     var prominentTint: Color? = nil
     /// Shows a compact spinner in place of `systemImage` while work is in flight.
     var isBusy: Bool = false
-    /// Optional accessory view placed directly above the primary button row (for example Workflows' scope picker).
-    var topAccessory: AnyView? = nil
-    /// Optional compact secondary action controls placed trailing the primary button (for example Quick Export / Share).
-    var trailingActions: AnyView? = nil
-    /// Optional inline banner rendered below the consequence / blocked-reason line.
-    var banner: AnyView? = nil
     let action: () -> Void
 
     init(
@@ -68,9 +62,6 @@ struct PrimaryActionHeader: View {
         identifier: String = "lutty.primaryAction",
         prominentTint: Color? = nil,
         isBusy: Bool = false,
-        topAccessory: AnyView? = nil,
-        trailingActions: AnyView? = nil,
-        banner: AnyView? = nil,
         action: @escaping () -> Void
     ) {
         self.title = title
@@ -81,54 +72,127 @@ struct PrimaryActionHeader: View {
         self.identifier = identifier
         self.prominentTint = prominentTint
         self.isBusy = isBusy
-        self.topAccessory = topAccessory
-        self.trailingActions = trailingActions
-        self.banner = banner
         self.action = action
     }
 
-    func topAccessory<V: View>(@ViewBuilder _ content: () -> V) -> PrimaryActionHeader {
-        var copy = self
-        copy.topAccessory = AnyView(content())
-        return copy
+    private var config: PrimaryActionHeaderConfig {
+        PrimaryActionHeaderConfig(
+            title: title,
+            systemImage: systemImage,
+            shortcutHint: shortcutHint,
+            consequence: consequence,
+            blockedReason: blockedReason,
+            identifier: identifier,
+            prominentTint: prominentTint,
+            isBusy: isBusy,
+            action: action
+        )
     }
 
-    func trailingActions<V: View>(@ViewBuilder _ content: () -> V) -> PrimaryActionHeader {
-        var copy = self
-        copy.trailingActions = AnyView(content())
-        return copy
+    func topAccessory<V: View>(@ViewBuilder _ content: () -> V) -> PrimaryActionHeaderView<V, EmptyView, EmptyView> {
+        PrimaryActionHeaderView(config: config, topAccessory: content(), trailingActions: nil, banner: nil)
     }
 
-    func banner<V: View>(@ViewBuilder _ content: () -> V) -> PrimaryActionHeader {
-        var copy = self
-        copy.banner = AnyView(content())
-        return copy
+    func trailingActions<V: View>(@ViewBuilder _ content: () -> V) -> PrimaryActionHeaderView<EmptyView, V, EmptyView> {
+        PrimaryActionHeaderView(config: config, topAccessory: nil, trailingActions: content(), banner: nil)
+    }
+
+    func banner<V: View>(@ViewBuilder _ content: () -> V) -> PrimaryActionHeaderView<EmptyView, EmptyView, V> {
+        PrimaryActionHeaderView(config: config, topAccessory: nil, trailingActions: nil, banner: content())
     }
 
     var body: some View {
-        let resolvedTint = prominentTint ?? LuttyTheme.accent
+        PrimaryActionHeaderView<EmptyView, EmptyView, EmptyView>(
+            config: config,
+            topAccessory: nil,
+            trailingActions: nil,
+            banner: nil
+        )
+    }
+}
+
+private struct PrimaryActionHeaderConfig {
+    let title: String
+    let systemImage: String?
+    let shortcutHint: String?
+    let consequence: String
+    let blockedReason: PrimaryActionHeader.BlockedReason?
+    let identifier: String
+    let prominentTint: Color?
+    let isBusy: Bool
+    let action: () -> Void
+}
+
+/// Generic typed-slot backing view for `PrimaryActionHeader` with zero `AnyView` type erasure.
+struct PrimaryActionHeaderView<TopAccessory: View, TrailingActions: View, Banner: View>: View {
+    private let config: PrimaryActionHeaderConfig
+    private let topAccessory: TopAccessory?
+    private let trailingActions: TrailingActions?
+    private let banner: Banner?
+
+    fileprivate init(
+        config: PrimaryActionHeaderConfig,
+        topAccessory: TopAccessory?,
+        trailingActions: TrailingActions?,
+        banner: Banner?
+    ) {
+        self.config = config
+        self.topAccessory = topAccessory
+        self.trailingActions = trailingActions
+        self.banner = banner
+    }
+
+    func topAccessory<V: View>(@ViewBuilder _ content: () -> V) -> PrimaryActionHeaderView<V, TrailingActions, Banner> {
+        PrimaryActionHeaderView<V, TrailingActions, Banner>(
+            config: config,
+            topAccessory: content(),
+            trailingActions: trailingActions,
+            banner: banner
+        )
+    }
+
+    func trailingActions<V: View>(@ViewBuilder _ content: () -> V) -> PrimaryActionHeaderView<TopAccessory, V, Banner> {
+        PrimaryActionHeaderView<TopAccessory, V, Banner>(
+            config: config,
+            topAccessory: topAccessory,
+            trailingActions: content(),
+            banner: banner
+        )
+    }
+
+    func banner<V: View>(@ViewBuilder _ content: () -> V) -> PrimaryActionHeaderView<TopAccessory, TrailingActions, V> {
+        PrimaryActionHeaderView<TopAccessory, TrailingActions, V>(
+            config: config,
+            topAccessory: topAccessory,
+            trailingActions: trailingActions,
+            banner: content()
+        )
+    }
+
+    var body: some View {
+        let resolvedTint = config.prominentTint ?? LuttyTheme.accent
         VStack(alignment: .leading, spacing: 6) {
             if let topAccessory {
                 topAccessory
             }
 
             HStack(spacing: 6) {
-                Button(action: action) {
+                Button(action: config.action) {
                     HStack(spacing: 6) {
-                        if isBusy {
+                        if config.isBusy {
                             ProgressView()
                                 .controlSize(.small)
                                 .accessibilityHidden(true)
-                        } else if let systemImage {
+                        } else if let systemImage = config.systemImage {
                             Image(systemName: systemImage)
                                 .accessibilityHidden(true)
                         }
-                        Text(title)
+                        Text(config.title)
                             .font(LuttyTheme.secondaryFont.weight(.semibold))
                             .lineLimit(1)
                             .truncationMode(.tail)
                         Spacer(minLength: 4)
-                        if let shortcutHint {
+                        if let shortcutHint = config.shortcutHint {
                             Text(shortcutHint)
                                 .font(LuttyTheme.captionFont.monospacedDigit())
                                 .foregroundStyle(resolvedTint.opacity(0.75))
@@ -137,20 +201,20 @@ struct PrimaryActionHeader: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(LuttyButtonStyle(prominent: true, tint: prominentTint))
-                .disabled(blockedReason != nil)
-                .accessibilityLabel(title)
-                .accessibilityValue(blockedReason?.message ?? "")
-                .accessibilityHint(blockedReason.map { $0.detail ?? $0.message } ?? consequence)
-                .accessibilityIdentifier(identifier + ".button")
-                .optionTooltip(title, detail: blockedReason.map { $0.detail ?? $0.message } ?? consequence)
+                .buttonStyle(LuttyButtonStyle(prominent: true, tint: config.prominentTint))
+                .disabled(config.blockedReason != nil)
+                .accessibilityLabel(config.title)
+                .accessibilityValue(config.blockedReason?.message ?? "")
+                .accessibilityHint(config.blockedReason.map { $0.detail ?? $0.message } ?? config.consequence)
+                .accessibilityIdentifier(config.identifier + ".button")
+                .optionTooltip(config.title, detail: config.blockedReason.map { $0.detail ?? $0.message } ?? config.consequence)
 
                 if let trailingActions {
                     trailingActions
                 }
             }
 
-            if let blockedReason {
+            if let blockedReason = config.blockedReason {
                 if let openFixingSection = blockedReason.openFixingSection {
                     Button(action: openFixingSection) {
                         Text(blockedReason.message)
@@ -165,7 +229,7 @@ struct PrimaryActionHeader: View {
                     .foregroundStyle(LuttyTheme.accent)
                     .accessibilityLabel(blockedReason.message)
                     .accessibilityHint(blockedReason.detail ?? "Open the section that fixes this.")
-                    .accessibilityIdentifier(identifier + ".blockedReason")
+                    .accessibilityIdentifier(config.identifier + ".blockedReason")
                     .optionTooltip(blockedReason.message,
                                    detail: blockedReason.detail ?? "Open the section that fixes this.")
                 } else {
@@ -175,17 +239,17 @@ struct PrimaryActionHeader: View {
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityLabel(blockedReason.message)
-                        .accessibilityIdentifier(identifier + ".blockedReason")
+                        .accessibilityIdentifier(config.identifier + ".blockedReason")
                         .luttyBannerTooltip(blockedReason.message, detail: blockedReason.detail)
                 }
-            } else if !consequence.isEmpty {
-                Text(consequence)
+            } else if !config.consequence.isEmpty {
+                Text(config.consequence)
                     .font(LuttyTheme.secondaryFont.monospacedDigit())
                     .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(2)
                     .truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier(identifier + ".consequence")
+                    .accessibilityIdentifier(config.identifier + ".consequence")
             }
 
             if let banner {
@@ -194,6 +258,6 @@ struct PrimaryActionHeader: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(identifier)
+        .accessibilityIdentifier(config.identifier)
     }
 }

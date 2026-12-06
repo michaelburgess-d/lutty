@@ -436,8 +436,9 @@ private struct AppMediaSelectorCommands: View {
     let workspace: Workspace
 
     var body: some View {
+        let selectorSize = workspace.layout.selector.resolvedAppSize
         Picker("Media Selector", selection: Binding(
-            get: { workspace.layout.selector.resolvedAppSize },
+            get: { selectorSize },
             set: { workspace.setSelectorSize($0) }
         )) {
             ForEach(SelectorSize.appCases, id: \.self) { size in
@@ -938,7 +939,7 @@ private struct UnifiedEditsHistoryMenuItems: View {
         let undoAvailability = workspace.editHistory.availability(.undo)
         let redoAvailability = workspace.editHistory.availability(.redo)
         // A pending Auto Frame suggestion is undone ahead of the edit stack (`applyHistory` reverts it
-        // first), matching the preview tray's Undo button (`HistoryUndoRedoStatusItems` in HistoryBar).
+        // first), matching the preview tray's Undo button in HistoryBar.
         let hasPendingAutoFrameUndo = workspace.cropEditing && workspace.autoFrameUndo != nil
         HistoryMenuPair(
             undoTitle: hasPendingAutoFrameUndo

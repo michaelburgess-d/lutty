@@ -1221,7 +1221,7 @@ extension Workspace {
     func acceptDustCandidate(_ id: UUID) {
         guard let idx = retouchSession.dustCandidates.firstIndex(where: { $0.id == id }) else { return }
         let candidate = retouchSession.dustCandidates[idx]
-        guard let op = dustCandidateOperation(candidate) else {
+        guard let op = RetouchDustDetector.makeSpotHealOperation(from: candidate) else {
             retouchSession.dustCandidates.remove(at: idx)
             return
         }
@@ -1247,14 +1247,10 @@ extension Workspace {
             reportRetouch("This item has reached its limit of \(RetouchOperation.maximumCount) retouch edits.")
             return
         }
+        let addedOps = RetouchDustDetector.makeSpotHealOperations(from: candidates, limit: room)
         var next = grade
-        var added = 0
-        for candidate in candidates.prefix(room) {
-            if let op = dustCandidateOperation(candidate) {
-                next.retouchOperations.append(op)
-                added += 1
-            }
-        }
+        next.retouchOperations.append(contentsOf: addedOps)
+        let added = addedOps.count
         retouchSession.dustCandidates = []
         retouchSession.revision &+= 1
         guard added > 0 else { return }
@@ -1272,34 +1268,6 @@ extension Workspace {
         retouchSession.dustCandidates = []
         retouchSession.revision &+= 1
         reportRetouch("Dismissed dust suggestions.")
-    }
-
-    private func dustCandidateOperation(_ candidate: RetouchDustCandidate) -> RetouchOperation? {
-        let radius = min(RetouchStroke.radiusRange.upperBound, max(RetouchStroke.radiusRange.lowerBound, candidate.radius))
-        var origin: CGPoint?
-        var offset = candidate.sourceOffset
-        if let off = offset {
-            let donor = CGPoint(x: candidate.center.x + off.x, y: candidate.center.y + off.y)
-            if off != .zero, (0...1).contains(donor.x), (0...1).contains(donor.y) {
-                origin = donor
-            } else {
-                offset = nil
-            }
-        }
-        guard let stroke = try? RetouchStroke(
-            tool: .spotHeal,
-            points: [RetouchPoint(point: candidate.center)],
-            radius: radius,
-            hardness: 0.6,
-            spacing: 0.15,
-            opacity: 1.0,
-            flow: 1.0,
-            aligned: false,
-            blendMode: .normal,
-            sourceOrigin: origin,
-            sourceOffset: offset
-        ) else { return nil }
-        return .stroke(stroke)
     }
 
     // MARK: Legacy Spots

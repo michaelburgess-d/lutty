@@ -420,17 +420,15 @@ struct StyleMaskSection: View {
                 context: smartMasks,
                 onEditingChanged: onEditingChanged,
                 brushRefinementContent: {
-                    AnyView(
-                        StyleBrushToolBlock(
-                            layer: layer,
-                            layers: $layers,
-                            brush: $brush,
-                            mode: .smartRefinement,
-                            onFillMask: onFillMask,
-                            onClearMask: onClearMask,
-                            onDuplicateInverted: onDuplicateInverted,
-                            onOpenBrushSettings: onOpenBrushSettings
-                        )
+                    StyleBrushToolBlock(
+                        layer: layer,
+                        layers: $layers,
+                        brush: $brush,
+                        mode: .smartRefinement,
+                        onFillMask: onFillMask,
+                        onClearMask: onClearMask,
+                        onDuplicateInverted: onDuplicateInverted,
+                        onOpenBrushSettings: onOpenBrushSettings
                     )
                 }
             )

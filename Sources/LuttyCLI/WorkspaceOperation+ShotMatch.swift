@@ -354,8 +354,7 @@ extension WorkspaceOperation {
             nil
         }
         let enabled: Bool? = try command["enabled"].map { raw in
-            let chosen = try command.choice(raw.lowercased(), from: ["true", "false"], label: "enabled")
-            return chosen == "true"
+            try parseCLIBool(raw, option: "enabled", command: command)
         }
         let exposureEV = try command["exposure"].map {
             try command.number($0, in: ShotMatchParameters.effectiveExposureRange, label: "exposure")
@@ -548,7 +547,7 @@ extension WorkspaceOperation {
             }
         }
 
-        // 1. Weak reference frame luminance diagnostics (mirrors ShotMatchReferenceDiagnostics.frameWarning).
+        // 1. Weak reference frame luminance diagnostics.
         let render = Render()
         let refFrame: Render.Frame? = try? await render.frame(
             spec.refURL.path,
@@ -556,22 +555,26 @@ extension WorkspaceOperation {
             grade: spec.referenceInput.grade
         )
         if let refFrame {
-            let refGrade = Self.diagnosticReferenceGrade(
+            let refGrade = ShotMatchReferenceDiagnostics.diagnosticReferenceGrade(
                 from: spec.referenceInput.grade,
                 mode: spec.referenceMode
             )
             let rendered = render.graded(refFrame, with: refGrade, includeText: false)
-            if let frameWarning = Self.referenceFrameWarning(for: rendered, context: render.engine.context) {
-                appendWarning(frameWarning)
+            if let frameWarning = ShotMatchReferenceDiagnostics.frameWarning(
+                for: rendered,
+                context: render.engine.context
+            ) {
+                appendWarning(frameWarning.pickerMessage)
             }
         }
 
-        // 2. Shared creative Style warning in `.graded` mode (mirrors ShotMatchReferenceDiagnostics.sharedCreativeStyleName).
+        // 2. Shared creative Style warning in `.graded` mode.
         if spec.referenceMode == .graded {
             for targetGrade in targetGrades {
-                if let sharedStyle = Self.sharedCreativeStyleName(
+                if let sharedStyle = ShotMatchReferenceDiagnostics.sharedCreativeStyleName(
                     targetGrade: targetGrade,
-                    referenceGrade: spec.referenceInput.grade
+                    referenceGrade: spec.referenceInput.grade,
+                    referenceMode: spec.referenceMode
                 ) {
                     appendWarning("Both use \(sharedStyle) — matching to the source avoids applying it twice.")
                 }
@@ -602,113 +605,15 @@ extension WorkspaceOperation {
             } else {
                 targetIsHDR = false
             }
-            if refIsHDR != targetIsHDR {
-                appendWarning("Reference and target have mismatched dynamic ranges (HDR vs SDR) — highlights and tone mapping may differ.")
+            if let hdrWarning = ShotMatchReferenceDiagnostics.hdrMismatchWarning(
+                referenceIsHDR: refIsHDR,
+                targetIsHDR: targetIsHDR
+            ) {
+                appendWarning(hdrWarning)
             }
         }
 
         return warnings
-    }
-
-    private static func diagnosticReferenceGrade(from sourceGrade: Grade, mode: ShotMatchReference.Mode) -> Grade {
-        switch mode {
-        case .graded:
-            return sourceGrade
-        case .source:
-            var neutral = Grade()
-            neutral.input = sourceGrade.input
-            neutral.rendering = sourceGrade.rendering
-            neutral.technicalLook = sourceGrade.technicalLook
-            neutral.crop = sourceGrade.crop
-            neutral.cropRectangle = sourceGrade.cropRectangle
-            neutral.customCropRatio = sourceGrade.customCropRatio
-            neutral.geometry = sourceGrade.geometry
-            neutral.retouch = sourceGrade.retouch
-            neutral.retouchOperations = sourceGrade.retouchOperations
-            neutral.timeline = sourceGrade.timeline
-            return neutral
-        }
-    }
-
-    private static func referenceFrameWarning(for image: CIImage, context: CIContext) -> String? {
-        let extent = image.extent
-        guard !extent.isEmpty, !extent.isInfinite,
-              extent.width.isFinite, extent.height.isFinite,
-              extent.width > 0, extent.height > 0 else {
-            return nil
-        }
-        let w = 32
-        let h = 18
-        let translated = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
-        let scaled = translated.transformed(
-            by: CGAffineTransform(scaleX: CGFloat(w) / extent.width, y: CGFloat(h) / extent.height)
-        )
-        var pixels = [UInt8](repeating: 0, count: w * h * 4)
-        context.render(
-            scaled,
-            toBitmap: &pixels,
-            rowBytes: w * 4,
-            bounds: CGRect(x: 0, y: 0, width: w, height: h),
-            format: .RGBA8,
-            colorSpace: GradeEngine.sRGB
-        )
-
-        let count = Double(w * h)
-        var sum = 0.0
-        var sumSq = 0.0
-        var clippedPixels = 0
-        for i in 0..<(w * h) {
-            let offset = i * 4
-            let r = Double(pixels[offset]) / 255.0
-            let g = Double(pixels[offset + 1]) / 255.0
-            let b = Double(pixels[offset + 2]) / 255.0
-            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-            sum += luma
-            sumSq += luma * luma
-            if luma > 0.96 { clippedPixels += 1 }
-        }
-        let mean = sum / count
-        let variance = max(0, sumSq / count - mean * mean)
-        let stdDev = sqrt(variance)
-        if mean < 0.035 {
-            return "This frame is nearly black — scrub to a representative frame or Import Still Reference…"
-        }
-        if mean < 0.08 {
-            return "This frame is very dark, so the match may be weak. Scrub to a representative frame or Import Still Reference…"
-        }
-        if mean > 0.94 || Double(clippedPixels) / count > 0.75 {
-            return "This frame is heavily clipped — scrub to a representative frame for a cleaner match."
-        }
-        if stdDev < 0.015 {
-            return "This frame has almost no tone range — scrub to a representative frame."
-        }
-        return nil
-    }
-
-    private static func sharedCreativeStyleName(
-        targetGrade: Grade,
-        referenceGrade: Grade
-    ) -> String? {
-        let targetStyles = activeCreativeStyleNames(in: targetGrade)
-        let refStyles = activeCreativeStyleNames(in: referenceGrade)
-        for key in targetStyles.keys.sorted() where refStyles[key] != nil {
-            return targetStyles[key]
-        }
-        return nil
-    }
-
-    private static func activeCreativeStyleNames(in grade: Grade) -> [String: String] {
-        var found: [String: String] = [:]
-        if let look = grade.look, grade.strength > 0 {
-            let key = look.stockLook?.rawValue ?? look.title.lowercased()
-            found[key] = look.title
-        }
-        for layer in grade.styleLayers where layer.enabled && layer.strength > 0 && !layer.isAdjustmentLayer {
-            if let key = layer.styleKey {
-                found[key] = layer.name
-            }
-        }
-        return found
     }
 
     private static func applyResultRow(

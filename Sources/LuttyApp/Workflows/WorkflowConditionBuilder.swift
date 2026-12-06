@@ -684,6 +684,7 @@ private struct WorkflowPredicateRow: View {
                 }
             }
             predicateValueEditor
+                .id(currentField)
             if let rowEval, rowEval.missingValue {
                 Text(predicate.missingExplanation)
                     .font(LuttyTheme.captionFont)
@@ -766,133 +767,177 @@ private struct WorkflowPredicateRow: View {
         .help(predicate.needsAnalysis ? "\(currentField.title) (needs media analysis)" : currentField.title)
     }
 
-    @ViewBuilder
-    private var predicateValueEditor: some View {
+    private enum PredicateEditorModel {
+        case enumEquality(
+            op: WorkflowEqualityOperator,
+            selectedIndex: Int,
+            titles: [String],
+            updateOp: (WorkflowEqualityOperator) -> WorkflowPredicate,
+            updateIndex: (Int) -> WorkflowPredicate
+        )
+        case boolFlag(Bool, update: (Bool) -> WorkflowPredicate)
+        case tokenList(
+            op: WorkflowSetOperator,
+            values: [String],
+            placeholder: String,
+            normalizeExtensions: Bool,
+            updateOp: (WorkflowSetOperator) -> WorkflowPredicate,
+            updateValues: ([String]) -> WorkflowPredicate
+        )
+        case multiSelect(
+            op: WorkflowSetOperator,
+            allTitles: [String],
+            selectedIndices: [Int],
+            updateOp: (WorkflowSetOperator) -> WorkflowPredicate,
+            updateIndices: ([Int]) -> WorkflowPredicate
+        )
+        case numeric(NumericComparison, unit: String?, update: (NumericComparison) -> WorkflowPredicate)
+        case string(StringComparison, placeholder: String, update: (StringComparison) -> WorkflowPredicate)
+        case captureDate(DateComparison)
+        case libraryFilter(WorkflowLibraryFilterSpec)
+    }
+
+    private var editorModel: PredicateEditorModel {
         switch predicate {
         case .mediaKind(let op, let value):
-            HStack(spacing: 6) {
-                equalityOperatorPicker(op) { predicate = .mediaKind($0, value) }
-                enumPicker(
-                    selection: value,
-                    choices: WorkflowMediaKind.allCases.map { .init($0, $0 == .photo ? "Photo" : "Video") }
-                ) { predicate = .mediaKind(op, $0) }
-            }
-
+            let all = WorkflowMediaKind.allCases
+            let titles = all.map { $0 == .photo ? "Photo" : "Video" }
+            let selectedIndex = all.firstIndex(of: value) ?? 0
+            return .enumEquality(
+                op: op,
+                selectedIndex: selectedIndex,
+                titles: titles,
+                updateOp: { .mediaKind($0, value) },
+                updateIndex: { .mediaKind(op, all[$0]) }
+            )
         case .orientation(let op, let value):
-            HStack(spacing: 6) {
-                equalityOperatorPicker(op) { predicate = .orientation($0, value) }
-                enumPicker(
-                    selection: value,
-                    choices: [
-                        .init(.portrait, "Portrait"),
-                        .init(.landscape, "Landscape"),
-                        .init(.square, "Square"),
-                    ]
-                ) { predicate = .orientation(op, $0) }
-            }
+            let all: [MediaMetadata.Orientation] = [.portrait, .landscape, .square]
+            let titles = ["Portrait", "Landscape", "Square"]
+            let selectedIndex = all.firstIndex(of: value) ?? 0
+            return .enumEquality(
+                op: op,
+                selectedIndex: selectedIndex,
+                titles: titles,
+                updateOp: { .orientation($0, value) },
+                updateIndex: { .orientation(op, all[$0]) }
+            )
 
-        case .isRAW(let flag):
-            boolEditor(flag) { predicate = .isRAW($0) }
-        case .hasAlpha(let flag):
-            boolEditor(flag) { predicate = .hasAlpha($0) }
-        case .hasGPS(let flag):
-            boolEditor(flag) { predicate = .hasGPS($0) }
-        case .hasAudio(let flag):
-            boolEditor(flag) { predicate = .hasAudio($0) }
-        case .hasSpeech(let flag):
-            boolEditor(flag) { predicate = .hasSpeech($0) }
-        case .isBestInBurst(let flag):
-            boolEditor(flag) { predicate = .isBestInBurst($0) }
-        case .isEdited(let flag):
-            boolEditor(flag) { predicate = .isEdited($0) }
-        case .hasStyle(let flag):
-            boolEditor(flag) { predicate = .hasStyle($0) }
-        case .hasCrop(let flag):
-            boolEditor(flag) { predicate = .hasCrop($0) }
-        case .hasTimelineEdits(let flag):
-            boolEditor(flag) { predicate = .hasTimelineEdits($0) }
-        case .hasRetouch(let flag):
-            boolEditor(flag) { predicate = .hasRetouch($0) }
-        case .hasSmartMask(let flag):
-            boolEditor(flag) { predicate = .hasSmartMask($0) }
+        case .isRAW(let flag): return .boolFlag(flag) { .isRAW($0) }
+        case .hasAlpha(let flag): return .boolFlag(flag) { .hasAlpha($0) }
+        case .hasGPS(let flag): return .boolFlag(flag) { .hasGPS($0) }
+        case .hasAudio(let flag): return .boolFlag(flag) { .hasAudio($0) }
+        case .hasSpeech(let flag): return .boolFlag(flag) { .hasSpeech($0) }
+        case .isBestInBurst(let flag): return .boolFlag(flag) { .isBestInBurst($0) }
+        case .isEdited(let flag): return .boolFlag(flag) { .isEdited($0) }
+        case .hasStyle(let flag): return .boolFlag(flag) { .hasStyle($0) }
+        case .hasCrop(let flag): return .boolFlag(flag) { .hasCrop($0) }
+        case .hasTimelineEdits(let flag): return .boolFlag(flag) { .hasTimelineEdits($0) }
+        case .hasRetouch(let flag): return .boolFlag(flag) { .hasRetouch($0) }
+        case .hasSmartMask(let flag): return .boolFlag(flag) { .hasSmartMask($0) }
 
         case .fileExtension(let op, let values):
-            tokenListEditor(
+            return .tokenList(
                 op: op,
                 values: values,
                 placeholder: "arw, dng, mov",
                 normalizeExtensions: true,
-                onOpChange: { predicate = .fileExtension($0, values) },
-                onValuesChange: { predicate = .fileExtension(op, $0) }
+                updateOp: { .fileExtension($0, values) },
+                updateValues: { .fileExtension(op, $0) }
             )
-
         case .videoCodec(let op, let values):
-            tokenListEditor(
+            return .tokenList(
                 op: op,
                 values: values,
                 placeholder: "hevc, h264, prores",
                 normalizeExtensions: false,
-                onOpChange: { predicate = .videoCodec($0, values) },
-                onValuesChange: { predicate = .videoCodec(op, $0) }
+                updateOp: { .videoCodec($0, values) },
+                updateValues: { .videoCodec(op, $0) }
             )
 
         case .dynamicRange(let op, let values):
-            VStack(alignment: .leading, spacing: 5) {
-                setOperatorPicker(op) { predicate = .dynamicRange($0, values) }
-                multiSelectPills(
-                    all: WorkflowDynamicRange.allCases,
-                    selected: values,
-                    label: { $0.displayTitle }
-                ) { next in
-                    if !next.isEmpty { predicate = .dynamicRange(op, next) }
-                }
-            }
-
+            let all = WorkflowDynamicRange.allCases
+            return .multiSelect(
+                op: op,
+                allTitles: all.map(\.displayTitle),
+                selectedIndices: values.compactMap { all.firstIndex(of: $0) },
+                updateOp: { .dynamicRange($0, values) },
+                updateIndices: { .dynamicRange(op, $0.map { all[$0] }) }
+            )
         case .cullMark(let op, let values):
+            let all = MediaMark.allCases
+            return .multiSelect(
+                op: op,
+                allTitles: all.map(\.title),
+                selectedIndices: values.compactMap { all.firstIndex(of: $0) },
+                updateOp: { .cullMark($0, values) },
+                updateIndices: { .cullMark(op, $0.map { all[$0] }) }
+            )
+
+        case .aspectRatio(let cmp): return .numeric(cmp, unit: nil) { .aspectRatio($0) }
+        case .width(let cmp): return .numeric(cmp, unit: "px") { .width($0) }
+        case .height(let cmp): return .numeric(cmp, unit: "px") { .height($0) }
+        case .longEdge(let cmp): return .numeric(cmp, unit: "px") { .longEdge($0) }
+        case .duration(let cmp): return .numeric(cmp, unit: "s") { .duration($0) }
+        case .frameRate(let cmp): return .numeric(cmp, unit: "fps") { .frameRate($0) }
+        case .iso(let cmp): return .numeric(cmp, unit: "ISO") { .iso($0) }
+        case .integratedLoudnessLUFS(let cmp): return .numeric(cmp, unit: "LUFS") { .integratedLoudnessLUFS($0) }
+        case .cullQualityScore(let cmp): return .numeric(cmp, unit: nil) { .cullQualityScore($0) }
+        case .momentsCount(let cmp): return .numeric(cmp, unit: nil) { .momentsCount($0) }
+
+        case .filename(let cmp): return .string(cmp, placeholder: "IMG_* or keyword") { .filename($0) }
+        case .folderName(let cmp): return .string(cmp, placeholder: "Folder name") { .folderName($0) }
+        case .cameraMake(let cmp): return .string(cmp, placeholder: "Sony, Apple, Canon") { .cameraMake($0) }
+        case .cameraModel(let cmp): return .string(cmp, placeholder: "ILCE-7M4, iPhone") { .cameraModel($0) }
+        case .lens(let cmp): return .string(cmp, placeholder: "FE 35mm F1.4 GM") { .lens($0) }
+        case .placeName(let cmp): return .string(cmp, placeholder: "Saved place name") { .placeName($0) }
+
+        case .captureDate(let cmp): return .captureDate(cmp)
+        case .libraryFilter(let spec): return .libraryFilter(spec)
+        }
+    }
+
+    @ViewBuilder
+    private var predicateValueEditor: some View {
+        switch editorModel {
+        case .enumEquality(let op, let selectedIndex, let titles, let updateOp, let updateIndex):
+            HStack(spacing: 6) {
+                equalityOperatorPicker(op) { predicate = updateOp($0) }
+                enumPicker(
+                    selection: selectedIndex,
+                    choices: titles.enumerated().map { .init($0.offset, $0.element) }
+                ) { predicate = updateIndex($0) }
+            }
+
+        case .boolFlag(let flag, let update):
+            boolEditor(flag) { predicate = update($0) }
+
+        case .tokenList(let op, let values, let placeholder, let normalizeExtensions, let updateOp, let updateValues):
+            tokenListEditor(
+                op: op,
+                values: values,
+                placeholder: placeholder,
+                normalizeExtensions: normalizeExtensions,
+                onOpChange: { predicate = updateOp($0) },
+                onValuesChange: { predicate = updateValues($0) }
+            )
+
+        case .multiSelect(let op, let allTitles, let selectedIndices, let updateOp, let updateIndices):
             VStack(alignment: .leading, spacing: 5) {
-                setOperatorPicker(op) { predicate = .cullMark($0, values) }
+                setOperatorPicker(op) { predicate = updateOp($0) }
                 multiSelectPills(
-                    all: MediaMark.allCases,
-                    selected: values,
-                    label: { $0.title }
+                    all: Array(allTitles.indices),
+                    selected: selectedIndices,
+                    label: { allTitles[$0] }
                 ) { next in
-                    if !next.isEmpty { predicate = .cullMark(op, next) }
+                    if !next.isEmpty { predicate = updateIndices(next) }
                 }
             }
 
-        case .aspectRatio(let cmp):
-            NumericComparisonEditor(comparison: cmp, unit: nil) { predicate = .aspectRatio($0) }
-        case .width(let cmp):
-            NumericComparisonEditor(comparison: cmp, unit: "px") { predicate = .width($0) }
-        case .height(let cmp):
-            NumericComparisonEditor(comparison: cmp, unit: "px") { predicate = .height($0) }
-        case .longEdge(let cmp):
-            NumericComparisonEditor(comparison: cmp, unit: "px") { predicate = .longEdge($0) }
-        case .duration(let cmp):
-            NumericComparisonEditor(comparison: cmp, unit: "s") { predicate = .duration($0) }
-        case .frameRate(let cmp):
-            NumericComparisonEditor(comparison: cmp, unit: "fps") { predicate = .frameRate($0) }
-        case .iso(let cmp):
-            NumericComparisonEditor(comparison: cmp, unit: "ISO") { predicate = .iso($0) }
-        case .integratedLoudnessLUFS(let cmp):
-            NumericComparisonEditor(comparison: cmp, unit: "LUFS") { predicate = .integratedLoudnessLUFS($0) }
-        case .cullQualityScore(let cmp):
-            NumericComparisonEditor(comparison: cmp, unit: nil) { predicate = .cullQualityScore($0) }
-        case .momentsCount(let cmp):
-            NumericComparisonEditor(comparison: cmp, unit: nil) { predicate = .momentsCount($0) }
+        case .numeric(let cmp, let unit, let update):
+            NumericComparisonEditor(comparison: cmp, unit: unit) { predicate = update($0) }
 
-        case .filename(let cmp):
-            StringComparisonEditor(comparison: cmp, placeholder: "IMG_* or keyword", editable: editable) { predicate = .filename($0) }
-        case .folderName(let cmp):
-            StringComparisonEditor(comparison: cmp, placeholder: "Folder name", editable: editable) { predicate = .folderName($0) }
-        case .cameraMake(let cmp):
-            StringComparisonEditor(comparison: cmp, placeholder: "Sony, Apple, Canon", editable: editable) { predicate = .cameraMake($0) }
-        case .cameraModel(let cmp):
-            StringComparisonEditor(comparison: cmp, placeholder: "ILCE-7M4, iPhone", editable: editable) { predicate = .cameraModel($0) }
-        case .lens(let cmp):
-            StringComparisonEditor(comparison: cmp, placeholder: "FE 35mm F1.4 GM", editable: editable) { predicate = .lens($0) }
-        case .placeName(let cmp):
-            StringComparisonEditor(comparison: cmp, placeholder: "Saved place name", editable: editable) { predicate = .placeName($0) }
+        case .string(let cmp, let placeholder, let update):
+            StringComparisonEditor(comparison: cmp, placeholder: placeholder, editable: editable) { predicate = update($0) }
 
         case .captureDate(let cmp):
             DateComparisonEditor(comparison: cmp) { predicate = .captureDate($0) }
@@ -993,7 +1038,7 @@ private struct WorkflowPredicateRow: View {
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .frame(maxWidth: .infinity)
-                        .background { LuttyTheme.optionSurface(selected: active, cornerRadius: 5) }
+                        .background { LuttyTheme.optionSurface(selected: active, cornerRadius: LuttyTheme.badgeCornerRadius) }
                 }
                 .buttonStyle(.plain)
             }

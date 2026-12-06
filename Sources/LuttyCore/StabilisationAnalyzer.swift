@@ -197,7 +197,9 @@ public actor StabilisationAnalyzer {
         let generation = digestGeneration[digest, default: 0]
         let cacheToUse = self.cache
 
-        let track = try await inFlight.run(
+        // Register the flight synchronously while still isolated on this actor so overlapping
+        // `force: true` calls cannot race across an `await` boundary and overwrite `activeByKey`.
+        let registered = try inFlight.startOrJoin(
             key: digest,
             coalesce: !force,
             priority: .userInitiated,
@@ -239,6 +241,7 @@ public actor StabilisationAnalyzer {
                 return track
             }
         )
+        let track = try await inFlight.awaitFlight(registered)
         let elapsed = Self.milliseconds(since: started)
         return AnalysisResult(track: track, cached: false, elapsedMilliseconds: elapsed)
     }

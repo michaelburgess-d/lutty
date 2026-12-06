@@ -572,9 +572,8 @@ struct RecordPanel: View {
                     }
                     .padding(.vertical, 2)
                 } else {
-                    RecordLevelMeter(
-                        reading: record.micLevel,
-                        ballistics: record.micMeterBallistics,
+                    RecordPanelMicMeterLeaf(
+                        meters: record.meters,
                         stereo: record.microphoneUsesStereoMeter,
                         onClearClip: record.clearMicClipLatch
                     )
@@ -585,11 +584,8 @@ struct RecordPanel: View {
                 }
             }
             if record.systemAudio && record.screen != .none {
-                RecordLevelMeter(
-                    reading: record.systemAudioLevel,
-                    ballistics: record.systemAudioMeterBallistics,
-                    stereo: true,
-                    label: "Mac audio",
+                RecordPanelSystemAudioMeterLeaf(
+                    meters: record.meters,
                     onClearClip: record.clearSystemAudioClipLatch
                 )
                 .padding(.vertical, 2)
@@ -1097,5 +1093,37 @@ struct RecordPanel: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(name) permission, \(statusText)")
+    }
+}
+
+/// Isolated 20–40 Hz microphone meter leaf observing only `RecordMeterStore`.
+private struct RecordPanelMicMeterLeaf: View {
+    let meters: RecordMeterStore
+    let stereo: Bool
+    let onClearClip: () -> Void
+
+    var body: some View {
+        RecordLevelMeter(
+            reading: meters.micLevel,
+            ballistics: meters.micMeterBallistics,
+            stereo: stereo,
+            onClearClip: onClearClip
+        )
+    }
+}
+
+/// Isolated 20–40 Hz system-audio meter leaf observing only `RecordMeterStore`.
+private struct RecordPanelSystemAudioMeterLeaf: View {
+    let meters: RecordMeterStore
+    let onClearClip: () -> Void
+
+    var body: some View {
+        RecordLevelMeter(
+            reading: meters.systemAudioLevel,
+            ballistics: meters.systemAudioMeterBallistics,
+            stereo: true,
+            label: "Mac audio",
+            onClearClip: onClearClip
+        )
     }
 }

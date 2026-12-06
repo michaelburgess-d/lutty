@@ -142,6 +142,46 @@ public struct FrameRate: Codable, Equatable, Hashable, Sendable {
 }
 
 public enum ProductionExport {
+    public static func presetFilenameSlug(_ name: String) -> String {
+        name.replacingOccurrences(of: ":", with: "-")
+    }
+
+    /// Returns a user-facing incompatibility reason when `preset` does not support the media kind (`isVideo`),
+    /// or `nil` if compatible or unknown.
+    public static func incompatibilityReason(preset: String, isVideo: Bool) -> String? {
+        if preset == "instagram-reel" && !isVideo {
+            return "Instagram Reel exports video only. Choose Instagram Story or Instagram Feed for photos."
+        }
+        if preset == "instagram-portrait" && isVideo {
+            return "Instagram Feed (3:4) exports photos only. Choose Instagram Feed (4:5) or Instagram Reel for video."
+        }
+        if preset.hasPrefix(UserExportPreset.idPrefix),
+           let saved = UserExportPresetStore.shared.preset(id: preset) {
+            if saved.mediaKind == .video && !isVideo {
+                return "\"\(saved.name)\" exports video only."
+            }
+            if saved.mediaKind == .photo && isVideo {
+                return "\"\(saved.name)\" exports photos only."
+            }
+            return nil
+        }
+        guard let definition = ExportPresetCatalog.definition(for: preset) else {
+            return nil
+        }
+        if definition.supports(isVideo: isVideo) {
+            return nil
+        }
+        let supportsPhoto = definition.supports(isVideo: false)
+        let supportsVideo = definition.supports(isVideo: true)
+        if supportsPhoto && !supportsVideo {
+            return "\(definition.title) exports photos only. Switch to Video for video clips."
+        }
+        if supportsVideo && !supportsPhoto {
+            return "\(definition.title) exports video only. Switch to Photo for still photos."
+        }
+        return "\(definition.title) does not support this media type."
+    }
+
     public enum Progress: Sendable {
         case analysing(Double)
         case encoding(Double)

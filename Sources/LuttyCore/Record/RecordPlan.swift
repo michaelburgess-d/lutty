@@ -383,7 +383,7 @@ public enum RecordDiskSpace {
             return nil
         }
 
-        if let available = VolumeSpace.availableBytes(for: probe) {
+        if let available = VolumeSpace.availableBytes(for: probe, includePurgeable: false) {
             return available
         }
 

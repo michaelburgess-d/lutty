@@ -240,11 +240,11 @@ enum CompositeCommands {
         let borderUpdate = try parseSolidBorderUpdate(command, existing: currentBorder)
         let shadowUpdate = try parseShadowUpdate(command, existing: currentShadow)
         let visualBorderUpdate = try parseVisualBorderUpdate(command, existing: currentVisualBorder)
-        let nextMirror = try command["mirror"].map { try parseBool($0, label: "mirror") }
+        let nextMirror = try command["mirror"].map { try parseCLIBool($0, option: "mirror", command: command) }
         let nextZIndex = try command["z-index"].map { try command.integer($0, in: -10_000...10_000, label: "z-index") }
         let nextOrder = try command["order"].map { try command.choice($0.lowercased(), from: ["front", "forward", "backward", "back"], label: "order") }
-        let nextLock = try command["lock"].map { try parseBool($0, label: "lock") }
-        let nextHide = try command["hide"].map { try parseBool($0, label: "hide") }
+        let nextLock = try command["lock"].map { try parseCLIBool($0, option: "lock", command: command) }
+        let nextHide = try command["hide"].map { try parseCLIBool($0, option: "hide", command: command) }
 
         let clearsStyleID = nextShape != nil
             || nextOpacity != nil
@@ -455,10 +455,10 @@ enum CompositeCommands {
                 }
             }
             let fontScale = try command["font-scale"].map { try command.number($0, in: 0.01...1.0, label: "font-scale") } ?? 0.36
-            let textColor = try command["text-color"].map { try validateHexColor($0, label: "text-color") } ?? "#FFFFFF"
+            let textColor = try command["text-color"].map { try parseCLIHexColor($0, option: "text-color", command: command, withHash: true) } ?? "#FFFFFF"
             let alignRaw = try command["align"].map { try command.choice($0.lowercased(), from: ["left", "center", "right"], label: "align") } ?? "center"
             let alignment = TextOverlay.Alignment(rawValue: alignRaw) ?? .center
-            let bgColor = try command["bg-color"].map { try validateHexColor($0, label: "bg-color") }
+            let bgColor = try command["bg-color"].map { try parseCLIHexColor($0, option: "bg-color", command: command, withHash: true) }
             let bgCorner = try command["bg-corner"].map { try command.number($0, in: 0...0.5, label: "bg-corner") } ?? 0.20
             let padding = try command["padding"].map { try command.number($0, in: 0...0.45, label: "padding") } ?? 0.16
             let spec = CompositeOverlayTextSpec(
@@ -490,9 +490,9 @@ enum CompositeCommands {
         let border = try parseSolidBorderUpdate(command, existing: nil)?.value
         let shadow = try parseShadowUpdate(command, existing: nil)?.value
         let visualBorder = try parseVisualBorderUpdate(command, existing: nil)?.value
-        let mirrored = try command["mirror"].map { try parseBool($0, label: "mirror") } ?? false
-        let locked = try command["lock"].map { try parseBool($0, label: "lock") } ?? false
-        let hidden = try command["hide"].map { try parseBool($0, label: "hide") } ?? false
+        let mirrored = try command["mirror"].map { try parseCLIBool($0, option: "mirror", command: command) } ?? false
+        let locked = try command["lock"].map { try parseCLIBool($0, option: "lock", command: command) } ?? false
+        let hidden = try command["hide"].map { try parseCLIBool($0, option: "hide", command: command) } ?? false
 
         let part = CompositeOverlayPart(
             id: partID,
@@ -993,7 +993,7 @@ enum CompositeCommands {
         }
         let color: String
         if let rawColor {
-            color = try validateHexColor(rawColor, label: "border-color")
+            color = try parseCLIHexColor(rawColor, option: "border-color", command: command, withHash: true)
         } else {
             color = existing?.colorHex ?? "#FFFFFF"
         }
@@ -1103,7 +1103,7 @@ enum CompositeCommands {
             if ["none", "clear", "off"].contains(rawTint.lowercased()) {
                 spec.tintHex = nil
             } else {
-                spec.tintHex = try validateHexColor(rawTint, label: "border-tint")
+                spec.tintHex = try parseCLIHexColor(rawTint, option: "border-tint", command: command, withHash: true)
             }
         }
         if spec.isEmpty {
@@ -1222,7 +1222,7 @@ enum CompositeCommands {
             existingStart = region.startSeconds
             existingEnd = region.endSeconds
             existingLabel = project.sources[sIdx].label ?? region.label
-            existingRole = regionRole(for: project.sources[sIdx].role)
+            existingRole = CompositeProject.regionRole(for: project.sources[sIdx].role)
             parentSourcePath = project.sources[sIdx].path
         } else if let iIdx = ignoreIdx {
             let ignore = project.ignoreRegions[iIdx]
@@ -1289,7 +1289,7 @@ enum CompositeCommands {
 
             let requestedRole = try command["role"].map(parseRegionRole)
             let effectiveRole = requestedRole ?? existingRole
-            let requestedPresenter = try command["presenter"].map { try parseBool($0, label: "presenter") }
+            let requestedPresenter = try command["presenter"].map { try parseCLIBool($0, option: "presenter", command: command) }
             if requestedPresenter == true && effectiveRole != .camera {
                 throw CLIError.usage("--presenter true is only valid when the region role is camera.")
             }
@@ -1305,51 +1305,30 @@ enum CompositeCommands {
             // Apply geometry, time range, label, presenter, and role conversion cleanly.
             if let sIdx = sourceIdx {
                 let source = project.sources[sIdx]
-                let previousRole = source.role
-                if effectiveRole == .ignore {
-                    let style = hideOthersUpdate?.style ?? currentIgnoreStyle(in: project)
-                    let ignoreID = project.ignoreRegions.contains(where: { $0.id == source.id })
-                        ? project.nextIgnoreRegionID()
-                        : source.id
-                    let newIgnore = CompositeIgnoreRegion(
-                        id: ignoreID,
-                        sourcePath: source.path,
-                        rect: updatedRect,
-                        startSeconds: nextStart,
-                        endSeconds: nextEnd,
-                        label: updatedLabel ?? "Ignore",
-                        style: style
-                    )
-                    project.ignoreRegions.append(newIgnore)
-                    project = project.removingSourceRebalancingSingleRecordingAudio(id: source.id, baseDirectory: baseDir)
-                    effectiveRegionID = ignoreID
-                } else if let nextSourceRole = effectiveRole.sourceRole {
-                    project.sources[sIdx].role = nextSourceRole
-                    project.sources[sIdx].label = updatedLabel
-                    project.sources[sIdx].region?.rect = updatedRect
-                    project.sources[sIdx].region?.startSeconds = nextStart
-                    project.sources[sIdx].region?.endSeconds = nextEnd
-                    project.sources[sIdx].region?.label = updatedLabel
-                    if nextSourceRole != .camera {
-                        project.sources[sIdx].region?.isPresenter = false
-                    } else if let requestedPresenter {
-                        project.sources[sIdx].region?.isPresenter = requestedPresenter
+                if let converted = project.convertingRegionRole(
+                    sourceID: source.id,
+                    to: effectiveRole,
+                    baseDirectory: baseDir,
+                    ignoreStyle: hideOthersUpdate?.style ?? currentIgnoreStyle(in: project),
+                    preserveIDIfAvailable: true,
+                    rect: updatedRect,
+                    startSeconds: .some(nextStart),
+                    endSeconds: .some(nextEnd),
+                    label: .some(updatedLabel)
+                ) {
+                    project = converted.project
+                    effectiveRegionID = converted.effectiveRegionID
+                    if effectiveRole.sourceRole == .camera, let requestedPresenter {
+                        if let updatedIdx = project.sources.firstIndex(where: { $0.id == regionID }) {
+                            project.sources[updatedIdx].region?.isPresenter = requestedPresenter
+                        }
                         if requestedPresenter {
-                            clearCompetingPresenters(
-                                in: &project,
-                                keeping: regionID,
+                            project = project.clearingCompetingPresenters(
+                                except: regionID,
                                 startSeconds: nextStart,
                                 endSeconds: nextEnd
                             )
                         }
-                    }
-                    if previousRole != nextSourceRole {
-                        refreshSceneBindingsAfterRoleChange(
-                            in: &project,
-                            sourceID: regionID,
-                            previousRole: previousRole,
-                            newRole: nextSourceRole
-                        )
                     }
                 }
             } else if let iIdx = ignoreIdx {
@@ -1433,9 +1412,8 @@ enum CompositeCommands {
                         project.audio.primaryVoiceSourceID = newSource.id
                     }
                     if isPresenter {
-                        clearCompetingPresenters(
-                            in: &project,
-                            keeping: restoredSourceID,
+                        project = project.clearingCompetingPresenters(
+                            except: restoredSourceID,
                             startSeconds: nextStart,
                             endSeconds: nextEnd
                         )
@@ -1484,13 +1462,12 @@ enum CompositeCommands {
 
         let workflowPath: String?
         if let rawWorkflow = command["emit-workflow"] {
-            let stretches = reconstructStretches(
+            let stretches = project.reconstructingStretches(
                 for: parentSourcePath,
-                in: project,
                 baseDirectory: baseDir,
                 naturalSizes: naturalSizes,
                 sourceDurations: sourceDurations
-            )
+            ).stretches
             var steps: [AutomationCompositeStep] = [
                 AutomationCompositeStep(
                     title: removeRequested ? "Remove Recording Region" : "Update Recording Regions",
@@ -1812,8 +1789,8 @@ enum CompositeCommands {
                 draft.audio.primaryVoiceSourceID = primaryVoice
             }
 
-            let focusID = defaultFocusSourceID(in: draft.sources)
-            let secondaryID = defaultSecondarySourceID(in: draft.sources, excluding: focusID)
+            let focusID = draft.defaultFocusSourceID()
+            let secondaryID = draft.defaultSecondarySourceID(excluding: focusID)
             let titleCard: CompositeTitleCard? = layoutID == "title-card" ? CompositeTitleCard(title: name) : nil
             draft.scenes = [
                 CompositeScene(
@@ -1907,12 +1884,12 @@ enum CompositeCommands {
                 }
                 sourceID = trimmed
             } else {
-                sourceID = nextSourceID(for: role, existing: existingIDs)
+                sourceID = CompositeProject.uniqueSourceID(for: role, existing: existingIDs)
             }
 
             let offset = try command["offset"].map { try command.number($0, in: -86_400...86_400, label: "offset") } ?? 0
             let gain = try command["gain"].map { try command.number($0, in: 0...10, label: "gain") } ?? 1.0
-            let muted = try command["mute"].map { try parseBool($0, label: "mute") } ?? false
+            let muted = try command["mute"].map { try parseCLIBool($0, option: "mute", command: command) } ?? false
             let inputProfile = try command["input-profile"].flatMap(parseOptionalInputProfile)
             let label = command["label"] ?? url.deletingPathExtension().lastPathComponent
 
@@ -1981,7 +1958,7 @@ enum CompositeCommands {
                 project.audio.sourceLevels[id] = gain
             }
             if let rawMute = command["mute"] {
-                let muted = try parseBool(rawMute, label: "mute")
+                let muted = try parseCLIBool(rawMute, option: "mute", command: command)
                 project.sources[idx].audioMuted = muted
                 project.audio.sourceMuted[id] = muted
             }
@@ -2061,58 +2038,19 @@ enum CompositeCommands {
         let beforeProject = workingProject
 
         let baseDir: URL? = projectURL.map { effectiveBaseDirectory(for: workingProject, projectURL: $0) }
-        var existingPaths = Set(workingProject.sources.map {
-            $0.resolvedURL(relativeTo: baseDir).standardizedFileURL.path
-        })
-        var existingIDs = Set(workingProject.sources.map(\.id))
-        var addedSources: [CompositeSource] = []
-        var skippedDuplicates: [String] = []
-
-        for rawSelected in state.selected {
-            let resolvedPath = WorkspaceState.path(rawSelected)
-            let url = URL(fileURLWithPath: resolvedPath).standardizedFileURL
-            if existingPaths.contains(url.path) {
-                skippedDuplicates.append(url.path)
-                continue
-            }
-            try requireReadableFile(url.path)
-            let role = CompositeProject.inferSourceRole(for: url, existingSources: workingProject.sources)
-            let sourceID = CompositeProject.uniqueSourceID(for: role, existing: existingIDs)
-            existingIDs.insert(sourceID)
-            existingPaths.insert(url.path)
-            let isStill = MediaFormats.isStill(url)
-            let hasAudio = !isStill
-            let label = url.deletingPathExtension().lastPathComponent
-            let source = CompositeSource(
-                id: sourceID,
-                path: url.path,
-                role: role,
-                label: label,
-                offsetSeconds: 0,
-                durationSeconds: nil,
-                isStillImage: isStill,
-                hasAudio: hasAudio
-            )
-            workingProject.sources.append(source)
-            addedSources.append(source)
-            if workingProject.audio.primaryVoiceSourceID == nil && role == .voice {
-                workingProject.audio.primaryVoiceSourceID = sourceID
-            }
+        let selectedURLs = state.selected.map {
+            URL(fileURLWithPath: WorkspaceState.path($0)).standardizedFileURL
         }
-
         let fitLayout = command["fit-layout"] != nil || beforeProject.sources.isEmpty
-        if fitLayout && !workingProject.sources.isEmpty {
-            let recommended = CompositeProject.recommendedStarterLayoutID(for: workingProject.sources)
-            if workingProject.scenes.isEmpty {
-                workingProject.scenes = [CompositeScene(id: "scene-1", startSeconds: 0, layoutID: recommended)]
-            } else {
-                workingProject.scenes[0].layoutID = recommended
-                workingProject.scenes[0].customLayout = nil
-                if recommended != "title-card" {
-                    workingProject.scenes[0].titleCard = nil
-                }
-            }
-        }
+        let addResult = try workingProject.addingSmartSources(
+            selectedURLs,
+            baseDirectory: baseDir,
+            fitStarterLayout: fitLayout,
+            validateNewURL: { try requireReadableFile($0.path) }
+        )
+        workingProject = addResult.project
+        let addedSources = addResult.addedSources
+        let skippedDuplicates = addResult.skippedDuplicates
 
         let changed = workingProject != beforeProject || (projectURL != nil && !fileExisted)
         var historyRecorded = false
@@ -2202,7 +2140,7 @@ enum CompositeCommands {
 
             var titleCard: CompositeTitleCard?
             if layoutID == "title-card" || command["title"] != nil {
-                let bgHex = try command["background-hex"].map { try validateHexColor($0, label: "background-hex") } ?? "#111318"
+                let bgHex = try command["background-hex"].map { try parseCLIHexColor($0, option: "background-hex", command: command, withHash: true) } ?? "#111318"
                 titleCard = CompositeTitleCard(
                     title: command["title"] ?? command["name"] ?? project.name,
                     subtitle: command["subtitle"],
@@ -2275,7 +2213,7 @@ enum CompositeCommands {
                 if let speaker = command["speaker"] { card.speaker = speaker }
                 if let date = command["date"] { card.date = date }
                 if let hex = command["background-hex"] {
-                    card.background = .solid(hex: try validateHexColor(hex, label: "background-hex"))
+                    card.background = .solid(hex: try parseCLIHexColor(hex, option: "background-hex", command: command, withHash: true))
                 }
                 project.scenes[idx].titleCard = card
             }
@@ -2360,7 +2298,7 @@ enum CompositeCommands {
             }
             let time = parsedTime ?? 0
             let duration = parsedDuration ?? 3.0
-            let bgHex = try command["background-hex"].map { try validateHexColor($0, label: "background-hex") } ?? "#111318"
+            let bgHex = try command["background-hex"].map { try parseCLIHexColor($0, option: "background-hex", command: command, withHash: true) } ?? "#111318"
             let card = CompositeTitleCard(
                 title: title,
                 subtitle: command["subtitle"],
@@ -2475,7 +2413,7 @@ enum CompositeCommands {
             project.output.endPolicy = try parseEndPolicy(rawEndPolicy)
         }
         if let rawHalfScale = command["half-scale-preview"] {
-            project.output.halfScalePreview = try parseBool(rawHalfScale, label: "half-scale-preview")
+            project.output.halfScalePreview = try parseCLIBool(rawHalfScale, option: "half-scale-preview", command: command)
         }
 
         try saveProject(project, to: projectURL)
@@ -2924,14 +2862,6 @@ enum CompositeCommands {
         )
     }
 
-    private static func validateHexColor(_ raw: String, label: String) throws -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard CompositeRenderer.parseHexColor(trimmed) != nil else {
-            throw CLIError.usage("--\(label) must be a valid hex color (#RGB, #RRGGBB, or #RRGGBBAA); got '\(raw)'.")
-        }
-        return trimmed
-    }
-
     private static func loadProject(at rawPath: String) throws -> (project: CompositeProject, url: URL) {
         let url = URL(fileURLWithPath: WorkspaceState.path(rawPath))
         do {
@@ -3088,14 +3018,6 @@ enum CompositeCommands {
         return role
     }
 
-    private static func parseBool(_ raw: String, label: String) throws -> Bool {
-        switch raw.lowercased() {
-        case "true", "yes", "1", "on": return true
-        case "false", "no", "0", "off": return false
-        default: throw CLIError.usage("--\(label) must be true or false.")
-        }
-    }
-
     private static func parseOptionalInputProfile(_ raw: String) throws -> InputProfile? {
         let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if lower == "none" || lower == "auto" {
@@ -3187,16 +3109,6 @@ enum CompositeCommands {
         return stem.isEmpty ? "Untitled Composite" : stem
     }
 
-    private static func nextSourceID(for role: CompositeSourceRole, existing: Set<String>) -> String {
-        let base = role.rawValue
-        if !existing.contains(base) { return base }
-        var counter = 2
-        while existing.contains("\(base)-\(counter)") {
-            counter += 1
-        }
-        return "\(base)-\(counter)"
-    }
-
     private static func resolvedNewSceneID(_ requested: String?, in project: CompositeProject) throws -> String {
         let existing = Set(project.scenes.map(\.id))
         if let requested {
@@ -3235,16 +3147,6 @@ enum CompositeCommands {
                 return lhs.offset < rhs.offset
             }
             .map(\.element)
-    }
-
-    private static func defaultFocusSourceID(in sources: [CompositeSource]) -> String? {
-        if let screen = sources.first(where: { $0.role == .screen }) { return screen.id }
-        if let content = sources.first(where: { $0.role == .content }) { return content.id }
-        return sources.first(where: { $0.role == .camera })?.id
-    }
-
-    private static func defaultSecondarySourceID(in sources: [CompositeSource], excluding focusID: String?) -> String? {
-        sources.first { ($0.role == .content || $0.role == .screen) && $0.id != focusID }?.id
     }
 
     private static func defaultPrimaryVoiceID(in sources: [CompositeSource]) -> String? {
@@ -3527,26 +3429,8 @@ enum CompositeCommands {
         }
     }
 
-    private static func regionRole(for sourceRole: CompositeSourceRole) -> CompositeRegionRole {
-        switch sourceRole {
-        case .screen: .screen
-        case .camera: .camera
-        case .content, .background, .voice, .music: .content
-        }
-    }
-
     private static func currentIgnoreStyle(in project: CompositeProject) -> CompositeIgnoreRegion.Style {
         project.ignoreRegions.first?.style ?? .blur
-    }
-
-    private static func pixelSize(for rect: CompositeRect, naturalSize: CGSize?) -> CompositePixelSize {
-        guard let naturalSize, naturalSize.width > 0, naturalSize.height > 0 else {
-            return CompositePixelSize(width: 0, height: 0)
-        }
-        return CompositePixelSize(
-            width: max(1, Int((rect.width * Double(naturalSize.width)).rounded())),
-            height: max(1, Int((rect.height * Double(naturalSize.height)).rounded()))
-        )
     }
 
     private static func probeNaturalSizesAndDurations(
@@ -3595,7 +3479,7 @@ enum CompositeCommands {
             guard let region = source.region else { continue }
             let canonical = source.resolvedURL(relativeTo: baseDirectory).standardizedFileURL.path
             let natural = naturalSizes[source.id] ?? naturalSizes[source.path] ?? naturalSizes[canonical]
-            let px = pixelSize(for: region.rect, naturalSize: natural)
+            let px = CompositeProject.regionPixelSize(for: region.rect, naturalSize: natural)
             var item: [String: Any] = [
                 "id": source.id,
                 "role": source.role.rawValue,
@@ -3619,7 +3503,7 @@ enum CompositeCommands {
         for ignore in project.ignoreRegions {
             let canonical = CompositeSource.resolveFilePath(ignore.sourcePath, relativeTo: baseDirectory).standardizedFileURL.path
             let natural = naturalSizes[ignore.sourcePath] ?? naturalSizes[canonical]
-            let px = pixelSize(for: ignore.rect, naturalSize: natural)
+            let px = CompositeProject.regionPixelSize(for: ignore.rect, naturalSize: natural)
             entries.append([
                 "id": ignore.id,
                 "role": CompositeRegionRole.ignore.rawValue,
@@ -3637,169 +3521,6 @@ enum CompositeCommands {
             ])
         }
         return entries
-    }
-
-    private static func clearCompetingPresenters(
-        in project: inout CompositeProject,
-        keeping targetID: String,
-        startSeconds: Double?,
-        endSeconds: Double?
-    ) {
-        for idx in project.sources.indices where project.sources[idx].role == .camera && project.sources[idx].region != nil {
-            let sameStretch = project.sources[idx].region?.startSeconds == startSeconds
-                && project.sources[idx].region?.endSeconds == endSeconds
-            if sameStretch {
-                let isTarget = project.sources[idx].id == targetID
-                project.sources[idx].region?.isPresenter = isTarget
-            }
-        }
-        let targetSource = project.source(forID: targetID)
-        let targetRegion = targetSource?.region
-        for sIdx in project.scenes.indices {
-            guard project.scenes[sIdx].layoutID != "title-card", project.scenes[sIdx].titleCard == nil else {
-                continue
-            }
-            let t = project.scenes[sIdx].startSeconds
-            let native = targetSource.map { CompositeProject.nativeTime(for: $0, atMasterSeconds: t) } ?? t
-            if targetRegion?.covers(timeSeconds: native) ?? true {
-                project.scenes[sIdx].cameraSourceID = targetID
-            }
-        }
-    }
-
-    private static func refreshSceneBindingsAfterRoleChange(
-        in project: inout CompositeProject,
-        sourceID: String,
-        previousRole: CompositeSourceRole,
-        newRole: CompositeSourceRole
-    ) {
-        guard let updatedSource = project.source(forID: sourceID) else { return }
-        for sIdx in project.scenes.indices {
-            guard project.scenes[sIdx].layoutID != "title-card", project.scenes[sIdx].titleCard == nil else {
-                continue
-            }
-            let t = project.scenes[sIdx].startSeconds
-            let native = CompositeProject.nativeTime(for: updatedSource, atMasterSeconds: t)
-            let isActive = updatedSource.region?.covers(timeSeconds: native) ?? true
-
-            if previousRole == .camera && newRole != .camera {
-                if project.scenes[sIdx].cameraSourceID == sourceID {
-                    project.scenes[sIdx].cameraSourceID = project.defaultCameraSourceID(at: t)
-                }
-                if (newRole == .screen || newRole == .content), isActive, project.scenes[sIdx].focusSourceID == nil {
-                    project.scenes[sIdx].focusSourceID = sourceID
-                }
-            } else if (previousRole == .screen || previousRole == .content) && newRole == .camera {
-                if project.scenes[sIdx].focusSourceID == sourceID {
-                    let nextFocus = project.defaultFocusSourceID(at: t)
-                    project.scenes[sIdx].focusSourceID = (nextFocus == sourceID) ? nil : nextFocus
-                }
-                if project.scenes[sIdx].secondarySourceID == sourceID {
-                    project.scenes[sIdx].secondarySourceID = project.defaultSecondarySourceID(
-                        excluding: project.scenes[sIdx].focusSourceID,
-                        at: t
-                    )
-                }
-                if isActive && project.scenes[sIdx].cameraSourceID == nil {
-                    project.scenes[sIdx].cameraSourceID = sourceID
-                }
-            }
-        }
-    }
-
-    private static func reconstructStretches(
-        for recordingPath: String,
-        in project: CompositeProject,
-        baseDirectory: URL,
-        naturalSizes: [String: CGSize],
-        sourceDurations: [String: CMTime]
-    ) -> [CompositeRegionStretch] {
-        let canonical = CompositeSource.resolveFilePath(recordingPath, relativeTo: baseDirectory).standardizedFileURL.path
-        let matchingSources = project.sources.filter {
-            $0.resolvedURL(relativeTo: baseDirectory).standardizedFileURL.path == canonical
-        }
-        let matchingIgnores = project.ignoreRegions.filter {
-            CompositeSource.resolveFilePath($0.sourcePath, relativeTo: baseDirectory).standardizedFileURL.path == canonical
-        }
-
-        let effectiveDuration: Double = {
-            if let probed = matchingSources.compactMap({ sourceDurations[$0.id]?.seconds }).first(where: { $0.isFinite && $0 > 0 }) {
-                return probed
-            }
-            if let stored = matchingSources.compactMap(\.durationSeconds).first(where: { $0.isFinite && $0 > 0 }) {
-                return stored
-            }
-            let maxRegionEnd = (
-                matchingSources.compactMap { $0.region?.endSeconds } + matchingIgnores.compactMap(\.endSeconds)
-            ).filter { $0.isFinite && $0 > 0 }.max()
-            return max(maxRegionEnd ?? 1.0, 1.0)
-        }()
-
-        let frameSize = naturalSizes[canonical]
-            ?? naturalSizes[recordingPath]
-            ?? matchingSources.compactMap({ naturalSizes[$0.id] }).first
-
-        struct RangeKey: Hashable {
-            let startMS: Int64
-            let endMS: Int64
-        }
-        var grouped: [RangeKey: (start: Double, end: Double, regions: [CompositeDetectedRegion], activeSpeaker: String?)] = [:]
-
-        func keyFor(start: Double?, end: Double?) -> (RangeKey, Double, Double) {
-            let s = max(0, start ?? 0)
-            let e = max(s + 0.1, end ?? effectiveDuration)
-            let k = RangeKey(startMS: Int64((s * 1000).rounded()), endMS: Int64((e * 1000).rounded()))
-            return (k, s, e)
-        }
-
-        for src in matchingSources {
-            let rect = src.region?.rect ?? .full
-            let (key, s, e) = keyFor(start: src.region?.startSeconds, end: src.region?.endSeconds)
-            let detected = CompositeDetectedRegion(
-                id: src.id,
-                role: regionRole(for: src.role),
-                rect: rect,
-                pixelSize: pixelSize(for: rect, naturalSize: frameSize),
-                confidence: src.region?.confidence ?? 1.0,
-                label: src.label ?? src.region?.label,
-                isPresenter: src.region?.isPresenter ?? false
-            )
-            var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil)
-            entry.regions.append(detected)
-            if detected.isPresenter && entry.activeSpeaker == nil {
-                entry.activeSpeaker = detected.id
-            }
-            grouped[key] = entry
-        }
-
-        for ignore in matchingIgnores {
-            let (key, s, e) = keyFor(start: ignore.startSeconds, end: ignore.endSeconds)
-            let detected = CompositeDetectedRegion(
-                id: ignore.id,
-                role: .ignore,
-                rect: ignore.rect,
-                pixelSize: pixelSize(for: ignore.rect, naturalSize: frameSize),
-                confidence: 1.0,
-                label: ignore.label ?? "Ignore"
-            )
-            var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil)
-            entry.regions.append(detected)
-            grouped[key] = entry
-        }
-
-        let sortedEntries = grouped.values.sorted { lhs, rhs in
-            if lhs.start != rhs.start { return lhs.start < rhs.start }
-            return lhs.end < rhs.end
-        }
-        return sortedEntries.enumerated().map { idx, entry in
-            CompositeRegionStretch(
-                id: "stretch-\(idx + 1)",
-                startSeconds: entry.start,
-                endSeconds: entry.end,
-                regions: entry.regions,
-                activeSpeakerRegionID: entry.activeSpeaker
-            )
-        }
     }
 
     private static func mapProjectError(_ error: CompositeProjectError) -> CLIError {

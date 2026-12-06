@@ -1458,6 +1458,61 @@ public enum RetouchDustDetector {
         return results
     }
 
+    /// Converts a single detected dust candidate into a validated `.spotHeal` `RetouchOperation`.
+    public static func makeSpotHealOperation(from candidate: RetouchDustCandidate) -> RetouchOperation? {
+        let clampedRadius = min(
+            RetouchStroke.radiusRange.upperBound,
+            max(RetouchStroke.radiusRange.lowerBound, candidate.radius)
+        )
+        var offset = candidate.sourceOffset
+        var origin: CGPoint?
+        if let off = offset,
+           off.x.isFinite, off.y.isFinite, off != .zero,
+           (-1...1).contains(off.x), (-1...1).contains(off.y) {
+            let donor = CGPoint(x: candidate.center.x + off.x, y: candidate.center.y + off.y)
+            if (0...1).contains(donor.x), (0...1).contains(donor.y) {
+                origin = donor
+            } else {
+                offset = nil
+            }
+        } else {
+            offset = nil
+        }
+        guard let stroke = try? RetouchStroke(
+            tool: .spotHeal,
+            points: [RetouchPoint(point: candidate.center)],
+            radius: clampedRadius,
+            hardness: 0.6,
+            spacing: 0.15,
+            opacity: 1.0,
+            flow: 1.0,
+            aligned: false,
+            blendMode: .normal,
+            sourceOrigin: origin,
+            sourceOffset: offset
+        ) else {
+            return nil
+        }
+        return .stroke(stroke)
+    }
+
+    /// Converts up to `limit` detected dust candidates into validated `.spotHeal` `RetouchOperation` values.
+    public static func makeSpotHealOperations(
+        from candidates: [RetouchDustCandidate],
+        limit: Int = RetouchOperation.maximumCount
+    ) -> [RetouchOperation] {
+        guard limit > 0 else { return [] }
+        var operations: [RetouchOperation] = []
+        operations.reserveCapacity(min(candidates.count, limit))
+        for candidate in candidates {
+            if operations.count >= limit { break }
+            if let op = makeSpotHealOperation(from: candidate) {
+                operations.append(op)
+            }
+        }
+        return operations
+    }
+
     private static func boxBlur(_ input: [Float], width: Int, height: Int, radius: Int) -> [Float] {
         var temp = [Float](repeating: 0, count: width * height)
         var output = [Float](repeating: 0, count: width * height)

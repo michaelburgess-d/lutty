@@ -217,7 +217,10 @@ struct BatchPrimaryActionHeader: View {
                 consequence: exportInfo.consequence,
                 blockedReason: exportBlockedReason,
                 identifier: "lutty.batch.primaryExport",
-                trailingActions: workspace.exportJobs.isEmpty ? nil : AnyView(
+                action: workspace.exportBatch
+            )
+            .trailingActions {
+                if !workspace.exportJobs.isEmpty {
                     LuttyIconButton(
                         title: "Queue (\(workspace.exportJobs.count))",
                         systemImage: "tray.full",
@@ -226,14 +229,15 @@ struct BatchPrimaryActionHeader: View {
                     ) {
                         workspace.page = .export
                     }
-                ),
-                banner: combinedModelReport.isReady ? nil : AnyView(
+                }
+            }
+            .banner {
+                if !combinedModelReport.isReady {
                     ModelPreflightHeaderBanner(report: combinedModelReport, showsSummary: showsBannerSummary) {
                         workspace.downloadRequiredModels(from: combinedModelReport)
                     }
-                ),
-                action: workspace.exportBatch
-            )
+                }
+            }
             .tutorialTarget(.batchExport)
         }
         .padding(.bottom, 4)
@@ -780,6 +784,13 @@ struct BatchPanel: View {
         }
     }
 
+    private struct WorkflowBranchPill: Identifiable {
+        let id: String
+        let label: String
+        let count: Int
+        let paths: [String]
+    }
+
     /// The saved workflow to apply, with a dry-run Preview and optional Graph pipeline view.
     /// Workflows' Use in Batch chooses one here.
     @ViewBuilder
@@ -798,19 +809,7 @@ struct BatchPanel: View {
         if let workflow = automation.batchWorkflow {
             let maskWarnings = workflow.smartMaskWarnings()
             let report = (automation.dryRunWorkflowID == workflow.id) ? automation.dryRunReport : nil
-            let detailParts: [String] = {
-                var parts: [String] = []
-                if !maskWarnings.isEmpty {
-                    parts.append("\(maskWarnings.count) \(maskWarnings.count == 1 ? "warning" : "warnings")")
-                }
-                if let report {
-                    parts.append("Flow \(report.completedItems) matched")
-                } else if workflow.hasBranchingGraph {
-                    let nodeCount = workflow.effectiveGraph.nodes.count(where: { !$0.isInput })
-                    parts.append("\(nodeCount) \(nodeCount == 1 ? "node" : "nodes")")
-                }
-                return parts
-            }()
+            let detailSummary = workflowDetailsSummary(workflow: workflow, maskWarnings: maskWarnings, report: report)
 
             HStack(spacing: LuttyTheme.rowSpacing) {
                 LuttyIconButton(title: "Preview", systemImage: "eye",
@@ -830,121 +829,169 @@ struct BatchPanel: View {
             LuttyDisclosure(
                 "Details",
                 id: "batch.apply.details",
-                detail: detailParts.isEmpty ? nil : detailParts.joined(separator: " · "),
+                detail: detailSummary,
                 level: .group
             ) {
-                LuttySegments(
-                    title: "Batch Pipeline View",
-                    selection: $automation.batchViewMode,
-                    choices: WorkflowViewMode.allCases.map { .init($0, $0.title) },
-                    showsTitle: true,
-                    symbol: { $0.symbol }
-                )
-                ForEach(maskWarnings, id: \.self) { warning in
-                    LuttyRowNote(warning)
-                }
-                HStack(spacing: LuttyTheme.rowSpacing) {
-                    LuttyIconButton(title: automation.dryRunRunning ? "Flow…" : "Preview Flow",
-                                    systemImage: "play.circle",
-                                    detail: "Inspect live branch counts across the active media selection.",
-                                    showsTitle: true) {
-                        workspace.runWorkflowDryRun()
-                    }
-                    .disabled(workspace.workflowDryRunTargets.isEmpty || automation.dryRunRunning)
-
-                    if automation.batchViewMode == .graph {
-                        LuttyIconButton(title: "Edit in Workflows", systemImage: "pencil",
-                                        detail: "Open this workflow in Workflows › Graph to edit nodes and branches.",
-                                        showsTitle: true) {
-                            workspace.openBatchWorkflowInGraphEditor(selectingNodeID: automation.selectedBatchNodeID)
-                        }
-                    }
-                }
-                if automation.batchViewMode == .graph,
-                   let nodeID = automation.selectedBatchNodeID,
-                   let node = workflow.effectiveGraph.node(id: nodeID) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(node.displayTitle)
-                                .font(LuttyTheme.secondaryFont.weight(.semibold))
-                            Spacer(minLength: 4)
-                            Text(node.preflightStatus.displayTitle)
-                                .font(LuttyTheme.captionFont)
-                                .foregroundStyle(LuttyTheme.secondary)
-                        }
-                        Text(node.parameterSummary(availableStyleTitles: workspace.workflowStyleTitles))
-                            .font(LuttyTheme.captionFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(LuttyTheme.rowSpacing)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
-                }
-                if let report {
-                    let graph = workflow.effectiveGraph
-                    let branchPills: [(id: String, label: String, count: Int, paths: [String])] = graph.nodes.flatMap { node -> [(String, String, Int, [String])] in
-                        guard let countsByPort = report.portCounts[node.id], !countsByPort.isEmpty else { return [] }
-                        switch node.kind {
-                        case .ifElse:
-                            return [WorkflowPort.trueBranch, .falseBranch].compactMap { port in
-                                let c = countsByPort[port.rawToken] ?? 0
-                                guard c > 0 else { return nil }
-                                let name = port == .trueBranch ? "True" : "False"
-                                let paths = report.portItems[node.id]?[port.rawToken] ?? []
-                                return ("\(node.id.uuidString):\(port.rawToken)", "\(node.displayTitle) · \(name) (\(c))", c, paths)
-                            }
-                        case .switchRoute(let cases):
-                            let ports = (0..<cases.count).map { WorkflowPort.route($0) } + [.elseBranch]
-                            return ports.compactMap { port in
-                                let c = countsByPort[port.rawToken] ?? 0
-                                guard c > 0 else { return nil }
-                                let name: String
-                                if case .route(let idx) = port, cases.indices.contains(idx) {
-                                    name = cases[idx].label
-                                } else {
-                                    name = "Else"
-                                }
-                                let paths = report.portItems[node.id]?[port.rawToken] ?? []
-                                return ("\(node.id.uuidString):\(port.rawToken)", "\(node.displayTitle) · \(name) (\(c))", c, paths)
-                            }
-                        default:
-                            return []
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Flow: \(report.completedItems) matched"
-                             + (report.filteredOutItems > 0 ? ", \(report.filteredOutItems) filtered out" : "")
-                             + (report.failedItems > 0 ? ", \(report.failedItems) failed" : ""))
-                            .font(LuttyTheme.captionFont.weight(.medium))
-                            .foregroundStyle(LuttyTheme.secondary)
-                        if !branchPills.isEmpty {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 5)], alignment: .leading, spacing: 5) {
-                                ForEach(branchPills, id: \.id) { pill in
-                                    Button {
-                                        workspace.selectRoutedWorkflowFiles(pill.paths, label: pill.label)
-                                    } label: {
-                                        Text(pill.label)
-                                            .font(LuttyTheme.captionFont.weight(.medium))
-                                            .foregroundStyle(LuttyTheme.accent)
-                                            .lineLimit(1)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 3)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.badgeCornerRadius) }
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    }
-                }
+                workflowDetailsContent(workflow: workflow, maskWarnings: maskWarnings, report: report)
             }
         } else {
             LuttyIconButton(title: "Preview", systemImage: "eye",
                             detail: "Check which selected files the workflow can run on. Nothing is changed.",
                             showsTitle: true) {}
                 .disabled(true)
+        }
+    }
+
+    private func workflowDetailsSummary(
+        workflow: AutomationWorkflow,
+        maskWarnings: [String],
+        report: WorkflowDryRunReport?
+    ) -> String? {
+        var parts: [String] = []
+        if !maskWarnings.isEmpty {
+            parts.append("\(maskWarnings.count) \(maskWarnings.count == 1 ? "warning" : "warnings")")
+        }
+        if let report {
+            parts.append("Flow \(report.completedItems) matched")
+        } else if workflow.hasBranchingGraph {
+            let nodeCount = workflow.effectiveGraph.nodes.count(where: { !$0.isInput })
+            parts.append("\(nodeCount) \(nodeCount == 1 ? "node" : "nodes")")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private func workflowDetailsContent(
+        workflow: AutomationWorkflow,
+        maskWarnings: [String],
+        report: WorkflowDryRunReport?
+    ) -> some View {
+        LuttySegments(
+            title: "Batch Pipeline View",
+            selection: $automation.batchViewMode,
+            choices: WorkflowViewMode.allCases.map { .init($0, $0.title) },
+            showsTitle: true,
+            symbol: { $0.symbol }
+        )
+        ForEach(maskWarnings, id: \.self) { warning in
+            LuttyRowNote(warning)
+        }
+        HStack(spacing: LuttyTheme.rowSpacing) {
+            LuttyIconButton(title: automation.dryRunRunning ? "Flow…" : "Preview Flow",
+                            systemImage: "play.circle",
+                            detail: "Inspect live branch counts across the active media selection.",
+                            showsTitle: true) {
+                workspace.runWorkflowDryRun()
+            }
+            .disabled(workspace.workflowDryRunTargets.isEmpty || automation.dryRunRunning)
+
+            if automation.batchViewMode == .graph {
+                LuttyIconButton(title: "Edit in Workflows", systemImage: "pencil",
+                                detail: "Open this workflow in Workflows › Graph to edit nodes and branches.",
+                                showsTitle: true) {
+                    workspace.openBatchWorkflowInGraphEditor(selectingNodeID: automation.selectedBatchNodeID)
+                }
+            }
+        }
+        if automation.batchViewMode == .graph,
+           let nodeID = automation.selectedBatchNodeID,
+           let node = workflow.effectiveGraph.node(id: nodeID) {
+            selectedWorkflowNodeCard(node: node)
+        }
+        if let report {
+            workflowDryRunReportView(workflow: workflow, report: report)
+        }
+    }
+
+    private func selectedWorkflowNodeCard(node: WorkflowNode) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(node.displayTitle)
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                Spacer(minLength: 4)
+                Text(node.preflightStatus.displayTitle)
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+            }
+            Text(node.parameterSummary(availableStyleTitles: workspace.workflowStyleTitles))
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(LuttyTheme.rowSpacing)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+    }
+
+    private func workflowDryRunReportView(workflow: AutomationWorkflow, report: WorkflowDryRunReport) -> some View {
+        let branchPills = workflowBranchPills(workflow: workflow, report: report)
+        return VStack(alignment: .leading, spacing: 5) {
+            Text("Flow: \(report.completedItems) matched"
+                 + (report.filteredOutItems > 0 ? ", \(report.filteredOutItems) filtered out" : "")
+                 + (report.failedItems > 0 ? ", \(report.failedItems) failed" : ""))
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .foregroundStyle(LuttyTheme.secondary)
+            if !branchPills.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 5)], alignment: .leading, spacing: 5) {
+                    ForEach(branchPills) { pill in
+                        Button {
+                            workspace.selectRoutedWorkflowFiles(pill.paths, label: pill.label)
+                        } label: {
+                            Text(pill.label)
+                                .font(LuttyTheme.captionFont.weight(.medium))
+                                .foregroundStyle(LuttyTheme.accent)
+                                .lineLimit(1)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.badgeCornerRadius) }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private func workflowBranchPills(workflow: AutomationWorkflow, report: WorkflowDryRunReport) -> [WorkflowBranchPill] {
+        workflow.effectiveGraph.nodes.flatMap { node -> [WorkflowBranchPill] in
+            guard let countsByPort = report.portCounts[node.id], !countsByPort.isEmpty else { return [] }
+            switch node.kind {
+            case .ifElse:
+                return [WorkflowPort.trueBranch, .falseBranch].compactMap { port in
+                    let c = countsByPort[port.rawToken] ?? 0
+                    guard c > 0 else { return nil }
+                    let name = port == .trueBranch ? "True" : "False"
+                    let paths = report.portItems[node.id]?[port.rawToken] ?? []
+                    return WorkflowBranchPill(
+                        id: "\(node.id.uuidString):\(port.rawToken)",
+                        label: "\(node.displayTitle) · \(name) (\(c))",
+                        count: c,
+                        paths: paths
+                    )
+                }
+            case .switchRoute(let cases):
+                let ports = (0..<cases.count).map { WorkflowPort.route($0) } + [.elseBranch]
+                return ports.compactMap { port in
+                    let c = countsByPort[port.rawToken] ?? 0
+                    guard c > 0 else { return nil }
+                    let name: String
+                    if case .route(let idx) = port, cases.indices.contains(idx) {
+                        name = cases[idx].label
+                    } else {
+                        name = "Else"
+                    }
+                    let paths = report.portItems[node.id]?[port.rawToken] ?? []
+                    return WorkflowBranchPill(
+                        id: "\(node.id.uuidString):\(port.rawToken)",
+                        label: "\(node.displayTitle) · \(name) (\(c))",
+                        count: c,
+                        paths: paths
+                    )
+                }
+            default:
+                return []
+            }
         }
     }
 

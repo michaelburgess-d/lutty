@@ -91,13 +91,7 @@ extension Workspace {
                     self.objectWillChange.send()
                 }
             }
-        recordLiveTrayObserver = Publishers.Merge4(
-            recordWorkspace.$elapsed
-                .map { Int($0) }
-                .removeDuplicates()
-                .dropFirst()
-                .filter { [weak recordWorkspace] _ in recordWorkspace?.phase == .recording }
-                .map { _ in () },
+        recordLiveTrayObserver = Publishers.Merge3(
             recordWorkspace.$plan
                 .map { $0?.nextTakeNumber }
                 .removeDuplicates()

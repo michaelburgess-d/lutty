@@ -52,7 +52,7 @@ enum TutorialTarget: Hashable {
     case reelExport
     /// Workflow recording started on the tutorial's source.
     case record
-    /// Workflow recording paused. Mark the recording badge (`AutomationRecordingBadge`), which shows on every tab.
+    /// Workflow recording paused. Mark the recording badge, which shows on every tab.
     case pause
     /// The workflow draft was saved.
     case saveWorkflow

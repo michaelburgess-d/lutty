@@ -2,7 +2,7 @@
 """UX-205 static theme-literal drift check for Sources/LuttyApp/.
 
 No build needed. Reads Sources/LuttyApp/**/*.swift and flags un-tokenised visual
-literals outside `enum LuttyTheme` (in LuttySettings.swift) and an explicit,
+literals outside `enum LuttyTheme` (in LuttyTheme.swift) and an explicit,
 documented domain allowlist:
   1. Raw font sizes: `.font(.system(size: ...))` and `Font.system(size: ...)` not
      referencing `LuttyTheme.*`.
@@ -173,7 +173,7 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         reason="Default text-overlay hex colour for Record scenes (output content, not app chrome).",
     ),
     AllowlistEntry(
-        path_suffix="Sources/LuttyApp/EditorControls.swift",
+        path_suffix="Sources/LuttyApp/LuttyChromeKit.swift",
         categories=frozenset({"raw-color-literal"}),
         bucket="user_swatch_preset",
         reason="Default hex placeholder and sRGB hex parser in shared LuttyColorSwatchRow (output content, not chrome).",
@@ -205,6 +205,7 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
 # Forwarding parameter names inside shared surface primitives (not un-tokenised magic numbers).
 FORWARDED_RADIUS_FILES: frozenset[str] = frozenset({
     "LuttySettings.swift",
+    "LuttyTheme.swift",
 })
 
 

@@ -1092,7 +1092,14 @@ final class RecordWorkspace: ObservableObject {
 
     // MARK: Recording
 
-    @RecordMeterElapsedForwarding private(set) var elapsed: TimeInterval
+    var elapsed: TimeInterval {
+        get { meters.elapsed }
+        set {
+            if meters.elapsed != newValue {
+                meters.elapsed = newValue
+            }
+        }
+    }
     @Published private(set) var faults: [RecordFault] = []
     @Published private(set) var marks: [RecordMark] = []
     @Published private(set) var cueCount = 0
@@ -1258,9 +1265,7 @@ final class RecordWorkspace: ObservableObject {
 
     init(jobs: BackgroundJobs) {
         self.jobs = jobs
-        let meters = RecordMeterStore()
-        self.meters = meters
-        self._elapsed = RecordMeterElapsedForwarding(store: meters)
+        self.meters = RecordMeterStore()
         let saved = LuttySettings.shared.record
         let initialLayout = saved.layoutID.flatMap { id in Self.layoutOptions.contains { $0.id == id } ? id : nil } ?? "presenter"
         self.composite = CompositeWorkspace(jobs: jobs, initialLayoutID: initialLayout)

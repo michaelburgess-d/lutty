@@ -113,7 +113,9 @@ final class OpticalFlowSession {
                 return current.timedOut
             }
             if shouldEndRetiredSession {
-                processor.endSession()
+                DispatchQueue.global(qos: .utility).async { [self] in
+                    self.processor.endSession()
+                }
             }
             withExtendedLifetime(retainedDestination) {}
         }

@@ -83,6 +83,9 @@ APP = "Sources/LuttyApp"
 # is expected; call sites across Sources/LuttyApp/ are audited instead.
 WRAPPER_DEF_FILES: frozenset[str] = frozenset({
     "EditorControls.swift",
+    "LuttyChromeKit.swift",
+    "LuttySettingsRows.swift",
+    "LuttySliders.swift",
     "OptionTooltip.swift",
 })
 

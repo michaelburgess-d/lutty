@@ -220,12 +220,7 @@ struct AutomationPanel: View {
                     systemImage: "checkmark.circle",
                     consequence: runConsequenceLine,
                     blockedReason: primaryBlockedReason,
-                    identifier: "lutty.workflows.primaryAction",
-                    banner: modelReport.isReady ? nil : AnyView(
-                        ModelPreflightHeaderBanner(report: modelReport, showsSummary: !summaryShownInBlocker) {
-                            workspace.downloadRequiredModels(from: modelReport)
-                        }
-                    )
+                    identifier: "lutty.workflows.primaryAction"
                 ) {
                     executeCurrentScope(purpose: .apply)
                 }
@@ -251,6 +246,13 @@ struct AutomationPanel: View {
                     }
                     .disabled(!canPreview)
                     .accessibilityIdentifier("lutty.workflows.preview")
+                }
+                .banner {
+                    if !modelReport.isReady {
+                        ModelPreflightHeaderBanner(report: modelReport, showsSummary: !summaryShownInBlocker) {
+                            workspace.downloadRequiredModels(from: modelReport)
+                        }
+                    }
                 }
                 .tutorialTarget(.runWorkflow)
             }

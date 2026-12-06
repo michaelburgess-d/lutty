@@ -75,7 +75,6 @@ extension Workspace {
         let activeUserPreset = (!ignoreSelectedUserPreset && preset == exportTarget) ? selectedUserExportPreset : nil
         let effectiveTarget = activeUserPreset.flatMap { ExportTarget(rawValue: $0.basePreset) } ?? preset
         let effectiveID = activeUserPreset?.id ?? preset.rawValue
-        let effectiveTitle = activeUserPreset?.name ?? preset.title
 
         if isCarouselSplitActive && preset == exportTarget && activeUserPreset == nil && scope != .current {
             return "Carousel split exports the current still photo. Choose Current file under Export which files."
@@ -96,17 +95,11 @@ extension Workspace {
                 let kindLabel = activeUserPreset.mediaKind == .video ? "video" : "photos"
                 return "\"\(activeUserPreset.name)\" exports \(kindLabel) only."
             }
-            if preset == .instagramReel {
-                return "Instagram Reel exports video only. Choose Instagram Story or Instagram Feed for photos."
-            }
-            if preset == .instagramPortrait {
-                return "Instagram Feed (3:4) exports photos only. Choose Instagram Feed (4:5) or Instagram Reel for video."
-            }
-            if preset.supports(.photo) && !preset.supports(.video) {
-                return "\(effectiveTitle) exports photos only. Switch to Video for video clips."
-            }
-            if preset.supports(.video) && !preset.supports(.photo) {
-                return "\(effectiveTitle) exports video only. Switch to Photo for still photos."
+            if let reason = ProductionExport.incompatibilityReason(
+                preset: preset.rawValue,
+                isVideo: GradeEngine.isVideo(scoped[0])
+            ) {
+                return reason
             }
         }
         if !ignoreSelectedUserPreset, preset == exportTarget, !scoped.isEmpty {
@@ -321,7 +314,7 @@ extension Workspace {
         let overrideDirectory = batch ? nil : (quick == nil ? exportDirectory : quick?.destination)
         let effectivePresetID = userPreset?.id ?? preset.rawValue
         let effectivePresetTitle = userPreset?.name ?? preset.title
-        let filenameSlug = Self.exportPresetFilenameSlug(effectivePresetID)
+        let filenameSlug = ProductionExport.presetFilenameSlug(effectivePresetID)
         var pending: [AppExportJob] = []
         var skipped: [String] = []
         var names = ExportNames(reserving: reservedExportDestinations)
@@ -756,7 +749,7 @@ extension Workspace {
                 return
             }
             let total = exportJobs[index].carouselSplitOutputs.count
-            let slug = Self.exportPresetFilenameSlug(exportJobs[index].effectivePresetID)
+            let slug = ProductionExport.presetFilenameSlug(exportJobs[index].effectivePresetID)
             let stem = exportJobs[index].source.deletingPathExtension().lastPathComponent + "__" + slug
             let outputs = (1...total).map { slideIndex in
                 names.allocateNumbered(in: folder, index: slideIndex, total: total, stem: stem, ext: "jpg")
@@ -1040,7 +1033,7 @@ extension Workspace {
         let scoped = exportScopedURLs(for: exportScope)
         guard !scoped.isEmpty else { return nil }
         let presetID = activeExportPresetID
-        let slug = Self.exportPresetFilenameSlug(presetID)
+        let slug = ProductionExport.presetFilenameSlug(presetID)
         if isCarouselSplitActive, exportScope == .current, let source = selection {
             let stem = source.deletingPathExtension().lastPathComponent
             let firstSlide = ExportNames.numberedPrefix(index: 1, total: carouselSplitSlides) + "\(stem)__\(slug).jpg"
@@ -1091,7 +1084,7 @@ extension Workspace {
                     totalOutputs += formats.count
                     if firstExample == nil, let ext = formats.first {
                         let stem = source.deletingPathExtension().lastPathComponent
-                        let slug = Self.exportPresetFilenameSlug(member.preset)
+                        let slug = ProductionExport.presetFilenameSlug(member.preset)
                         firstExample = "\(stem)__\(slug).\(ext)"
                     }
                 }
@@ -1116,7 +1109,7 @@ extension Workspace {
                 totalOutputs += formats.count
                 if firstExample == nil, let ext = formats.first {
                     let stem = source.deletingPathExtension().lastPathComponent
-                    let slug = Self.exportPresetFilenameSlug(presetID)
+                    let slug = ProductionExport.presetFilenameSlug(presetID)
                     firstExample = "\(stem)__\(slug).\(ext)"
                 }
             }

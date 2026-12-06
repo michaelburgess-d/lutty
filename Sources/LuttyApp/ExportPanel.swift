@@ -295,10 +295,15 @@ struct ExportPrimaryActionHeader: View {
             blockedReason: primaryBlockedReason,
             identifier: "lutty.export.primaryAction",
             isBusy: pendingExport,
-            topAccessory: workspace.exportScope == .current ? AnyView(
+            action: { workspace.export() }
+        )
+        .topAccessory {
+            if workspace.exportScope == .current {
                 EditsSummaryLine(workspace: workspace, prefix: "Exports this file with:")
-            ) : nil,
-            trailingActions: hasTrailing ? AnyView(
+            }
+        }
+        .trailingActions {
+            if hasTrailing {
                 HStack(spacing: 6) {
                     if let quickTitle {
                         LuttyIconButton(
@@ -317,8 +322,10 @@ struct ExportPrimaryActionHeader: View {
                         ShareButton(urls: lastOutputs, showsTitle: false)
                     }
                 }
-            ) : nil,
-            banner: hasBanner ? AnyView(
+            }
+        }
+        .banner {
+            if hasBanner {
                 VStack(alignment: .leading, spacing: 6) {
                     if !modelReport.isReady {
                         ModelPreflightHeaderBanner(report: modelReport, showsSummary: !summaryShownInBlocker) {
@@ -335,9 +342,8 @@ struct ExportPrimaryActionHeader: View {
                             .lineLimit(2)
                     }
                 }
-            ) : nil,
-            action: { workspace.export() }
-        )
+            }
+        }
         .disabled(pendingExport)
         .tutorialTarget(.export, enabled: exportAllowed)
         .padding(.bottom, 4)

@@ -534,6 +534,8 @@ package actor AnalysisScheduler {
     private var sequenceCounter: UInt64 = 0
     private var primaryEventHandler: (@Sendable (UUID, AnalysisJobEvent) -> Void)?
     private var extraEventHandlers: [UUID: @Sendable (UUID, AnalysisJobEvent) -> Void] = [:]
+    private var systemPauseObservers: [UUID: @Sendable (PauseReason?) -> Void] = [:]
+    private var lastNotifiedSystemPauseReason: PauseReason?
 
     package init(
         cache: AnalysisCache? = .shared,
@@ -594,6 +596,35 @@ package actor AnalysisScheduler {
 
     package func removeEventHandler(_ id: UUID) {
         extraEventHandlers.removeValue(forKey: id)
+    }
+
+    /// Subscribes to changes in `currentSystemPauseReason()` regardless of whether any jobs are
+    /// currently registered in `entries`, returning the observer handle and current pause reason
+    /// atomically on the scheduler actor.
+    @discardableResult
+    package func addSystemPauseObserver(
+        _ handler: @escaping @Sendable (PauseReason?) -> Void
+    ) -> (id: UUID, current: PauseReason?) {
+        let id = UUID()
+        let current = currentSystemPauseReason()
+        if systemPauseObservers.isEmpty {
+            lastNotifiedSystemPauseReason = current
+        }
+        systemPauseObservers[id] = handler
+        return (id, current)
+    }
+
+    package func removeSystemPauseObserver(_ id: UUID) {
+        systemPauseObservers.removeValue(forKey: id)
+    }
+
+    private func notifySystemPauseObserversIfChanged() {
+        let current = currentSystemPauseReason()
+        guard current != lastNotifiedSystemPauseReason else { return }
+        lastNotifiedSystemPauseReason = current
+        for observer in systemPauseObservers.values {
+            observer(current)
+        }
     }
 
     package func activeJobs() -> [AnalysisJobSnapshot] {
@@ -882,6 +913,7 @@ package actor AnalysisScheduler {
 
     package func setPauseOnLowPowerMode(_ enabled: Bool) {
         pauseOnLowPowerMode = enabled
+        notifySystemPauseObserversIfChanged()
         reevaluatePausedJobs()
         scheduleNext()
     }
@@ -970,6 +1002,7 @@ package actor AnalysisScheduler {
         let previousThermal = resourceState.thermalState
         resourceState = newState
         updateThermalHysteresis(previous: previousThermal, current: newState.thermalState)
+        notifySystemPauseObserversIfChanged()
         reevaluatePausedJobs()
         scheduleNext()
     }
@@ -1038,6 +1071,7 @@ package actor AnalysisScheduler {
         guard expectedToken == thermalCooldownToken else { return }
         thermalResumeTask = nil
         effectiveThermalState = resourceState.thermalState
+        notifySystemPauseObserversIfChanged()
         reevaluatePausedJobs()
         scheduleNext()
     }

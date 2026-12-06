@@ -20,10 +20,23 @@ import SwiftUI
 /// session, never touches a section bound through `expanded:` or a tool section, and so never enters a mode. A
 /// section reports whether it is open by choice to the inspector's `LuttySectionTracker`, and one bound through
 /// `expanded:` applies Collapse All, Expand All and Reset UI to its binding while mounted.
-struct LuttyDisclosure<Content: View>: View {
-    enum Level {
-        case section, group
-    }
+enum LuttyDisclosureLevel {
+    case section, group
+}
+
+private struct LuttyDisclosureResetConfig {
+    let title: String
+    let detail: String
+    /// What the reset restores, when the caller names it ("0", "the Presenter template"). The shared button
+    /// then owns the standard tooltip wording instead of the caller's free-form `detail`.
+    let target: String?
+    let disabled: Bool
+    let shortcut: ShortcutAction?
+    let action: () -> Void
+}
+
+struct LuttyDisclosure<Content: View, Accessory: View>: View {
+    typealias Level = LuttyDisclosureLevel
 
     let title: String
     let id: String
@@ -38,8 +51,8 @@ struct LuttyDisclosure<Content: View>: View {
     var expanded: Binding<Bool>?
     /// One-shot expand trigger (`IDEAS #1`): expands the section once when flipping true, without locking collapse.
     var revealed = false
-    private var accessory: AnyView?
-    private var resetConfig: ResetConfig?
+    private var accessoryView: Accessory?
+    private var resetConfig: LuttyDisclosureResetConfig?
     @ViewBuilder let content: () -> Content
     @ObservedObject private var settings = LuttySettings.shared
     @Environment(\.luttySectionTracker) private var tracker
@@ -49,21 +62,20 @@ struct LuttyDisclosure<Content: View>: View {
     /// This mounted disclosure's key in the tracker.
     @StateObject private var token = LuttySectionReportToken()
 
-    private struct ResetConfig {
-        let title: String
-        let detail: String
-        /// What the reset restores, when the caller names it ("0", "the Presenter template"). The shared button
-        /// then owns the standard tooltip wording instead of the caller's free-form `detail`.
-        let target: String?
-        let disabled: Bool
-        let shortcut: ShortcutAction?
-        let action: () -> Void
-    }
-
-    init(_ title: String, id: String, systemImage: String? = nil, detail: String? = nil, busy: Bool = false,
-         level: Level = .section, defaultExpanded: Bool = LuttySectionRegistry.defaultExpanded,
-         expanded: Binding<Bool>? = nil, revealed: Bool = false,
-         @ViewBuilder content: @escaping () -> Content) {
+    fileprivate init(
+        _ title: String,
+        id: String,
+        systemImage: String?,
+        detail: String?,
+        busy: Bool,
+        level: Level,
+        defaultExpanded: Bool,
+        expanded: Binding<Bool>?,
+        revealed: Bool,
+        accessoryView: Accessory?,
+        resetConfig: LuttyDisclosureResetConfig?,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
         self.title = title
         self.id = id
         self.systemImage = systemImage
@@ -73,15 +85,28 @@ struct LuttyDisclosure<Content: View>: View {
         self.defaultExpanded = defaultExpanded
         self.expanded = expanded
         self.revealed = revealed
+        self.accessoryView = accessoryView
+        self.resetConfig = resetConfig
         self.content = content
     }
 
     /// Controls at the end of the title row while expanded, before any reset button and chevron.
     /// They are not part of the title's click area.
-    func accessory<Accessory: View>(@ViewBuilder _ accessory: () -> Accessory) -> LuttyDisclosure {
-        var copy = self
-        copy.accessory = AnyView(accessory())
-        return copy
+    func accessory<NewAccessory: View>(@ViewBuilder _ accessory: () -> NewAccessory) -> LuttyDisclosure<Content, NewAccessory> {
+        LuttyDisclosure<Content, NewAccessory>(
+            title,
+            id: id,
+            systemImage: systemImage,
+            detail: detail,
+            busy: busy,
+            level: level,
+            defaultExpanded: defaultExpanded,
+            expanded: expanded,
+            revealed: revealed,
+            accessoryView: accessory(),
+            resetConfig: resetConfig,
+            content: content
+        )
     }
 
     /// Per-subheading reset icon rendered after any accessory and immediately before the trailing chevron.
@@ -95,9 +120,9 @@ struct LuttyDisclosure<Content: View>: View {
         disabled: Bool,
         shortcut: ShortcutAction? = nil,
         action: @escaping () -> Void
-    ) -> LuttyDisclosure {
+    ) -> LuttyDisclosure<Content, Accessory> {
         var copy = self
-        copy.resetConfig = ResetConfig(
+        copy.resetConfig = LuttyDisclosureResetConfig(
             title: title,
             detail: detail,
             target: target,
@@ -155,7 +180,7 @@ struct LuttyDisclosure<Content: View>: View {
                 .accessibilityValue(open ? "Expanded" : "Collapsed")
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("lutty.disclosure.\(id)")
-                if open, let accessory { accessory }
+                if open, let accessoryView { accessoryView }
                 if let reset = resetConfig, !reset.disabled {
                     LuttyResetButton(
                         title: reset.title,
@@ -275,6 +300,28 @@ struct LuttyDisclosure<Content: View>: View {
                 settings.setSections([id], expanded: next)
             }
         }
+    }
+}
+
+extension LuttyDisclosure where Accessory == EmptyView {
+    init(_ title: String, id: String, systemImage: String? = nil, detail: String? = nil, busy: Bool = false,
+         level: Level = .section, defaultExpanded: Bool = LuttySectionRegistry.defaultExpanded,
+         expanded: Binding<Bool>? = nil, revealed: Bool = false,
+         @ViewBuilder content: @escaping () -> Content) {
+        self.init(
+            title,
+            id: id,
+            systemImage: systemImage,
+            detail: detail,
+            busy: busy,
+            level: level,
+            defaultExpanded: defaultExpanded,
+            expanded: expanded,
+            revealed: revealed,
+            accessoryView: nil,
+            resetConfig: nil,
+            content: content
+        )
     }
 }
 

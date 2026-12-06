@@ -87,6 +87,35 @@ struct MediaPanel: View {
             .accessibilityIdentifier("lutty.media.header.addFiles")
             Spacer(minLength: 0)
         }
+        missingMediaSection
+        if cull.isCullMode {
+            LuttyDisclosure("Cull", id: "media.cull", systemImage: "checkmark.rectangle.stack",
+                            detail: cull.progress.running ? "\(cull.progress.completed)/\(cull.progress.total)" : nil,
+                            busy: cull.progress.running) {
+                CullInspectorControls(workspace: workspace, cull: cull)
+            }
+        }
+        librarySection
+        searchFilterSection
+        folderSection
+        LuttyDisclosure("Selection", id: "media.selection",
+                        detail: "\(workspace.batchSelection.count) of \(workspace.shownMedia.count) shown") {
+            selectionControls
+        }
+        .resetAction(title: "Clear Selection",
+                     detail: "Deselect every file in the selection.",
+                     disabled: workspace.batchSelection.isEmpty,
+                     shortcut: .clearSelection) {
+            workspace.clearSelection()
+        }
+        if workspace.selection != nil {
+            MediaInfoSection(workspace: workspace)
+        }
+        MomentsInspectorSection(workspace: workspace, moments: moments)
+        examplesSection
+    }
+
+    @ViewBuilder private var missingMediaSection: some View {
         if !workspace.missingFiles.isEmpty {
             LuttyDisclosure("Missing Media", id: "media.missing", systemImage: "exclamationmark.triangle.fill",
                             detail: "\(workspace.missingFiles.count)") {
@@ -110,13 +139,9 @@ struct MediaPanel: View {
                 }
             }
         }
-        if cull.isCullMode {
-            LuttyDisclosure("Cull", id: "media.cull", systemImage: "checkmark.rectangle.stack",
-                            detail: cull.progress.running ? "\(cull.progress.completed)/\(cull.progress.total)" : nil,
-                            busy: cull.progress.running) {
-                CullInspectorControls(workspace: workspace, cull: cull)
-            }
-        }
+    }
+
+    private var librarySection: some View {
         LuttyDisclosure("Library", id: "media.library", detail: librarySummaryDetail,
                         revealed: workspace.matroskaOpenFailed) {
             if workspace.currentFolder == nil && !workspace.examples.isEmpty && workspace.showExamples {
@@ -148,6 +173,9 @@ struct MediaPanel: View {
                     .paletteTarget(.folderAnalyze)
             }
         }
+    }
+
+    private var searchFilterSection: some View {
         LuttyDisclosure("Search & Filter", id: "media.filter") {
             LuttySearchField("Search filenames or places", text: $workspace.mediaSearch, focusBinding: $searchFocused)
                 .onAppear {
@@ -220,6 +248,9 @@ struct MediaPanel: View {
                 LuttySectionRegistry.open("media.filter")
             }
         }
+    }
+
+    private var folderSection: some View {
         let exampleSet = Set(workspace.examples)
         let allFolderMedia = workspace.media.filter { !exampleSet.contains($0) }
         let folderMedia = workspace.visibleMedia.filter { !exampleSet.contains($0) }
@@ -242,7 +273,7 @@ struct MediaPanel: View {
             "\(allFolderMedia.count)"
         }
         let showsEmptyStatus = hasFolderMedia && (folderMedia.isEmpty || (workspace.cullActive && folderShown.isEmpty))
-        LuttyDisclosure(folderTitle, id: "media.folder", detail: folderDetail) {
+        return LuttyDisclosure(folderTitle, id: "media.folder", detail: folderDetail) {
             if !hasFolderMedia {
                 LuttyEmptyState("Open Folder… or drag files here. Examples are below.",
                                 title: "No folder open",
@@ -286,20 +317,9 @@ struct MediaPanel: View {
                 MediaVersionsAccessory(workspace: workspace, versions: versions, hideStacksToggle: workspace.cullActive)
             }
         }
-        LuttyDisclosure("Selection", id: "media.selection",
-                        detail: "\(workspace.batchSelection.count) of \(workspace.shownMedia.count) shown") {
-            selectionControls
-        }
-        .resetAction(title: "Clear Selection",
-                     detail: "Deselect every file in the selection.",
-                     disabled: workspace.batchSelection.isEmpty,
-                     shortcut: .clearSelection) {
-            workspace.clearSelection()
-        }
-        if workspace.selection != nil {
-            MediaInfoSection(workspace: workspace)
-        }
-        MomentsInspectorSection(workspace: workspace, moments: moments)
+    }
+
+    @ViewBuilder private var examplesSection: some View {
         let guidedExample = tutorialExample
         let visibleExamples = workspace.workflow.visibleMarkedMedia(workspace.visibleExamples)
         let examples = guidedExample.map { wanted in [wanted.url] + visibleExamples.filter { $0 != wanted.url } }
