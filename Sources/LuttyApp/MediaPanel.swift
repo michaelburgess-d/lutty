@@ -119,6 +119,25 @@ struct MediaPanel: View {
         }
         LuttyDisclosure("Library", id: "media.library", detail: librarySummaryDetail,
                         revealed: workspace.matroskaOpenFailed) {
+            if workspace.currentFolder == nil && !workspace.examples.isEmpty && workspace.showExamples {
+                Button(action: workspace.openFolder) {
+                    (Text("Practising on Lutty examples — ")
+                        .foregroundStyle(LuttyTheme.secondary)
+                        + Text("Open Folder")
+                            .fontWeight(.medium)
+                            .foregroundStyle(LuttyTheme.accent)
+                        + Text(" for yours")
+                            .foregroundStyle(LuttyTheme.secondary))
+                    .font(LuttyTheme.secondaryFont)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .optionTooltip("Open Folder…", detail: "Open a folder of your own photos and videos.", action: .openFolder)
+                .accessibilityLabel("Practising on Lutty examples — Open Folder for yours")
+                .accessibilityIdentifier("lutty.media.library.examplesNotice")
+            }
             PhotosImportControl(workspace: workspace) {
                 if !workspace.recentFolders.isEmpty {
                     LuttyIconMenu(title: "Recent Folders", systemImage: "clock.arrow.circlepath",

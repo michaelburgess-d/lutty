@@ -88,55 +88,324 @@ struct TutorialAutoScroll: ViewModifier {
     }
 }
 
-/// Help's inspector (plan 57 D). Help's left-hand column is the shared preview and tray, as on the editing tabs, so
-/// everything Help says sits in these sections: Tutorials (the intro, the picker and the note about exports), then
-/// Feedback, which holds the result of the tutorial just finished.
+/// File-scope state for `TutorialPanel` (Help search cache, inline topic expansion, CLI copy feedback).
+/// Kept at file scope so `TutorialViews.swift` uses zero `@State`.
+@MainActor
+private final class HelpPanelState: ObservableObject {
+    @Published var copiedCLI = false
+    private var cachedEntries: [PaletteEntry]?
+    private var cachedIndex: PaletteIndex?
+    private var cachedShortcutSignature: ShortcutProfile?
+    private var copyResetTask: Task<Void, Never>?
+
+    func index(for profile: ShortcutProfile) -> PaletteIndex {
+        if let cachedIndex, cachedShortcutSignature == profile {
+            return cachedIndex
+        }
+        let releases = ReleaseChangelog.loadDefault().orderedForDisplay(
+            installedVersion: ReleaseChangelog.bundleShortVersion(),
+            includeUnreleased: !AppVersion.current.isPackagedRelease
+        )
+        let built = PaletteIndex.tutorialEntries()
+            + PaletteIndex.helpTopicEntries()
+            + PaletteIndex.whatsNewEntries(releases: releases)
+            + PaletteIndex.settingEntries()
+            + PaletteIndex.shortcutEntries(profile: profile)
+        let builtIndex = PaletteIndex(entries: built)
+        cachedEntries = built
+        cachedIndex = builtIndex
+        cachedShortcutSignature = profile
+        return builtIndex
+    }
+
+    func copyCLIReference(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copiedCLI = true
+        copyResetTask?.cancel()
+        copyResetTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.8))
+            guard !Task.isCancelled else { return }
+            self?.copiedCLI = false
+        }
+    }
+}
+
+/// Help's inspector (`UX-127`, `UX-128`, `UX-129`): four shelves (`Start Here`, `By Job`, `Search Help`, `Reference`),
+/// a compact top Resume banner when a paused tutorial exists, and a conditional `Last Tutorial` (`help.feedback`)
+/// shelf that stays hidden until a completion exists.
 struct TutorialPanel: View {
-    /// Feedback's section id. Starting a tutorial returns it to its collapsed default (`GuidedTutorials.begin`).
+    /// Retained section id for backward compatibility (`help.feedback`), now titled `"Last Tutorial"`.
     static let feedbackID = "help.feedback"
 
+    private static let cliQuickReference = """
+    lutty-cli --help
+    lutty-cli capabilities
+    lutty-cli docs generate shortcuts|settings|commands
+    """
+
+    @ObservedObject private var workspace: Workspace
     @ObservedObject private var tutorials: GuidedTutorials
-    private let workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
+    @StateObject private var panelState = HelpPanelState()
 
     init(workspace: Workspace) {
-        self.workspace = workspace
+        _workspace = ObservedObject(wrappedValue: workspace)
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
     }
 
+    private var resumableGuide: TutorialGuide? {
+        settings.resumeTutorialGuideID.flatMap(TutorialGuide.init(rawValue:))
+    }
+
+    private var starterGuides: [TutorialGuide] {
+        TutorialGuide.allCases.filter { $0.group == .startHere }
+    }
+
+    private var byJobGroups: [TutorialGroup] {
+        TutorialGroup.allCases.filter { $0 != .startHere }
+    }
+
     var body: some View {
-        LuttyDisclosure("Tutorials", id: "help.tutorials") {
-            Text("Choose a tutorial to practise with Lutty’s bundled media. The guide highlights one control at a time and advances when you use it.")
-                .fixedSize(horizontal: false, vertical: true)
+        // section-inventory: header
+        if let guide = resumableGuide, tutorials.run == nil {
+            resumeBanner(guide: guide, stepIndex: settings.resumeTutorialStepIndex)
+        }
+
+        // Shelf 1: Start Here (`UX-127`, `UX-129`)
+        LuttyDisclosure("Start Here", id: "help.startHere", systemImage: "sparkles") {
+            firstRunChecklist
+
             LargeIconMenu(columns: 2, spacing: 8) {
-                ForEach(TutorialGuide.allCases) { guide in
-                    LargeIconButton(
-                        title: guide.title,
-                        subtitle: guide.subtitle,
-                        systemImage: guide.symbol,
-                        isSelected: tutorials.run?.guide == guide,
-                        size: .regular,
-                        badge: tutorialBadge(for: guide),
-                        iconTint: LuttyTheme.accent
-                    ) {
-                        OptionTooltips.dismissAll()
-                        workspace.beginTutorial(guide)
-                    }
-                    .optionTooltip(guide.title, detail: "\(guide.steps.count) steps · \(guide.subtitle)")
+                ForEach(starterGuides) { guide in
+                    tutorialCard(guide)
                 }
             }
+
+            Text("Tip: ⌘K finds any control, setting or tutorial.")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        // Shelf 2: By Job (`UX-127`, `UX-128`, `UX-218`)
+        LuttyDisclosure("By Job", id: "help.tutorials", systemImage: "book.pages") {
+            Text("Choose a tutorial to practise with Lutty’s bundled media. The guide highlights one control at a time and advances when you use it.")
+                .fixedSize(horizontal: false, vertical: true)
+
+            ForEach(byJobGroups, id: \.self) { group in
+                let guides = TutorialGuide.allCases.filter { $0.group == group }
+                if !guides.isEmpty {
+                    LargeIconMenu(group.title, columns: 2, spacing: 8) {
+                        ForEach(guides) { guide in
+                            tutorialCard(guide)
+                        }
+                    }
+                }
+            }
+
             Text("Tutorials that end with an export write new files to an export folder. The bundled samples are never overwritten.")
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        // Collapsed and empty until a tutorial finishes. The finished tutorial then holds it open as a reveal, which
-        // saves nothing: an earlier Collapse All or Reset UI cannot hide the result, and starting the next tutorial
-        // clears the result and leaves the section collapsed again.
-        LuttyDisclosure("Feedback", id: Self.feedbackID, revealed: tutorials.completion != nil) {
-            if let completion = tutorials.completion {
+
+        // Shelf 3: Search Help (`UX-127`)
+        LuttyDisclosure("Search Help", id: "help.search", systemImage: "magnifyingglass") {
+            searchHelpSection
+        }
+
+        // Shelf 4: Reference (`UX-127`)
+        LuttyDisclosure("Reference", id: "help.reference", systemImage: "doc.text") {
+            referenceSection
+        }
+
+        // Retired "Feedback" → "Last Tutorial": hidden completely until a completion exists (`UX-127`, `UX-128`).
+        if let completion = tutorials.completion {
+            LuttyDisclosure("Last Tutorial", id: Self.feedbackID, revealed: true) {
                 feedback(completion)
             }
         }
+    }
+
+    // MARK: - Resume Banner (`UX-128`)
+
+    private func resumeBanner(guide: TutorialGuide, stepIndex: Int) -> some View {
+        let clampedStep = min(max(0, stepIndex), max(0, guide.steps.count - 1))
+        return HStack(spacing: 8) {
+            Image(systemName: "play.circle.fill")
+                .font(LuttyTheme.bodyFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.accent)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Resume: \(guide.title), step \(clampedStep + 1)")
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button("Resume") {
+                OptionTooltips.dismissAll()
+                workspace.resumeTutorial(guide, at: clampedStep)
+            }
+            .font(LuttyTheme.captionFont.weight(.semibold))
+            .buttonStyle(LuttyButtonStyle(prominent: true))
+            .accessibilityLabel("Resume \(guide.title), step \(clampedStep + 1)")
+            .optionTooltip("Resume Tutorial", detail: "Continue \(guide.title) from step \(clampedStep + 1).")
+
+            Button {
+                settings.clearResumeTutorial()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(LuttyTheme.captionFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss resume banner")
+            .optionTooltip("Dismiss Resume Banner", detail: "Clear saved tutorial progress.")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                .strokeBorder(LuttyTheme.accent.opacity(0.45))
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.help.resumeBanner")
+    }
+
+    // MARK: - First-Run Checklist (`UX-129`)
+
+    @ViewBuilder
+    private var firstRunChecklist: some View {
+        let steps: [(id: String, title: String, detail: String, action: () -> Void)] = [
+            ("openFolder", "Open a Folder", "Choose a folder of photos and videos to browse.", { workspace.openFolder() }),
+            ("enhance", "Try Enhance (E)", "Run automatic colour and tone enhancement on the current file.", {
+                if workspace.selection != nil {
+                    workspace.triggerEnhanceShortcut()
+                } else {
+                    workspace.page = .media
+                }
+            }),
+            ("export", "Export", "Open Export to save a finished photo or video copy.", {
+                workspace.page = .export
+                workspace.showLayoutRegion(.inspector)
+            }),
+        ]
+        if !settings.firstRunChecklistDismissed {
+            let doneCount = steps.count(where: { settings.firstRunCompletedSteps.contains($0.id) })
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(settings.isFirstRunChecklistComplete ? "Quick Start · Complete" : "Quick Start (\(doneCount)/\(steps.count))")
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(settings.isFirstRunChecklistComplete ? LuttyTheme.accent : LuttyTheme.secondary)
+                    Spacer(minLength: 4)
+                    Button {
+                        settings.firstRunChecklistDismissed = true
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(LuttyTheme.captionFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss Quick Start checklist")
+                    .optionTooltip("Dismiss Quick Start", detail: "Hide the quick-start checklist. You can show it again any time.")
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(steps, id: \.id) { item in
+                        let completed = settings.firstRunCompletedSteps.contains(item.id)
+                        Button(action: item.action) {
+                            HStack(spacing: 6) {
+                                Image(systemName: completed ? "checkmark.circle.fill" : "circle")
+                                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                                    .foregroundStyle(completed ? LuttyTheme.accent : LuttyTheme.secondary)
+                                    .accessibilityHidden(true)
+                                Text(item.title)
+                                    .font(LuttyTheme.secondaryFont.weight(completed ? .regular : .medium))
+                                    .foregroundStyle(completed ? LuttyTheme.secondary : LuttyTheme.primary)
+                                    .strikethrough(completed, color: LuttyTheme.secondary)
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(item.title)
+                        .accessibilityValue(completed ? "Completed" : "Not completed")
+                        .optionTooltip(item.title, detail: item.detail)
+                    }
+                }
+            }
+            .padding(9)
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("lutty.help.firstRunChecklist")
+        } else {
+            Button("Show checklist") {
+                settings.firstRunChecklistDismissed = false
+            }
+            .buttonStyle(.plain)
+            .font(LuttyTheme.captionFont.weight(.medium))
+            .foregroundStyle(LuttyTheme.secondary)
+            .optionTooltip("Show Checklist", detail: "Show the Quick Start checklist again.")
+            .accessibilityIdentifier("lutty.help.showChecklist")
+        }
+    }
+
+    // MARK: - Tutorial Card (`UX-128`)
+
+    private func tutorialCard(_ guide: TutorialGuide) -> some View {
+        let completed = settings.isTutorialCompleted(guide.rawValue)
+        let isRunning = tutorials.run?.guide == guide
+        let subtitleWithMeta = "\(guide.subtitle)\n\(guide.durationAndStepLabel)"
+        let badge = tutorialBadge(for: guide)
+        let accessibilitySummary = [
+            guide.subtitle,
+            guide.durationAndStepLabel,
+            badge,
+            completed ? "Completed" : nil,
+        ]
+        .compactMap { $0 }
+        .joined(separator: ", ")
+        return LargeIconButton(
+            title: guide.title,
+            subtitle: subtitleWithMeta,
+            isSelected: isRunning,
+            size: .regular,
+            badge: badge,
+            iconTint: LuttyTheme.accent,
+            action: {
+                OptionTooltips.dismissAll()
+                workspace.beginTutorial(guide)
+            },
+            icon: {
+                ZStack(alignment: .topTrailing) {
+                    LargeIconButtonSystemIcon(
+                        systemImage: guide.symbol,
+                        size: .regular,
+                        tint: LuttyTheme.accent
+                    )
+                    if completed {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(LuttyTheme.captionFont.weight(.bold))
+                            .foregroundStyle(.green)
+                            .background(Circle().fill(LuttyTheme.canvas).padding(-1))
+                            .offset(x: 8, y: -4)
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+        )
+        .accessibilityValue(accessibilitySummary)
+        .optionTooltip(
+            guide.title,
+            detail: "\(guide.durationAndStepLabel) · \(guide.subtitle)" + (completed ? " · Completed" : "")
+        )
     }
 
     private func tutorialBadge(for guide: TutorialGuide) -> String? {
@@ -147,6 +416,225 @@ struct TutorialPanel: View {
         }
     }
 
+    // MARK: - Search Help (`UX-127`)
+
+    private var helpSearchResults: [PaletteEntry] {
+        let index = panelState.index(for: settings.shortcuts)
+        let query = workspace.helpSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = index.search(query, limit: 36)
+        // Rank tutorials, help topics and What’s New entries first, then matching settings & actions.
+        let primary = raw.filter { $0.kind == .tutorial || $0.kind == .helpTopic || $0.kind == .whatsNew }
+        let secondary = raw.filter { $0.kind != .tutorial && $0.kind != .helpTopic && $0.kind != .whatsNew }
+        if query.isEmpty {
+            return Array(primary.prefix(10))
+        }
+        return Array((primary + secondary).prefix(20))
+    }
+
+    @ViewBuilder
+    private var searchHelpSection: some View {
+        HStack(spacing: 6) {
+            TextField("Search tutorials, topics, settings…", text: $workspace.helpSearchQuery)
+                .accessibilityIdentifier("lutty.help.searchField")
+            if !workspace.helpSearchQuery.isEmpty {
+                Button {
+                    workspace.helpSearchQuery = ""
+                    workspace.expandedHelpTopicID = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear Help search")
+                .optionTooltip("Clear Search", detail: "Clear the Help search query.")
+            }
+        }
+
+        let results = helpSearchResults
+        if results.isEmpty {
+            Text("No matching tutorials, help topics, or settings.")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(results) { entry in
+                    helpSearchRow(entry)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func helpSearchRow(_ entry: PaletteEntry) -> some View {
+        let topicID: String? = entry.kind == .helpTopic ? String(entry.id.dropFirst("help:".count)) : nil
+        let topic: HelpTopic? = topicID.flatMap { id in HelpTopic.allHelpTopics.first(where: { $0.id == id }) }
+        let isExpandedTopic = topicID != nil && workspace.expandedHelpTopicID == topicID
+
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                activateHelpSearchEntry(entry, topicID: topicID)
+            } label: {
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: helpEntrySymbol(entry.kind))
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(entry.kind == .tutorial || entry.kind == .helpTopic ? LuttyTheme.accent : LuttyTheme.secondary)
+                        .frame(width: 15, alignment: .center)
+                        .padding(.top, 2)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(entry.title)
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.primary)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let subtitle = entry.subtitle, !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(LuttyTheme.captionFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Text(helpEntryKindBadge(entry.kind))
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(LuttyTheme.primary.opacity(0.06)))
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background { LuttyTheme.optionSurface(selected: isExpandedTopic, cornerRadius: LuttyTheme.fieldCornerRadius) }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(entry.title), \(helpEntryKindBadge(entry.kind))")
+            .accessibilityValue(topic != nil ? (isExpandedTopic ? "Expanded" : "Collapsed") : (entry.subtitle ?? ""))
+            .optionTooltip(entry.title, detail: topic?.summary ?? entry.subtitle ?? helpEntryKindBadge(entry.kind))
+
+            if isExpandedTopic, let topic {
+                Text(topic.summary)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 9)
+                    .padding(.bottom, 6)
+            }
+        }
+    }
+
+    private func helpEntrySymbol(_ kind: PaletteEntry.Kind) -> String {
+        switch kind {
+        case .tutorial: "graduationcap"
+        case .helpTopic: "questionmark.circle"
+        case .whatsNew: "sparkles"
+        case .setting: "gearshape"
+        default: "command"
+        }
+    }
+
+    private func helpEntryKindBadge(_ kind: PaletteEntry.Kind) -> String {
+        switch kind {
+        case .tutorial: "Tutorial"
+        case .helpTopic: "Topic"
+        case .whatsNew: "What’s New"
+        case .setting: "Setting"
+        default: "Action"
+        }
+    }
+
+    private func activateHelpSearchEntry(_ entry: PaletteEntry, topicID: String?) {
+        OptionTooltips.dismissAll()
+        switch entry.kind {
+        case .tutorial:
+            let raw = String(entry.id.dropFirst("tutorial:".count))
+            if let guide = TutorialGuide(rawValue: raw) {
+                workspace.beginTutorial(guide)
+            }
+        case .helpTopic:
+            guard let topicID else { return }
+            workspace.expandedHelpTopicID = (workspace.expandedHelpTopicID == topicID) ? nil : topicID
+        case .whatsNew:
+            workspace.page = .updates
+            workspace.showLayoutRegion(.inspector)
+            if let version = entry.subtitle, !version.isEmpty {
+                LuttySectionRegistry.open("updates.release.\(version)")
+            }
+        case .setting:
+            if let key = entry.settingKey {
+                workspace.beginSettingJump(key)
+            }
+        case .action:
+            if let action = entry.shortcutAction {
+                _ = workspace.performPaletteAction(action)
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: - Reference (`UX-127`)
+
+    @ViewBuilder
+    private var referenceSection: some View {
+        HStack(spacing: 6) {
+            LuttyIconButton(
+                title: "Keyboard Shortcuts",
+                systemImage: "keyboard",
+                detail: "Browse, search, and customise keyboard shortcuts in Settings.",
+                showsTitle: true
+            ) {
+                OptionTooltips.dismissAll()
+                workspace.requestedSettingsSection = .shortcuts
+                if workspace.page != .settings { workspace.page = .settings }
+                workspace.showLayoutRegion(.inspector)
+            }
+
+            LuttyIconButton(
+                title: "Settings",
+                systemImage: "gearshape",
+                detail: "Open Settings and focus the Settings search box.",
+                showsTitle: true
+            ) {
+                OptionTooltips.dismissAll()
+                if workspace.page != .settings { workspace.page = .settings }
+                workspace.showLayoutRegion(.inspector)
+                LuttySettingsFocusBus.shared.focusSearch()
+            }
+        }
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Label("Command Line", systemImage: "terminal")
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+                Spacer(minLength: 4)
+                Button(panelState.copiedCLI ? "Copied" : "Copy") {
+                    panelState.copyCLIReference(Self.cliQuickReference)
+                }
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .buttonStyle(LuttyButtonStyle())
+                .accessibilityLabel("Copy CLI quick reference")
+                .accessibilityValue(panelState.copiedCLI ? "Copied" : "Not copied")
+                .optionTooltip("Copy CLI Quick Reference", detail: "Copy the lutty-cli commands to the clipboard.")
+            }
+
+            Text(Self.cliQuickReference)
+                .font(LuttyTheme.captionFont.monospaced())
+                .foregroundStyle(LuttyTheme.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+    }
+
+    // MARK: - Last Tutorial (`help.feedback`)
+
     @ViewBuilder
     private func feedback(_ completion: GuidedTutorials.Completion) -> some View {
         Label("Well done. You finished \(completion.guide.title).", systemImage: "checkmark.circle.fill")
@@ -156,14 +644,24 @@ struct TutorialPanel: View {
             .accessibilityAddTraits(.isHeader)
         Text(completion.guide.recap)
             .fixedSize(horizontal: false, vertical: true)
+        if !completion.skippedStepTitles.isEmpty {
+            Text("Skipped: \(completion.skippedStepTitles.joined(separator: ", "))")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         // Workflows writes no file, so it shows the recap only.
         if let output = completion.output {
             Text(output.lastPathComponent)
                 .font(LuttyTheme.secondaryFont)
                 .textSelection(.enabled)
                 .foregroundStyle(LuttyTheme.secondary)
-            LuttyIconButton(title: completion.outputIsFolder ? "Show Exports in Finder" : "Show Export in Finder",
-                            systemImage: "folder", showsTitle: true) {
+            LuttyIconButton(
+                title: completion.outputIsFolder ? "Show Exports in Finder" : "Show Export in Finder",
+                systemImage: "folder",
+                detail: completion.outputIsFolder ? "Open the export folder in Finder." : "Reveal the exported file in Finder.",
+                showsTitle: true
+            ) {
                 // A Batch export opens its folder; a single file is selected in its folder.
                 if completion.outputIsFolder {
                     NSWorkspace.shared.open(output)
@@ -172,18 +670,33 @@ struct TutorialPanel: View {
                 }
             }
         }
+        if let next = completion.guide.nextSuggested {
+            LuttyIconButton(
+                title: "Next: \(next.title)",
+                systemImage: "arrow.right.circle",
+                detail: "Start \(next.title) (\(next.durationAndStepLabel)).",
+                prominent: true,
+                showsTitle: true
+            ) {
+                OptionTooltips.dismissAll()
+                workspace.beginTutorial(next)
+            }
+        }
     }
 }
 
 struct TutorialCoach: View {
     @ObservedObject private var workspace: Workspace
     @ObservedObject private var tutorials: GuidedTutorials
+    @ObservedObject private var automation: AutomationWorkspace
+    @ObservedObject private var settings = LuttySettings.shared
     @AccessibilityFocusState private var calloutFocused: Bool
     let anchors: [TutorialMarker: Anchor<CGRect>]
 
     init(workspace: Workspace, anchors: [TutorialMarker: Anchor<CGRect>]) {
         _workspace = ObservedObject(wrappedValue: workspace)
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+        _automation = ObservedObject(wrappedValue: workspace.automation)
         self.anchors = anchors
     }
 
@@ -191,12 +704,17 @@ struct TutorialCoach: View {
         GeometryReader { geometry in
             if let run = tutorials.run {
                 let target = targetFrame(for: run, in: geometry)
-                if let target, !run.isWaiting {
+                let recordingDetour = isRecordingDetour(for: run)
+                if let target, !run.isWaiting, !run.pendingReelChoice, !recordingDetour {
                     TutorialSpotlight(target: target, blocksOtherControls: run.step.target?.blocksOtherControls ?? true)
                 }
-                TutorialCalloutLayout(target: target) {
-                    callout(for: run, targetVisible: target != nil)
+                TutorialCalloutLayout(target: (run.pendingReelChoice || recordingDetour) ? nil : target) {
+                    callout(for: run, targetVisible: target != nil, isRecordingDetour: recordingDetour)
                         .accessibilityFocused($calloutFocused)
+                }
+            } else if let completion = tutorials.inPlaceCompletion {
+                TutorialCalloutLayout(target: nil) {
+                    inPlaceCompletionCard(completion)
                 }
             }
         }
@@ -214,12 +732,6 @@ struct TutorialCoach: View {
         .onChange(of: workspace.batchSelection) { _, selection in tutorials.selectionChanged(selection) }
         .onChange(of: pendingJobStates, initial: true) { _, _ in
             for job in pendingJobs { tutorials.checkExport(job) }
-        }
-        .onChange(of: tutorials.completion?.id) { _, id in
-            // The result is in Help's Feedback section, in the inspector, so a hidden inspector shows.
-            guard id != nil else { return }
-            workspace.page = .help
-            workspace.showLayoutRegion(.inspector)
         }
     }
 
@@ -249,43 +761,224 @@ struct TutorialCoach: View {
         }
     }
 
-    private func callout(for run: GuidedTutorials.Run, targetVisible: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .center) {
+    private func isRecordingDetour(for run: GuidedTutorials.Run) -> Bool {
+        guard run.requiresActiveWorkflowRecording else { return false }
+        guard let source = run.source else { return true }
+        return !(automation.isRecording && automation.recordingAsset == source)
+    }
+
+    /// Returns a UXP-9 disabled-target explanation for non-model steps (`UX-287`).
+    /// Model-backed steps use `TutorialModelDisabledBanner` so `Workspace.models` stays lazy on launch.
+    private func disabledTargetExplanation(
+        for run: GuidedTutorials.Run
+    ) -> (message: String, actionTitle: String?, action: (() -> Void)?)? {
+        guard !run.isWaiting, let target = run.step.target else { return nil }
+        if target == .apply && workspace.batchApplyKind == .enhance {
+            let stillStepsEmpty = settings.enhanceStillSteps.isEmpty
+            let videoStepsEmpty = settings.enhanceVideoSteps.isEmpty
+            if let reason = workspace.batchEnhanceUnavailableReason {
+                if workspace.batchSelection.isEmpty {
+                    return (
+                        message: reason,
+                        actionTitle: "Open Selection",
+                        action: { workspace.openInspectorSection("batch.selection") }
+                    )
+                }
+                if stillStepsEmpty && videoStepsEmpty {
+                    return (
+                        message: reason,
+                        actionTitle: "Open Enhance Settings",
+                        action: { workspace.openInspectorSection("settings.editing.enhance") }
+                    )
+                }
+                return (message: reason, actionTitle: nil, action: nil)
+            }
+            let targets = LibrarySelection.ordered(workspace.batchSelection, shown: workspace.visibleMedia, library: workspace.media)
+            let summary = workspace.batchApplyTargetSummary(for: .enhance, targets: targets)
+            if summary.eligibleCount == 0 {
+                let hasVideos = targets.contains(where: GradeEngine.isVideo)
+                let hasStills = targets.contains(where: GradeEngine.isStill)
+                let message: String = if hasVideos && !hasStills && videoStepsEmpty {
+                    "Apply is off because every video Enhance step is unticked. Tick one in Settings › Editing › Enhance."
+                } else if hasStills && !hasVideos && stillStepsEmpty {
+                    "Apply is off because every photo Enhance step is unticked. Tick one in Settings › Editing › Enhance."
+                } else {
+                    "Apply is off because no selected files have Enhance steps enabled in Settings › Editing › Enhance."
+                }
+                return (
+                    message: message,
+                    actionTitle: "Open Enhance Settings",
+                    action: { workspace.openInspectorSection("settings.editing.enhance") }
+                )
+            }
+        }
+        return nil
+    }
+
+    private func requiredModelID(for run: GuidedTutorials.Run) -> String? {
+        guard !run.isWaiting, let target = run.step.target else { return nil }
+        switch target {
+        case .depthPickFocus, .depthBlur, .depthHaze:
+            return workspace.depthSession.hasCameraAuxiliaryDepth ? nil : CoreMLDepthBackend.manifestModelID
+        default:
+            return nil
+        }
+    }
+
+    private func callout(for run: GuidedTutorials.Run, targetVisible: Bool, isRecordingDetour: Bool) -> some View {
+        let disabledExplanation = disabledTargetExplanation(for: run)
+
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .center, spacing: 6) {
                 Text("Step \(run.index + 1) of \(run.steps.count)")
                     .font(LuttyTheme.secondaryFont.monospacedDigit().weight(.semibold))
                     .foregroundStyle(LuttyTheme.accent)
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
+                if !run.isWaiting {
+                    Button("Pause") {
+                        workspace.pauseTutorial()
+                    }
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .buttonStyle(LuttyButtonStyle())
+                    .accessibilityLabel("Pause Tutorial")
+                    .optionTooltip("Pause Tutorial", detail: "Pause tutorial and save your place to resume later.")
+
+                    Button("Skip Step") {
+                        tutorials.skipStep()
+                    }
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .buttonStyle(LuttyButtonStyle())
+                    .accessibilityLabel("Skip Step")
+                    .optionTooltip("Skip Step", detail: "Skip this step and move on.")
+                }
                 Button(action: workspace.cancelTutorial) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
                         .frame(width: 23, height: 23)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.cancelAction)
                 .accessibilityLabel("Cancel Tutorial")
-                .help("Cancel Tutorial")
+                .optionTooltip("Cancel Tutorial", detail: "Stop this tutorial and return to Help.")
             }
+
             Text(run.isWaiting ? waitingTitle(run) : run.step.title)
                 .font(LuttyTheme.sectionFont)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
+
             if run.isWaiting {
                 ProgressView().controlSize(.small).accessibilityLabel("Rendering export")
             }
+
             Text(run.isWaiting ? waitingDetail(run) : run.step.detail)
                 .font(LuttyTheme.bodyFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if run.pendingReelChoice {
+                let count = workspace.unify.selection.count
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Your reel has \(count) \(count == 1 ? "file" : "files"). Start a tutorial reel instead?")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        Button("Start Fresh") {
+                            workspace.unify.stashReelForTutorial()
+                            tutorials.markStashedUnifyReel(true)
+                            tutorials.setPendingReelChoice(false)
+                        }
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .buttonStyle(LuttyButtonStyle(prominent: true))
+                        .optionTooltip("Start Fresh", detail: "Stash your current reel and restore it automatically when the tutorial ends.")
+
+                        Button("Use My Reel") {
+                            tutorials.setPendingReelChoice(false)
+                        }
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .buttonStyle(LuttyButtonStyle())
+                        .optionTooltip("Use My Reel", detail: "Keep your current reel and add the tutorial samples to it.")
+                    }
+                }
+                .padding(8)
+                .background(LuttyTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+            }
+
+            if isRecordingDetour {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(LuttyTheme.captionFont.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.top, 1)
+                            .accessibilityHidden(true)
+                        Text("Recording paused — press Record Steps to continue")
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Button("Open Workflows") {
+                        OptionTooltips.dismissAll()
+                        workspace.page = .automation
+                        workspace.showLayoutRegion(.inspector)
+                        LuttySectionRegistry.open("workflows.record")
+                    }
+                    .font(LuttyTheme.captionFont.weight(.semibold))
+                    .buttonStyle(LuttyButtonStyle())
+                    .accessibilityLabel("Open Workflows to resume recording")
+                    .optionTooltip("Open Workflows", detail: "Switches to Workflows so you can press Record Steps without cancelling the tutorial.")
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("lutty.tutorial.recordingDetour")
+            }
+
+            if let disabled = disabledExplanation {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(disabled.message)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let actionTitle = disabled.actionTitle, let action = disabled.action {
+                        Button(actionTitle, action: action)
+                            .buttonStyle(.plain)
+                            .font(LuttyTheme.secondaryFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.accent)
+                            .underline()
+                            .optionTooltip(actionTitle, detail: "Open the section to resolve this.")
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+            }
+
+            if let modelID = requiredModelID(for: run) {
+                TutorialModelDisabledBanner(
+                    models: workspace.models,
+                    modelID: modelID,
+                    onOpenModels: { workspace.openInspectorSection("settings.models.available") }
+                )
+            }
+
             if let error = run.exportError {
                 Text(error)
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(.orange)
                     .lineLimit(3)
             }
-            if !targetVisible && !run.isWaiting {
-                LuttyIconButton(title: "Find Control", systemImage: "scope", showsTitle: true) {
+
+            if !targetVisible && !run.isWaiting && !run.pendingReelChoice && !isRecordingDetour {
+                LuttyIconButton(
+                    title: "Find Control",
+                    systemImage: "scope",
+                    detail: "Switch to the required tab and scroll to this step’s control.",
+                    showsTitle: true
+                ) {
                     if let page = run.step.page, workspace.page != page { workspace.page = page }
                     if run.step.target?.followsSource ?? true, let source = run.source, workspace.selection != source {
                         workspace.openExample(source)
@@ -296,10 +989,103 @@ struct TutorialCoach: View {
             }
         }
         .padding(13)
-        .background(LuttyTheme.raised, in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(LuttyTheme.accent.opacity(0.6)))
+        .background(LuttyTheme.raised, in: .rect(cornerRadius: LuttyTheme.controlCornerRadius))
+        .overlay(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius).strokeBorder(LuttyTheme.accent.opacity(0.6)))
         .shadow(color: .black.opacity(0.55), radius: 12, y: 4)
         .accessibilityElement(children: .contain)
+    }
+
+    /// In-place completion card shown on the user's current tab without teleporting to Help (`UX-128`).
+    private func inPlaceCompletionCard(_ completion: GuidedTutorials.Completion) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 6) {
+                Label("Well done. You finished \(completion.guide.title).", systemImage: "checkmark.circle.fill")
+                    .font(LuttyTheme.sectionFont)
+                    .foregroundStyle(LuttyTheme.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                Button {
+                    tutorials.dismissInPlaceCompletion()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss completion card")
+                .optionTooltip("Dismiss", detail: "Close this completion card.")
+            }
+
+            Text(completion.guide.recap)
+                .font(LuttyTheme.bodyFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !completion.skippedStepTitles.isEmpty {
+                Text("Skipped: \(completion.skippedStepTitles.joined(separator: ", "))")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let output = completion.output {
+                Text(output.lastPathComponent)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .textSelection(.enabled)
+                LuttyIconButton(
+                    title: completion.outputIsFolder ? "Show Exports in Finder" : "Show Export in Finder",
+                    systemImage: "folder",
+                    detail: completion.outputIsFolder ? "Open the export folder in Finder." : "Reveal the exported file in Finder.",
+                    showsTitle: true
+                ) {
+                    if completion.outputIsFolder {
+                        NSWorkspace.shared.open(output)
+                    } else {
+                        NSWorkspace.shared.activateFileViewerSelecting([output])
+                    }
+                }
+            }
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    inPlaceCompletionActions(completion)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    inPlaceCompletionActions(completion)
+                }
+            }
+        }
+        .padding(13)
+        .background(LuttyTheme.raised, in: .rect(cornerRadius: LuttyTheme.controlCornerRadius))
+        .overlay(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius).strokeBorder(LuttyTheme.accent.opacity(0.6)))
+        .shadow(color: .black.opacity(0.55), radius: 12, y: 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.tutorial.inPlaceCompletion")
+    }
+
+    @ViewBuilder
+    private func inPlaceCompletionActions(_ completion: GuidedTutorials.Completion) -> some View {
+        if let next = completion.guide.nextSuggested {
+            Button("Next: \(next.title)") {
+                OptionTooltips.dismissAll()
+                tutorials.dismissInPlaceCompletion()
+                workspace.beginTutorial(next)
+            }
+            .font(LuttyTheme.secondaryFont.weight(.semibold))
+            .buttonStyle(LuttyButtonStyle(prominent: true))
+            .fixedSize(horizontal: true, vertical: false)
+            .optionTooltip("Next Tutorial", detail: "Start \(next.title) (\(next.durationAndStepLabel)).")
+        }
+        Button("Done") {
+            tutorials.dismissInPlaceCompletion()
+        }
+        .font(LuttyTheme.secondaryFont.weight(.medium))
+        .buttonStyle(LuttyButtonStyle())
+        .fixedSize(horizontal: true, vertical: false)
+        .optionTooltip("Done", detail: "Close this completion card.")
     }
 
     private func targetFrame(for run: GuidedTutorials.Run, in geometry: GeometryProxy) -> CGRect? {
@@ -331,6 +1117,34 @@ private struct TutorialReelWatcher: View {
     }
 }
 
+/// Watches `ModelStoreController` only while a model-backed tutorial step is active so `Workspace.models` stays lazy (`UX-287`).
+private struct TutorialModelDisabledBanner: View {
+    @ObservedObject var models: ModelStoreController
+    let modelID: String
+    let onOpenModels: () -> Void
+
+    var body: some View {
+        if !models.isReady(modelID) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Download the on-device model in Settings › On-Device Models, or click Skip Step if offline.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Open On-Device Models", action: onOpenModels)
+                    .buttonStyle(.plain)
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.accent)
+                    .underline()
+                    .optionTooltip("Open On-Device Models", detail: "Open Settings › On-Device Models to download this model.")
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+            .task { await models.refreshIfNeeded() }
+        }
+    }
+}
+
 private struct TutorialSpotlight: View {
     let target: CGRect
     let blocksOtherControls: Bool
@@ -341,7 +1155,10 @@ private struct TutorialSpotlight: View {
             let hole = target.insetBy(dx: -4, dy: -4).intersection(bounds)
             Path { path in
                 path.addRect(bounds)
-                path.addRoundedRect(in: hole, cornerSize: CGSize(width: 7, height: 7))
+                path.addRoundedRect(
+                    in: hole,
+                    cornerSize: CGSize(width: LuttyTheme.controlCornerRadius, height: LuttyTheme.controlCornerRadius)
+                )
             }
             .fill(.black.opacity(0.48), style: FillStyle(eoFill: true))
             .allowsHitTesting(false)
@@ -351,7 +1168,7 @@ private struct TutorialSpotlight: View {
                 block(width: hole.minX, height: hole.height, x: 0, y: hole.minY)
                 block(width: bounds.maxX - hole.maxX, height: hole.height, x: hole.maxX, y: hole.minY)
             }
-            RoundedRectangle(cornerRadius: 7)
+            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
                 .strokeBorder(LuttyTheme.accent, lineWidth: 2)
                 .frame(width: hole.width, height: hole.height)
                 .position(x: hole.midX, y: hole.midY)

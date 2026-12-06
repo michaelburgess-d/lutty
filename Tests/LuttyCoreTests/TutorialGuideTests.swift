@@ -11,7 +11,10 @@ struct TutorialGuideTests {
     ]
 
     @Test func guidesKeepTheHelpOrderAndIds() {
-        #expect(TutorialGuide.allCases.map(\.rawValue) == ["video", "photo", "batch", "workflows", "unify", "cull", "shot-match", "stabilise", "speed"])
+        #expect(TutorialGuide.allCases.map(\.rawValue) == [
+            "video", "photo", "batch", "workflows", "unify", "cull", "shot-match", "stabilise", "speed",
+            "smart-masks", "depth",
+        ])
         #expect(TutorialGuide.speed.title == "Slow Motion & Freeze Frames")
         #expect(TutorialGuide.speed.subtitle == "Change clip speed and hold a frame")
         #expect(TutorialGuide.shotMatch.title == "Match Two Shots")
@@ -26,10 +29,68 @@ struct TutorialGuideTests {
         #expect(TutorialGuide.unify.subtitle == "Turn several files into one video")
         #expect(TutorialGuide.cull.title == "Cull a Shoot")
         #expect(TutorialGuide.cull.subtitle == "Review, group bursts and pick the best")
+        #expect(TutorialGuide.smartMasks.title == "Mask a Subject")
+        #expect(TutorialGuide.smartMasks.symbol == "person.crop.rectangle.badge.plus")
+        #expect(TutorialGuide.smartMasks.subtitle == "Isolate a subject from its background")
+        #expect(TutorialGuide.smartMasks.group == .fixPart)
+        #expect(TutorialGuide.smartMasks.estimatedMinutes == 2)
+        #expect(TutorialGuide.smartMasks.durationAndStepLabel == "~2 min · 11 steps")
+        #expect(TutorialGuide.depth.title == "Depth Blur & Haze")
+        #expect(TutorialGuide.depth.symbol == "camera.aperture")
+        #expect(TutorialGuide.depth.subtitle == "Pick focus and add lens blur and haze")
+        #expect(TutorialGuide.depth.group == .fixPart)
+        #expect(TutorialGuide.depth.estimatedMinutes == 2)
+        #expect(TutorialGuide.depth.durationAndStepLabel == "~2 min · 10 steps")
         for guide in TutorialGuide.allCases {
             #expect(!guide.steps.isEmpty && !guide.recap.isEmpty && !guide.symbol.isEmpty, "\(guide)")
+            #expect((1...3).contains(guide.estimatedMinutes), "\(guide)")
+            #expect(guide.durationAndStepLabel == "~\(guide.estimatedMinutes) min · \(guide.steps.count) steps", "\(guide)")
         }
         #expect(Set(TutorialGuide.allCases.map(\.title)).count == TutorialGuide.allCases.count)
+    }
+
+    @Test func tutorialGroupsAndCurriculumProgressionMatchSpec() {
+        #expect(TutorialGroup.allCases.map(\.rawValue) == [
+            "start-here", "photos", "video", "fix-part", "many-files", "automate",
+        ])
+        #expect(TutorialGroup.allCases.map(\.title) == [
+            "Start Here", "Photos", "Video", "Fix Part of a Picture", "Many Files", "Automate",
+        ])
+        #expect(TutorialGroup.matching("start-here") == .startHere)
+        #expect(TutorialGroup.matching("start here") == .startHere)
+        #expect(TutorialGroup.matching("Start Here") == .startHere)
+        #expect(TutorialGroup.matching("fix-part-of-a-picture") == .fixPart)
+        #expect(TutorialGroup.matching("Fix Part of a Picture") == .fixPart)
+        #expect(TutorialGroup.matching("many files") == .manyFiles)
+        #expect(TutorialGroup.matching("PHOTOS") == .photos)
+        #expect(TutorialGroup.matching("video") == .video)
+        #expect(TutorialGroup.matching("automate") == .automate)
+        #expect(TutorialGroup.matching("   ") == nil)
+        #expect(TutorialGroup.matching("nonexistent-group") == nil)
+
+        #expect(TutorialGuide.video.group == .startHere)
+        #expect(TutorialGuide.photo.group == .startHere)
+        #expect(TutorialGuide.shotMatch.group == .photos)
+        #expect(TutorialGuide.stabilise.group == .video)
+        #expect(TutorialGuide.speed.group == .video)
+        #expect(TutorialGuide.smartMasks.group == .fixPart)
+        #expect(TutorialGuide.depth.group == .fixPart)
+        #expect(TutorialGuide.cull.group == .manyFiles)
+        #expect(TutorialGuide.batch.group == .manyFiles)
+        #expect(TutorialGuide.unify.group == .manyFiles)
+        #expect(TutorialGuide.workflows.group == .automate)
+
+        var chain: [TutorialGuide] = []
+        var cursor: TutorialGuide? = .video
+        while let current = cursor {
+            chain.append(current)
+            cursor = current.nextSuggested
+            #expect(chain.count <= TutorialGuide.allCases.count, "Cycle detected in nextSuggested")
+        }
+        #expect(chain == [
+            .video, .photo, .smartMasks, .depth, .shotMatch, .stabilise, .speed, .cull, .batch, .unify, .workflows,
+        ])
+        #expect(Set(chain) == Set(TutorialGuide.allCases))
     }
 
     @Test func newGuidesFollowTheContractSteps() {
@@ -55,6 +116,19 @@ struct TutorialGuideTests {
             "tab:media", "example:video", "split", "speed", "freeze", "tab:export",
             "preset:whatsapp-480p", "export-scope", "export",
         ])
+        #expect(TutorialGuide.smartMasks.steps.map(\.action.id) == [
+            "tab:media", "example:photo", "tab:looks", "add-style-layer", "mask-subject",
+            "mask-overlay", "duplicate-inverted-mask", "tab:export", "preset:instagram-feed",
+            "export-scope", "export",
+        ])
+        #expect(TutorialGuide.smartMasks.steps[1].samples == ["Sony-RX100V-Flower"])
+        #expect(TutorialGuide.smartMasks.steps[3...6].allSatisfy { $0.requiredPage == "looks" })
+        #expect(TutorialGuide.depth.steps.map(\.action.id) == [
+            "tab:media", "example:photo", "tab:picture", "depth-pick-focus", "depth-blur",
+            "depth-haze", "tab:export", "preset:instagram-feed", "export-scope", "export",
+        ])
+        #expect(TutorialGuide.depth.steps[1].samples == ["Sony-RX100V-Flower"])
+        #expect(TutorialGuide.depth.steps[3...5].allSatisfy { $0.requiredPage == "picture" })
         #expect(TutorialGuide.shotMatch.steps[4].samples == ["Sony-RX100V-Flower"])
         #expect(TutorialGuide.shotMatch.steps[4].detail.contains("Sony RX100 V · RAW"))
         #expect(TutorialGuide.shotMatch.steps.dropFirst(3).allSatisfy { $0.requiredPage == "looks" })
@@ -71,6 +145,9 @@ struct TutorialGuideTests {
             .openMatchPicker: "open-match-picker",
             .selectMatchReference: "select-match-reference", .adjustMatchStrength: "adjust-match-strength",
             .speed: "speed", .freeze: "freeze",
+            .addStyleLayer: "add-style-layer", .maskSubject: "mask-subject", .maskOverlay: "mask-overlay",
+            .duplicateInvertedMask: "duplicate-inverted-mask", .depthPickFocus: "depth-pick-focus",
+            .depthBlur: "depth-blur", .depthHaze: "depth-haze",
         ]
         for (kind, raw) in expected { #expect(kind.rawValue == raw) }
         #expect(Set(TutorialAction.Kind.allCases.map(\.rawValue)).count == TutorialAction.Kind.allCases.count)
@@ -145,5 +222,80 @@ struct TutorialGuideTests {
             let names = Set(files.map { ($0 as NSString).deletingPathExtension })
             #expect(Self.bundledExamples.isSubset(of: names))
         }
+    }
+
+    @Test func checkIntegrityPassesForAllGuidesAndFlagsInvalidSteps() {
+        #expect(TutorialGuide.checkIntegrity().isEmpty)
+        #expect(TutorialGuide.checkIntegrity(guides: [.smartMasks, .depth]).isEmpty)
+
+        let badSteps: [TutorialStep] = [
+            .init(.init(.tab, "nonexistent-tab"), on: "bad-page", samples: [""], "", ""),
+            .init(.init(.preset, "no-such-preset"), on: "export", "Bad preset", "Detail"),
+        ]
+        let problems = TutorialGuide.checkGuideIntegrity(
+            guideID: "broken",
+            title: "",
+            subtitle: "Sub",
+            recap: "Recap",
+            steps: badSteps
+        )
+        #expect(!problems.isEmpty)
+        #expect(problems.contains { $0.step == nil && $0.message.contains("title") })
+        #expect(problems.contains { $0.step == 1 && $0.message.contains("requiredPage") })
+        #expect(problems.contains { $0.step == 1 && $0.message.contains("Invalid tab page") })
+        #expect(problems.contains { $0.step == 2 && $0.message.contains("Unknown export preset") })
+    }
+
+    @Test func verifyHandlesExactSkippedAndUnknownEvents() throws {
+        for guide in [TutorialGuide.smartMasks, .depth, .video] {
+            let exact = try guide.verify(events: guide.steps.map(\.action.id))
+            #expect(exact.guide == guide.rawValue)
+            #expect(exact.complete)
+            #expect(exact.completedSteps == guide.steps.count)
+            #expect(exact.skippedSteps == 0)
+            #expect(exact.ignoredEvents == 0)
+            #expect(exact.nextStepIndex == nil)
+        }
+
+        var smartMaskEvents = TutorialGuide.smartMasks.steps.map(\.action.id)
+        smartMaskEvents[4] = TutorialGuide.skippedEventToken
+        smartMaskEvents[5] = "skip"
+        let withSkips = try TutorialGuide.smartMasks.verify(events: smartMaskEvents)
+        #expect(withSkips.complete)
+        #expect(withSkips.completedSteps == TutorialGuide.smartMasks.steps.count)
+        #expect(withSkips.skippedSteps == 2)
+        #expect(withSkips.ignoredEvents == 0)
+        #expect(withSkips.nextStepIndex == nil)
+
+        let partial = try TutorialGuide.depth.verify(events: ["tab:media", "skipped", "tab:picture"])
+        #expect(!partial.complete)
+        #expect(partial.completedSteps == 3)
+        #expect(partial.skippedSteps == 1)
+        #expect(partial.nextStepIndex == 3)
+
+        #expect(throws: Error.self) {
+            _ = try TutorialGuide.depth.verify(events: ["tab:media", "not-a-real-event"])
+        }
+    }
+
+    @Test func paletteEntriesExposeGroupsDurationsKeywordsAndResumeEntry() {
+        let entries = PaletteIndex.tutorialEntries()
+        #expect(entries.count == TutorialGuide.allCases.count)
+        let smartMasksEntry = entries.first { $0.id == "tutorial:smart-masks" }
+        let depthEntry = entries.first { $0.id == "tutorial:depth" }
+        #expect(smartMasksEntry?.subtitle == "Fix Part of a Picture · ~2 min · 11 steps")
+        #expect(depthEntry?.subtitle == "Fix Part of a Picture · ~2 min · 10 steps")
+
+        let index = PaletteIndex(entries: entries)
+        #expect(index.search("smart mask").contains { $0.id == "tutorial:smart-masks" })
+        #expect(index.search("subject").contains { $0.id == "tutorial:smart-masks" })
+        #expect(index.search("bokeh").contains { $0.id == "tutorial:depth" })
+        #expect(index.search("haze").contains { $0.id == "tutorial:depth" })
+
+        let resume = PaletteIndex.resumeTutorialEntry(guide: .video, stepIndex: 3)
+        #expect(resume.id == "tutorial:resume:video")
+        #expect(resume.kind == .tutorial)
+        #expect(resume.title == "Resume: Edit a Video, step 4")
+        #expect(resume.subtitle == "Resume Tutorial")
     }
 }

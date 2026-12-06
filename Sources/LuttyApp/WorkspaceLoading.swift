@@ -335,9 +335,8 @@ extension Workspace {
             batchExportMode = .files
         }
         if kinds.contains(.record) {
-            // The Record step needs the Record button, and its steps must not join a saved workflow left open.
+            // Pause any active recording before `onRunBegan` → `beginTutorialWorkflowDraft()` stashes the user's open workflow intact.
             pauseWorkflowRecording()
-            if automation.canEdit, !automation.unsaved, automation.draft.actionableCount > 0 { automation.select(nil) }
         }
         tutorials.begin(guide)
         guard !samples.isEmpty else { return }

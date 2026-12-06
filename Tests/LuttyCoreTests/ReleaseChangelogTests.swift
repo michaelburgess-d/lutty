@@ -110,13 +110,13 @@ struct ReleaseChangelogTests {
         #expect(!loaded.releases.isEmpty)
 
         let expectedVersions = [
-            "v0.10.0", "v0.9.0", "v0.8.0", "v0.7.0", "v0.6.0", "v0.5.0", "v0.3.1", "v0.3.0", "v0.2.0", "v0.1.0",
+            "v0.11.0", "v0.10.0", "v0.9.0", "v0.8.0", "v0.7.0", "v0.6.0", "v0.5.0", "v0.3.1", "v0.3.0", "v0.2.0", "v0.1.0",
         ]
         for version in expectedVersions {
             let match = loaded.release(matching: version)
             #expect(match != nil, "Missing expected release \(version)")
         }
-        #expect(loaded.release(matching: "latest")?.version == "v0.10.0")
+        #expect(loaded.release(matching: "latest")?.version == "v0.11.0")
 
         var seenReleaseIDs: Set<String> = []
         for entry in loaded.releases {
@@ -124,6 +124,177 @@ struct ReleaseChangelogTests {
             #expect(!entry.changes.isEmpty, "Empty release \(entry.version)")
             for change in entry.changes {
                 #expect(!change.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+
+    @Test func parsesWhatsNewMetadataMarkersAndDecodesLegacyJSON() throws {
+        let markdown = """
+        ## v0.11.0 — 2026-12-07
+        - **Smart Masks** — Isolate a subject on-device. <!-- whats-new try:control:smartMasks tutorial:smart-masks -->
+        - **Depth Blur** — Pick focus and blur the background. <!-- whats-new tutorial:depth -->
+        - **Quick Tip** — Compact card highlight. <!-- whats-new -->
+        - **Internal Cleanup** — Routine maintenance without marker.
+        """
+        let changelog = ReleaseChangelog.parse(markdown)
+        let release = try #require(changelog.releases.first)
+        #expect(release.changes.count == 4)
+
+        let first = release.changes[0]
+        #expect(first.title == "Smart Masks")
+        #expect(first.summary == "Isolate a subject on-device.")
+        #expect(!first.summary.contains("whats-new"))
+        #expect(first.isWhatsNew)
+        #expect(first.tryItDestination == "control:smartMasks")
+        #expect(first.tutorialID == "smart-masks")
+
+        let second = release.changes[1]
+        #expect(second.isWhatsNew)
+        #expect(second.tryItDestination == nil)
+        #expect(second.tutorialID == "depth")
+
+        let third = release.changes[2]
+        #expect(third.isWhatsNew)
+        #expect(third.tryItDestination == nil)
+        #expect(third.tutorialID == nil)
+
+        let fourth = release.changes[3]
+        #expect(!fourth.isWhatsNew)
+        #expect(fourth.tryItDestination == nil)
+        #expect(fourth.tutorialID == nil)
+
+        // Legacy JSON without the new optional fields still decodes cleanly with defaults.
+        let legacyJSON = #"{"id":"v0.9.0#0","title":"Legacy","summary":"Older bullet."}"#
+        let decoded = try JSONDecoder().decode(ReleaseChange.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.id == "v0.9.0#0")
+        #expect(decoded.title == "Legacy")
+        #expect(decoded.summary == "Older bullet.")
+        #expect(!decoded.isWhatsNew)
+        #expect(decoded.tryItDestination == nil)
+        #expect(decoded.tutorialID == nil)
+    }
+
+    @Test func comparesSemanticVersionsAndOrdersReleasesForDisplay() {
+        #expect(ReleaseEntry.compareVersions("0.9.0", "0.10.0") == .orderedAscending)
+        #expect(ReleaseEntry.compareVersions("v0.10.0", "0.10.0") == .orderedSame)
+        #expect(ReleaseEntry.compareVersions("1.0.0", "0.10.0") == .orderedDescending)
+        #expect(ReleaseEntry.compareVersions("0.3.1", "0.3.0") == .orderedDescending)
+
+        let changelog = ReleaseChangelog.parse("""
+        ## Unreleased
+        - **Upcoming** — Not shipped yet.
+
+        ## v0.10.0 — 2026-12-06
+        - **Feature A** — Added A.
+
+        ## v0.9.0 — 2026-12-05
+        - **Feature B** — Added B.
+
+        ## v0.8.0 — 2026-12-04
+        - **Feature C** — Added C.
+        """)
+
+        let releaseDisplay = changelog.orderedForDisplay(installedVersion: "0.9.0", includeUnreleased: false)
+        #expect(releaseDisplay.map(\.version) == ["v0.9.0", "v0.10.0", "v0.8.0"])
+
+        let devDisplay = changelog.orderedForDisplay(installedVersion: "0.10.0", includeUnreleased: true)
+        #expect(devDisplay.map(\.version) == ["v0.10.0", "Unreleased", "v0.9.0", "v0.8.0"])
+
+        let noInstalled = changelog.orderedForDisplay(installedVersion: nil, includeUnreleased: false)
+        #expect(noInstalled.map(\.version) == ["v0.10.0", "v0.9.0", "v0.8.0"])
+    }
+
+    @Test func selectsWhatsNewItemsSinceLastSeenVersionWithFallback() {
+        let markedChangelog = ReleaseChangelog.parse("""
+        ## Unreleased
+        - **Draft** — Upcoming work. <!-- whats-new -->
+
+        ## v0.10.0 — 2026-12-06
+        - **Timeline** — Visual NLE timeline. <!-- whats-new try:control:timeline -->
+        - **Routine Fix** — Minor cleanup.
+
+        ## v0.9.0 — 2026-12-05
+        - **Brushes** — Custom adjustment brushes. <!-- whats-new tutorial:smart-masks -->
+        - **Other Fix** — Minor tweak.
+
+        ## v0.8.0 — 2026-12-04
+        - **Shot Match** — Match colour across shots. <!-- whats-new -->
+        """)
+
+        let upgraded = markedChangelog.whatsNewItems(
+            since: "0.8.0",
+            installedVersion: "0.10.0",
+            includeUnreleased: false,
+            limit: 5
+        )
+        #expect(upgraded.map(\.version) == ["v0.10.0", "v0.9.0"])
+        #expect(upgraded.map { $0.change.title ?? "" } == ["Timeline", "Brushes"])
+        #expect(upgraded[0].change.tryItDestination == "control:timeline")
+        #expect(upgraded[1].change.tutorialID == "smart-masks")
+
+        // When lastSeenVersion matches installedVersion or is nil, returns the installed release's items.
+        let alreadySeen = markedChangelog.whatsNewItems(since: "0.10.0", installedVersion: "0.10.0")
+        #expect(alreadySeen.map(\.version) == ["v0.10.0"])
+        #expect(alreadySeen.map { $0.change.title ?? "" } == ["Timeline"])
+
+        let firstVisit = markedChangelog.whatsNewItems(since: nil, installedVersion: "0.10.0")
+        #expect(firstVisit.map { $0.change.title ?? "" } == ["Timeline"])
+
+        // When no bullets are explicitly marked `whats-new`, falls back gracefully to the first `limit` bullets.
+        let unmarkedChangelog = ReleaseChangelog.parse("""
+        ## v0.10.0 — 2026-12-06
+        - **One** — First item.
+        - **Two** — Second item.
+        - **Three** — Third item.
+        """)
+        let fallback = unmarkedChangelog.whatsNewItems(since: "0.9.0", installedVersion: "0.10.0", limit: 2)
+        #expect(fallback.count == 2)
+        #expect(fallback.map { $0.change.title ?? "" } == ["One", "Two"])
+    }
+
+    @Test func repositoryWhatsNewMarkersResolveValidTargetsAndTutorials() throws {
+        let loaded = ReleaseChangelog.loadDefault()
+        let v011 = try #require(loaded.release(matching: "v0.11.0"))
+        let whatsNewChanges = v011.changes.filter(\.isWhatsNew)
+        #expect(!whatsNewChanges.isEmpty, "v0.11.0 should have whats-new highlights in CHANGELOG.md")
+
+        let validPrefixes: Set<String> = ["page", "control", "section", "setting"]
+        let specialControls: Set<String> = ["timeline", "export.deliver", "commandPalette", "palette", "composite"]
+
+        for change in whatsNewChanges {
+            let destination = try #require(
+                change.tryItDestination?.trimmingCharacters(in: .whitespacesAndNewlines),
+                "Missing try: destination for v0.11.0 highlight '\(change.title ?? change.id)'"
+            )
+            #expect(!destination.isEmpty)
+            let parts = destination.split(separator: ":", maxSplits: 1).map(String.init)
+            #expect(parts.count == 2, "Expected prefixed try: target (page:/control:/section:/setting:) for '\(destination)'")
+            if parts.count == 2 {
+                let prefix = parts[0].lowercased()
+                let payload = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                #expect(validPrefixes.contains(prefix), "Unsupported try: prefix '\(prefix)' in '\(destination)'")
+                #expect(!payload.isEmpty, "Empty payload in try: target '\(destination)'")
+                switch prefix {
+                case "page":
+                    let validPages = TutorialGuide.knownPageNames.union(["composite", "compose", "styles", "workflows"])
+                    #expect(validPages.contains(payload.lowercased()), "Unknown page '\(payload)' in '\(destination)'")
+                case "control":
+                    let isKnown = specialControls.contains(payload) || PaletteDestination(rawValue: payload) != nil
+                    #expect(isKnown, "Unknown control '\(payload)' in '\(destination)'")
+                case "setting":
+                    #expect(SettingsRegistry.descriptor(for: payload) != nil, "Unknown setting '\(payload)' in '\(destination)'")
+                case "section":
+                    #expect(!payload.isEmpty)
+                default:
+                    break
+                }
+            }
+
+            if let tutorialID = change.tutorialID {
+                #expect(
+                    TutorialGuide(rawValue: tutorialID) != nil,
+                    "Unknown tutorialID '\(tutorialID)' in v0.11.0 highlight '\(change.title ?? change.id)'"
+                )
             }
         }
     }

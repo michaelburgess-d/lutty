@@ -230,12 +230,28 @@ package struct PaletteIndex: Sendable {
         }
     }
 
-    /// Registry-driven tutorial entries shared by the command palette and Help search (Plan 93 UX-126).
+    /// Registry-driven tutorial entries shared by the command palette and Help search (Plan 93 UX-126, Plan 98 UX-128).
     package static func tutorialEntries(guides: [TutorialGuide] = TutorialGuide.allCases) -> [PaletteEntry] {
         guides.map { guide in
-            var keywords = [guide.rawValue, guide.subtitle, "tutorial", "guide", "learn"]
-            if guide == .stabilise {
+            var keywords = [
+                guide.rawValue,
+                guide.subtitle,
+                guide.group.rawValue,
+                guide.group.title,
+                guide.durationAndStepLabel,
+                "tutorial",
+                "guide",
+                "learn",
+            ]
+            switch guide {
+            case .stabilise:
                 keywords.append("stabilize")
+            case .smartMasks:
+                keywords.append(contentsOf: ["smart mask", "smart masks", "subject", "mask", "foreground", "background", "invert"])
+            case .depth:
+                keywords.append(contentsOf: ["depth", "blur", "haze", "bokeh", "focus", "lens blur", "portrait"])
+            default:
+                break
             }
             return PaletteEntry(
                 id: "tutorial:\(guide.rawValue)",
@@ -243,9 +259,29 @@ package struct PaletteIndex: Sendable {
                 title: guide.title,
                 keywords: keywords,
                 suggestedAction: "Start Tutorial",
-                subtitle: guide.subtitle
+                subtitle: "\(guide.group.title) · \(guide.durationAndStepLabel)"
             )
         }
+    }
+
+    /// Palette entry for resuming a paused or interrupted tutorial at its saved step (Plan 98 UX-128).
+    package static func resumeTutorialEntry(guide: TutorialGuide, stepIndex: Int) -> PaletteEntry {
+        let clampedIndex = max(0, min(stepIndex, max(0, guide.steps.count - 1)))
+        return PaletteEntry(
+            id: "tutorial:resume:\(guide.rawValue)",
+            kind: .tutorial,
+            title: "Resume: \(guide.title), step \(clampedIndex + 1)",
+            keywords: [
+                "resume",
+                "continue",
+                "tutorial",
+                guide.rawValue,
+                guide.title,
+                guide.group.title,
+            ],
+            suggestedAction: "Resume Tutorial",
+            subtitle: "Resume Tutorial"
+        )
     }
 
     /// Changelog What's New entries shared by the command palette and Help/Updates search (Plan 93 UX-126).

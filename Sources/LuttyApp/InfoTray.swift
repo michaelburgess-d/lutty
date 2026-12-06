@@ -105,58 +105,78 @@ struct InfoTray: View {
     var onTapProgress: (() -> Void)? = nil
     var onRecoveryAction: (() -> Void)? = nil
     var onTapVersion: (() -> Void)? = nil
+    var onTapTip: ((InfoTip) -> Void)? = nil
     var onDismissTip: (() -> Void)? = nil
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            // 1. Full: all populated slots, full identity metadata, trailing Version.
-            trayRow(excluding: [], compactIdentity: false, truncateIdentity: false)
+            Group {
+                // 1. Full: all populated slots, full identity metadata, trailing Version.
+                trayRow(excluding: [], compactIdentity: false, truncateIdentity: false)
 
-            // 2. Drop Version first (UX-209 lowest precedence).
-            if model.hasContent(.version) {
-                trayRow(excluding: [.version], compactIdentity: false, truncateIdentity: false)
+                // 2. Drop Version first (UX-209 lowest precedence).
+                if model.hasContent(.version) {
+                    trayRow(excluding: [.version], compactIdentity: false, truncateIdentity: false)
+                }
+
+                // 3. Keep Tip visible while compacting Identity detail (`UX-129`, `UX-130`).
+                if model.hasContent(.tip), model.identity?.detail != nil {
+                    trayRow(excluding: [.version], compactIdentity: true, truncateIdentity: false)
+                }
+
+                // 4. Keep Tip visible while middle-truncating Identity filename.
+                if model.hasContent(.tip), model.hasContent(.identity) {
+                    trayRow(excluding: [.version], compactIdentity: true, truncateIdentity: true)
+                }
+
+                // 5. Keep Tip visible with flexible tail-truncation alongside compact/truncated Identity.
+                if model.hasContent(.tip) {
+                    trayRow(excluding: [.version], compactIdentity: true, truncateIdentity: true, compactTip: true)
+                }
             }
 
-            // 3. Drop Tip next.
-            if model.hasContent(.tip) {
-                trayRow(excluding: [.version, .tip], compactIdentity: false, truncateIdentity: false)
-            }
+            Group {
+                // 6. Drop Tip only after Identity & Tip compaction can no longer fit.
+                if model.hasContent(.tip) {
+                    trayRow(excluding: [.version, .tip], compactIdentity: false, truncateIdentity: false)
+                }
 
-            // 4. Compact Identity (filename + edited dot only, dropping metadata detail).
-            if model.identity?.detail != nil {
-                trayRow(excluding: [.version, .tip], compactIdentity: true, truncateIdentity: false)
-            }
+                // 7. Compact Identity (filename + edited dot only, dropping metadata detail).
+                if model.identity?.detail != nil {
+                    trayRow(excluding: [.version, .tip], compactIdentity: true, truncateIdentity: false)
+                }
 
-            // 5. Middle-truncate filename BEFORE dropping Scope counts (and in single-file unfiltered mode).
-            if model.hasContent(.identity) {
-                trayRow(excluding: [.version, .tip], compactIdentity: true, truncateIdentity: true)
-            }
+                // 8. Middle-truncate filename BEFORE dropping Scope counts (and in single-file unfiltered mode).
+                if model.hasContent(.identity) {
+                    trayRow(excluding: [.version, .tip], compactIdentity: true, truncateIdentity: true)
+                }
 
-            // 6. Drop Scope, keeping middle-truncated Identity + higher-precedence slots.
-            if model.hasContent(.scope) {
-                trayRow(excluding: [.version, .tip, .scope], compactIdentity: true, truncateIdentity: true)
-            }
+                // 9. Drop Scope, keeping middle-truncated Identity + higher-precedence slots.
+                if model.hasContent(.scope) {
+                    trayRow(excluding: [.version, .tip, .scope], compactIdentity: true, truncateIdentity: true)
+                }
 
-            // 7. Drop Identity when higher-precedence slots exist.
-            if model.hasContent(.identity), hasSlotsAboveIdentity {
-                trayRow(excluding: [.version, .tip, .scope, .identity],
-                        compactIdentity: true, truncateIdentity: true)
-            }
+                // 10. Drop Identity when higher-precedence slots exist.
+                if model.hasContent(.identity), hasSlotsAboveIdentity {
+                    trayRow(excluding: [.version, .tip, .scope, .identity],
+                            compactIdentity: true, truncateIdentity: true)
+                }
 
-            // 8. Drop Applied when Progress / Recovery / Mode exist.
-            if model.hasContent(.applied), hasSlotsAboveApplied {
-                trayRow(excluding: [.version, .tip, .scope, .identity, .applied],
-                        compactIdentity: true, truncateIdentity: true)
-            }
+                // 11. Drop Applied when Progress / Recovery / Mode exist.
+                if model.hasContent(.applied), hasSlotsAboveApplied {
+                    trayRow(excluding: [.version, .tip, .scope, .identity, .applied],
+                            compactIdentity: true, truncateIdentity: true)
+                }
 
-            // 9. Drop Progress when Recovery / Mode exist.
-            if model.hasContent(.progress), hasSlotsAboveProgress {
-                trayRow(excluding: [.version, .tip, .scope, .identity, .applied, .progress],
-                        compactIdentity: true, truncateIdentity: true)
-            }
+                // 12. Drop Progress when Recovery / Mode exist.
+                if model.hasContent(.progress), hasSlotsAboveProgress {
+                    trayRow(excluding: [.version, .tip, .scope, .identity, .applied, .progress],
+                            compactIdentity: true, truncateIdentity: true)
+                }
 
-            // 10. Flexible fallback: always fits any pane width without overflow or clipping.
-            fallbackRow
+                // 13. Flexible fallback: always fits any pane width without overflow or clipping.
+                fallbackRow
+            }
         }
         .font(LuttyTheme.secondaryFont)
         .foregroundStyle(LuttyTheme.secondary)
@@ -190,7 +210,8 @@ struct InfoTray: View {
     private func trayRow(
         excluding excluded: Set<InfoSlotKind>,
         compactIdentity: Bool,
-        truncateIdentity: Bool
+        truncateIdentity: Bool,
+        compactTip: Bool = false
     ) -> some View {
         let leadingKinds = Self.leadingDisplayOrder.filter {
             !excluded.contains($0) && model.hasContent($0)
@@ -203,7 +224,7 @@ struct InfoTray: View {
                     middleDot
                 }
                 slotView(for: kind, compactIdentity: compactIdentity,
-                         truncateIdentity: truncateIdentity, fixedWidth: true)
+                         truncateIdentity: truncateIdentity, compactTip: compactTip, fixedWidth: true)
             }
             if showVersion {
                 Spacer(minLength: LuttyTheme.rowSpacing)
@@ -223,7 +244,7 @@ struct InfoTray: View {
                 if index > 0 {
                     middleDot
                 }
-                slotView(for: kind, compactIdentity: true, truncateIdentity: false, fixedWidth: false)
+                slotView(for: kind, compactIdentity: true, truncateIdentity: false, compactTip: false, fixedWidth: false)
             }
             if showVersion {
                 Spacer(minLength: 0)
@@ -245,6 +266,7 @@ struct InfoTray: View {
         for kind: InfoSlotKind,
         compactIdentity: Bool,
         truncateIdentity: Bool,
+        compactTip: Bool,
         fixedWidth: Bool
     ) -> some View {
         switch kind {
@@ -278,8 +300,8 @@ struct InfoTray: View {
                     .accessibilitySortPriority(InfoSlotKind.progress.accessibilitySortPriority)
             }
         case .tip:
-            if let tip = model.tip, !tip.isEmpty {
-                tipSlot(tip, fixedWidth: fixedWidth)
+            if model.hasContent(.tip) {
+                tipSlot(fixedWidth: fixedWidth && !compactTip, compact: compactTip)
                     .accessibilitySortPriority(InfoSlotKind.tip.accessibilitySortPriority)
             }
         case .version:
@@ -587,13 +609,43 @@ struct InfoTray: View {
         .accessibilityHidden(true)
     }
 
-    private func tipSlot(_ tip: String, fixedWidth: Bool) -> some View {
-        HStack(spacing: 4) {
-            Text(tip)
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+    private func tipSlot(fixedWidth: Bool, compact: Bool = false) -> some View {
+        let tipModel = model.activeTip
+        let text = model.effectiveTipText ?? ""
+        return HStack(spacing: 4) {
+            if let tipModel, let onTapTip {
+                Button {
+                    onTapTip(tipModel)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: tipModel.symbol)
+                            .font(LuttyTheme.captionFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.accent)
+                            .fixedSize()
+                            .accessibilityHidden(true)
+                        Text(text)
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.accent)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: compact ? 132 : nil, alignment: .leading)
+                    }
+                    .frame(minHeight: 24)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .optionTooltip(tipModel.actionLabel, detail: tipModel.detail)
+                .accessibilityLabel(text)
+                .accessibilityHint(tipModel.detail)
+                .accessibilityIdentifier("lutty.status.tip.action")
+            } else {
+                Text(text)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: compact ? 132 : nil, alignment: .leading)
+            }
             if let onDismissTip {
                 Button(action: onDismissTip) {
                     Image(systemName: "xmark")
@@ -603,6 +655,7 @@ struct InfoTray: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .optionTooltip("Dismiss Tip", detail: "Hide this tip.")
                 .accessibilityLabel("Dismiss Tip")
                 .accessibilityIdentifier("lutty.status.dismiss-tip")
@@ -610,6 +663,7 @@ struct InfoTray: View {
         }
         .frame(minHeight: 24)
         .fixedSize(horizontal: fixedWidth, vertical: false)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.status.tip")
     }
 

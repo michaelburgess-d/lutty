@@ -432,7 +432,10 @@ struct BatchPanel: View {
             }
         }
 
-        LuttyDisclosure("Selection", id: "batch.selection", detail: selectionHeaderDetail) { selectionSection }
+        LuttyDisclosure("Selection", id: "batch.selection", detail: selectionHeaderDetail, revealed: expects { step in
+            if case .select = step { return true }
+            return false
+        }) { selectionSection }
             .resetAction(title: "Reset Selection & Sorting",
                          detail: "Clear the selection and restore default sorting and grouping.",
                          disabled: !workspace.canResetBatchSelectionSection) {

@@ -236,6 +236,7 @@ struct StyleLayerControls: View {
             }
 
             if let rowMenu {
+                let isDuplicateTarget = selected || (selectedID == nil && layer.id == layers.last?.id)
                 Menu {
                     rowMenu(layer)
                 } label: {
@@ -251,6 +252,7 @@ struct StyleLayerControls: View {
                 .fixedSize()
                 .accessibilityLabel("Layer actions for \(layer.name)")
                 .optionTooltip("Layer Actions", detail: "Adjusts, reorders or deletes \(layer.name).")
+                .tutorialTarget(.duplicateInvertedMask, enabled: isDuplicateTarget)
             }
         }
         .accessibilityElement(children: .contain)

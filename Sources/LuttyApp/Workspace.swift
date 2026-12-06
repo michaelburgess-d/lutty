@@ -283,6 +283,11 @@ final class Workspace: ObservableObject {
     private var recordTrayObserver: AnyCancellable?
     private var compositeReturnObserver: AnyCancellable?
     private var cullModeObserver: AnyCancellable?
+    private var helpTopicObserver: AnyCancellable?
+    private var smartMaskOverlayTutorialObserver: AnyCancellable?
+    /// Shared Help › Search Help query & expanded HelpTopic ID (`UX-127`).
+    @Published var helpSearchQuery: String = ""
+    @Published var expandedHelpTopicID: String? = nil
     /// Standardized folder URL awaiting capture metadata completion before applying O-16 default sort/group (`UX-095`).
     var pendingFolderDefaultOrderFor: URL?
     /// The Multi preview's page, from 0. Not saved: it follows the selection.
@@ -623,7 +628,13 @@ final class Workspace: ObservableObject {
     let posters = MediaPosters()
     var posterCache = PinnedLRUCache<URL>()
     let rawPreviewCache = PreviewMedia.RawPreviewCache()
-    var currentFolder: URL?
+    var currentFolder: URL? {
+        didSet {
+            if let folder = currentFolder, folder != oldValue, !isCaptureSession {
+                LuttySettings.shared.markFirstRunStepCompleted("openFolder")
+            }
+        }
+    }
     var folderScan: Task<(urls: [URL], dates: [URL: Date]), Error>?
     var folderScanRequest = 0
     var requestedFolder: URL?
@@ -1234,7 +1245,13 @@ final class Workspace: ObservableObject {
     @Published var exportWriteCaptionSidecar = false
     @Published var profileGridOrderRevision = 0
     @Published var postNotesRevision = 0
-    @Published var lastCompletedExportOutputs: [URL] = []
+    @Published var lastCompletedExportOutputs: [URL] = [] {
+        didSet {
+            if !lastCompletedExportOutputs.isEmpty, lastCompletedExportOutputs != oldValue, !isCaptureSession {
+                LuttySettings.shared.markFirstRunStepCompleted("export")
+            }
+        }
+    }
     @Published var carouselSplitSlides = 0 {
         didSet {
             if oldValue != carouselSplitSlides {
@@ -1323,7 +1340,16 @@ final class Workspace: ObservableObject {
     @Published var customExport = CustomExportSettings(longEdge: "1920") {
         didSet { if !isApplyingSavedExportPreset && oldValue != customExport { detachUserExportPresetIfNeeded() } }
     }
-    @Published var exportJobs: [AppExportJob] = []
+    @Published var exportJobs: [AppExportJob] = [] {
+        didSet {
+            guard !isCaptureSession else { return }
+            let previousDone = oldValue.count(where: { $0.status == .done })
+            let currentDone = exportJobs.count(where: { $0.status == .done })
+            if currentDone > previousDone {
+                LuttySettings.shared.markFirstRunStepCompleted("export")
+            }
+        }
+    }
     @Published var exportSets: [ExportSet] = []
     @Published var selectedExportSetID: UUID?
     @Published var batchExportSetID: UUID?
@@ -1567,7 +1593,13 @@ final class Workspace: ObservableObject {
                                            enhance: editIntent == nil ? nil : recordedEnhance)
                         // Turning framing or loudness on by hand allows that Enhance step again. Undo never does.
                         enhanceDirectEditCommitted(from: oldValue, to: grade, asset: selection)
+                        if recordedEnhance != nil, !isCaptureSession {
+                            LuttySettings.shared.markFirstRunStepCompleted("enhance")
+                        }
                     }
+                }
+                if !switchingMedia, tutorials.run != nil, selection == tutorials.run?.source {
+                    reportTutorialGradeChanges(from: oldValue, to: grade)
                 }
                 updateSavedDecision()
             }
@@ -1914,6 +1946,64 @@ final class Workspace: ObservableObject {
             self.workflowNodePreviewTask = nil
             self.workflowNodePreviewToken += 1
         }
+        tutorials.isWorkflowRecordingActive = { [weak self] in
+            guard let self, let source = self.tutorials.run?.source else { return false }
+            return self.automation.isRecording && self.automation.recordingAsset == source
+        }
+        tutorials.onRunBegan = { [weak self] guide, stepIndex in
+            guard let self else { return }
+            if guide.steps.contains(where: { $0.action.kind == .record }) {
+                let hadUserDraft = self.automation.unsaved
+                    || !self.automation.draft.steps.isEmpty
+                    || self.automation.draft.actionableCount > 0
+                self.automation.beginTutorialWorkflowDraft()
+                self.tutorials.markStashedWorkflowDraft(hadUserDraft || self.automation.usingTutorialWorkflowDraft)
+            }
+            if guide == .unify, stepIndex <= 1, self.unifyLoaded, !self.unify.selection.isEmpty {
+                self.tutorials.setPendingReelChoice(true)
+            }
+            if guide == .smartMasks {
+                LuttySectionRegistry.open("styles.layers")
+            } else if guide == .depth {
+                LuttySectionRegistry.open("picture.depth")
+            }
+        }
+        tutorials.onRunEnded = { [weak self] guide, _, source, stashedWorkflowDraft, stashedUnifyReel in
+            guard let self else { return }
+            if stashedWorkflowDraft || self.automation.usingTutorialWorkflowDraft {
+                self.automation.endTutorialWorkflowDraft()
+            } else if guide.steps.contains(where: { $0.action.kind == .record }),
+                      let source,
+                      self.automation.recordingAsset == source {
+                self.pauseWorkflowRecording()
+            }
+            if stashedUnifyReel || (self.unifyLoaded && self.unify.hasStashedTutorialReel) {
+                self.unify.restoreStashedReelAfterTutorial()
+            }
+        }
+        helpTopicObserver = Publishers.Merge(
+            LuttySettingsFocusBus.shared.$requestedHelpQuerySerial.dropFirst().map { _ in
+                LuttySettingsFocusBus.shared.requestedHelpQuery
+            },
+            LuttySettingsFocusBus.shared.$requestedHelpTopicID.dropFirst()
+        )
+        .sink { [weak self] topic in
+            MainActor.assumeIsolated {
+                guard let self, let topic, !topic.isEmpty else { return }
+                self.openHelp(topicQuery: topic)
+            }
+        }
+        smartMaskOverlayTutorialObserver = smartMaskSession.$overlay
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] mode in
+                MainActor.assumeIsolated {
+                    guard let self, mode != .off,
+                          self.tutorials.expected == .maskOverlay,
+                          self.selection == self.tutorials.run?.source else { return }
+                    self.tutorials.perform(.maskOverlay)
+                }
+            }
         profileTabRequest = LuttyProfiler.active?.begin("tab.request", page: page.automationName, outcome: "launch")
         profilePreviewRequest = profileTabRequest
         playerRateObservation = player.observe(\.rate, options: [.new]) { [weak self] _, _ in
@@ -1954,7 +2044,12 @@ final class Workspace: ObservableObject {
     /// live in `librarySlice.enhanceByFile`; this revision redraws the bar when one changes without an edit.
     var enhanceReceipts: [URL: EnhanceReceipt] {
         get { enhanceStore.receipts }
-        set { enhanceStore.receipts = newValue }
+        set {
+            enhanceStore.receipts = newValue
+            if !newValue.isEmpty, !isCaptureSession {
+                LuttySettings.shared.markFirstRunStepCompleted("enhance")
+            }
+        }
     }
     var enhancePreferenceRevision: Int {
         get { enhanceStore.preferenceRevision }
@@ -1982,7 +2077,12 @@ final class Workspace: ObservableObject {
     /// Batch Enhance (WorkspaceBatchEnhance.swift): progress and the last run's summary, then its run and request.
     var batchEnhance: BatchEnhanceState {
         get { enhanceStore.batch }
-        set { enhanceStore.batch = newValue }
+        set {
+            enhanceStore.batch = newValue
+            if !newValue.running, newValue.summary != nil, !isCaptureSession {
+                LuttySettings.shared.markFirstRunStepCompleted("enhance")
+            }
+        }
     }
     var batchEnhanceTask: Task<Void, Never>?
     var batchEnhanceRequest = 0
@@ -2245,6 +2345,149 @@ final class Workspace: ObservableObject {
 
     func copyDebugInfo() {
         copyDetailedDebugInfo()
+    }
+
+    /// Opens Help (and optionally expands Search Help filtered to `topicQuery`) without cancelling a running tutorial (`UX-127`).
+    func openHelp(topicQuery: String? = nil) {
+        OptionTooltips.dismissAll()
+        if previewFullscreen { leavePreviewFullscreen() }
+        if page != .help {
+            page = .help
+        }
+        if !layout.isShown(.inspector) {
+            showLayoutRegion(.inspector)
+        }
+        if let topicQuery {
+            let trimmed = topicQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                LuttySectionRegistry.open("help.search")
+                if let topic = HelpTopic.allHelpTopics.first(where: {
+                    $0.id == trimmed || $0.title.caseInsensitiveCompare(trimmed) == .orderedSame
+                }) {
+                    helpSearchQuery = topic.title
+                    expandedHelpTopicID = topic.id
+                } else {
+                    helpSearchQuery = trimmed
+                    expandedHelpTopicID = nil
+                }
+            }
+        }
+    }
+
+    /// Pauses the running tutorial immediately, releasing the spotlight and saving the resume point (`UX-128`).
+    func pauseTutorial() {
+        tutorials.pause()
+    }
+
+    /// Restores any stashed workflow draft or Unify reel during app termination without clearing the saved tutorial resume point (`UX-287`, `UX-128`).
+    func restoreTutorialStashesForQuit() {
+        if automation.usingTutorialWorkflowDraft || tutorials.run?.stashedWorkflowDraft == true {
+            automation.endTutorialWorkflowDraft()
+        } else if let run = tutorials.run,
+                  run.guide.steps.contains(where: { $0.action.kind == .record }),
+                  let source = run.source,
+                  automation.recordingAsset == source {
+            pauseWorkflowRecording()
+        }
+        if unifyLoaded && (unify.hasStashedTutorialReel || tutorials.run?.stashedUnifyReel == true) {
+            unify.restoreStashedReelAfterTutorial()
+        }
+    }
+
+    /// Resumes a paused or cancelled tutorial at `stepIndex`, preparing samples and layout regions (`UX-128`).
+    func resumeTutorial(_ guide: TutorialGuide, at stepIndex: Int) {
+        if examples.isEmpty, let samplesDir = bundledSamplesDirectory,
+           FileManager.default.fileExists(atPath: samplesDir.path) {
+            let exampleFolders = [samplesDir.appending(path: "Media"), samplesDir.appending(path: "Extra")]
+            examples = exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
+            let looksDir = samplesDir.appending(path: "Looks")
+            if FileManager.default.fileExists(atPath: looksDir.path) {
+                add([looksDir], styleOnly: true)
+            }
+        }
+        let names = Set(guide.steps.filter { $0.action.kind != .example }.flatMap(\.samples))
+        let samples = examples.filter { names.contains($0.deletingPathExtension().lastPathComponent) }
+        let kinds = Set(guide.steps.map(\.action.kind))
+        let inspectorSteps = guide.steps.contains(where: { $0.target?.area == .inspector })
+        changeLayout { layout in
+            if kinds.contains(.select) || kinds.contains(.reelAdd) { layout.setShown(true, .selector) }
+            if inspectorSteps { layout.setShown(true, .inspector) }
+            if kinds.contains(.split) || kinds.contains(.speed) || kinds.contains(.freeze) { layout.setShown(true, .lanes) }
+        }
+        if kinds.contains(.batchPreset) || kinds.contains(.batchExport) {
+            batchExportMode = .files
+        }
+        var effectiveStepIndex = stepIndex
+        if guide == .workflows,
+           let recordIndex = guide.steps.firstIndex(where: { $0.action.kind == .record }),
+           effectiveStepIndex > recordIndex,
+           !automation.usingTutorialWorkflowDraft || automation.draft.actionableCount == 0 {
+            effectiveStepIndex = recordIndex
+        } else if guide == .unify,
+                  effectiveStepIndex > 1,
+                  !unifyLoaded || unify.selection.isEmpty {
+            effectiveStepIndex = guide.steps.firstIndex(where: { $0.action.kind == .reelAdd }) ?? 1
+        }
+        tutorials.resume(guide, at: effectiveStepIndex)
+        if !samples.isEmpty {
+            let missing = samples.filter { !media.contains($0) }
+            if !missing.isEmpty { add(missing, preservingOrder: true) }
+            if libraryFiltersActive { clearLibraryFilters() }
+        }
+        if let targetPage = tutorials.run?.step.page, page != targetPage {
+            page = targetPage
+        }
+        if let source = tutorials.run?.source, selection != source {
+            openExample(source)
+        }
+        tutorials.focusTarget()
+    }
+
+    /// Auto-advances `UX-218` Smart Masks and Depth Blur tutorial steps when the user completes them via any UI path.
+    private func reportTutorialGradeChanges(from previous: Grade, to current: Grade) {
+        guard let expected = tutorials.expected else { return }
+        switch expected {
+        case .addStyleLayer:
+            if current.styleLayers.count > previous.styleLayers.count {
+                tutorials.perform(.addStyleLayer)
+            }
+        case .maskSubject:
+            if current.styleLayers.contains(where: { $0.mask == .smart && $0.smartMask?.kind == .subject }) {
+                tutorials.perform(.maskSubject)
+            }
+        case .duplicateInvertedMask:
+            if current.styleLayers.count > previous.styleLayers.count {
+                let added = current.styleLayers.filter { layer in
+                    !previous.styleLayers.contains(where: { $0.id == layer.id })
+                }
+                let isInvertedCopy = added.contains { candidate in
+                    previous.styleLayers.contains { original in
+                        original.mask == candidate.mask && original.maskInverted != candidate.maskInverted
+                    }
+                }
+                if isInvertedCopy {
+                    tutorials.perform(.duplicateInvertedMask)
+                }
+            }
+        case .depthPickFocus:
+            if current.picture.depth?.blur.focusMode == .point {
+                tutorials.perform(.depthPickFocus)
+            }
+        case .depthBlur:
+            let oldAmount = previous.picture.depth?.blur.amount ?? 0
+            let newAmount = current.picture.depth?.blur.amount ?? 0
+            if newAmount > 0 && newAmount != oldAmount {
+                tutorials.perform(.depthBlur)
+            }
+        case .depthHaze:
+            let oldAmount = previous.picture.depth?.haze.amount ?? 0
+            let newAmount = current.picture.depth?.haze.amount ?? 0
+            if newAmount > 0 && newAmount != oldAmount {
+                tutorials.perform(.depthHaze)
+            }
+        default:
+            break
+        }
     }
 
     func styleTooltip(_ title: String, look: Cube?) -> String {

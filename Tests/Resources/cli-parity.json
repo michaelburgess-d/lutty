@@ -7691,6 +7691,16 @@
       "inCLIdoc": true
     },
     {
+      "id": "tutorial check",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "docs generate",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "updates list",
       "inCapabilities": true,
       "inCLIdoc": true

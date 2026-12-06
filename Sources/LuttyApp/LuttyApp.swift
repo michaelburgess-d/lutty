@@ -587,7 +587,8 @@ private struct RevertEditsMenuButton: View {
     }
 }
 
-/// Help menu (`UX-023`): replaces the single Tutorials item while preserving macOS native Help search.
+/// Help menu (`UX-023`, `UX-127`): replaces SwiftUI’s default Help item so there is one working Lutty Help (`⌘?`)
+/// item below macOS AppKit’s automatic Help search field.
 private struct HelpMenuCommands: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
@@ -595,10 +596,10 @@ private struct HelpMenuCommands: View {
     var body: some View {
         let loaded = ActionAvailability.when(workspace.loadedExamples, disabledReason: "Library is still loading.")
         Button("Lutty Help") {
-            workspace.page = .help
-            workspace.showLayoutRegion(.inspector)
+            workspace.openHelp()
         }
-            .menuShortcut(.helpTab, in: settings.shortcuts)
+            .menuShortcut(.helpTab, in: settings.shortcuts,
+                          fallback: KeyboardShortcut("?", modifiers: .command))
             .disabled(loaded.isDisabled)
             .help(loaded.tooltip(whenEnabled: "Open Lutty Help and guided tutorials."))
         Button("Tutorials") {
@@ -606,9 +607,8 @@ private struct HelpMenuCommands: View {
         }
         .disabled(loaded.isDisabled)
         .help(loaded.tooltip(whenEnabled: "Open step-by-step guided tutorials on bundled media."))
-        Button("What's New") {
-            workspace.page = .updates
-            workspace.showLayoutRegion(.inspector)
+        Button("What’s New") {
+            workspace.openInspectorSection("updates.whatsNew")
         }
             .disabled(loaded.isDisabled)
             .help(loaded.tooltip(whenEnabled: "See what is new in each Lutty release."))

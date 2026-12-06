@@ -516,7 +516,12 @@ def preview_and_tutorial(cli, root):
         return cli.call("tutorial", *args, without_workspace=True, **kwargs)
 
     assert [guide["id"] for guide in tutorial("list")["tutorials"]] == [
-        "video", "photo", "batch", "workflows", "unify", "cull", "shot-match", "stabilise", "speed"]
+        "video", "photo", "batch", "workflows", "unify", "cull", "shot-match", "stabilise", "speed",
+        "smart-masks", "depth"]
+    fix_part = tutorial("list", "--group", "fix-part")["tutorials"]
+    assert [g["id"] for g in fix_part] == ["smart-masks", "depth"]
+    checked = tutorial("check")
+    assert checked["ok"] and checked["checked"] == 11 and checked["problems"] == []
     guide = tutorial("show", "video")
     assert guide["stepCount"] == 14
     assert [step["action"] for step in guide["steps"]] == [
@@ -526,7 +531,7 @@ def preview_and_tutorial(cli, root):
     events = root / "tutorial-events.json"
     events.write_text(json.dumps([step["action"] for step in guide["steps"]]))
     result = tutorial("verify", "video", events)
-    assert result == {"guide": "video", "complete": True, "completedSteps": 14, "totalSteps": 14, "ignoredEvents": 0}
+    assert result == {"guide": "video", "complete": True, "completedSteps": 14, "skippedSteps": 0, "totalSteps": 14, "ignoredEvents": 0}
     events.write_text(json.dumps(["play", "tab:media", "split", "example:video"]))
     result = tutorial("verify", "video", events)
     assert not result["complete"] and result["completedSteps"] == 2 and result["ignoredEvents"] == 2
@@ -542,11 +547,22 @@ def preview_and_tutorial(cli, root):
     assert batch["steps"][1]["page"] == "batch" and "samples" not in batch["steps"][0]
     events.write_text(json.dumps([step["action"] for step in batch["steps"]]))
     result = tutorial("verify", "batch", events)
-    assert result == {"guide": "batch", "complete": True, "completedSteps": 6, "totalSteps": 6, "ignoredEvents": 0}
+    assert result == {"guide": "batch", "complete": True, "completedSteps": 6, "skippedSteps": 0, "totalSteps": 6, "ignoredEvents": 0}
     events.write_text(json.dumps(["tab:batch", "apply", "select:2", "batch-export"]))
     result = tutorial("verify", "batch", events)
     assert not result["complete"] and result["completedSteps"] == 2 and result["ignoredEvents"] == 2
     assert result["nextStep"]["action"] == "apply-kind:Enhance"
+    # Plan 98 UX-218 & UX-128: verify smart-masks, depth (including "skipped"), and docs generate.
+    for new_guide_id in ("smart-masks", "depth"):
+        shown = tutorial("show", new_guide_id)
+        actions = [step["action"] for step in shown["steps"]]
+        actions[3] = "skipped"
+        events.write_text(json.dumps(actions))
+        verified = tutorial("verify", new_guide_id, events)
+        assert verified["complete"] and verified["skippedSteps"] == 1 and verified["completedSteps"] == shown["stepCount"]
+    docs_out = root / "shortcuts-ref.md"
+    generated = cli.call("docs", "generate", "shortcuts", docs_out, without_workspace=True)
+    assert generated["kind"] == "shortcuts" and docs_out.exists() and docs_out.stat().st_size > 100
 
 
 def media_preview_layout(cli, root):
@@ -5278,7 +5294,7 @@ def cull(cli, root):
     cull_events.write_text(json.dumps(expected_actions))
     verified = cli.call("tutorial", "verify", "cull", cull_events, without_workspace=True)
     assert verified == {
-        "guide": "cull", "complete": True, "completedSteps": 4, "totalSteps": 4, "ignoredEvents": 0
+        "guide": "cull", "complete": True, "completedSteps": 4, "skippedSteps": 0, "totalSteps": 4, "ignoredEvents": 0
     }, verified
     cull_events.write_text(json.dumps(["cull:enter", "tab:media", "cull:select-picks", "cull:enter"]))
     partial = cli.call("tutorial", "verify", "cull", cull_events, without_workspace=True)
@@ -7335,13 +7351,13 @@ def updates_cli(cli, root):
 
     listing = cli.call("updates", "list", without_workspace=True)
     releases = listing["releases"]
-    assert releases and any(r["version"] == "v0.10.0" for r in releases), releases
+    assert releases and any(r["version"] == "v0.11.0" for r in releases), releases
 
     latest = cli.call("updates", "show", "latest", without_workspace=True)
-    assert latest["version"] == "v0.10.0" and not latest["isUnreleased"]
-    assert len(latest["changes"]) == next(r["changeCount"] for r in releases if r["version"] == "v0.10.0")
+    assert latest["version"] == "v0.11.0" and not latest["isUnreleased"]
+    assert len(latest["changes"]) == next(r["changeCount"] for r in releases if r["version"] == "v0.11.0")
 
-    explicit = cli.call("updates", "show", "0.10.0", without_workspace=True)
+    explicit = cli.call("updates", "show", "0.11.0", without_workspace=True)
     assert explicit == latest
 
     cli.call("updates", "show", "v99.0.0", without_workspace=True, expected=("E_USAGE", 2))

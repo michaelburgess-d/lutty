@@ -282,12 +282,17 @@ enum LuttySectionRegistry {
     ]
 
     private static let help: [LuttySectionEntry] = [
+        .section("help.startHere", .page(.help)),
         .section("help.tutorials", .page(.help)),
+        .section("help.search", .page(.help)),
+        .section("help.reference", .page(.help)),
         // Held open by a finished tutorial's reveal; starting the next tutorial collapses it (`GuidedTutorials.begin`).
         .section("help.feedback", .page(.help)),
     ]
 
     private static let updates: [LuttySectionEntry] = [
+        .section("updates.whatsNew", .page(.updates)),
+        .section("updates.history", .page(.updates)),
         .dynamicSection(prefix: "updates.release.", .page(.updates)),
     ]
 
@@ -392,11 +397,12 @@ enum LuttySectionRegistry {
                 return [preferred]
             }
             return state.hasSavedWorkflow ? ["workflows.run"] : ["workflows.record"]
-        case .page(.help): return ["help.tutorials"]
+        case .page(.help): return ["help.startHere", "help.tutorials"]
+        case .page(.updates): return ["updates.whatsNew"]
         case .settings(.interface): return ["settings.ui.appearance"]
         case .settings(.models): return ["settings.models.storage"]
         case .settings(.privacy): return ["settings.privacy.network"]
-        case .composite, .page(.updates), .page(.settings),
+        case .composite, .page(.settings),
              .settings(.shortcuts), .settings(.editing), .settings(.ai):
             return []
         }

@@ -302,7 +302,7 @@ struct StylesPanel: View {
             // 3. Style Layers (with conditional Layer and Mask sections directly underneath, `UX-047`).
             LuttyDisclosure("Style Layers", id: "styles.layers", systemImage: "square.3.layers.3d",
                             detail: layersDetail,
-                            revealed: tutorials.expected == .adjustMatchStrength) {
+                            revealed: [.adjustMatchStrength, .addStyleLayer, .maskSubject, .maskOverlay, .duplicateInvertedMask].contains(tutorials.expected)) {
                 MatchLayerCard(workspace: workspace)
                 StyleLayerControls(layers: workspace.displayedStyleLayers, selectedID: $workspace.selectedStyleLayer,
                                    brush: $workspace.styleBrush,
@@ -374,6 +374,7 @@ struct StylesPanel: View {
                     onResetMask: { workspace.resetStyleLayerMask(layer.id) }
                 )
                 .disabled(workspace.selection == nil)
+                .tutorialTarget(activeMaskTutorialTarget)
             }
 
             // 4. Source — configuration section; always shows collapsed decoding summary (`UX-050`).
@@ -468,6 +469,24 @@ struct StylesPanel: View {
         .onChange(of: workspace.grade.picture) { _, next in
             if !starterTipDismissed && !workspace.styleAutoRunning && next.withoutDepth != PictureAdjustments() {
                 starterTipDismissed = true
+            }
+        }
+        .onChange(of: tutorials.expected, initial: true) { _, expected in
+            switch expected {
+            case .maskSubject, .maskOverlay:
+                if workspace.selectedStyleLayer == nil,
+                   let lastID = workspace.displayedStyleLayers.wrappedValue.last?.id {
+                    workspace.selectStyleLayer(lastID)
+                }
+                LuttySectionRegistry.open("styles.mask")
+            case .duplicateInvertedMask:
+                if workspace.selectedStyleLayer == nil,
+                   let lastID = workspace.displayedStyleLayers.wrappedValue.last?.id {
+                    workspace.selectStyleLayer(lastID)
+                }
+                LuttySectionRegistry.open("styles.layers")
+            default:
+                break
             }
         }
         .sheet(item: $modals.activeSheet) { sheet in
@@ -719,6 +738,15 @@ struct StylesPanel: View {
         .fixedSize()
         .accessibilityLabel("Add layer")
         .optionTooltip("Add Layer", detail: "Creates a new adjustment brush or style layer, or jumps to Style Library.")
+        .tutorialTarget(.addStyleLayer)
+    }
+
+    private var activeMaskTutorialTarget: TutorialTarget? {
+        switch tutorials.expected {
+        case .maskSubject: .maskSubject
+        case .maskOverlay: .maskOverlay
+        default: nil
+        }
     }
 
     private func addPlainStyleLayer() {

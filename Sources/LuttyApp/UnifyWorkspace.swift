@@ -190,6 +190,9 @@ final class UnifyWorkspace: ObservableObject {
     private var history = UnifyHistory()
     /// Set while undo, redo or a replayed commit changes the selection and options, so they are not recorded again.
     private var applyingCommit = false
+    /// Stashed user reel while a guided Unify tutorial runs (`UX-287`). Restored without touching undo or Automation.
+    private var stashedTutorialReel: (selection: [URL], options: UnifyOptions, history: UnifyHistory)?
+    var hasStashedTutorialReel: Bool { stashedTutorialReel != nil }
     /// Older grade revisions kept per selected file, and analyses kept for files no longer selected.
     private static let retainedRevisions = 2
     private static let retainedUnselected = 24
@@ -511,6 +514,36 @@ final class UnifyWorkspace: ObservableObject {
         defer { applyingCommit = false }
         selection = state.files
         options = state.options
+        let selected = Set(selection)
+        issues = issues.filter { selected.contains($0.key) }
+        scheduleRefresh(after: .zero)
+    }
+
+    /// Stashes the user's current reel selection, options, and undo history, then clears the reel for a guided tutorial (`UX-287`).
+    /// Runs inside `applyingCommit = true` so zero undo or Automation entries are recorded.
+    func stashReelForTutorial() {
+        if stashedTutorialReel == nil {
+            stashedTutorialReel = (selection: selection, options: options, history: history)
+        }
+        applyingCommit = true
+        defer { applyingCommit = false }
+        history = UnifyHistory()
+        selection = []
+        options = UnifyOptions()
+        issues = [:]
+        scheduleRefresh(after: .zero)
+    }
+
+    /// Restores the user's stashed reel selection, options, and undo history after a guided tutorial ends or is cancelled (`UX-287`).
+    /// Runs inside `applyingCommit = true` so zero undo or Automation entries are recorded.
+    func restoreStashedReelAfterTutorial() {
+        guard let stashed = stashedTutorialReel else { return }
+        stashedTutorialReel = nil
+        applyingCommit = true
+        defer { applyingCommit = false }
+        history = stashed.history
+        selection = stashed.selection
+        options = stashed.options
         let selected = Set(selection)
         issues = issues.filter { selected.contains($0.key) }
         scheduleRefresh(after: .zero)

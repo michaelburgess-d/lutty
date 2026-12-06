@@ -73,6 +73,20 @@ enum TutorialTarget: Hashable {
     case adjustMatchStrength
     /// Video stabilisation enabled in Picture › Stabilisation.
     case stabilise
+    /// A new style layer added in Styles › Style Layers (`UX-218`).
+    case addStyleLayer
+    /// Subject smart mask chosen on a style layer (`UX-218`).
+    case maskSubject
+    /// Mask preview overlay turned on for a style layer (`UX-218`).
+    case maskOverlay
+    /// Selected style layer duplicated with an inverted mask (`UX-218`).
+    case duplicateInvertedMask
+    /// Focus point picked in Picture › Depth Effects (`UX-218`).
+    case depthPickFocus
+    /// Background / Lens Blur raised in Picture › Depth Effects (`UX-218`).
+    case depthBlur
+    /// Atmospheric Haze raised in Picture › Depth Effects (`UX-218`).
+    case depthHaze
 
     var area: TutorialArea {
         switch self {
@@ -97,11 +111,14 @@ enum TutorialTarget: Hashable {
     }
 
     /// Whether the spotlight blocks clicks outside the highlighted control. Steps that need several clicks across
-    /// the tray, or that start background work, leave the rest of the window usable.
+    /// the tray, canvas picks, inline model cards, or background work leave the rest of the window usable.
     var blocksOtherControls: Bool {
         switch self {
         // The Match picker is a popover in its own window, which the spotlight would otherwise cover.
-        case .split, .speed, .freeze, .export, .select, .reelAdd, .batchExport, .reelExport, .mark, .selectMatchReference, .stabilise: false
+        // Interactive/canvas/model steps (`depthPickFocus`, `maskSubject`, etc.) leave canvas & model cards usable.
+        case .split, .speed, .freeze, .export, .select, .reelAdd, .batchExport, .reelExport, .mark,
+             .selectMatchReference, .stabilise, .addStyleLayer, .maskSubject, .maskOverlay,
+             .duplicateInvertedMask, .depthPickFocus, .depthBlur, .depthHaze: false
         default: true
         }
     }
@@ -151,6 +168,13 @@ extension TutorialTarget {
         case .selectMatchReference: .init(.selectMatchReference)
         case .adjustMatchStrength: .init(.adjustMatchStrength)
         case .stabilise: .init(.stabilise)
+        case .addStyleLayer: .init(.addStyleLayer)
+        case .maskSubject: .init(.maskSubject)
+        case .maskOverlay: .init(.maskOverlay)
+        case .duplicateInvertedMask: .init(.duplicateInvertedMask)
+        case .depthPickFocus: .init(.depthPickFocus)
+        case .depthBlur: .init(.depthBlur)
+        case .depthHaze: .init(.depthHaze)
         }
     }
 
@@ -216,6 +240,13 @@ extension TutorialTarget {
         case .selectMatchReference: self = .selectMatchReference
         case .adjustMatchStrength: self = .adjustMatchStrength
         case .stabilise: self = .stabilise
+        case .addStyleLayer: self = .addStyleLayer
+        case .maskSubject: self = .maskSubject
+        case .maskOverlay: self = .maskOverlay
+        case .duplicateInvertedMask: self = .duplicateInvertedMask
+        case .depthPickFocus: self = .depthPickFocus
+        case .depthBlur: self = .depthBlur
+        case .depthHaze: self = .depthHaze
         }
     }
 }
@@ -235,6 +266,12 @@ extension TutorialStep {
 ///   through `reelExportStarted(destination:)` and `reelExportFinished(success:message:)`.
 @MainActor
 final class GuidedTutorials: ObservableObject {
+    enum EndOutcome {
+        case completed
+        case paused
+        case cancelled
+    }
+
     struct Run {
         let guide: TutorialGuide
         let steps: [TutorialStep]
@@ -252,12 +289,30 @@ final class GuidedTutorials: ObservableObject {
         /// The Unify export the final step waits for.
         var pendingReel: URL?
         var exportError: String?
+        /// Titles of steps skipped during this run (`UX-128`).
+        var skippedSteps: [String] = []
+        /// True when Unify already had files at step 1 and the user is choosing Start Fresh vs Use My Reel (`UX-287`).
+        var pendingReelChoice: Bool = false
+        /// True when the user's open workflow draft was stashed for this tutorial (`UX-287`).
+        var stashedWorkflowDraft: Bool = false
+        /// True when the user's existing Unify reel was stashed for this tutorial (`UX-287`).
+        var stashedUnifyReel: Bool = false
 
         var step: TutorialStep { steps[index] }
         /// The first export job the tutorial waits for. Non-nil while a single or Batch export renders.
         var pendingExport: UUID? { pendingExports.first }
         /// True while the final step's render (a single export, a Batch export or a reel) is running.
         var isWaiting: Bool { !pendingExports.isEmpty || pendingReel != nil }
+
+        /// True when this step is inside the recording window of `.workflows` (past `.record` through `.pause`).
+        var requiresActiveWorkflowRecording: Bool {
+            guard guide == .workflows else { return false }
+            guard let recordIndex = steps.firstIndex(where: { $0.action.kind == .record }),
+                  let pauseIndex = steps.firstIndex(where: { $0.action.kind == .pause }) else {
+                return false
+            }
+            return index > recordIndex && index <= pauseIndex
+        }
     }
 
     struct Completion: Identifiable {
@@ -265,33 +320,140 @@ final class GuidedTutorials: ObservableObject {
         let guide: TutorialGuide
         /// The exported file, the folder of a Batch export, or nil when the tutorial writes nothing.
         let output: URL?
+        /// Titles of steps the user skipped during the run (`UX-128`).
+        let skippedStepTitles: [String]
+
+        init(guide: TutorialGuide, output: URL?, skippedStepTitles: [String] = []) {
+            self.guide = guide
+            self.output = output
+            self.skippedStepTitles = skippedStepTitles
+        }
 
         var outputIsFolder: Bool { output?.hasDirectoryPath ?? false }
     }
 
     @Published private(set) var run: Run?
     @Published private(set) var completion: Completion?
+    /// Shown on the coach card in place until dismissed or Next is clicked, while `completion` mirrors to Help › Last Tutorial (`UX-128`).
+    @Published private(set) var inPlaceCompletion: Completion?
     @Published private(set) var scrollRequest = 0
     /// The bundled examples that step samples resolve against. `Workspace.examples` keeps it current.
     var examples: [URL] = []
+    /// Supplied by `Workspace` so recording-dependent steps only advance while workflow recording is active (`UX-287`).
+    var isWorkflowRecordingActive: (() -> Bool)?
+    /// Lifecycle hooks wired by `Workspace` for tutorial safety (stashing/restoring workflow drafts & Unify reels).
+    var onRunBegan: ((_ guide: TutorialGuide, _ stepIndex: Int) -> Void)?
+    var onRunEnded: ((_ guide: TutorialGuide, _ outcome: EndOutcome, _ source: URL?, _ stashedWorkflowDraft: Bool, _ stashedUnifyReel: Bool) -> Void)?
 
     var expected: TutorialTarget? { run?.step.target }
 
     func begin(_ guide: TutorialGuide) {
+        if let previous = run {
+            run = nil
+            onRunEnded?(previous.guide, .cancelled, previous.source, previous.stashedWorkflowDraft, previous.stashedUnifyReel)
+        }
         completion = nil
-        // Help's Feedback section returns to its collapsed, empty state for the new run, even if it was opened by hand
-        // or by Expand All. Nothing is written while it is already collapsed.
+        inPlaceCompletion = nil
+        // Help's Last Tutorial section returns to its collapsed state for the new run.
         let settings = LuttySettings.shared
         if settings.isSectionExpanded(TutorialPanel.feedbackID, default: LuttySectionRegistry.defaultExpanded) {
             settings.setSections([TutorialPanel.feedbackID], expanded: false)
         }
         run = Run(guide: guide, steps: guide.steps)
+        onRunBegan?(guide, 0)
+    }
+
+    /// Resumes `guide` at `stepIndex`, restoring sample context from earlier steps (`UX-128`).
+    func resume(_ guide: TutorialGuide, at stepIndex: Int) {
+        if let previous = run {
+            run = nil
+            onRunEnded?(previous.guide, .cancelled, previous.source, previous.stashedWorkflowDraft, previous.stashedUnifyReel)
+        }
+        completion = nil
+        inPlaceCompletion = nil
+        let settings = LuttySettings.shared
+        if settings.isSectionExpanded(TutorialPanel.feedbackID, default: LuttySectionRegistry.defaultExpanded) {
+            settings.setSections([TutorialPanel.feedbackID], expanded: false)
+        }
+        let steps = guide.steps
+        guard !steps.isEmpty else { return }
+        let clamped = min(max(0, stepIndex), steps.count - 1)
+        var restored = Run(guide: guide, steps: steps, index: clamped)
+        for priorIndex in 0..<clamped {
+            let prior = steps[priorIndex]
+            let resolved = Self.resolve(prior, in: examples)
+            if case .example(let kind) = prior.target {
+                let sample = resolved.first ?? kind.preferred(in: examples)
+                if let sample {
+                    restored.source = sample
+                    restored.recentSamples = [sample]
+                    if !restored.samples.contains(sample) { restored.samples.append(sample) }
+                }
+            } else if !resolved.isEmpty {
+                restored.recentSamples = resolved
+                restored.samples += resolved.filter { !restored.samples.contains($0) }
+            }
+        }
+        run = restored
+        onRunBegan?(guide, clamped)
+    }
+
+    /// Pauses the running tutorial, releases the spotlight immediately, and persists the resume point (`UX-128`).
+    func pause() {
+        guard let current = run else { return }
+        LuttySettings.shared.saveResumeTutorial(guideID: current.guide.rawValue, stepIndex: current.index)
+        run = nil
+        onRunEnded?(current.guide, .paused, current.source, current.stashedWorkflowDraft, current.stashedUnifyReel)
+    }
+
+    /// Skips the current step, recording its title in the run's recap, and finishes if on the last step (`UX-128`).
+    func skipStep() {
+        guard var current = run, !current.isWaiting else { return }
+        current.skippedSteps.append(current.step.title)
+        current.pendingReelChoice = false
+        if case .example(let kind) = current.step.target, current.source == nil {
+            let sample = Self.resolve(current.step, in: examples).first ?? kind.preferred(in: examples)
+            if let sample {
+                current.source = sample
+                current.recentSamples = [sample]
+                if !current.samples.contains(sample) { current.samples.append(sample) }
+            }
+        }
+        if current.index >= current.steps.count - 1 {
+            run = current
+            finish()
+        } else {
+            current.index += 1
+            run = current
+        }
+    }
+
+    func setPendingReelChoice(_ pending: Bool) {
+        run?.pendingReelChoice = pending
+    }
+
+    func markStashedWorkflowDraft(_ stashed: Bool) {
+        run?.stashedWorkflowDraft = stashed
+    }
+
+    func markStashedUnifyReel(_ stashed: Bool) {
+        run?.stashedUnifyReel = stashed
+    }
+
+    func dismissInPlaceCompletion() {
+        inPlaceCompletion = nil
     }
 
     /// Advances when `target` is the step the tutorial expects. Pass `source` for an `example` step: the file opened.
     /// On the last step, a target that does not wait for a render (such as `runWorkflow`) finishes the tutorial.
     func perform(_ target: TutorialTarget, source: URL? = nil) {
         guard var current = run else { return }
+        if current.pendingReelChoice {
+            if case .reelAdd = target { return }
+        }
+        if target != .pause, current.requiresActiveWorkflowRecording, let active = isWorkflowRecordingActive, !active() {
+            return
+        }
         let next = current.guide.index(after: current.index, event: target.action)
         guard next > current.index else { return }
         guard next < current.steps.count else {
@@ -355,6 +517,7 @@ final class GuidedTutorials: ObservableObject {
     /// Emits `reelAdd(n)` once the Unify reel holds n of the step's samples. `TutorialCoach` calls it whenever the
     /// reel or the step changes.
     func reelChanged(_ sources: [URL]) {
+        guard run?.pendingReelChoice == false else { return }
         guard case .reelAdd(let required) = expected, count(in: Set(sources)) >= required else { return }
         perform(.reelAdd(required))
     }
@@ -438,14 +601,26 @@ final class GuidedTutorials: ObservableObject {
     }
 
     private func complete(output: URL?) {
-        guard let run else { return }
-        completion = Completion(guide: run.guide, output: output)
+        guard let current = run else { return }
+        let result = Completion(guide: current.guide, output: output, skippedStepTitles: current.skippedSteps)
+        completion = result
+        inPlaceCompletion = result
         self.run = nil
+        LuttySettings.shared.markTutorialCompleted(current.guide.rawValue)
+        LuttySettings.shared.clearResumeTutorial()
+        onRunEnded?(current.guide, .completed, current.source, current.stashedWorkflowDraft, current.stashedUnifyReel)
     }
 
     func focusTarget() { scrollRequest += 1 }
 
-    func cancel() { run = nil }
+    func cancel() {
+        guard let current = run else { return }
+        if current.index > 0 {
+            LuttySettings.shared.saveResumeTutorial(guideID: current.guide.rawValue, stepIndex: current.index)
+        }
+        run = nil
+        onRunEnded?(current.guide, .cancelled, current.source, current.stashedWorkflowDraft, current.stashedUnifyReel)
+    }
 
     // MARK: Examples
 

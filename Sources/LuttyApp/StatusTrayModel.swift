@@ -270,8 +270,10 @@ struct InfoAreaModel: Equatable, Sendable {
     var progress: InfoProgress?
     /// Recovery and error lines, which outrank everything except an active mode and temporarily replace `Applied`.
     var recoveryMessages: [String] = []
-    /// The dismissible first-run tip (`UX-129`); lower precedence than state slots, never a tool instruction.
+    /// The dismissible first-run / post-update / timely tip text (`UX-129`, `UX-130`); lower precedence than state slots.
     var tip: String?
+    /// Typed action & dismissal metadata for the `.tip` slot (`UX-129`, `UX-130`).
+    var activeTip: InfoTip? = nil
     /// Running version token (`UX-209`), e.g. `"v0.10.0"` or `"dev (228)"`. Lowest precedence — drops first.
     var versionLabel: String? = nil
     /// Hover tooltip for `versionLabel`, e.g. `"Lutty 0.10.0 (228) · Release — Click for What’s New & About"`.
@@ -293,6 +295,13 @@ struct InfoAreaModel: Equatable, Sendable {
     /// Whether Recovery is actively overriding the `Applied` slot (`UX-132`).
     var isRecoveryOverridingApplied: Bool { !recoveryMessages.isEmpty }
 
+    /// Effective visible text for the `.tip` slot, preferring the typed `activeTip`.
+    var effectiveTipText: String? {
+        if let activeTip, !activeTip.text.isEmpty { return activeTip.text }
+        if let tip, !tip.isEmpty { return tip }
+        return nil
+    }
+
     func hasContent(_ kind: InfoSlotKind) -> Bool {
         switch kind {
         case .mode: return effectiveToolMode != nil || effectiveRecordingMode != nil
@@ -301,7 +310,7 @@ struct InfoAreaModel: Equatable, Sendable {
         case .applied: return recoveryMessages.isEmpty && !applied.isEmpty
         case .identity: return identity != nil
         case .scope: return scope.map { !$0.isEmpty } ?? false
-        case .tip: return tip.map { !$0.isEmpty } ?? false
+        case .tip: return effectiveTipText != nil
         case .version: return versionLabel.map { !$0.isEmpty } ?? false
         }
     }
@@ -372,8 +381,8 @@ struct InfoAreaModel: Equatable, Sendable {
         if let scope, !scope.isEmpty {
             lines.append("Scope: \(scope.summary)")
         }
-        if let tip, !tip.isEmpty {
-            lines.append("Tip: \(tip)")
+        if let tipText = effectiveTipText {
+            lines.append("Tip: \(tipText)")
         }
         if let versionLabel, !versionLabel.isEmpty {
             lines.append(versionTooltip ?? "Lutty \(versionLabel)")
@@ -571,6 +580,12 @@ extension Workspace {
 
         model.info.mode = currentCanvasToolMode
         model.info.progress = currentInfoProgress
+
+        let tipContext = TimelyTipEngine.context(for: self, settings: .shared, appVersion: appVersion)
+        if let infoTip = TimelyTipEngine.activeInfoTip(for: tipContext) {
+            model.info.activeTip = infoTip
+            model.info.tip = infoTip.text
+        }
         return model
     }
 

@@ -9,11 +9,28 @@ struct DepthEffectsControls: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var session: DepthSession
     @ObservedObject private var models: ModelStoreController
+    @ObservedObject private var tutorials: GuidedTutorials
 
     init(workspace: Workspace) {
         self.workspace = workspace
         _session = ObservedObject(wrappedValue: workspace.depthSession)
         _models = ObservedObject(wrappedValue: workspace.models)
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
+
+    private var expectsDepthTutorial: Bool {
+        guard let expected = tutorials.expected else { return false }
+        return expected == .depthPickFocus || expected == .depthBlur || expected == .depthHaze
+    }
+
+    private var activeDepthDownloadTarget: TutorialTarget? {
+        guard showsDownloadPrompt, let expected = tutorials.expected else { return nil }
+        switch expected {
+        case .depthPickFocus, .depthBlur, .depthHaze:
+            return expected
+        default:
+            return nil
+        }
     }
 
     private var depth: DepthAdjustments {
@@ -43,11 +60,13 @@ struct DepthEffectsControls: View {
         session.isPickingFocus
             || depth.blur.focusMode == .manual
             || depth.blur.focusMode == .point
+            || tutorials.expected == .depthPickFocus
+            || tutorials.expected == .depthBlur
     }
 
     var body: some View {
         LuttyDisclosure("Depth Effects", id: "picture.depth", systemImage: "camera.aperture",
-                        detail: headerDetail, busy: isBusy) {
+                        detail: headerDetail, busy: isBusy, revealed: expectsDepthTutorial) {
             VStack(alignment: .leading, spacing: 10) {
                 if session.cinematicFocus.isCinematicClip {
                     cinematicFocusGroup
@@ -67,6 +86,7 @@ struct DepthEffectsControls: View {
                             target.scheduleDepthMapRefresh()
                         }
                     )
+                    .tutorialTarget(activeDepthDownloadTarget)
                 }
 
                 // Level 1 (UX-066): simple task rows up front
@@ -97,6 +117,7 @@ struct DepthEffectsControls: View {
             }
             .disabled(workspace.selection == nil)
         }
+        .helpTopic("depth-blur-haze")
         .resetAction(title: "Reset Depth Effects",
                      detail: "Reset Lens Blur and Atmospheric Haze to defaults.",
                      target: "off",
@@ -292,10 +313,16 @@ struct DepthEffectsControls: View {
                 readout: haze.amount.formatted(.percent.precision(.fractionLength(0))),
                 resetTo: 0,
                 accessibilityTitle: "Atmospheric haze amount",
-                onEditingChanged: workspace.depthSliderEditing
+                onEditingChanged: { editing in
+                    workspace.depthSliderEditing(editing)
+                    if !editing && workspace.grade.picture.effectiveDepth.haze.amount > 0 {
+                        workspace.tutorials.perform(.depthHaze)
+                    }
+                }
             )
             .optionTooltip("Atmospheric Haze", detail: "Adds distance-based atmospheric fog in scene light.")
         }
+        .tutorialTarget(.depthHaze, enabled: !showsDownloadPrompt)
     }
 
     // MARK: - Status & Badges
@@ -538,6 +565,7 @@ struct DepthEffectsControls: View {
                 }
                 .optionTooltip("Pick Focus", detail: "Click any point in the image to focus on its depth.", action: .pickFocusPoint)
                 .accessibilityLabel("Pick focus point in viewer")
+                .tutorialTarget(.depthPickFocus, enabled: !showsDownloadPrompt)
 
                 focusModeButton(title: "Manual", selected: !session.isPickingFocus && !hasKeyframes && blur.focusMode == .manual) {
                     workspace.setLensBlurFocusMode(.manual)
@@ -552,9 +580,15 @@ struct DepthEffectsControls: View {
                 readout: blur.amount.formatted(.percent.precision(.fractionLength(0))),
                 resetTo: 0,
                 accessibilityTitle: "Lens blur strength",
-                onEditingChanged: workspace.depthSliderEditing
+                onEditingChanged: { editing in
+                    workspace.depthSliderEditing(editing)
+                    if !editing && workspace.grade.picture.effectiveDepth.blur.amount > 0 {
+                        workspace.tutorials.perform(.depthBlur)
+                    }
+                }
             )
             .optionTooltip("Blur", detail: "Fine control over out-of-focus lens blur strength.")
+            .tutorialTarget(.depthBlur, enabled: !showsDownloadPrompt)
 
             LuttySlider(
                 title: "Focus",

@@ -507,21 +507,25 @@ The user store lives in `~/Library/Application Support/Lutty/Models`, shared wit
 
 `analysis status [--feature FEATURE]` reports the shared cache’s row count, payload bytes and byte limit alongside scheduler state (`pauseReason`: `low-power-mode`|`thermal`|`memory-pressure`|`playing`|`user`|`none`, `pausedCount`, `activeCount`, and `pausedByReason`). `analysis resume [JOB_ID] [--all] [--reason low-power-mode|thermal|memory-pressure|playing|user]` and `analysis run-now [JOB_ID] [--all] [--reason low-power-mode|thermal|memory-pressure|playing|user]` override thermal, power, memory, playback or user holds to resume one paused analysis job or all matching paused jobs immediately. `analysis clear [--feature FEATURE]` removes cached records and returns the number removed. All four commands work without a workspace. Use `--feature media.metadata` for capture metadata. The default directory is `~/Library/Caches/Lutty/Analysis`. Set `LUTTY_ANALYSIS_CACHE_DIR` to another directory or to `off`. Storage errors in these commands use `E_ANALYSIS_CACHE`.
 
-## Guided tutorials and updates
+## Guided tutorials, updates and generated reference docs
 
 ```sh
-dist/lutty-cli tutorial list
+dist/lutty-cli tutorial list [--group NAME]
 dist/lutty-cli tutorial show video
 dist/lutty-cli tutorial verify video events.json
+dist/lutty-cli tutorial check [GUIDE]
+dist/lutty-cli docs generate shortcuts|settings|commands [OUTPUT]
 dist/lutty-cli updates list
 dist/lutty-cli updates show latest
 ```
 
-`tutorial show` returns the numbered steps, exact action IDs, and completion recap used by Help in the app. Guide IDs are `video`, `photo`, `batch`, `workflows`, `unify`, `cull`, `shot-match`, `stabilise` and `speed`. Steps that work on bundled examples list their base names in `samples`.
+`tutorial list` accepts an optional `--group NAME` filter matching the Help › By Job groups (`start-here`, `photos`, `video`, `fix-part`, `many-files`, `automate`). `tutorial show` returns the numbered steps, exact action IDs, estimated duration, next suggested guide, and completion recap used by Help in the app. Guide IDs are `video`, `photo`, `batch`, `workflows`, `unify`, `cull`, `shot-match`, `stabilise`, `speed`, `smart-masks` and `depth`. Steps that work on bundled examples list their base names in `samples`. `tutorial check [GUIDE]` validates every step's action, page, and sample metadata across one or all guides.
 
-`updates list` summarizes each release section from `CHANGELOG.md` (with `version`, optional `date`/`displayDate`, `isUnreleased`, and `changeCount`). `updates show VERSION` accepts `latest` (first released version), `v0.9.0` or `0.9.0`, or `unreleased`, and returns its concise change titles and summaries as shown under **Help | Updates**. These commands run without a workspace or a visible app window.
+`docs generate shortcuts|settings|commands [OUTPUT]` generates up-to-date Markdown reference tables directly from the `ShortcutAction` registry, `SettingsRegistry`, or CLI contract, writing to `OUTPUT` when given or returning inline Markdown in JSON.
 
-`tutorial verify` reads a JSON array of observed action IDs, such as `["tab:media", "example:video", "play"]` or, for Batch, `["tab:batch", "select:2", "apply-kind:Enhance", "apply"]`. Count steps such as `select:2` and `reel-add:3` record that the selection or reel holds that many of the step's samples. Only the action expected at the current step advances the sequence. The result gives the completed step count, ignored event count, next step when pending, and completion status. Send the final `export` event after the output is ready to match the app’s completion behavior. These commands run without a workspace or a visible app window.
+`updates list` summarises each release section from `CHANGELOG.md` (with `version`, optional `date`/`displayDate`, `isUnreleased`, and `changeCount`). `updates show VERSION` accepts `latest` (first released version), `v0.9.0` or `0.9.0`, or `unreleased`, and returns its concise change titles and summaries as shown under **Help | Updates**. These commands run without a workspace or a visible app window.
+
+`tutorial verify` reads a JSON array of observed action IDs, such as `["tab:media", "example:video", "play"]`, `["tab:batch", "select:2", "apply-kind:Enhance", "apply"]`, or `"skipped"` entries for steps the learner skipped. Count steps such as `select:2` and `reel-add:3` record that the selection or reel holds that many of the step's samples. Only the action expected at the current step (or `"skipped"`) advances the sequence. The result gives the completed step count, skipped step count, ignored event count, next step when pending, and completion status. Send the final `export` event after the output is ready to match the app’s completion behaviour. These commands run without a workspace or a visible app window.
 
 ## Tests
 

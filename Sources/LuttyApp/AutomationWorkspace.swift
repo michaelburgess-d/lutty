@@ -154,6 +154,12 @@ final class AutomationWorkspace: ObservableObject {
 
     /// Remembered per-workflow `List | Graph` choice and canvas pan/zoom (UI state only, never an edit; `UX-240`).
     private var canvasViewStates: [UUID: WorkflowCanvasViewState] = [:]
+    /// Stashed user workflow draft while a guided workflow tutorial runs (`UX-287`).
+    private var stashedTutorialDraft: (draft: AutomationWorkflow, unsaved: Bool)?
+    /// True while a guided tutorial owns the active `"Tutorial Workflow"` draft (`UX-287`).
+    private(set) var usingTutorialWorkflowDraft = false
+    /// Monotonic epoch incremented whenever `draft` is stashed, swapped, or restored so stale async captures cannot mutate the wrong draft (`UX-287`).
+    private var draftEpoch: UInt64 = 0
 
     /// Invoked whenever in-flight dry-run/preview tasks should be cancelled by `Workspace`.
     var onInvalidateDryRun: (() -> Void)?
@@ -344,6 +350,74 @@ final class AutomationWorkspace: ObservableObject {
             draft = AutomationWorkflow(name: "Untitled Workflow")
             viewMode = .list
             LuttySectionRegistry.open("workflows.record")
+        }
+        report = []
+        message = nil
+        lastRunPurpose = nil
+        syncBatchOfferFlag()
+        normalizeRunScopeForDraft()
+        resetGraphSessionState(clearDryRun: true)
+    }
+
+    /// Stops any active recording and discards pending timers, queued captures, and async worker work
+    /// without flushing into the current draft (`UX-287`).
+    private func stopRecordingAndDiscardPending() {
+        recordingAsset = nil
+        recordingUnify = false
+        recordingComposite = false
+        recordingCapturedCount = 0
+        pendingTimer?.cancel()
+        pendingTimer = nil
+        unifyTimer?.cancel()
+        unifyTimer = nil
+        worker?.cancel()
+        worker = nil
+        processingSteps = false
+        pending = nil
+        queued.removeAll()
+        pendingUnify = nil
+        amendableEnhanceID = nil
+    }
+
+    /// Stashes the user's open workflow draft (if unsaved or non-empty) and prepares a clean `"Tutorial Workflow"`
+    /// draft for a guided tutorial (`UX-287`). Never touches undo or Automation history.
+    func beginTutorialWorkflowDraft() {
+        stopRecordingAndDiscardPending()
+        draftEpoch &+= 1
+        if stashedTutorialDraft == nil && (unsaved || !draft.steps.isEmpty || draft.actionableCount > 0) {
+            stashedTutorialDraft = (draft: draft, unsaved: unsaved)
+        }
+        if let existing = saved.first(where: { $0.name == "Tutorial Workflow" }) {
+            draft = AutomationWorkflow(id: existing.id, name: "Tutorial Workflow")
+        } else {
+            draft = AutomationWorkflow(name: "Tutorial Workflow")
+        }
+        unsaved = false
+        viewMode = .list
+        report = []
+        message = nil
+        lastRunPurpose = nil
+        usingTutorialWorkflowDraft = true
+        syncBatchOfferFlag()
+        normalizeRunScopeForDraft()
+        resetGraphSessionState(clearDryRun: true)
+    }
+
+    /// Stops any active tutorial recording directly without flushing pending captures, and restores the user's
+    /// stashed workflow draft verbatim, or resets to a clean `"Untitled Workflow"` if nothing was stashed (`UX-287`).
+    /// Never touches undo or Automation history.
+    func endTutorialWorkflowDraft() {
+        stopRecordingAndDiscardPending()
+        draftEpoch &+= 1
+        guard usingTutorialWorkflowDraft || stashedTutorialDraft != nil else { return }
+        usingTutorialWorkflowDraft = false
+        if let stashed = stashedTutorialDraft {
+            stashedTutorialDraft = nil
+            draft = stashed.draft
+            unsaved = stashed.unsaved
+        } else {
+            draft = AutomationWorkflow(name: "Untitled Workflow")
+            unsaved = false
         }
         report = []
         message = nil
@@ -576,13 +650,17 @@ final class AutomationWorkspace: ObservableObject {
         queued.append(item)
         guard worker == nil else { return }
         processingSteps = true
+        let epoch = draftEpoch
         worker = Task { [weak self] in
             guard let self else { return }
             defer {
-                self.processingSteps = false
-                self.worker = nil
+                if self.draftEpoch == epoch {
+                    self.processingSteps = false
+                    self.worker = nil
+                }
             }
             while !self.queued.isEmpty {
+                guard !Task.isCancelled, self.draftEpoch == epoch else { return }
                 let capture = self.queued.removeFirst()
                 do {
                     if case .toggle(let step, let enabled) = capture.enhance,
@@ -617,6 +695,7 @@ final class AutomationWorkspace: ObservableObject {
                                                           availableStyles: capture.after.layerStyles, resetCuts: capture.resetCuts,
                                                           moments: capture.moments)
                     }.value
+                    guard !Task.isCancelled, self.draftEpoch == epoch else { return }
                     if let step {
                         self.recordingCapturedCount += 1
                         if self.draft.hasBranchingGraph {
@@ -633,6 +712,7 @@ final class AutomationWorkspace: ObservableObject {
                         LuttySectionRegistry.open("workflows.workflow")
                     }
                 } catch {
+                    guard !Task.isCancelled, self.draftEpoch == epoch else { return }
                     self.showStatus(error.localizedDescription)
                     self.recordingAsset = nil
                     self.pendingTimer?.cancel()

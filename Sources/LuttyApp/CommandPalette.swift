@@ -93,6 +93,8 @@ enum PaletteCommand: Sendable {
     case setting(String)
     /// Starts a guided tutorial, or opens Help if another tutorial is already running (`UX-126`).
     case tutorial(TutorialGuide)
+    /// Resumes a paused or interrupted guided tutorial at its saved step (`UX-128`).
+    case resumeTutorial(TutorialGuide, stepIndex: Int)
     /// Opens Help without cancelling a running tutorial (`UX-126`). Changes no edits.
     case helpTopic(String)
     /// Opens Updates (`What's New`), optionally expanding the matching release disclosure (`UX-126`). Changes no edits.
@@ -431,7 +433,7 @@ extension Workspace {
         case .action(let action):
             return [.openFolder, .importMedia, .importStyles, .grabFrame, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels].contains(action)
-        case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .helpTopic, .whatsNew:
+        case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew:
             // A jump needs the palette gone to show the control, setting or help view it opens.
             return true
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
@@ -523,16 +525,22 @@ extension Workspace {
                 showLayoutRegion(.inspector)
                 beginTutorial(guide)
             }
+        case .resumeTutorial(let guide, let stepIndex):
+            if tutorials.run != nil {
+                openInspectorSection("help.tutorials")
+            } else {
+                resumeTutorial(guide, at: stepIndex)
+            }
         case .helpTopic(let topicID):
-            OptionTooltips.dismissAll()
-            LuttySettingsFocusBus.shared.requestedHelpTopicID = topicID
-            page = .help
-            showLayoutRegion(.inspector)
+            if previewFullscreen { leavePreviewFullscreen() }
+            let query = HelpTopic.allHelpTopics.first(where: { $0.id == topicID })?.title ?? topicID
+            openHelp(topicQuery: query)
         case .whatsNew(let releaseID):
             OptionTooltips.dismissAll()
             page = .updates
             showLayoutRegion(.inspector)
             if let releaseID {
+                LuttySectionRegistry.open("updates.history")
                 LuttySectionRegistry.open("updates.release.\(releaseID)")
             }
         case .nleTimeline(let command):
@@ -709,7 +717,7 @@ extension Workspace {
                 return paletteControlUnavailableReason(.audioDenoise)
             }
             return nil
-        case .setting, .tutorial, .helpTopic, .whatsNew:
+        case .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew:
             return nil
         case .nleTimeline(let nleCommand):
             guard canUseNLETimelineControls else {
@@ -1015,6 +1023,14 @@ extension Workspace {
                 key = entry.id
             }
             entries.append((entry, .setting(key)))
+        }
+
+        if tutorials.run == nil,
+           let resumeID = LuttySettings.shared.resumeTutorialGuideID,
+           let resumeGuide = TutorialGuide(rawValue: resumeID) {
+            let stepIndex = LuttySettings.shared.resumeTutorialStepIndex
+            let resumeEntry = PaletteIndex.resumeTutorialEntry(guide: resumeGuide, stepIndex: stepIndex)
+            entries.append((resumeEntry, .resumeTutorial(resumeGuide, stepIndex: stepIndex)))
         }
 
         let tutorialGuides = TutorialGuide.allCases

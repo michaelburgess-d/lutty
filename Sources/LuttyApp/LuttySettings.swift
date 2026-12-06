@@ -102,6 +102,28 @@ final class LuttySettings: ObservableObject {
         var lastSettingsSection: String? = nil
         /// Whether the person has used Record, used to default Global Recording Cues off (`UX-123`).
         var hasUsedRecord: Bool? = nil
+        /// Completed guided tutorial IDs (`TutorialGuide.rawValue`, Plan 98 `UX-128`). Outside edit history.
+        var completedTutorials: Set<String>? = nil
+        /// Saved tutorial guide ID to resume after Pause/Cancel/Quit (`UX-128`).
+        var resumeTutorialGuideID: String? = nil
+        /// Saved 0-based step index for `resumeTutorialGuideID` (`UX-128`).
+        var resumeTutorialStepIndex: Int? = nil
+        /// Whether the Help › Start Here first-run checklist was dismissed (`UX-129`).
+        var firstRunChecklistDismissed: Bool? = nil
+        /// Completed first-run checklist step IDs (`openFolder`, `enhance`, `export`; `UX-129`).
+        var firstRunCompletedSteps: Set<String>? = nil
+        /// Last app version whose What's New card was seen (`UX-130`).
+        var lastSeenWhatsNewVersion: String? = nil
+        /// Individually dismissed contextual tip IDs (`UX-129`, `UX-130`).
+        var dismissedTipIDs: Set<String>? = nil
+        /// Whether the info-area first-run tour prompt was dismissed (`UX-129`).
+        var firstRunTourPromptDismissed: Bool? = nil
+        /// Lightweight timely-tip counters (`UX-129`). Outside edit history and Automation.
+        var autoAdjustUseCount: Int? = nil
+        var longClipOpenCount: Int? = nil
+        var lastCountedLongClipPath: String? = nil
+        var hasHiddenRegionOnce: Bool? = nil
+        var hasCompletedInitialEdit: Bool? = nil
     }
 
     private let defaults: UserDefaults
@@ -208,6 +230,226 @@ final class LuttySettings: ObservableObject {
             guard !syncingFromStore, hasUsedRecord != oldValue else { return }
             save()
         }
+    }
+
+    // MARK: Help, onboarding and timely tips persistence (Plan 98 UX-128 / UX-129 / UX-130)
+
+    /// Canonical 3-step first-run checklist IDs (`UX-129`).
+    static let firstRunChecklistStepIDs: [String] = ["openFolder", "enhance", "export"]
+
+    /// Completed guided tutorial IDs (`TutorialGuide.rawValue`), persisted outside edit history and Automation.
+    @Published var completedTutorials: Set<String> {
+        didSet {
+            guard !syncingFromStore, completedTutorials != oldValue else { return }
+            save()
+        }
+    }
+
+    /// Saved tutorial guide ID to resume after pausing, cancelling or quitting mid-tutorial (`UX-128`).
+    @Published var resumeTutorialGuideID: String? {
+        didSet {
+            guard !syncingFromStore, resumeTutorialGuideID != oldValue else { return }
+            save()
+        }
+    }
+
+    /// Saved 0-based step index paired with `resumeTutorialGuideID` (`UX-128`).
+    @Published var resumeTutorialStepIndex: Int {
+        didSet {
+            let clamped = max(0, resumeTutorialStepIndex)
+            if clamped != resumeTutorialStepIndex { resumeTutorialStepIndex = clamped; return }
+            guard !syncingFromStore, resumeTutorialStepIndex != oldValue else { return }
+            save()
+        }
+    }
+
+    /// Whether the Help › Start Here first-run checklist was dismissed (`UX-129`).
+    @Published var firstRunChecklistDismissed: Bool {
+        didSet {
+            guard !syncingFromStore, firstRunChecklistDismissed != oldValue else { return }
+            save()
+        }
+    }
+
+    /// Completed first-run checklist step IDs (`openFolder`, `enhance`, `export`; `UX-129`).
+    @Published var firstRunCompletedSteps: Set<String> {
+        didSet {
+            guard !syncingFromStore, firstRunCompletedSteps != oldValue else { return }
+            save()
+        }
+    }
+
+    /// Last packaged version whose What's New card the user has seen (`UX-130`).
+    @Published var lastSeenWhatsNewVersion: String? {
+        didSet {
+            guard !syncingFromStore, lastSeenWhatsNewVersion != oldValue else { return }
+            save()
+        }
+    }
+
+    /// Individually dismissed contextual tip IDs (`UX-129`, `UX-130`).
+    @Published var dismissedTipIDs: Set<String> {
+        didSet {
+            guard !syncingFromStore, dismissedTipIDs != oldValue else { return }
+            save()
+        }
+    }
+
+    /// Whether the info-area first-run tour prompt (`"New here? Start the 2-minute tour"`) was dismissed (`UX-129`).
+    @Published var firstRunTourPromptDismissed: Bool {
+        didSet {
+            guard !syncingFromStore, firstRunTourPromptDismissed != oldValue else { return }
+            save()
+        }
+    }
+
+    /// Timely-tip trigger counters (`UX-129`), persisted outside edit history and Automation.
+    @Published var autoAdjustUseCount: Int {
+        didSet {
+            let clamped = max(0, autoAdjustUseCount)
+            if clamped != autoAdjustUseCount { autoAdjustUseCount = clamped; return }
+            guard !syncingFromStore, autoAdjustUseCount != oldValue else { return }
+            save()
+        }
+    }
+
+    @Published var longClipOpenCount: Int {
+        didSet {
+            let clamped = max(0, longClipOpenCount)
+            if clamped != longClipOpenCount { longClipOpenCount = clamped; return }
+            guard !syncingFromStore, longClipOpenCount != oldValue else { return }
+            save()
+        }
+    }
+
+    @Published var lastCountedLongClipPath: String? {
+        didSet {
+            guard !syncingFromStore, lastCountedLongClipPath != oldValue else { return }
+            save()
+        }
+    }
+
+    @Published var hasHiddenRegionOnce: Bool {
+        didSet {
+            guard !syncingFromStore, hasHiddenRegionOnce != oldValue else { return }
+            save()
+        }
+    }
+
+    @Published var hasCompletedInitialEdit: Bool {
+        didSet {
+            guard !syncingFromStore, hasCompletedInitialEdit != oldValue else { return }
+            save()
+        }
+    }
+
+    var isFirstRunChecklistComplete: Bool {
+        Self.firstRunChecklistStepIDs.allSatisfy(firstRunCompletedSteps.contains)
+    }
+
+    func markTutorialCompleted(_ id: String) {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !completedTutorials.contains(trimmed) else { return }
+        completedTutorials.insert(trimmed)
+    }
+
+    func isTutorialCompleted(_ id: String) -> Bool {
+        completedTutorials.contains(id)
+    }
+
+    func saveResumeTutorial(guideID: String, stepIndex: Int) {
+        let trimmed = guideID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            clearResumeTutorial()
+            return
+        }
+        let clamped = max(0, stepIndex)
+        guard resumeTutorialGuideID != trimmed || resumeTutorialStepIndex != clamped else { return }
+        let previousSync = syncingFromStore
+        syncingFromStore = true
+        resumeTutorialGuideID = trimmed
+        resumeTutorialStepIndex = clamped
+        syncingFromStore = previousSync
+        if !syncingFromStore { save() }
+    }
+
+    func clearResumeTutorial() {
+        guard resumeTutorialGuideID != nil || resumeTutorialStepIndex != 0 else { return }
+        let previousSync = syncingFromStore
+        syncingFromStore = true
+        resumeTutorialGuideID = nil
+        resumeTutorialStepIndex = 0
+        syncingFromStore = previousSync
+        if !syncingFromStore { save() }
+    }
+
+    func markFirstRunStepCompleted(_ step: String) {
+        let trimmed = step.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !firstRunCompletedSteps.contains(trimmed) else { return }
+        firstRunCompletedSteps.insert(trimmed)
+    }
+
+    func markWhatsNewSeen(_ version: String) {
+        let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, lastSeenWhatsNewVersion != trimmed else { return }
+        lastSeenWhatsNewVersion = trimmed
+    }
+
+    func dismissTip(_ id: String) {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !dismissedTipIDs.contains(trimmed) else { return }
+        dismissedTipIDs.insert(trimmed)
+    }
+
+    func isTipDismissed(_ id: String) -> Bool {
+        dismissedTipIDs.contains(id)
+    }
+
+    func recordAutoAdjustUse() {
+        autoAdjustUseCount += 1
+    }
+
+    func recordLongClipOpened(path: String? = nil) {
+        if let path {
+            let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+            guard !normalized.isEmpty, lastCountedLongClipPath != normalized else { return }
+            let previousSync = syncingFromStore
+            syncingFromStore = true
+            lastCountedLongClipPath = normalized
+            longClipOpenCount += 1
+            syncingFromStore = previousSync
+            if !syncingFromStore { save() }
+            return
+        }
+        longClipOpenCount += 1
+    }
+
+    func recordRegionHidden() {
+        if !hasHiddenRegionOnce { hasHiddenRegionOnce = true }
+    }
+
+    func recordInitialEditCompleted() {
+        if !hasCompletedInitialEdit { hasCompletedInitialEdit = true }
+    }
+
+    func resetHelpOnboardingForTesting() {
+        let previousSync = syncingFromStore
+        syncingFromStore = true
+        completedTutorials = []
+        resumeTutorialGuideID = nil
+        resumeTutorialStepIndex = 0
+        firstRunChecklistDismissed = false
+        firstRunCompletedSteps = []
+        lastSeenWhatsNewVersion = nil
+        dismissedTipIDs = []
+        firstRunTourPromptDismissed = false
+        autoAdjustUseCount = 0
+        longClipOpenCount = 0
+        lastCountedLongClipPath = nil
+        hasHiddenRegionOnce = false
+        hasCompletedInitialEdit = false
+        syncingFromStore = previousSync
+        save()
     }
     /// Posts a macOS notification when a background job running longer than 10 seconds finishes or fails while Lutty
     /// is inactive (`UX-207`). On by default.
@@ -548,6 +790,19 @@ final class LuttySettings: ObservableObject {
         modelsRemoveOlderVersionsAfterUpdate = store.value(for: "models.removeOlderVersionsAfterUpdate")?.boolValue ?? true
         lastSettingsSection = stored.lastSettingsSection
         hasUsedRecord = stored.hasUsedRecord ?? false
+        completedTutorials = stored.completedTutorials ?? []
+        resumeTutorialGuideID = stored.resumeTutorialGuideID
+        resumeTutorialStepIndex = max(0, stored.resumeTutorialStepIndex ?? 0)
+        firstRunChecklistDismissed = stored.firstRunChecklistDismissed ?? false
+        firstRunCompletedSteps = stored.firstRunCompletedSteps ?? []
+        lastSeenWhatsNewVersion = stored.lastSeenWhatsNewVersion
+        dismissedTipIDs = stored.dismissedTipIDs ?? []
+        firstRunTourPromptDismissed = stored.firstRunTourPromptDismissed ?? false
+        autoAdjustUseCount = max(0, stored.autoAdjustUseCount ?? 0)
+        longClipOpenCount = max(0, stored.longClipOpenCount ?? 0)
+        lastCountedLongClipPath = stored.lastCountedLongClipPath
+        hasHiddenRegionOnce = stored.hasHiddenRegionOnce ?? false
+        hasCompletedInitialEdit = stored.hasCompletedInitialEdit ?? false
         notifyLongJobs = store.bool(for: "appearance.notifications.longJobs")
         ffmpegPath = store.optionalString(for: "tools.ffmpegPath")
         ffprobePath = store.optionalString(for: "tools.ffprobePath")
@@ -1107,7 +1362,20 @@ final class LuttySettings: ObservableObject {
                                     photosDestinationAlbum: photosDestinationAlbum,
                                     copyCaptionAfterExport: copyCaptionAfterExport,
                                     lastSettingsSection: lastSettingsSection,
-                                    hasUsedRecord: hasUsedRecord ? true : nil)
+                                    hasUsedRecord: hasUsedRecord ? true : nil,
+                                    completedTutorials: completedTutorials.isEmpty ? nil : completedTutorials,
+                                    resumeTutorialGuideID: resumeTutorialGuideID,
+                                    resumeTutorialStepIndex: resumeTutorialGuideID != nil ? resumeTutorialStepIndex : nil,
+                                    firstRunChecklistDismissed: firstRunChecklistDismissed ? true : nil,
+                                    firstRunCompletedSteps: firstRunCompletedSteps.isEmpty ? nil : firstRunCompletedSteps,
+                                    lastSeenWhatsNewVersion: lastSeenWhatsNewVersion,
+                                    dismissedTipIDs: dismissedTipIDs.isEmpty ? nil : dismissedTipIDs,
+                                    firstRunTourPromptDismissed: firstRunTourPromptDismissed ? true : nil,
+                                    autoAdjustUseCount: autoAdjustUseCount > 0 ? autoAdjustUseCount : nil,
+                                    longClipOpenCount: longClipOpenCount > 0 ? longClipOpenCount : nil,
+                                    lastCountedLongClipPath: lastCountedLongClipPath,
+                                    hasHiddenRegionOnce: hasHiddenRegionOnce ? true : nil,
+                                    hasCompletedInitialEdit: hasCompletedInitialEdit ? true : nil)
         if let data = try? JSONEncoder().encode(stored) {
             defaults.set(data, forKey: storageKey)
         }

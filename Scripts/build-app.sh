@@ -510,6 +510,9 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+if [[ "${LUTTY_SKIP_CHANGELOG_CHECK:-0}" != "1" ]]; then
+    python3 "$PWD/Scripts/check_release_changelog.py" --app "$bundle" --changelog "$PWD/CHANGELOG.md"
+fi
 # The linker signs the executable ad hoc and an earlier run leaves its bundle signature. Clear both, so signing
 # starts from an unsigned bundle instead of reporting that it replaced a signature.
 rm -rf "$bundle/Contents/_CodeSignature"

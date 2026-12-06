@@ -258,7 +258,8 @@ struct LuttyCLI {
             return try AutomationCommands.setGraph(command)
         case "export presets": return try ExportPresetCommands.list(command)
         case "export preset": return try ExportPresetCommands.show(command)
-        case "tutorial list", "tutorial show", "tutorial verify": return try TutorialCommands.run(command)
+        case "tutorial list", "tutorial show", "tutorial check", "tutorial verify": return try TutorialCommands.run(command)
+        case "docs generate": return try DocsCommands.run(command)
         case "updates list", "updates show": return try UpdatesCommands.run(command)
         case "ui screenshot": return try await Screenshot.capture(command)
         case "ui action":

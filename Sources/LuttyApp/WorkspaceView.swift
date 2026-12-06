@@ -10,8 +10,15 @@ import UniformTypeIdentifiers
 @MainActor
 struct WorkspaceView: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var tutorials: GuidedTutorials
+    @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var navigation = Navigation()
     @ObservedObject private var clipboard = EditClipboard.shared
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
 
     @MainActor private final class Navigation: ObservableObject {
         @Published var settingsSection: SettingsSection
@@ -92,6 +99,7 @@ struct WorkspaceView: View {
                     Rectangle().fill(LuttyTheme.divider).frame(height: 1)
                     bottomTrays(regions: regions,
                                 statusTray: statusTray,
+                                recovery: recovery,
                                 inspectorWidth: inspectorWidth,
                                 windowWidth: geometry.size.width)
                 }
@@ -165,6 +173,14 @@ struct WorkspaceView: View {
             }
         }
         .ignoresSafeArea(.container, edges: workspace.nativeFullscreen ? .top : [])
+        .onAppear {
+            if !workspace.isCaptureSession,
+               AppVersion.current.isPackagedRelease,
+               settings.lastSeenWhatsNewVersion == nil {
+                settings.markWhatsNewSeen(AppVersion.current.rawVersion)
+            }
+        }
+        .background(TimelyTipObserver(workspace: workspace))
         .background(PreviewWindowProbe(workspace: workspace) { window in
             navigation.windowNumber = window.windowNumber
             let fullSize = window.styleMask.contains(.fullSizeContentView)
@@ -183,6 +199,7 @@ struct WorkspaceView: View {
     private func bottomTrays(
         regions: LuttyCore.PreviewLayout.Regions,
         statusTray: StatusTrayModel,
+        recovery: [String],
         inspectorWidth: CGFloat,
         windowWidth: CGFloat
     ) -> some View {
@@ -192,8 +209,15 @@ struct WorkspaceView: View {
             let infoColumnWidth = min(max(0, safeWindow - 1), safeInspector + 1 + LuttyTheme.railWidth)
             HStack(spacing: 0) {
                 if regions.side == .left {
-                    infoTrayView(statusTray: statusTray)
-                        .frame(width: infoColumnWidth)
+                    InfoTrayHost(
+                        workspace: workspace,
+                        regions: regions,
+                        recovery: recovery,
+                        onTapMode: handleInfoModeTap,
+                        onTapRecording: handleRecordingTap,
+                        onRecoveryAction: handleRecoveryTap
+                    )
+                    .frame(width: infoColumnWidth)
                     Rectangle().fill(LuttyTheme.divider).frame(width: 1)
                     previewTrayView(regions: regions, statusTray: statusTray, foldedInfo: nil)
                         .frame(maxWidth: .infinity)
@@ -201,8 +225,15 @@ struct WorkspaceView: View {
                     previewTrayView(regions: regions, statusTray: statusTray, foldedInfo: nil)
                         .frame(maxWidth: .infinity)
                     Rectangle().fill(LuttyTheme.divider).frame(width: 1)
-                    infoTrayView(statusTray: statusTray)
-                        .frame(width: infoColumnWidth)
+                    InfoTrayHost(
+                        workspace: workspace,
+                        regions: regions,
+                        recovery: recovery,
+                        onTapMode: handleInfoModeTap,
+                        onTapRecording: handleRecordingTap,
+                        onRecoveryAction: handleRecoveryTap
+                    )
+                    .frame(width: infoColumnWidth)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -269,26 +300,6 @@ struct WorkspaceView: View {
             }
         )
         .devLabel("PreviewTray")
-    }
-
-    private func infoTrayView(statusTray: StatusTrayModel) -> some View {
-        InfoTray(
-            model: statusTray.info,
-            onTapIdentity: { workspace.openInspectorSection("media.info") },
-            onClearFilters: { workspace.clearLibraryFilters() },
-            onOpenSection: { sectionID in workspace.openInspectorSection(sectionID) },
-            onTapMode: handleInfoModeTap,
-            onTapRecording: handleRecordingTap,
-            onTapProgress: {
-                NotificationCenter.default.post(name: BackgroundJobs.showJobsRequestedNotification, object: nil)
-            },
-            onRecoveryAction: handleRecoveryTap,
-            onTapVersion: {
-                workspace.page = .updates
-                workspace.showLayoutRegion(.inspector)
-            }
-        )
-        .devLabel("InfoTray")
     }
 
     private func handleInfoModeTap() {
@@ -502,10 +513,84 @@ struct WorkspaceView: View {
             // Help's left-hand column is the shared preview and tray; the tutorials and their feedback are here.
             TutorialPanel(workspace: workspace).devLabel("TutorialPanel", .above)
         case .updates:
-            UpdatesPanel().devLabel("UpdatesPanel", .above)
+            UpdatesPanel(workspace: workspace).devLabel("UpdatesPanel", .above)
         case .record:
             RecordPanel(workspace: workspace, record: workspace.record).devLabel("RecordPanel", .above)
         }
+    }
+}
+
+/// Compact host view for `InfoTray` that observes `DepthSession`, `AutomationWorkspace`, `GuidedTutorials`,
+/// and `LuttySettings` directly so entering depth/cinematic focus picking or workflow graph mode immediately
+/// updates the tray and suppresses active tips without forcing window-wide redraws (`UX-129`, `UX-132`).
+@MainActor
+private struct InfoTrayHost: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var depthSession: DepthSession
+    @ObservedObject private var automation: AutomationWorkspace
+    @ObservedObject private var tutorials: GuidedTutorials
+    @ObservedObject private var settings = LuttySettings.shared
+    let regions: LuttyCore.PreviewLayout.Regions
+    let recovery: [String]
+    let onTapMode: () -> Void
+    let onTapRecording: () -> Void
+    let onRecoveryAction: () -> Void
+
+    init(
+        workspace: Workspace,
+        regions: LuttyCore.PreviewLayout.Regions,
+        recovery: [String],
+        onTapMode: @escaping () -> Void,
+        onTapRecording: @escaping () -> Void,
+        onRecoveryAction: @escaping () -> Void
+    ) {
+        self.workspace = workspace
+        _depthSession = ObservedObject(wrappedValue: workspace.depthSession)
+        _automation = ObservedObject(wrappedValue: workspace.automation)
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+        self.regions = regions
+        self.recovery = recovery
+        self.onTapMode = onTapMode
+        self.onTapRecording = onTapRecording
+        self.onRecoveryAction = onRecoveryAction
+    }
+
+    var body: some View {
+        let _ = (
+            depthSession.isPickingFocus,
+            depthSession.depthMaskPickLayerID,
+            depthSession.cinematicFocus.isPickingSubject,
+            automation.viewMode,
+            automation.batchViewMode,
+            automation.isRecording,
+            tutorials.run != nil,
+            settings.showTimelyTips
+        )
+        let info = workspace.statusTrayModel(regions: regions, recovery: recovery).info
+        return InfoTray(
+            model: info,
+            onTapIdentity: { workspace.openInspectorSection("media.info") },
+            onClearFilters: { workspace.clearLibraryFilters() },
+            onOpenSection: { sectionID in workspace.openInspectorSection(sectionID) },
+            onTapMode: onTapMode,
+            onTapRecording: onTapRecording,
+            onTapProgress: {
+                NotificationCenter.default.post(name: BackgroundJobs.showJobsRequestedNotification, object: nil)
+            },
+            onRecoveryAction: onRecoveryAction,
+            onTapVersion: {
+                workspace.openInspectorSection("updates.whatsNew")
+            },
+            onTapTip: { tip in
+                TimelyTipEngine.performAction(for: tip, in: workspace)
+            },
+            onDismissTip: {
+                if let tip = info.activeTip {
+                    TimelyTipEngine.dismiss(tip)
+                }
+            }
+        )
+        .devLabel("InfoTray")
     }
 }
 

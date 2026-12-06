@@ -21,6 +21,10 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let run = workspace?.tutorials.run {
+            LuttySettings.shared.saveResumeTutorial(guideID: run.guide.rawValue, stepIndex: run.index)
+            workspace?.restoreTutorialStashesForQuit()
+        }
         workspace?.cancelFolderAnalyze(stopWatcher: true)
         // Destroy any active Stream virtual display and output window before teardown.
         RecordWorkspace.loaded?.stream.goOffAirSynchronously()

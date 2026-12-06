@@ -126,6 +126,8 @@ final class LuttySettingsFocusBus: ObservableObject {
     @Published var pendingSettingKey: String? = nil
     @Published private(set) var pendingSettingJumpSerial: Int = 0
     @Published var requestedHelpTopicID: String? = nil
+    @Published var requestedHelpQuery: String? = nil
+    @Published private(set) var requestedHelpQuerySerial: Int = 0
 
     // Shared Settings pinned-header & search filter state between `WorkspacePane` and `LuttySettingsPanel`.
     @Published var settingsSearch: String = ""
@@ -168,6 +170,13 @@ final class LuttySettingsFocusBus: ObservableObject {
         } else {
             pendingSettingKey = nil
         }
+    }
+
+    func openHelpTopic(_ query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        requestedHelpQuery = trimmed
+        requestedHelpQuerySerial &+= 1
+        LuttySectionRegistry.open("help.search")
     }
 }
 

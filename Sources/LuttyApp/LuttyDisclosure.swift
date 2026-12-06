@@ -38,6 +38,8 @@ struct LuttyDisclosure<Content: View>: View {
     var expanded: Binding<Bool>?
     /// One-shot expand trigger (`IDEAS #1`): expands the section once when flipping true, without locking collapse.
     var revealed = false
+    /// Optional Help topic ID or search query opened via `?` in the header (`UX-127`).
+    var helpTopic: String? = nil
     private var accessory: AnyView?
     private var resetConfig: ResetConfig?
     @ViewBuilder let content: () -> Content
@@ -62,7 +64,8 @@ struct LuttyDisclosure<Content: View>: View {
     /// `locked` is retained as a no-op compatibility parameter while panel call sites drop it (`IDEAS #1`).
     init(_ title: String, id: String, systemImage: String? = nil, detail: String? = nil, busy: Bool = false,
          level: Level = .section, defaultExpanded: Bool = LuttySectionRegistry.defaultExpanded,
-         expanded: Binding<Bool>? = nil, revealed: Bool = false, locked: Bool = false, @ViewBuilder content: @escaping () -> Content) {
+         expanded: Binding<Bool>? = nil, revealed: Bool = false, locked: Bool = false,
+         helpTopic: String? = nil, @ViewBuilder content: @escaping () -> Content) {
         _ = locked
         self.title = title
         self.id = id
@@ -73,7 +76,16 @@ struct LuttyDisclosure<Content: View>: View {
         self.defaultExpanded = defaultExpanded
         self.expanded = expanded
         self.revealed = revealed
+        self.helpTopic = helpTopic
         self.content = content
+    }
+
+    /// Optional `?` help link rendered in the title row before the reset button and chevron (`UX-127`).
+    /// Opens Help filtered to `topic` without cancelling an active tutorial or committing any edit.
+    func helpTopic(_ topic: String?) -> LuttyDisclosure {
+        var copy = self
+        copy.helpTopic = topic
+        return copy
     }
 
     /// Controls at the end of the title row, before the chevron, such as a reset button. They are not part of the
@@ -120,6 +132,75 @@ struct LuttyDisclosure<Content: View>: View {
         isExpanded && LuttySectionRegistry.entry(id)?.storage != .tool
     }
 
+    /// Resolved Help topic ID for the `?` link (`UX-127`): honours an explicit `helpTopic`, or automatically
+    /// derives a default topic from top-level section ID prefixes (skipping `help.*` and `updates.*`).
+    private var effectiveHelpTopic: String? {
+        if let explicit = helpTopic {
+            let trimmed = explicit.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        guard level == .section else { return nil }
+        return Self.defaultHelpTopic(for: id)
+    }
+
+    private static func defaultHelpTopic(for sectionID: String) -> String? {
+        if sectionID.hasPrefix("help.") || sectionID.hasPrefix("updates.") {
+            return nil
+        }
+        if sectionID == "media.cull" || sectionID.hasPrefix("media.cull.") {
+            return "culling"
+        }
+        if sectionID.hasPrefix("media.") {
+            return "media-library"
+        }
+        if sectionID == "styles.mask" || sectionID.hasPrefix("styles.mask.") {
+            return "smart-masks"
+        }
+        if sectionID.hasPrefix("styles.") || sectionID.hasPrefix("styleLayers.") {
+            return "styles-looks"
+        }
+        if sectionID == "picture.depth" || sectionID.hasPrefix("picture.depth.") {
+            return "depth-blur-haze"
+        }
+        if sectionID.hasPrefix("picture.") {
+            return "picture-crop"
+        }
+        if sectionID.hasPrefix("audio.") {
+            return "audio-sound"
+        }
+        if sectionID.hasPrefix("text.") {
+            return "text-captions"
+        }
+        if sectionID.hasPrefix("export.") {
+            return "export"
+        }
+        if sectionID.hasPrefix("unify.") {
+            return "unify-reels"
+        }
+        if sectionID.hasPrefix("batch.") {
+            return "batch"
+        }
+        if sectionID.hasPrefix("workflows.") {
+            return "workflows-automation"
+        }
+        if sectionID.hasPrefix("generation.") {
+            return "ai-generation"
+        }
+        if sectionID.hasPrefix("record.composite.") {
+            return "composite"
+        }
+        if sectionID.hasPrefix("record.") {
+            return "record-stream"
+        }
+        if sectionID.hasPrefix("settings.shortcuts.") || sectionID.hasPrefix("settings.keys.") {
+            return "keyboard-shortcuts"
+        }
+        if sectionID.hasPrefix("settings.") {
+            return "settings-privacy"
+        }
+        return nil
+    }
+
     var body: some View {
         let open = isExpanded
         let section = level == .section
@@ -155,6 +236,9 @@ struct LuttyDisclosure<Content: View>: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("lutty.disclosure.\(id)")
                 if let accessory { accessory }
+                if let topic = effectiveHelpTopic {
+                    LuttyDisclosureHelpButton(id: id, section: section, title: title, topic: topic)
+                }
                 if let reset = resetConfig {
                     LuttyDisclosureResetButton(
                         id: id,
@@ -318,5 +402,44 @@ private struct LuttyDisclosureResetButton: View {
         .accessibilityHint(tooltipDetail)
         .accessibilityIdentifier("lutty.disclosure.reset.\(id)")
         .optionTooltip(title, detail: tooltipDetail, action: shortcut)
+    }
+}
+
+@MainActor
+private final class LuttyDisclosureHelpHoverState: ObservableObject {
+    @Published var isHovered = false
+}
+
+private struct LuttyDisclosureHelpButton: View {
+    let id: String
+    let section: Bool
+    let title: String
+    let topic: String
+    @StateObject private var hover = LuttyDisclosureHelpHoverState()
+
+    var body: some View {
+        Button {
+            OptionTooltips.dismissAll()
+            LuttySettingsFocusBus.shared.openHelpTopic(topic)
+        } label: {
+            Image(systemName: "questionmark.circle")
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .foregroundStyle(hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary)
+                .frame(width: section ? 22 : 20, height: section ? 24 : 20)
+                .background {
+                    if hover.isHovered {
+                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                            .fill(LuttyTheme.primary.opacity(0.08))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(hover.isHovered ? 1.0 : 0.8)
+        .onHover { hover.isHovered = $0 }
+        .accessibilityLabel("Help for \(title)")
+        .accessibilityHint("Opens Help filtered to \(title) without cancelling an active tutorial.")
+        .accessibilityIdentifier("lutty.disclosure.help.\(id)")
+        .optionTooltip("Help: \(title)", detail: "Open Help for \(title).")
     }
 }
