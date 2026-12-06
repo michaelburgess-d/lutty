@@ -2,7 +2,7 @@ import Foundation
 import LuttyCore
 import SwiftUI
 
-// One-press Enhance, stage 1 (Plans/90-one-press-enhance.md): the Enhance control's run, its per-file receipts and the
+// One-press Enhance, stage 1 (Plans/90-one-press-enhance-LATER.md): the Enhance control's run, its per-file receipts and the
 // chip toggles. Enhance only sets existing Grade fields through ordinary edits, so preview, export, recipes,
 // Undo and Automation read the result like any other edit. Receipts are session-only and never saved. Frame and
 // Audio opt-outs are saved per file in the library (`EnhanceRecord`), outside the edit and its history.

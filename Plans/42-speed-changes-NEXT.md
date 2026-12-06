@@ -4,6 +4,8 @@ Lutty turns video speed from a playback-only preview shuttle into real, non-dest
 
 ## Experience
 
+[Whiteboard Pacing](43-whiteboard-pacing-LATER.md) is a deferred teaching workflow built on the constant-speed and range editing in this plan.
+
 The shared timeline shows one video strip with shot labels and speed inside each segment, suggestions at source-mapped ticks, and transition controls at committed joins. Captions and Transcript open from the trailing menu and display timed cues in Text. The optional Keyframe Lane sits between video and audio. Use the same edited playhead and lane geometry. Keep Split/Delete and the trailing menu visible, and move contextual actions into that menu when width is limited. Selection determines ownership of Delete. Text fields and transcript selection take precedence when focused.
 
 ### Where it lives and why

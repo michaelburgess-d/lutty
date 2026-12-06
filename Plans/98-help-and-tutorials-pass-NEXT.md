@@ -1,14 +1,14 @@
 # Help and Tutorials Pass
 
-Write the guided tutorials, in-place help and written documentation for everything added since the first two tutorials, and extend the tutorial system so it can teach them. It runs after the interface is settled, so nothing is documented twice.
+Write guided tutorials, in-place help and reference documentation for the shipped workflows. This is the final user-facing **Next** deliverable. Start the guides after the Next features land and UI polish settles their controls.
 
 It is the fourth closing pass, after [97 UI polish](97-ui-polish-pass-NEXT.md) and before [99 Robustness, performance and code quality](99-robustness-performance-and-code-quality-pass-NEXT.md).
 
 ## Why
 
-Lutty has a Help page with two guided tutorials: **Edit a Video** and **Style a Photo**. A tutorial is a list of steps, each tied to an action the user performs, and the CLI can list, show and verify them. The step kinds are few: open a tab, pick an example, play, scrub, split, style, crop, pick a preset, export.
+Lutty documents five guided tutorials: **Edit a Video**, **Style a Photo**, **Edit Many at Once**, **Record a Workflow**, and **Make a Reel**. A tutorial is a list of steps, each tied to an action the user performs, and the CLI can list, show and verify them. Confirm the guide inventory at the start of the pass.
 
-That covers a fraction of the app now and far less after the planned work: Unify, Batch, Automation, AI Generation, audio, text, culling, moments, Enhance, Composite, Record and Stream have no tutorial. The written docs are also behind: `OPEN_ISSUES.md` section 4 lists changes not yet in `README.md`, `CLI.md` and `DESIGN.md`.
+The shipped guides cover basic editing, Batch, Workflows and Unify. The next guides should teach complete jobs with the final controls. `OPEN_ISSUES.md` section 4 tracks outstanding reference updates.
 
 ## Three layers of help
 
@@ -20,7 +20,22 @@ That covers a fraction of the app now and far less after the planned work: Unify
 
 Good in-place help means fewer tutorials are needed. This pass does all three.
 
-## Tutorials to write
+## Final Next tutorials
+
+Use bundled samples and aim for about three minutes per guide. Teach the action where the user is working, with a pointer to its tab or pane when that helps them find it again. Prioritise **From Travel Shoot to Finished Picks**, **Make an Instagram Reel**, and **Record and Finish a Lesson**.
+
+| Tutorial | Walkthrough | Completion |
+|---|---|---|
+| **From Travel Shoot to Finished Picks** | Group a mixed shoot by day, cull it, enhance and crop one photo, and apply a consistent look to the picks. Extend **Edit Many at Once** where the steps overlap. | Export the picked photos. |
+| **Make an Instagram Reel** | Find useful ranges, assemble a short vertical reel, adjust framing, choose a cover, and use Export Sets where supported. Extend **Make a Reel** where the steps overlap. | Export the reel and chosen cover using the shipped delivery controls. |
+| **Make the Subject Pop** | Select a subject with Smart Masks, adjust the subject and background, and hold Original to judge the result. Link to in-place tips for Depth Effects and tonal RGB. | Compare the finished edit with the original. |
+| **Fix a Handheld Clip** | Trim a shaky clip, stabilise it, check the crop, and match exposure and colour to a reference. If high-frame-rate conform ships, add a short separate exercise on footage that shows its effect. | Preview and export the corrected clip. |
+| **Record and Finish a Lesson** | Use the Lesson template with Camera, Screen + Camera and Whiteboard. Follow a mark to trim a retake, clean the voice, and add a title card. Supply a bundled take for the editing steps. | Export a finished lesson. |
+| **Rehearse Before Going Live** | Open the same Lesson template in Stream, check the mic and outgoing picture, switch scenes, and identify the Zoom or Teams share target. | Complete preflight without a live audience. |
+
+Use short in-place tips for the Command Palette, Export Sets, Analyse on Open and individual controls. Keep a whiteboard pacing and silence speed-up guide with the [deferred feature](43-whiteboard-pacing-LATER.md).
+
+## Additional tutorial coverage
 
 Each teaches one job from start to finish, in under about three minutes, on bundled samples.
 
@@ -59,7 +74,7 @@ Today's fixed list of step kinds cannot describe the new features. Replace it wi
 - **Go somewhere:** a tab, a subtab or an inspector section.
 - **Read:** an explanation with no action, sparingly.
 
-The existing kinds become cases of these, so the two current tutorials keep working.
+The existing kinds become cases of these, so the current tutorials keep working.
 
 ### Pointing at things
 
@@ -104,7 +119,7 @@ Generated references are produced by a script, not written by hand, so they cann
 
 ## The Help page
 
-Reorganise from a list of two into:
+Organise the guides into:
 
 - **Start here:** the first-run guide and the two basics.
 - **By job:** tutorials grouped as Photos, Video, Sound, Many files, Record and present, Automate.

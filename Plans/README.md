@@ -15,6 +15,10 @@ Sizes describe implementation scope. **S** is a narrow change, **M** is a few co
 
 ## Next
 
+- [Final user-facing deliverable](98-help-and-tutorials-pass-NEXT.md#final-next-tutorials) teaches six complete jobs after the Next features and UI polish land. The final robustness pass follows.
+- [One lesson template](80-composite-NEXT.md#one-lesson-template) keeps scene buttons, marks and voice settings consistent from Capture and Stream through Composite review and export.
+- [Control placement and workflow review](97-ui-polish-pass-NEXT.md#focused-control-placement-review) uses Fable 5.2 at medium reasoning effort to improve action scope, photo review, resume context, feedback and live controls. Prefer unobtrusive icons with tooltips and keep features discoverable in the tabs and inspector.
+
 The next backlog includes the remaining workflow plans, the selected editing and ML work, and Composite and Stream. The [UI foundation proposal](ui-foundation-proposal-NEXT.md) and the remaining Generation and Workflows layout changes await design approval. Plans 96–99 keep their closing order. The [quick workflow additions](../NEXT-FEATURES.md#next-workflow-additions) are tracked in the implementation notes.
 
 | Plan | User value | Primary UI | Models or APIs | Plan dependencies | In-flight prerequisites | Size |
@@ -41,6 +45,8 @@ The next backlog includes the remaining workflow plans, the selected editing and
 | [99 · Robustness, Performance and Code Quality Pass](99-robustness-performance-and-code-quality-pass-NEXT.md) | Make the finished app dependable, measurably fast and maintainable. Runs last. | Whole app | Existing profiler; sanitisers where supported | 95–98 and all chosen features | Build and test speed work in `OPEN_ISSUES.md` section 1 should already be done | L |
 
 ## Deferred
+
+[Whiteboard Pacing](43-whiteboard-pacing-LATER.md) extends the speed tools with range actions for speeding up drawing and preserving narration.
 
 These plans and follow-ons remain in the backlog for later.
 

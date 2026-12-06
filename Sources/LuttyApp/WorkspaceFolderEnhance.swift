@@ -3,7 +3,7 @@ import Foundation
 import LuttyCore
 import SwiftUI
 
-// Enhance on Open (Plans/90-one-press-enhance.md, stage 2). An opt-in setting on the open folder runs the ticked
+// Enhance on Open (Plans/90-one-press-enhance-LATER.md, stage 2). An opt-in setting on the open folder runs the ticked
 // Enhance steps on files in that folder that have never been edited, once per file revision. It uses the Enhance
 // bar's runner, one file at a time at utility priority, and changes no edit until every file has been analysed and
 // rechecked. Then one "Enhance on Open" edit commits the changes, so one Undo restores them all.

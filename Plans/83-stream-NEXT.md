@@ -36,6 +36,8 @@ Sources, layout and title cards are the project's, shared with Capture and Compo
 
 ### Going on air
 
+For the [Lesson template](80-composite-NEXT.md#one-lesson-template), show the outgoing composition, active mic and meeting-app share target in preflight. Keep the same scene labels and ordering as Capture and Composite.
+
 1. Set up sources and a layout in Capture or Composite.
 2. In Stream, choose the display size and press **On Air**. A display named "Lutty Stream" appears to macOS with the composition filling it.
 3. In the meeting app, share the screen called Lutty Stream. **Connect to…** gives the steps for each app.

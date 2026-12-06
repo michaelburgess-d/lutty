@@ -50,6 +50,16 @@ Composite is the second subtab of Record: **Capture · Composite · Stream**. Th
 5. Or click **Suggest Scenes** and review the cuts Lutty proposes.
 6. Insert a title card at the start, type the title, and export.
 
+### One lesson template
+
+Offer a reusable **Lesson** template across Capture, Composite and Stream. It remembers the preferred camera and microphone, source roles, voice settings and title-card style. Start with three scene buttons, **Camera**, **Screen + Camera** and **Whiteboard**. Whiteboard points to the chosen iPad or whiteboard source and gives the writing the usable area of the frame.
+
+1. **Set up.** Choose the template and confirm the live preview and mic. For Zoom or Teams, Stream preflight shows the outgoing composition, active mic and the share target to choose in the meeting app.
+2. **Teach.** Put the same three scene switches beside the live preview in Capture and Stream. Keep **Mark**, **Retake from Here**, and the mic and recording state visible while recording. Scene switches and markers use the existing cue log. Retake creates a review marker and preserves the source recording.
+3. **Review and export.** Open the take at its marks in Composite with the same scenes and labels. Put **Trim**, **Clean Voice**, and **Add Title Card** within reach of the preview and selected scene. Export with the template's delivery settings.
+
+Verify by recording a short camera introduction, a desktop demonstration and a whiteboard segment. Reopen the take and confirm scene switches and marks are in sync, the retake can be trimmed, and the voice and title settings carry through export. Repeat the scene switches in a live Zoom or Teams share and confirm that the outgoing composition matches the preview.
+
 ### Built-in layouts
 
 | # | Layout | What it shows |

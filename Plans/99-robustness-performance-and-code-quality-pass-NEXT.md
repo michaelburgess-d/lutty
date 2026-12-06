@@ -111,6 +111,15 @@ Proposed targets; stage 1 confirms which are realistic.
 - Long-clip planning in Unify runs on the main actor.
 - A no-op build takes 20 s.
 
+### Playback response investigation
+
+Start this investigation early in Next and repeat it during the closing pass. The reported symptoms are a perceptible delay after Space or clicking Play and an audio UI that takes about a second to show activity.
+
+1. Timestamp Space and the Play click at input handling, the visible transport-state change, the playback request, first moving frame, first audible audio and first useful audio UI update. Measure waveform readiness and level-meter response separately. Verify pause and rapid pause/resume as well.
+2. Capture repeated cold starts after opening a clip, warm resumes, and starts after scrubbing. Compare short local phone HLG and Sony clips with a simple 1080p control. Include edited or retimed clips and, for an isolation check, try with background analysis idle and active. Report median and 95th-percentile timings for each milestone.
+3. Trace the slow stages through main-actor work, player readiness and seeks, decoder and renderer startup, audio tap setup, waveform analysis and UI update scheduling. Fix the identified bottlenecks. Look for independent waveform work that can run off the playback path, and preserve synchronisation and the actual meaning of the playback and meter states.
+4. Record the baseline, before/after traces and reproducible measurements. Set budgets from the baseline for transport feedback, picture and sound startup, and audio UI readiness. Check that fast starts preserve A/V sync and preview/export timing.
+
 ### Method
 
 1. Measure against each budget and rank the misses by how often users meet them.

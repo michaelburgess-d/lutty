@@ -2,7 +2,7 @@ import Foundation
 import LuttyCore
 import SwiftUI
 
-// One-press Enhance for the selection (Plans/90-one-press-enhance.md, stage 2; Plans/55). Batch's Apply section
+// One-press Enhance for the selection (Plans/90-one-press-enhance-LATER.md, stage 2; Plans/55). Batch's Apply section
 // runs it. It runs the same core runner as the Enhance control on every selected file, including files a filter hides,
 // one source at a time, then commits every change as one undoable "Enhance Selection" edit. Nothing is written
 // until every source has been analysed and rechecked, so Cancel, a selection change or a changed file leaves every

@@ -61,6 +61,8 @@ Any source can be set to None. Camera and microphone alone, or screen alone, are
 
 ### Recording
 
+The [Lesson template](80-composite-NEXT.md#one-lesson-template) reuses Capture's device setup and cues so the same scene buttons and marks carry through live work and recording review.
+
 1. Press **Record** (`⌘Return`). A 3-second countdown runs, then all streams start together.
 2. Present as normal in other apps. Lutty's own windows are left out of the screen recording.
 3. A small control strip floats on screen, and a menu-bar item shows the elapsed time. Both have Stop and Mark.
