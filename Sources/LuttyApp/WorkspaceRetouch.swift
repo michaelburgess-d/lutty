@@ -1180,6 +1180,7 @@ extension Workspace {
         let request = session.dustRequest
         let sensitivity = retouchBrush.dustSensitivity
         let avoiding = grade.retouch
+        let avoidingOperations = grade.retouchOperations
         let engine = previewEngine
         session.searchingDust = true
         reportRetouch("Scanning for sensor dust…")
@@ -1190,6 +1191,7 @@ extension Workspace {
                     sensitivity: sensitivity,
                     maxResults: 32,
                     avoiding: avoiding,
+                    avoidingOperations: avoidingOperations,
                     engine: engine
                 )
             }

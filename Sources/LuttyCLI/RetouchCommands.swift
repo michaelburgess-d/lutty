@@ -133,6 +133,7 @@ enum RetouchCommands {
                 sensitivity: sensitivity,
                 maxResults: maxResults,
                 avoiding: spots,
+                avoidingOperations: operations,
                 engine: engine
             )
             result["candidates"] = try json(candidates)

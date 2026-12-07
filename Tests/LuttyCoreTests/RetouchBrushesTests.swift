@@ -489,6 +489,112 @@ struct RetouchBrushesTests {
         #expect(falsePositives.isEmpty)
     }
 
+    @Test(.fastTest) func dustDetectorSkipsAlreadyRetouchedSpecks() throws {
+        // Same 64x64 flat-sky fixture with two dark circular dust spots at (20, 32) and (46, 20).
+        let skyWithDust = makeImage(width: 64, height: 64) { x, y in
+            let d1 = hypot(Double(x - 20), Double(y - 32))
+            let d2 = hypot(Double(x - 46), Double(y - 20))
+            if d1 <= 1.8 || d2 <= 1.8 { return SIMD4(0.32, 0.40, 0.50, 1.0) }
+            return SIMD4(0.68, 0.78, 0.90, 1.0)
+        }
+        let speck1 = CGPoint(x: 20.5 / 64.0, y: 32.5 / 64.0)
+        let speck2 = CGPoint(x: 46.5 / 64.0, y: 20.5 / 64.0)
+
+        func expectOnlySpeck2(_ candidates: [RetouchDustCandidate], context: String) throws {
+            #expect(candidates.count == 1, "\(context): expected 1 uncovered dust spot, found \(candidates.count)")
+            let surviving = try #require(candidates.first)
+            let distToSpeck2 = hypot(Double(surviving.center.x - speck2.x), Double(surviving.center.y - speck2.y))
+            #expect(distToSpeck2 < 0.05, "\(context): expected survivor near speck2, got \(surviving.center)")
+            #expect(surviving.confidence > 0.3)
+            #expect(surviving.sourceOffset != nil)
+        }
+
+        // (a) Legacy RetouchSpot covering speck 1 leaves only speck 2.
+        let legacySpot = try RetouchSpot(
+            mode: .heal,
+            center: speck1,
+            radius: 3.0 / 64.0,
+            sourceOffset: CGPoint(x: 0.15, y: 0.15)
+        )
+        let afterLegacySpot = try RetouchDustDetector.detect(
+            in: skyWithDust,
+            sensitivity: 0.6,
+            maxResults: 10,
+            avoiding: [legacySpot],
+            engine: engine
+        )
+        try expectOnlySpeck2(afterLegacySpot, context: "legacy RetouchSpot")
+
+        // (b) Visible .spotHeal stroke operation over speck 1 leaves only speck 2.
+        let visibleStroke = RetouchOperation.stroke(try RetouchStroke(
+            tool: .spotHeal,
+            points: [RetouchPoint(point: speck1)],
+            radius: 3.0 / 64.0,
+            hardness: 0.6
+        ))
+        let afterVisibleStroke = try RetouchDustDetector.detect(
+            in: skyWithDust,
+            sensitivity: 0.6,
+            maxResults: 10,
+            avoidingOperations: [visibleStroke],
+            engine: engine
+        )
+        try expectOnlySpeck2(afterVisibleStroke, context: "visible spotHeal stroke")
+
+        // (c) Hidden or zero-opacity stroke does not suppress either speck.
+        let hiddenStroke = RetouchOperation.stroke(try RetouchStroke(
+            tool: .spotHeal,
+            points: [RetouchPoint(point: speck1)],
+            radius: 3.0 / 64.0,
+            hardness: 0.6,
+            visible: false
+        ))
+        let afterHiddenStroke = try RetouchDustDetector.detect(
+            in: skyWithDust,
+            sensitivity: 0.6,
+            maxResults: 10,
+            avoidingOperations: [hiddenStroke],
+            engine: engine
+        )
+        #expect(afterHiddenStroke.count == 2, "Hidden stroke should not suppress specks, found \(afterHiddenStroke.count)")
+
+        let zeroOpacityStroke = RetouchOperation.stroke(try RetouchStroke(
+            tool: .spotHeal,
+            points: [RetouchPoint(point: speck1)],
+            radius: 3.0 / 64.0,
+            hardness: 0.6,
+            opacity: 0.0
+        ))
+        let afterZeroOpacityStroke = try RetouchDustDetector.detect(
+            in: skyWithDust,
+            sensitivity: 0.6,
+            maxResults: 10,
+            avoidingOperations: [zeroOpacityStroke],
+            engine: engine
+        )
+        #expect(afterZeroOpacityStroke.count == 2, "Zero-opacity stroke should not suppress specks, found \(afterZeroOpacityStroke.count)")
+
+        // (d) Patch whose contour covers speck 1 suppresses it and leaves only speck 2.
+        let patch = RetouchOperation.patch(try RetouchPatch(
+            contour: [
+                CGPoint(x: 17.0 / 64.0, y: 29.0 / 64.0),
+                CGPoint(x: 24.0 / 64.0, y: 29.0 / 64.0),
+                CGPoint(x: 24.0 / 64.0, y: 36.0 / 64.0),
+                CGPoint(x: 17.0 / 64.0, y: 36.0 / 64.0),
+            ],
+            sourceOffset: CGPoint(x: 0.0, y: 0.25),
+            feather: 0.15
+        ))
+        let afterPatch = try RetouchDustDetector.detect(
+            in: skyWithDust,
+            sensitivity: 0.6,
+            maxResults: 10,
+            avoidingOperations: [patch],
+            engine: engine
+        )
+        try expectOnlySpeck2(afterPatch, context: "covering patch")
+    }
+
     // MARK: - 11. Timed Video Retouch Activation
 
     @Test(.fastTest) func timedVideoRetouchRangeActivation() throws {

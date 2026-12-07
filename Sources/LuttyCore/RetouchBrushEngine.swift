@@ -1255,6 +1255,7 @@ public enum RetouchDustDetector {
         sensitivity: Double = 0.5,
         maxResults: Int = 32,
         avoiding: [RetouchSpot] = [],
+        avoidingOperations: [RetouchOperation] = [],
         engine: GradeEngine = GradeEngine()
     ) throws -> [RetouchDustCandidate] {
         try Task.checkCancellation()
@@ -1431,10 +1432,25 @@ public enum RetouchDustDetector {
         // Deduplicate overlapping candidates in aspect-normalized units and resolve clean donor offsets.
         let aspectX = Double(extent.width) / Double(longEdge)
         let aspectY = Double(extent.height) / Double(longEdge)
+        let coverage = existingCoverage(
+            spots: avoiding,
+            operations: avoidingOperations,
+            aspectX: aspectX,
+            aspectY: aspectY
+        )
         var results: [RetouchDustCandidate] = []
         for candidate in rawCandidates {
             if results.count >= maxResults { break }
             try Task.checkCancellation()
+            if overlapsExistingCoverage(
+                center: candidate.center,
+                radius: candidate.radius,
+                coverage: coverage,
+                aspectX: aspectX,
+                aspectY: aspectY
+            ) {
+                continue
+            }
             let overlaps = results.contains { existing in
                 let d = hypot(Double(existing.center.x - candidate.center.x) * aspectX,
                               Double(existing.center.y - candidate.center.y) * aspectY)
@@ -1512,6 +1528,79 @@ public enum RetouchDustDetector {
             }
         }
         return operations
+    }
+
+    private struct CoverageCircle {
+        let center: CGPoint
+        let radius: Double
+    }
+
+    private static let maxCoveragePointsPerStroke = 256
+
+    private static func existingCoverage(
+        spots: [RetouchSpot],
+        operations: [RetouchOperation],
+        aspectX: Double,
+        aspectY: Double
+    ) -> [CoverageCircle] {
+        var coverage: [CoverageCircle] = []
+        coverage.reserveCapacity(spots.count + operations.count)
+        for spot in spots where spot.opacity > 0 && spot.radius.isFinite && spot.radius >= 0
+            && spot.center.x.isFinite && spot.center.y.isFinite {
+            coverage.append(CoverageCircle(center: spot.center, radius: spot.radius))
+        }
+        // Only donor-based edits (spot heal/heal/clone/patch, incl. circular spots) remove a speck;
+        // direct brushes (dodge, sponge, …) must not suppress a dust suggestion.
+        for operation in operations where operation.visible && operation.opacity > 0 && operation.tool.usesDonor {
+            switch operation {
+            case .spot(let spot):
+                guard spot.radius.isFinite, spot.radius >= 0,
+                      spot.center.x.isFinite, spot.center.y.isFinite else { continue }
+                coverage.append(CoverageCircle(center: spot.center, radius: spot.radius))
+            case .stroke(let stroke):
+                let points = stroke.points
+                guard !points.isEmpty, stroke.radius.isFinite, stroke.radius >= 0 else { continue }
+                if points.count <= maxCoveragePointsPerStroke {
+                    for point in points where point.x.isFinite && point.y.isFinite {
+                        coverage.append(CoverageCircle(center: point.cgPoint, radius: stroke.radius))
+                    }
+                } else {
+                    let lastIndex = points.count - 1
+                    let denominator = maxCoveragePointsPerStroke - 1
+                    for i in 0..<maxCoveragePointsPerStroke {
+                        let point = points[(i * lastIndex) / denominator]
+                        guard point.x.isFinite, point.y.isFinite else { continue }
+                        coverage.append(CoverageCircle(center: point.cgPoint, radius: stroke.radius))
+                    }
+                }
+            case .patch(let patch):
+                guard !patch.contour.isEmpty else { continue }
+                let centroid = patch.centroid
+                guard centroid.x.isFinite, centroid.y.isFinite else { continue }
+                var maxRadius = 0.0
+                for vertex in patch.contour where vertex.x.isFinite && vertex.y.isFinite {
+                    let d = hypot(Double(vertex.x - centroid.x) * aspectX,
+                                  Double(vertex.y - centroid.y) * aspectY)
+                    if d > maxRadius { maxRadius = d }
+                }
+                coverage.append(CoverageCircle(center: centroid, radius: maxRadius))
+            }
+        }
+        return coverage
+    }
+
+    private static func overlapsExistingCoverage(
+        center: CGPoint,
+        radius: Double,
+        coverage: [CoverageCircle],
+        aspectX: Double,
+        aspectY: Double
+    ) -> Bool {
+        coverage.contains { circle in
+            let d = hypot(Double(circle.center.x - center.x) * aspectX,
+                          Double(circle.center.y - center.y) * aspectY)
+            return d < max(circle.radius, radius) * 1.25
+        }
     }
 
     private static func boxBlur(_ input: [Float], width: Int, height: Int, radius: Int) -> [Float] {
