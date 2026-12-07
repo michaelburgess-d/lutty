@@ -16,7 +16,7 @@ Lutty's on-device ML foundation provides one shared model manager (`ModelStore`)
 | `depth-anything-v2-small` | [Depth Effects](11-depth-effects-NEXT.md) | `49,819,122` bytes (**49.82 MB**) | **Bundled** (`≤ 100 MB`) | Fetched by `Scripts/fetch-models.sh`, compiled/packaged into `Lutty.app/Contents/Resources/Models/` & `dist/Lutty_Models.bundle`. |
 | `sam2.1-small` | [Smart Masks](10-smart-masks-NEXT.md) | `93,893,011` bytes across 3 components (**93.89 MB**) | **Bundled** (`≤ 100 MB`) | Fetched by `Scripts/fetch-models.sh`, compiled/packaged into `Lutty.app/Contents/Resources/Models/` & `dist/Lutty_Models.bundle`. |
 | Conditional future models `≤ 100 MB` | Shots ([30](30-shot-detection-and-per-shot-grading.md)), Stems ([21](21-music-ducking-and-stem-separation-LATER.md)) | TransNetV2 (~16 MB), SCNet Base (~34.5 MB) | **Bundled** once cleared & adopted (`≤ 100 MB`) | Added to `fetch-models.sh` + `build-app.sh` only when provenance gates pass. |
-| Large models `> 100 MB` | Captions ([20](20-captions-and-transcript-editing-LATER.md)), Semantic Search ([50](50-semantic-search-and-style-suggestions-NEXT.md)) | Whisper Small (~217 MB), Whisper Turbo (~646 MB), OpenCLIP (~131–150 MB) | **Download on demand** (`> 100 MB`) | Inline download prompt + `Settings › Models` + `lutty-cli models fetch`. |
+| Large models `> 100 MB` | Captions ([20](20-captions-and-transcript-editing-NEXT.md)), Semantic Search ([50](50-semantic-search-and-style-suggestions-NEXT.md)) | Whisper Small (~217 MB), Whisper Turbo (~646 MB), OpenCLIP (~131–150 MB) | **Download on demand** (`> 100 MB`) | Inline download prompt + `Settings › Models` + `lutty-cli models fetch`. |
 
 ### Implementation Requirements for ≤ 100 MB Bundling
 
