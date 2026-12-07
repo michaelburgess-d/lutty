@@ -316,8 +316,18 @@ extension Workspace {
         requestViewerRedraw()
     }
 
-    /// Plain-language viewer zoom readout (`UX-030`, `O-17`): never shows bare `"100%"` for Fit.
+    /// Concise viewer zoom readout (`DESIGN-GUIDE.md §5.4`, DG-07): `"Fit"`, `"100%"`, or `"200%"`.
+    /// Full explanation (`"100% (actual pixels)"`) stays in accessibilityValue and hover tooltips.
     var viewerZoomReadout: String {
+        if abs(zoom - 1.0) < 0.01 { return "Fit" }
+        if let actual = actualPixelsZoomFactor,
+           abs(zoom - actual) / max(0.01, actual) < 0.025 {
+            return "100%"
+        }
+        return "\(Int((zoom * 100).rounded()))%"
+    }
+
+    var viewerZoomAccessibilityValue: String {
         if abs(zoom - 1.0) < 0.01 { return "Fit" }
         if let actual = actualPixelsZoomFactor,
            abs(zoom - actual) / max(0.01, actual) < 0.025 {
@@ -994,22 +1004,30 @@ private struct ViewerZoomControl: View {
                 }
             }
         } label: {
-            Text(readout)
-                .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
-                .foregroundStyle(isFit ? LuttyTheme.secondary : LuttyTheme.accent)
-                .lineLimit(1)
-                .padding(.horizontal, 6)
-                .frame(height: TrayIconButton.rowSize.height)
-                .background {
-                    if !isFit {
-                        LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius)
-                    }
+            HStack(spacing: 4) {
+                Text(readout)
+                    .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
+                    .foregroundStyle(isFit ? LuttyTheme.secondary : LuttyTheme.primary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(LuttyTheme.muted)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: TrayIconButton.rowSize.height)
+            .background {
+                if !isFit {
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        .fill(LuttyTheme.surface)
                 }
-                .contentShape(Rectangle())
+            }
+            .contentShape(Rectangle())
         }
         .menuIndicator(.hidden)
         .menuStyle(.button)
         .buttonStyle(.plain)
+        .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
         .fixedSize()
         .simultaneousGesture(
             TapGesture(count: 2).onEnded {
@@ -1017,10 +1035,10 @@ private struct ViewerZoomControl: View {
             }
         )
         .accessibilityLabel("Viewer Zoom")
-        .accessibilityValue(readout)
+        .accessibilityValue(workspace.viewerZoomAccessibilityValue)
         .accessibilityIdentifier("lutty.stage.zoom")
         .optionTooltip(
-            "Viewer Zoom",
+            "Viewer Zoom — \(workspace.viewerZoomAccessibilityValue)",
             detail: "Zooms the preview canvas without affecting the exported picture. Double-click to return to Fit."
         )
     }

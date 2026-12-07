@@ -235,7 +235,7 @@ struct TimelineEditorLeadingControls: View {
                     action: workspace.splitTimeline
                 ) {
                     Image(systemName: "scissors")
-                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .font(LuttyTheme.iconSmallFont)
                 }
                 .disabled(!canSplit)
                 .accessibilityIdentifier("lutty.timeline.split")
@@ -252,7 +252,7 @@ struct TimelineEditorLeadingControls: View {
                     }
                 } label: {
                     Image(systemName: "trash")
-                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .font(LuttyTheme.iconSmallFont)
                 }
                 .disabled(!canDelete)
                 .accessibilityIdentifier("lutty.timeline.delete")
@@ -268,7 +268,7 @@ struct TimelineEditorLeadingControls: View {
                     workspace.showingSegmentSpeedPopover = true
                 } label: {
                     Image(systemName: freeze != nil ? "snowflake" : "gauge.with.dots.needle.50percent")
-                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .font(LuttyTheme.iconSmallFont)
                 }
                 .disabled(!canOpenSpeed)
                 .accessibilityIdentifier("lutty.timeline.speed")
@@ -289,7 +289,7 @@ struct TimelineEditorLeadingControls: View {
                     workspace.insertFreezeFrame()
                 } label: {
                     Image(systemName: "snowflake")
-                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .font(LuttyTheme.iconSmallFont)
                 }
                 .disabled(!workspace.canInsertFreezeFrame)
                 .accessibilityIdentifier("lutty.timeline.freeze")
@@ -308,7 +308,7 @@ struct TimelineEditorLeadingControls: View {
                             action: onAddMoment
                         ) {
                             Image(systemName: "sparkles")
-                                .font(LuttyTheme.captionFont.weight(.medium))
+                                .font(LuttyTheme.iconSmallFont)
                         }
                         .disabled(!workspace.canAddMoment)
                         .accessibilityIdentifier("lutty.timeline.addMoment")
@@ -323,7 +323,7 @@ struct TimelineEditorLeadingControls: View {
                             action: onAddText
                         ) {
                             Image(systemName: "textformat")
-                                .font(LuttyTheme.captionFont.weight(.medium))
+                                .font(LuttyTheme.iconSmallFont)
                         }
                         .disabled(workspace.selection == nil)
                         .accessibilityIdentifier("lutty.timeline.addText")

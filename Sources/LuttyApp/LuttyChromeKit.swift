@@ -1,3 +1,4 @@
+import AppKit
 import LuttyCore
 import SwiftUI
 
@@ -15,7 +16,7 @@ struct LuttyDivider: View {
 
     var body: some View {
         Rectangle()
-            .fill(LuttyTheme.divider)
+            .fill(LuttyTheme.subtleHairline)
             .frame(width: vertical ? 1 : nil, height: vertical ? nil : 1)
             .padding(.horizontal, horizontalPadding)
             .accessibilityHidden(true)
@@ -88,10 +89,12 @@ struct LuttySearchField: View {
         .padding(.horizontal, 8)
         .frame(minHeight: LuttyTheme.formControlHeight)
         .background {
+            let shape = RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
             ZStack {
-                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                    .fill(LuttyTheme.canvas)
-                LuttyTheme.optionSurface(selected: isFocused, cornerRadius: LuttyTheme.fieldCornerRadius)
+                shape.fill(LuttyTheme.canvas)
+                if isFocused {
+                    shape.strokeBorder(LuttyTheme.primary.opacity(0.28), lineWidth: 1)
+                }
             }
         }
     }
@@ -181,26 +184,23 @@ struct LuttyChip: View {
             .background {
                 if overImage {
                     ZStack {
-                        shape.fill(isSelected ? tint.opacity(0.24) : Color.black.opacity(hover.isHovered ? 0.70 : 0.56))
-                        shape.strokeBorder(isSelected ? tint : Color.white.opacity(0.22), lineWidth: isSelected ? 1.5 : 1)
+                        shape.fill(isSelected ? tint.opacity(0.24) : Color.black.opacity(hover.isHovered ? 0.72 : 0.56))
+                        if isSelected {
+                            shape.strokeBorder(tint.opacity(0.65), lineWidth: 1)
+                        }
                     }
                 } else {
-                    ZStack {
-                        if hover.isHovered && !isSelected && isEnabled {
-                            shape.fill(LuttyTheme.primary.opacity(0.05))
-                        }
-                        if isSelected && tint != LuttyTheme.accent {
-                            shape.fill(tint.opacity(0.10))
-                            shape.strokeBorder(tint, lineWidth: 1.5)
-                        } else {
-                            LuttyTheme.optionSurface(selected: isSelected, cornerRadius: LuttyTheme.fieldCornerRadius)
-                        }
+                    if isSelected {
+                        shape.fill(tint.opacity(0.15))
+                    } else {
+                        shape.fill(hover.isHovered && isEnabled ? LuttyTheme.elevated : LuttyTheme.surface)
                     }
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
         .onHover { hover.isHovered = $0 }
         .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
         .accessibilityLabel(title)
@@ -372,13 +372,12 @@ struct LuttyListRow<Content: View>: View {
             .padding(.vertical, verticalPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
-                ZStack {
-                    if action != nil && hover.isHovered && !isSelected && isEnabled {
-                        RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                            .fill(LuttyTheme.primary.opacity(0.045))
-                    }
-                    LuttyTheme.optionSurface(selected: isSelected, cornerRadius: LuttyTheme.fieldCornerRadius)
-                }
+                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                    .fill(
+                        isSelected
+                            ? LuttyTheme.elevated
+                            : (action != nil && hover.isHovered && isEnabled ? LuttyTheme.elevated.opacity(0.75) : LuttyTheme.surface)
+                    )
             }
             .contentShape(Rectangle())
             .onHover { hover.isHovered = $0 }

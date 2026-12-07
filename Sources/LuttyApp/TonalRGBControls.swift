@@ -2,9 +2,10 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-/// Tonal-range RGB controls (All / Shadows / Midtones / Highlights × Red / Green / Blue) for Whole Image
-/// and adjustment layers (Plan 33). All 12 values are stored in `TonalRGBAdjustments` and retained across
-/// range switches, target switches, and collapsing the RGB group.
+/// Tonal-range RGB colour balance controls (`DESIGN-GUIDE.md §5.5`, Concept C):
+/// quiet recessed range track (`All · Shadows · Midtones · Highlights`) above an interactive 2D RGB Colour Balance
+/// Wheel paired with compact scrubbable Red / Green / Blue mini-pills. All 12 values are stored in
+/// `TonalRGBAdjustments` and retained across range switches, target switches, and collapsing the RGB group.
 struct TonalRGBControls: View {
     @Binding var rgb: TonalRGBAdjustments
     var onEditingChanged: (Bool) -> Void = { _ in }
@@ -21,38 +22,59 @@ struct TonalRGBControls: View {
 
     var body: some View {
         let range = state.selectedRange
-        let rangeResetAvailability = ActionAvailability.when(
-            rgb.hasAdjustments(in: range),
-            item: "Reset This Range",
-            requirement: "nothing to reset in \(range.title)"
-        )
-        VStack(alignment: .leading, spacing: 8) {
+        let hasRangeEdits = rgb.hasAdjustments(in: range)
+
+        VStack(alignment: .leading, spacing: 10) {
             rangeSwitcher
-            HStack(spacing: 6) {
-                LuttyIconButton(
-                    title: "Reset This Range",
-                    systemImage: "arrow.counterclockwise",
-                    detail: rangeResetAvailability.tooltip(
-                        whenEnabled: "Resets Red, Green and Blue for \(range.title) to 0%. ⌘Z restores it."
-                    ),
-                    showsTitle: true
-                ) {
-                    resetRGB(range: range, channel: nil)
+
+            HStack(alignment: .center, spacing: 14) {
+                LuttyColourWheel(
+                    red: channelBinding(.red, in: range),
+                    green: channelBinding(.green, in: range),
+                    blue: channelBinding(.blue, in: range),
+                    diameter: 104,
+                    rangeTitle: range.title,
+                    onEditingChanged: onEditingChanged,
+                    onReset: { resetRGB(range: range, channel: nil) }
+                )
+
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(TonalRGBChannel.allCases) { channel in
+                        channelPill(channel, in: range)
+                    }
+
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button("Reset \(range.title)") {
+                            resetRGB(range: range, channel: nil)
+                        }
+                        .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                        .font(LuttyTheme.captionFont)
+                        .disabled(!hasRangeEdits)
+                        .accessibilityLabel("Reset This Range")
+                        .optionTooltip(
+                            "Reset \(range.title) RGB",
+                            detail: hasRangeEdits
+                                ? "Resets Red, Green and Blue for \(range.title) to 0%. ⌘Z restores it."
+                                : "Nothing to reset in \(range.title)."
+                        )
+                    }
                 }
-                .disabled(rangeResetAvailability.isDisabled)
-                Spacer(minLength: 4)
+                .frame(maxWidth: .infinity)
             }
-            ForEach(TonalRGBChannel.allCases) { channel in
-                channelSlider(channel, in: range)
+            .padding(12)
+            .background {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(LuttyTheme.panel)
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.rgb.controls")
     }
 
-    /// Labelled icon group for All / Shadows / Midtones / Highlights fitting inside 332–360 pt inspector width.
+    /// Quiet recessed segmented track (`DESIGN-GUIDE.md §5.5`) for All / Shadows / Midtones / Highlights.
     private var rangeSwitcher: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             ForEach(TonalRGBRange.allCases) { range in
                 let selected = state.selectedRange == range
                 let adjusted = rgb.hasAdjustments(in: range)
@@ -60,29 +82,31 @@ struct TonalRGBControls: View {
                 Button {
                     state.selectedRange = range
                 } label: {
-                    VStack(spacing: 2) {
-                        HStack(spacing: 3) {
-                            Image(systemName: range.symbol)
-                                .font(LuttyTheme.secondaryFont.weight(.medium))
-                            if adjusted {
-                                Circle()
-                                    .fill(LuttyTheme.accent)
-                                    .frame(width: 5, height: 5)
-                                    .accessibilityHidden(true)
-                            }
-                        }
+                    HStack(spacing: 4) {
                         Text(range.title)
                             .font(LuttyTheme.captionFont.weight(selected ? .semibold : .medium))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .minimumScaleFactor(0.85)
+                        if adjusted {
+                            Circle()
+                                .fill(LuttyTheme.railAccent(for: .looks))
+                                .frame(width: 4.5, height: 4.5)
+                                .accessibilityHidden(true)
+                        }
                     }
-                    .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-                    .frame(maxWidth: .infinity, minHeight: 38)
-                    .padding(.horizontal, 2)
-                    .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: LuttyTheme.fieldCornerRadius) }
+                    .foregroundStyle(selected ? LuttyTheme.primary : LuttyTheme.muted)
+                    .frame(maxWidth: .infinity, minHeight: 26)
+                    .padding(.horizontal, 4)
+                    .background {
+                        if selected {
+                            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius + 1)
+                                .fill(LuttyTheme.elevated)
+                        }
+                    }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
                 .accessibilityLabel(range.title)
                 .accessibilityValue(spokenState)
                 .accessibilityAddTraits(selected ? .isSelected : [])
@@ -95,15 +119,17 @@ struct TonalRGBControls: View {
                 )
             }
         }
+        .padding(3)
+        .background {
+            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                .fill(LuttyTheme.canvas)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("RGB tonal range")
     }
 
-    private func channelSlider(_ channel: TonalRGBChannel, in range: TonalRGBRange) -> some View {
-        let scale = StyleControlScale.bipolar
-        let step = 0.01
-        let title = "\(channel.title), \(range.title)"
-        let value = Binding<Double>(
+    private func channelBinding(_ channel: TonalRGBChannel, in range: TonalRGBRange) -> Binding<Double> {
+        Binding<Double>(
             get: { rgb[range, channel] },
             set: { newValue in
                 if rgb[range, channel] != newValue {
@@ -111,67 +137,42 @@ struct TonalRGBControls: View {
                 }
             }
         )
+    }
+
+    private func channelPill(_ channel: TonalRGBChannel, in range: TonalRGBRange) -> some View {
+        let scale = StyleControlScale.bipolar
+        let step = 0.01
+        let title = "\(channel.title), \(range.title)"
+        let value = channelBinding(channel, in: range)
         let current = value.wrappedValue
         let readout = current.formatted(.percent.sign(strategy: .always(includingZero: false)).precision(.fractionLength(0)))
-        let position = Binding<Double>(
-            get: { scale.position(forValue: value.wrappedValue) },
-            set: { proposed in
-                let next = scale.snapped(scale.value(forPosition: proposed), step: step)
-                if next != value.wrappedValue { value.wrappedValue = next }
-            }
-        )
         let move: (Int) -> Void = { steps in
             let next = scale.nudged(value.wrappedValue, by: steps, step: step)
             if next != value.wrappedValue { value.wrappedValue = next }
         }
-        let reset = {
-            resetRGB(range: range, channel: channel)
-        }
-        let resetBinding = Binding(get: { value.wrappedValue }, set: { _ in reset() })
+        let reset = { resetRGB(range: range, channel: channel) }
         let focused = focusedChannel == channel
         let fullKeyboardAccess = NSApp.isFullKeyboardAccessEnabled
 
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(channelColor(channel))
-                    .frame(width: 6, height: 6)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(focused && !fullKeyboardAccess ? LuttyTheme.accent : LuttyTheme.primary)
-                    .lineLimit(1)
-                Spacer()
-                Text(readout)
-                    .font(LuttyTheme.secondaryFont.monospacedDigit().weight(current != 0 ? .semibold : .regular))
-                    .foregroundStyle(current != 0 ? LuttyTheme.primary : LuttyTheme.secondary)
-            }
-            .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
-            .padding(.bottom, 2)
-            .contentShape(Rectangle())
-            .overlay {
-                StyleTilePointer(single: { _ in focusedChannel = channel }, double: { reset() })
-                    .accessibilityHidden(true)
-            }
-            Slider(value: position, in: scale.range, label: { Text(title) }, onEditingChanged: { editing in
+        return LuttyScrubberPill(
+            title: channel.title,
+            value: value,
+            scale: scale,
+            step: step,
+            keyStep: step,
+            displayValue: readout,
+            accent: channelColor(channel),
+            isBipolar: true,
+            height: 28,
+            compact: true,
+            isFocused: focused,
+            onFocus: { focusedChannel = channel },
+            onEditingChanged: { editing in
                 if editing { focusedChannel = channel }
                 onEditingChanged(editing)
-            })
-            .labelsHidden()
-            .accessibilityLabel(title)
-            .accessibilityValue(readout)
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment: move(1)
-                case .decrement: move(-1)
-                @unknown default: break
-                }
-            }
-            .accessibilityAction(named: "Reset \(title)", reset)
-            .focusable(false)
-            .sliderReset(title, value: resetBinding, to: scale.neutral, defaultLabel: "0%", undoable: true)
-        }
-        .contentShape(Rectangle())
+            },
+            onReset: reset
+        )
         .focusable(interactions: .edit)
         .focused($focusedChannel, equals: channel)
         .focusEffectDisabled(!fullKeyboardAccess)
@@ -202,8 +203,9 @@ struct TonalRGBControls: View {
         }
         .optionTooltip(
             title,
-            detail: "Adjusts \(channel.title.lowercased()) balance in \(range.title.lowercased()).\nArrow keys: 1% · Shift-arrow: 10% · Double-click label resets."
+            detail: "Adjusts \(channel.title.lowercased()) balance in \(range.title.lowercased()).\nDrag or scroll pill (⌥ fine) · Double-click resets."
         )
+        .accessibilityLabel(title)
         .accessibilityIdentifier("lutty.rgb.slider.\(range.rawValue).\(channel.rawValue)")
     }
 
@@ -223,9 +225,9 @@ struct TonalRGBControls: View {
 
     private func channelColor(_ channel: TonalRGBChannel) -> Color {
         switch channel {
-        case .red: Color(red: 0.92, green: 0.34, blue: 0.34)
-        case .green: Color(red: 0.35, green: 0.80, blue: 0.45)
-        case .blue: Color(red: 0.38, green: 0.62, blue: 0.96)
+        case .red: LuttyTheme.error
+        case .green: LuttyTheme.success
+        case .blue: LuttyTheme.accent
         }
     }
 }

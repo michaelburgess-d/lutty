@@ -66,10 +66,16 @@ struct RecordPreferences: Codable, Equatable {
 }
 
 enum LuttyAppearance: String, CaseIterable, Codable, Identifiable {
-    case nearBlack, graphite
+    case neon, nearBlack, graphite
 
     var id: Self { self }
-    var title: String { self == .nearBlack ? "Near Black" : "Graphite" }
+    var title: String {
+        switch self {
+        case .neon: "Neon"
+        case .nearBlack: "Near Black"
+        case .graphite: "Graphite"
+        }
+    }
 }
 
 @MainActor
@@ -79,7 +85,7 @@ final class LuttySettings: ObservableObject {
 
     private struct StoredSettings: Codable {
         var tooltips = TooltipPreferences()
-        var appearance = LuttyAppearance.nearBlack
+        var appearance = LuttyAppearance.neon
         var shortcuts = ShortcutProfile()
         var showArt: Bool? = nil
         var stylePreviewDelay: Double? = nil
@@ -807,7 +813,7 @@ final class LuttySettings: ObservableObject {
         shotMatchDefaultMode = store.string(for: "editing.shotMatch.defaultMode")
             .flatMap(ShotMatchReference.Mode.init(rawValue:)) ?? .graded
         shotMatchSkinAwareWhenFacesFound = store.bool(for: "editing.shotMatch.skinAwareWhenFacesFound")
-        appearance = store.string(for: "appearance.theme").flatMap(LuttyAppearance.init(rawValue:)) ?? .nearBlack
+        appearance = store.string(for: "appearance.theme").flatMap(LuttyAppearance.init(rawValue:)) ?? .neon
         showArt = store.bool(for: "appearance.showArt")
         showTimelyTips = store.value(for: "appearance.tips.enabled")?.boolValue ?? true
         startPage = store.string(for: "general.startPage") ?? "media"
@@ -1182,7 +1188,7 @@ final class LuttySettings: ObservableObject {
             OptionTooltips.dismissAll()
             tooltips = nextTooltips
         }
-        let nextAppearance = store.string(for: "appearance.theme").flatMap(LuttyAppearance.init(rawValue:)) ?? .nearBlack
+        let nextAppearance = store.string(for: "appearance.theme").flatMap(LuttyAppearance.init(rawValue:)) ?? .neon
         if appearance != nextAppearance {
             OptionTooltips.dismissAll()
             appearance = nextAppearance

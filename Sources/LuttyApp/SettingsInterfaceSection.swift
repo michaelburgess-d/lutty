@@ -181,7 +181,8 @@ struct SettingsInterfaceSection: View {
             HStack(alignment: .top, spacing: LuttyTheme.rowSpacing) {
                 themeSwatch("Canvas", color: LuttyTheme.canvas)
                 themeSwatch("Inspector", color: LuttyTheme.inspector)
-                themeSwatch("Tooltips", color: LuttyTheme.raised)
+                themeSwatch("Surface", color: LuttyTheme.surface)
+                themeSwatch("Accent", color: LuttyTheme.accent)
             }
             LuttySettingToggleRow(key: "appearance.showArt", isOn: $settings.showArt, title: "Tab Artwork")
             LuttySettingToggleRow(key: "appearance.notifications.longJobs", isOn: $settings.notifyLongJobs)

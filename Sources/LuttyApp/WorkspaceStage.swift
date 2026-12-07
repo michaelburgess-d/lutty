@@ -150,14 +150,51 @@ struct WorkspaceStage: View {
                 + "to the selection that Batch applies edits to and exports."
         }
         let emptySymbol = batch ? Page.batch.icon : (project?.kind.symbolName ?? "photo.on.rectangle.angled")
-        return VStack(spacing: LuttyTheme.controlSpacing) {
-            Image(systemName: emptySymbol).font(LuttyTheme.emptyStateGlyphFont)
-                .accessibilityHidden(true)
-            Text(message)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 420)
+        let accent = batch ? LuttyTheme.railAccent(for: .batch) : (project?.kind.accentColor ?? LuttyTheme.railAccent(for: .media))
+        let heading: String = if nothingOpen {
+            isStreamProject ? "Add stream media or go On Air" : "Add photos or videos to begin"
+        } else {
+            "Choose media below"
+        }
+        let contextLabel: String? = project.map { "\($0.kind.displayName) · \($0.displayName)" }
+
+        return VStack(spacing: 14) {
+            if let contextLabel {
+                HStack(spacing: 6) {
+                    Image(systemName: emptySymbol)
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(accent)
+                        .accessibilityHidden(true)
+                    Text(contextLabel)
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(accent)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background {
+                    Capsule().fill(LuttyTheme.surface)
+                }
+            } else {
+                Image(systemName: emptySymbol)
+                    .font(LuttyTheme.emptyStateGlyphFont)
+                    .foregroundStyle(accent)
+                    .accessibilityHidden(true)
+            }
+
+            VStack(spacing: 6) {
+                Text(heading)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .multilineTextAlignment(.center)
+                Text(message)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 420)
+            }
+
             LuttyFlowLayout(spacing: LuttyTheme.rowSpacing, rowSpacing: LuttyTheme.rowSpacing, alignment: .center) {
                 if nothingOpen {
                     if isStreamProject {
@@ -178,8 +215,17 @@ struct WorkspaceStage: View {
                         systemImage: "folder",
                         detail: "Open a folder of photos or videos from disk.",
                         shortcut: .openFolder,
+                        prominent: !isStreamProject,
                         showsTitle: true,
                         action: workspace.openFolder
+                    )
+                    LuttyIconButton(
+                        title: "Add Files…",
+                        systemImage: "plus",
+                        detail: "Choose photos or videos from disk.",
+                        shortcut: .importMedia,
+                        showsTitle: true,
+                        action: workspace.importMedia
                     )
                     if !isStreamProject && workspace.hasBundledExamples && workspace.examples.isEmpty {
                         LuttyIconButton(
@@ -191,14 +237,6 @@ struct WorkspaceStage: View {
                             Task { await workspace.loadExamples() }
                         }
                     }
-                    LuttyIconButton(
-                        title: "Add Media Files…",
-                        systemImage: "plus",
-                        detail: "Choose photos or videos from disk.",
-                        shortcut: .importMedia,
-                        showsTitle: true,
-                        action: workspace.importMedia
-                    )
                 }
                 if workspace.columnRegions.selectorCollapsed {
                     LuttyIconButton(
@@ -223,20 +261,30 @@ struct WorkspaceStage: View {
                         workspace.page = .media
                     }
                 }
-                if nothingOpen && project != nil {
-                    LuttyIconButton(
-                        title: "Switch Project…",
-                        systemImage: "square.grid.2x2",
-                        detail: "Return to the Project Hub to start or open another project.",
-                        showsTitle: true
-                    ) {
-                        workspace.presentNewProjectHub()
-                    }
-                    .accessibilityIdentifier("lutty.stage.empty.switchProject")
+            }
+            .padding(.top, 4)
+
+            if nothingOpen && project != nil {
+                Button {
+                    workspace.presentNewProjectHub()
+                } label: {
+                    Label("Switch Project", systemImage: "square.grid.2x2")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
                 }
+                .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                .accessibilityLabel("Switch Project…")
+                .accessibilityIdentifier("lutty.stage.empty.switchProject")
+                .optionTooltip("Switch Project…", detail: "Return to the Project Hub to start or open another project.")
             }
         }
-        .padding(16)
+        .padding(.horizontal, 34)
+        .padding(.vertical, 28)
+        .frame(maxWidth: 540)
+        .background {
+            RoundedRectangle(cornerRadius: 16)
+                .fill(LuttyTheme.panel)
+        }
+        .padding(20)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(nothingOpen ? "No media open" : "No media selected")
         .accessibilityIdentifier("lutty.stage.empty")

@@ -27,9 +27,18 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Full, non-clipped 2-row switcher label (`UX-120` / Plan 117):
-    /// `Interface | Editing | Models | Cloud AI | Privacy | Shortcuts`.
-    var word: String { rawValue }
+    /// Concise single-row tab label fitting inside 368 pt inspector width without wrapping (`DESIGN-GUIDE.md §5.6`, DG-08):
+    /// `Interface · Edit · Models · AI · Privacy · Keys`.
+    var word: String {
+        switch self {
+        case .interface: "Interface"
+        case .editing: "Edit"
+        case .models: "Models"
+        case .ai: "AI"
+        case .privacy: "Privacy"
+        case .shortcuts: "Keys"
+        }
+    }
 
     /// Full glossary name read aloud by VoiceOver, matched by search/palette, and shown in scope tooltips (`UX-120`).
     var title: String {
@@ -146,11 +155,8 @@ struct LuttySettingsPinnedHeader: View {
                 )
             }
 
-            // Full words-as-title switcher wrapping cleanly onto 2 rows without clipping or orphan separators (`UX-120`).
-            LuttyWordSwitcher(words: SettingsSection.allCases.map { choice in
-                LuttyWord(choice, title: choice.word, accessibilityTitle: choice.title, detail: choice.detail,
-                          identifier: "lutty.settings.section." + choice.identifierKey)
-            }, current: currentSection, fit: .pane, wraps: true, currentValue: "Current section") { next in
+            // Single-row Quiet Segmented Track (`DESIGN-GUIDE.md §5.6`, Option 1 — zero wrapping, zero focus rings).
+            SettingsSectionSegmentedTrack(current: currentSection) { next in
                 focusBus.clearSearchFilter()
                 workspace.requestedSettingsSection = next
             }
@@ -185,9 +191,69 @@ struct LuttySettingsPinnedHeader: View {
     }
 }
 
-/// Settings, drawn in the inspector beside the shared preview. The pinned search bar, `Changed only` pill, and
-/// 2-row section switcher (`Interface | Editing | Models | Cloud AI | Privacy | Shortcuts`) sit above the scroll
-/// view in `WorkspacePane` (`LuttySettingsPinnedHeader`), while this view renders the active section's disclosures.
+/// Locked Option 1 Settings tab bar (`DESIGN-GUIDE.md §5.6`): single-row recessed segmented track with concise
+/// labels (`Interface · Edit · Models · AI · Privacy · Keys`), zero wrapping at 368 pt, and zero mouse focus rings.
+private struct SettingsSectionSegmentedTrack: View {
+    let current: SettingsSection
+    let select: (SettingsSection) -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(SettingsSection.allCases) { section in
+                SettingsSectionSegmentButton(
+                    section: section,
+                    isSelected: section == current,
+                    action: { select(section) }
+                )
+            }
+        }
+        .padding(3)
+        .background {
+            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                .fill(LuttyTheme.canvas)
+        }
+    }
+}
+
+private struct SettingsSectionSegmentButton: View {
+    let section: SettingsSection
+    let isSelected: Bool
+    let action: () -> Void
+
+    @StateObject private var hover = LuttyHoverBox()
+
+    var body: some View {
+        Button(action: action) {
+            Text(section.word)
+                .font(LuttyTheme.captionFont.weight(isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? LuttyTheme.primary : (hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, 4)
+                .frame(maxWidth: .infinity, minHeight: 26)
+                .background {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius + 1)
+                            .fill(LuttyTheme.elevated)
+                    } else if hover.isHovered {
+                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius + 1)
+                            .fill(LuttyTheme.surface.opacity(0.65))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+        .onHover { hover.isHovered = $0 }
+        .accessibilityLabel(section.title)
+        .accessibilityValue(isSelected ? "Current section" : "")
+        .accessibilityAddTraits(isSelected ? [.isSelected, .isHeader] : [])
+        .accessibilityIdentifier("lutty.settings.section." + section.identifierKey)
+        .optionTooltip(section.title, detail: section.detail)
+    }
+}
+
+/// Settings, drawn in the inspector beside the shared preview.
 struct LuttySettingsPanel: View {
     @Binding var section: SettingsSection
     /// Supplies the model catalogs and saved choices for AI Generation.

@@ -75,29 +75,30 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
     var body: some View {
         InspectorColumnLayout(side: side, inspectorWidth: width) {
             VStack(spacing: 0) {
-                LuttyPaneMasthead(title: title, page: page)
-                    .padding(.horizontal, LuttyTheme.paneInset)
-                    .padding(.vertical, LuttyPaneMasthead.verticalPadding)
-                mastheadRule
+                HStack(alignment: .bottom, spacing: 8) {
+                    LuttyPaneMasthead(title: title, page: page)
+                    LuttySectionsChevron(tracker: sectionTracker, page: page)
+                }
+                .padding(.horizontal, LuttyTheme.paneInset)
+                .padding(.top, LuttyPaneMasthead.verticalPadding)
+                .padding(.bottom, 6)
                 if page == .looks || page == .touchUp || page == .picture || page == .video || page == .videoEffects || page == .audio || page == .text {
                     EditsSummaryLine(workspace: workspace)
                         .padding(.horizontal, LuttyTheme.paneInset)
-                        .padding(.top, 6)
+                        .padding(.top, 4)
                 }
                 if page == .looks && workspace.showsStylesTargetHeader {
                     StylesEditingTargetHeader(workspace: workspace)
                         .padding(.horizontal, LuttyTheme.paneInset)
-                        .padding(.top, 10)
-                        .padding(.bottom, 8)
-                    LuttyDivider(horizontalPadding: LuttyTheme.paneInset)
+                        .padding(.top, 8)
+                        .padding(.bottom, 6)
                 }
                 if page == .settings {
                     VStack(spacing: 0) {
                         LuttySettingsPinnedHeader(workspace: workspace)
                             .padding(.horizontal, LuttyTheme.paneInset)
-                            .padding(.top, 10)
-                            .padding(.bottom, 8)
-                        LuttyDivider(horizontalPadding: LuttyTheme.paneInset)
+                            .padding(.top, 8)
+                            .padding(.bottom, 6)
                         inspectorScrollContainer
                     }
                     .tutorialViewport(.inspector)
@@ -105,10 +106,9 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                     VStack(spacing: 0) {
                         pinnedPrimaryActionHeader
                             .padding(.horizontal, LuttyTheme.paneInset)
-                            .padding(.top, 10)
+                            .padding(.top, 8)
                             .padding(.bottom, 8)
                             .environment(\.luttySectionTint, LuttyTheme.railAccent(for: page))
-                        LuttyDivider(horizontalPadding: LuttyTheme.paneInset)
                         inspectorScrollContainer
                     }
                     .tutorialViewport(.inspector)
@@ -175,17 +175,6 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
         default:
             EmptyView()
         }
-    }
-
-    /// The rule under the masthead, in the same place on every tab, with the labelled Collapse All / Expand All
-    /// button at its trailing end (plan 57, `UX-022`). The button overhangs the 1pt rule, so it draws above the scroll.
-    private var mastheadRule: some View {
-        LuttyDivider(horizontalPadding: LuttyTheme.paneInset)
-            .overlay(alignment: .trailing) {
-                LuttySectionsChevron(tracker: sectionTracker, page: page)
-                    .padding(.trailing, LuttyTheme.paneInset)
-            }
-            .zIndex(1)
     }
 
     private var inspectorScrollContainer: some View {

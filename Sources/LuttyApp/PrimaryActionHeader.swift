@@ -170,7 +170,6 @@ struct PrimaryActionHeaderView<TopAccessory: View, TrailingActions: View, Banner
     }
 
     var body: some View {
-        let resolvedTint = config.prominentTint ?? LuttyTheme.accent
         VStack(alignment: .leading, spacing: 6) {
             if let topAccessory {
                 topAccessory
@@ -195,7 +194,7 @@ struct PrimaryActionHeaderView<TopAccessory: View, TrailingActions: View, Banner
                         if let shortcutHint = config.shortcutHint {
                             Text(shortcutHint)
                                 .font(LuttyTheme.captionFont.monospacedDigit())
-                                .foregroundStyle(resolvedTint.opacity(0.75))
+                                .foregroundStyle((config.prominentTint == nil ? LuttyTheme.accentInk : Color.white).opacity(0.72))
                                 .accessibilityHidden(true)
                         }
                     }
@@ -243,12 +242,7 @@ struct PrimaryActionHeaderView<TopAccessory: View, TrailingActions: View, Banner
                         .luttyBannerTooltip(blockedReason.message, detail: blockedReason.detail)
                 }
             } else if !config.consequence.isEmpty {
-                Text(config.consequence)
-                    .font(LuttyTheme.secondaryFont.monospacedDigit())
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .fixedSize(horizontal: false, vertical: true)
+                StructuredConsequenceCard(consequence: config.consequence)
                     .accessibilityIdentifier(config.identifier + ".consequence")
             }
 
@@ -259,5 +253,71 @@ struct PrimaryActionHeaderView<TopAccessory: View, TrailingActions: View, Banner
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(config.identifier)
+    }
+}
+
+/// Renders a dot-separated consequence string as a calm, scannable 2-line structured card (`DESIGN-GUIDE.md §5.6`, DG-03).
+/// Line 1: output name + optional trailing destination (`→ …`). Line 2: cleanly spaced monospace spec tokens.
+private struct StructuredConsequenceCard: View {
+    let consequence: String
+
+    var body: some View {
+        let parts = consequence
+            .components(separatedBy: " · ")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        if parts.count >= 3 {
+            let primary = parts[0]
+            let destPart = parts.dropFirst().first { $0.hasPrefix("→") }
+            let destination = destPart.map { $0.dropFirst().trimmingCharacters(in: .whitespaces) }
+            let tokens = parts.dropFirst().filter { $0 != destPart }
+
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(primary)
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if let destination, !destination.isEmpty {
+                        Spacer(minLength: 4)
+                        Text(destination)
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                    }
+                }
+
+                if !tokens.isEmpty {
+                    LuttyFlowLayout(spacing: 5, rowSpacing: 5, alignment: .leading) {
+                        ForEach(Array(tokens.enumerated()), id: \.offset) { _, token in
+                            Text(token)
+                                .font(LuttyTheme.captionFont.monospaced())
+                                .monospacedDigit()
+                                .foregroundStyle(LuttyTheme.secondary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(LuttyTheme.panel, in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(LuttyTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(consequence)
+        } else {
+            Text(consequence)
+                .font(LuttyTheme.secondaryFont.monospacedDigit())
+                .foregroundStyle(LuttyTheme.secondary)
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

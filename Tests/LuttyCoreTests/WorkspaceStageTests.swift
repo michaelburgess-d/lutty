@@ -271,11 +271,11 @@ struct WorkspaceStageTests {
                 let label = "\(page) \(selector)"
                 // Empty library has no selector and is never marked collapsed.
                 #expect(!empty.showsSelector && empty.filmstripHeight == 0 && !empty.selectorCollapsed, "\(label)")
-                #expect(empty.pictureAnchor == (empty.showsLanes ? .bottom : .center), "\(label)")
+                #expect(empty.pictureAnchor == .center, "\(label)")
                 // Filtered-to-empty library keeps the selector anchored and reports collapse only when hidden.
                 #expect(filtered.selectorCollapsed == (selector == .hidden), "\(label)")
                 #expect(filtered.showsSelector == (selector != .hidden), "\(label)")
-                #expect(filtered.pictureAnchor == ((filtered.showsLanes || selector != .hidden) ? .bottom : .center), "\(label)")
+                #expect(filtered.pictureAnchor == .center, "\(label)")
                 if selector != .hidden {
                     filteredSelectorTops.insert(filtered.mediaSelectorTop)
                     #expect(filtered.mediaSelectorTop + filtered.filmstripHeight == size.height, "\(label)")

@@ -1,3 +1,4 @@
+import AppKit
 import LuttyCore
 import SwiftUI
 
@@ -28,15 +29,13 @@ struct LuttyIconButton: View {
     }
 }
 
-/// The app's button: flat and dark, with a hairline outline on the pane's own background. A prominent button, the
-/// section's main action or the chosen one of a set, has the accent outline and accent content instead.
+/// The app's button (`DESIGN-GUIDE.md §5.1`):
+/// - Regular: calm borderless `LuttyTheme.surface` fill lifting to `elevated` on hover/press.
+/// - Prominent (strict 1-CTA budget): solid `accent` fill with high-contrast dark ink text (or white on deep live red).
 struct LuttyButtonStyle: ButtonStyle {
     var prominent = false
     var compact = false
     var tint: Color? = nil
-    @Environment(\.isEnabled) private var enabled
-    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
-    @Environment(\.colorSchemeContrast) private var contrast
 
     init(prominent: Bool = false, compact: Bool = false, tint: Color? = nil) {
         self.prominent = prominent
@@ -45,32 +44,190 @@ struct LuttyButtonStyle: ButtonStyle {
     }
 
     func makeBody(configuration: Configuration) -> some View {
+        LuttyButtonBody(configuration: configuration, prominent: prominent, compact: compact, tint: tint)
+    }
+}
+
+private struct LuttyButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let prominent: Bool
+    let compact: Bool
+    let tint: Color?
+
+    @StateObject private var hover = LuttyHoverBox()
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
         let radius = compact ? LuttyTheme.fieldCornerRadius : LuttyTheme.controlCornerRadius
-        let minSize: CGFloat = compact ? 24 : LuttyTheme.actionMinSize
+        let minSize: CGFloat = compact ? 26 : LuttyTheme.actionMinSize
         let resolvedAccent = tint ?? LuttyTheme.accent
         let emphasise = differentiateWithoutColor || contrast == .increased
+        let isDarkInkSolid = prominent && configuration.role != .destructive && tint == nil
+        let foreground: Color = if configuration.role == .destructive {
+            LuttyTheme.error
+        } else if prominent {
+            isDarkInkSolid ? LuttyTheme.accentInk : Color.white
+        } else {
+            LuttyTheme.primary
+        }
+        let shape = RoundedRectangle(cornerRadius: radius)
+
         return configuration.label
-            .foregroundStyle(configuration.role == .destructive ? LuttyTheme.error :
-                             prominent ? resolvedAccent : LuttyTheme.primary)
-            .padding(.horizontal, compact ? 6 : 8)
+            .foregroundStyle(foreground)
+            .padding(.horizontal, compact ? 9 : 12)
             .frame(minWidth: minSize, minHeight: minSize)
             .background {
-                ZStack {
-                    if configuration.isPressed {
-                        RoundedRectangle(cornerRadius: radius)
-                            .fill(LuttyTheme.primary.opacity(0.1))
+                if prominent {
+                    ZStack {
+                        shape.fill(resolvedAccent.opacity(configuration.isPressed ? 0.84 : (hover.isHovered && enabled ? 0.94 : 1.0)))
+                        if emphasise {
+                            shape.strokeBorder(LuttyTheme.primary, lineWidth: 1.5)
+                        }
                     }
-                    if prominent, let tint {
-                        let shape = RoundedRectangle(cornerRadius: radius)
-                        shape.fill(tint.opacity(0.10))
-                        shape.strokeBorder(emphasise ? LuttyTheme.primary : tint, lineWidth: emphasise ? 2.5 : 1.5)
-                    } else {
-                        LuttyTheme.optionSurface(selected: prominent, cornerRadius: radius)
+                    .shadow(
+                        color: (LuttyTheme.isNeon && enabled) ? resolvedAccent.opacity(0.22) : .clear,
+                        radius: 8,
+                        y: 0
+                    )
+                } else {
+                    ZStack {
+                        shape.fill(
+                            configuration.isPressed
+                                ? LuttyTheme.popoverSurface
+                                : (hover.isHovered && enabled ? LuttyTheme.elevated : LuttyTheme.surface)
+                        )
+                        if emphasise {
+                            shape.strokeBorder(LuttyTheme.divider, lineWidth: 1)
+                        }
                     }
                 }
             }
             .contentShape(Rectangle())
             .opacity(enabled ? 1 : LuttyTheme.disabledOpacity)
+            .onHover { hover.isHovered = $0 }
+            .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+    }
+}
+
+/// Unified split button (`DESIGN-GUIDE.md §5.1`): merges a primary action and its trailing dropdown menu into one
+/// cohesive borderless tonal or prominent pill with an internal hairline separator (never two disconnected boxes).
+struct LuttySplitButton<MenuContent: View>: View {
+    let title: String
+    var systemImage: String? = nil
+    var prominent: Bool = false
+    var tint: Color? = nil
+    var detail: String = ""
+    var menuTitle: String = "Options"
+    var menuDetail: String = ""
+    var actionIdentifier: String? = nil
+    var menuIdentifier: String? = nil
+    let action: () -> Void
+    @ViewBuilder let menuContent: () -> MenuContent
+
+    @StateObject private var hoverAction = LuttyHoverBox()
+    @StateObject private var hoverMenu = LuttyHoverBox()
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let resolvedAccent = tint ?? LuttyTheme.accent
+        let shape = RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+        let foreground: Color = prominent ? (tint == nil ? LuttyTheme.accentInk : Color.white) : LuttyTheme.primary
+        let separatorColor: Color = prominent ? foreground.opacity(0.22) : Color.white.opacity(0.08)
+        let emphasise = differentiateWithoutColor || contrast == .increased
+
+        HStack(spacing: 0) {
+            Button(action: action) {
+                HStack(spacing: 6) {
+                    if let systemImage, !systemImage.isEmpty {
+                        Image(systemName: systemImage)
+                            .font(LuttyTheme.iconSmallFont.weight(.medium))
+                            .foregroundStyle(prominent ? foreground : (tint ?? LuttyTheme.accent))
+                            .accessibilityHidden(true)
+                    }
+                    Text(title)
+                        .font(LuttyTheme.secondaryFont.weight(prominent ? .semibold : .medium))
+                        .foregroundStyle(foreground)
+                        .lineLimit(1)
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 10)
+                .frame(minHeight: LuttyTheme.actionMinSize)
+                .background(
+                    hoverAction.isHovered && enabled
+                        ? (prominent ? Color.white.opacity(0.08) : LuttyTheme.elevated)
+                        : Color.clear
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+            .onHover { hoverAction.isHovered = $0 }
+            .accessibilityLabel(title)
+            .modifier(OptionalAccessibilityIdentifier(id: actionIdentifier))
+            .optionTooltip(title, detail: detail)
+
+            Rectangle()
+                .fill(separatorColor)
+                .frame(width: 1, height: 16)
+                .accessibilityHidden(true)
+
+            Menu(content: menuContent) {
+                Image(systemName: "chevron.down")
+                    .font(LuttyTheme.microFont.weight(.semibold))
+                    .foregroundStyle(prominent ? foreground : LuttyTheme.secondary)
+                    .frame(width: 28, height: LuttyTheme.actionMinSize)
+                    .background(
+                        hoverMenu.isHovered && enabled
+                            ? (prominent ? Color.white.opacity(0.08) : LuttyTheme.elevated)
+                            : Color.clear
+                    )
+                    .contentShape(Rectangle())
+            }
+            .menuIndicator(.hidden)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+            .fixedSize()
+            .onHover { hoverMenu.isHovered = $0 }
+            .accessibilityLabel(menuTitle)
+            .modifier(OptionalAccessibilityIdentifier(id: menuIdentifier))
+            .optionTooltip(menuTitle, detail: menuDetail)
+        }
+        .background {
+            if prominent {
+                shape.fill(resolvedAccent)
+                    .shadow(
+                        color: (LuttyTheme.isNeon && enabled) ? resolvedAccent.opacity(0.22) : .clear,
+                        radius: 8,
+                        y: 0
+                    )
+            } else {
+                shape.fill(LuttyTheme.surface)
+            }
+        }
+        .overlay {
+            if emphasise {
+                shape.strokeBorder(prominent ? LuttyTheme.primary : LuttyTheme.divider, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
+        .clipShape(shape)
+        .opacity(enabled ? 1 : LuttyTheme.disabledOpacity)
+    }
+}
+
+private struct OptionalAccessibilityIdentifier: ViewModifier {
+    let id: String?
+    func body(content: Content) -> some View {
+        if let id {
+            content.accessibilityIdentifier(id)
+        } else {
+            content
+        }
     }
 }
 
@@ -79,21 +236,26 @@ struct LuttyIconMenu<Content: View>: View {
     let systemImage: String
     var detail: String?
     @ViewBuilder let content: () -> Content
+    @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
-        // The button menu style with the plain button style draws the label as given. The borderless menu style
-        // reduces it to a tinted image and drops its surface.
         Menu(content: content) {
             Image(systemName: systemImage)
-                .foregroundStyle(LuttyTheme.primary)
+                .font(LuttyTheme.iconSmallFont.weight(.medium))
+                .foregroundStyle(hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary)
                 .frame(width: LuttyTheme.actionMinSize, height: LuttyTheme.actionMinSize)
-                .background { LuttyTheme.optionSurface(selected: false) }
+                .background {
+                    RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                        .fill(hover.isHovered ? LuttyTheme.elevated : LuttyTheme.surface)
+                }
                 .contentShape(Rectangle())
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
+        .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
         .fixedSize()
+        .onHover { hover.isHovered = $0 }
         .accessibilityLabel(title)
         .optionTooltip(title, detail: detail ?? "")
     }
@@ -347,40 +509,45 @@ struct LuttySegments<Value: Hashable>: View {
                             HStack(spacing: 5) {
                                 if let symbolName = symbol?(choice.id) {
                                     Image(systemName: symbolName)
-                                        .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
+                                        .font(LuttyTheme.iconSmallFont.weight(selected ? .semibold : .regular))
                                         .accessibilityHidden(true)
                                 }
                                 Text(choice.title)
-                                    .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
+                                    .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .medium))
                                     .lineLimit(1)
                             }
                             .padding(.horizontal, 6)
                         } else if let symbolName = symbol?(choice.id) {
                             Image(systemName: symbolName)
-                                .font(LuttyTheme.bodyFont.weight(selected ? .semibold : .regular))
+                                .font(LuttyTheme.iconSmallFont.weight(selected ? .semibold : .regular))
                         } else {
                             Text(choice.title)
-                                .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
+                                .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .medium))
                                 .lineLimit(1)
                         }
                     }
-                    .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
-                    .frame(maxWidth: .infinity, minHeight: LuttyTheme.segmentMinHeight)
+                    .foregroundStyle(selected ? LuttyTheme.primary : LuttyTheme.secondary)
+                    .frame(maxWidth: .infinity, minHeight: LuttyTheme.segmentMinHeight - 2)
                     .background {
                         if selected {
-                            LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius)
+                            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius - 1)
+                                .fill(LuttyTheme.elevated)
                         }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
                 .accessibilityLabel(choice.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .optionTooltip(choice.title, detail: detail(choice.id), action: shortcut(choice.id))
             }
         }
-        .padding(2)
-        .background { LuttyTheme.optionSurface(selected: false) }
+        .padding(3)
+        .background {
+            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                .fill(LuttyTheme.canvas)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
     }
@@ -397,7 +564,11 @@ struct LuttyTextFieldStyle: TextFieldStyle {
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
             .background(fill, in: shape)
-            .overlay { shape.strokeBorder(stroke).allowsHitTesting(false) }
+            .overlay {
+                if NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
+                    shape.strokeBorder(stroke).allowsHitTesting(false)
+                }
+            }
     }
 }
 
@@ -425,7 +596,11 @@ extension View {
     func luttyInputSurface() -> some View {
         let shape = RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
         return background(LuttyTheme.canvas, in: shape)
-            .overlay { shape.strokeBorder(LuttyTheme.divider).allowsHitTesting(false) }
+            .overlay {
+                if NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
+                    shape.strokeBorder(LuttyTheme.divider).allowsHitTesting(false)
+                }
+            }
     }
 
     func luttyFormControls() -> some View {
@@ -443,9 +618,15 @@ struct TrayIconGlyph: View {
 
     var body: some View {
         Image(systemName: systemImage)
-            .font(.system(size: LuttyTheme.trayGlyphSize, weight: .medium))
-            .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.primary)
+            .font(LuttyTheme.iconSmallFont.weight(active ? .medium : .regular))
+            .foregroundStyle(active ? LuttyTheme.primary : LuttyTheme.secondary)
             .frame(width: size.width, height: size.height)
+            .background {
+                if active {
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        .fill(LuttyTheme.surface)
+                }
+            }
             .contentShape(Rectangle())
     }
 }

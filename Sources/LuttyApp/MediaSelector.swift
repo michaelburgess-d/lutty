@@ -516,17 +516,14 @@ struct MediaSelector: View {
     private func edgeColumn(_ role: TraySelectorRole, topInset: CGFloat) -> some View {
         let effective = workspace.columnRegions.selector
         let current: SelectorSize = effective == .rows ? .strip : effective
-        return VStack(spacing: 0) {
-            VStack(spacing: 0) {
+        return VStack(spacing: 4) {
+            VStack(spacing: 2) {
                 ForEach([SelectorSize.strip, .grid], id: \.self) { sizeButton($0, current: current) }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Media Selector Size")
             .accessibilityValue(Self.title(current))
             .accessibilityIdentifier("lutty.tray.selectorSize")
-            LuttyDivider()
-                .frame(width: 12)
-                .padding(.vertical, 2)
             filterButton(role)
         }
         .padding(.top, topInset)

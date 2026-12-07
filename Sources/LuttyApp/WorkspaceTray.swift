@@ -466,6 +466,7 @@ private struct WorkspaceTrayTimelineStack: View {
     let availableWidth: CGFloat?
     let windowHeight: CGFloat
 
+    @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var filmstripLoader = NLEFilmstripLoader()
     @StateObject private var pinchState = NLEPinchGestureState()
     @FocusState private var timelineFocused: Bool
@@ -666,9 +667,7 @@ private struct WorkspaceTrayTimelineStack: View {
                     anchorTimeProvider: { workspace.playhead }
                 )
 
-                LuttyDivider()
-                    .frame(width: 28)
-                    .padding(.vertical, 1)
+                Spacer().frame(height: 4)
 
                 TimelineEditorLeadingControls(
                     workspace: workspace,
@@ -683,11 +682,8 @@ private struct WorkspaceTrayTimelineStack: View {
             }
             .frame(width: ctx.leadingWidth, height: upperRailHeight, alignment: .top)
 
-            LuttyDivider()
-                .frame(width: 28)
-
             AudioTimelineLeadingControls(workspace: workspace, compact: true)
-                .frame(width: ctx.leadingWidth, height: max(0, audioSlotHeight - 1), alignment: .center)
+                .frame(width: ctx.leadingWidth, height: max(0, audioSlotHeight), alignment: .center)
         }
         .frame(width: ctx.leadingWidth, height: ctx.metrics.totalHeight, alignment: .top)
         .clipped()
@@ -892,7 +888,12 @@ private struct WorkspaceTrayTimelineStack: View {
             fileWideEffects: ctx.snapshot.fileWideEffects,
             snapTargets: ctx.snapTargets,
             snappingEnabled: nleState.snappingEnabled && ctx.snapshot.capabilities.canSnap,
-            emptyLaneHint: "Drag the ends to trim · Split (B) to cut · drag a cut to move it",
+            emptyLaneHint: settings.isTipDismissed("timeline.emptyLaneHint")
+                ? nil
+                : "Drag ends to trim · B to split",
+            onDismissEmptyLaneHint: {
+                settings.dismissTip("timeline.emptyLaneHint")
+            },
             state: nleState,
             filmstripLoader: filmstripLoader,
             interaction: ctx.interaction,

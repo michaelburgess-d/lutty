@@ -245,9 +245,9 @@ struct LayoutPreferencesTests {
         #expect(grid.canvasHeight == 120 && grid.filmstripHeight == 700 - 34 - 120)
     }
 
-    /// Plan 57: the picture sits on the bottom edge while the tray shows a region (the clip's lanes, or the media
-    /// selector at any size but Hidden), and is centred otherwise: both hidden, no media, and full screen. The rule
-    /// without bounds (`PreviewLayout.pictureAnchor(preferences:…)`) agrees with every measured layout.
+    /// Plan 129/130 (DESIGN-GUIDE §5.4): the picture is always optically centred in the preview viewport regardless
+    /// of whether the timeline lanes or media selector are shown. The unmeasured rule (`PreviewLayout.pictureAnchor`)
+    /// agrees with every measured layout.
     @Test func pictureAnchorFollowsTheTrayRegions() {
         for height in [300.0, 700, 1560] {
             let size = CGSize(width: 840, height: height)
@@ -264,8 +264,7 @@ struct LayoutPreferencesTests {
                                                                hasMoments: moments, previewControls: controls)
                                     let label = "\(height) \(selector) lanes:\(lanes) \(transport) \(mode) media:\(media) "
                                         + "styles:\(styles) moments:\(moments) controls:\(controls)"
-                                    let shown = mode == .editor && (layout.showsLanes || layout.showsSelector)
-                                    #expect(layout.pictureAnchor == (shown ? .bottom : .center), "\(label)")
+                                    #expect(layout.pictureAnchor == .center, "\(label)")
                                     let unmeasured = PreviewLayout.pictureAnchor(preferences: preferences,
                                                                                  transport: transport, mode: mode,
                                                                                  hasFilmstrip: media)
@@ -284,18 +283,16 @@ struct LayoutPreferencesTests {
                           previewControls: true).pictureAnchor
         }
         let bare = LayoutPreferences(selector: .hidden, lanes: false)
-        // The owner's cases: both regions hidden centres a clip and a still; either one shown puts it on the tray.
+        // All combinations optically centre the picture in the viewport.
         #expect(anchor(.clip, bare) == .center && anchor(.none, bare) == .center)
-        #expect(anchor(.clip) == .bottom && anchor(.none) == .bottom)
-        #expect(anchor(.clip, LayoutPreferences(selector: .hidden, lanes: true)) == .bottom)
-        #expect(anchor(.clip, LayoutPreferences(selector: .grid, lanes: false)) == .bottom)
-        // Lanes are a clip's: a still with the selector hidden is centred whatever the lanes preference says.
+        #expect(anchor(.clip) == .center && anchor(.none) == .center)
+        #expect(anchor(.clip, LayoutPreferences(selector: .hidden, lanes: true)) == .center)
+        #expect(anchor(.clip, LayoutPreferences(selector: .grid, lanes: false)) == .center)
         #expect(anchor(.none, LayoutPreferences(selector: .hidden, lanes: true)) == .center)
-        // No media has no selector, and full screen centres even while a clip's lanes show.
         #expect(anchor(.none, media: false) == .center)
         #expect(anchor(.clip, mode: .fullscreen) == .center && anchor(.none, mode: .fullscreen) == .center)
-        // The Unify storyboard anchors at bottom while its NLE lanes show, and centres when both lanes and selector are hidden.
-        #expect(anchor(.storyboard, LayoutPreferences(selector: .hidden, lanes: true)) == .bottom)
+        // The Unify storyboard also centres cleanly regardless of NLE lane visibility.
+        #expect(anchor(.storyboard, LayoutPreferences(selector: .hidden, lanes: true)) == .center)
         #expect(anchor(.storyboard, LayoutPreferences(selector: .hidden, lanes: false)) == .center)
     }
 
@@ -841,7 +838,7 @@ struct LayoutPreferencesTests {
         #expect(mediaStill.trayHeight == 112 && mediaStill.showsTray && mediaStill.columnHeight == 700)
         #expect(mediaStill.lanesTop == nil && mediaStill.momentsLaneTop == nil
                 && mediaStill.timelineTop == nil && mediaStill.audioLaneTop == nil)
-        #expect(mediaStill.pictureAnchor == .bottom)
+        #expect(mediaStill.pictureAnchor == .center)
 
         // (b) Media + video + strip + moments ready
         let mediaVideoMoments = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
@@ -860,7 +857,7 @@ struct LayoutPreferencesTests {
         #expect(mediaVideoMoments.timelineTop == 490 && mediaVideoMoments.audioLaneTop == 530)
         #expect(mediaVideoMoments.mediaSelectorTop == 588 && mediaVideoMoments.filmstripHeight == 112)
         #expect(mediaVideoMoments.trayHeight == 268 && mediaVideoMoments.showsTray && mediaVideoMoments.columnHeight == 700)
-        #expect(mediaVideoMoments.pictureAnchor == .bottom)
+        #expect(mediaVideoMoments.pictureAnchor == .center)
 
         // (c) Media + video + lanes off + selector hidden
         let bareVideo = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
@@ -892,7 +889,7 @@ struct LayoutPreferencesTests {
         #expect(unifyVideo.styleCarouselHeight == 0 && unifyVideo.filmstripHeight == 112 && unifyVideo.showsSelector)
         #expect(unifyVideo.canvasHeight == 432 && unifyVideo.trayTop == 432 && unifyVideo.transportTop == 432)
         #expect(unifyVideo.mediaSelectorTop == 588 && unifyVideo.trayHeight == 268 && unifyVideo.showsTray)
-        #expect(unifyVideo.columnHeight == 700 && unifyVideo.pictureAnchor == .bottom)
+        #expect(unifyVideo.columnHeight == 700 && unifyVideo.pictureAnchor == .center)
         #expect(unifyVideo.lanesTop == 466 && unifyVideo.momentsLaneTop == nil
                 && unifyVideo.timelineTop == nil && unifyVideo.audioLaneTop == nil)
 
@@ -931,8 +928,8 @@ struct LayoutPreferencesTests {
                 page: page, preferences: LayoutPreferences(selector: .hidden, lanes: false),
                 mode: .editor, media: .video, hasLibraryMedia: true
             ))
-            #expect(videoBoth.pictureAnchor == .bottom && videoLanesOnly.pictureAnchor == .bottom
-                    && videoSelectorOnly.pictureAnchor == .bottom && videoNeither.pictureAnchor == .center, "\(page)")
+            #expect(videoBoth.pictureAnchor == .center && videoLanesOnly.pictureAnchor == .center
+                    && videoSelectorOnly.pictureAnchor == .center && videoNeither.pictureAnchor == .center, "\(page)")
 
             let stillSelector = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
                 page: page, preferences: LayoutPreferences(selector: .strip, lanes: true),
@@ -942,7 +939,7 @@ struct LayoutPreferencesTests {
                 page: page, preferences: LayoutPreferences(selector: .hidden, lanes: true),
                 mode: .editor, media: .still, hasLibraryMedia: true
             ))
-            #expect(stillSelector.pictureAnchor == .bottom && stillHiddenSelector.pictureAnchor == .center, "\(page)")
+            #expect(stillSelector.pictureAnchor == .center && stillHiddenSelector.pictureAnchor == .center, "\(page)")
         }
 
         // (f) Unnormalized LayoutPreferences (gridFraction: .nan, gridFraction: 0.99, multiPerPage: 7)
@@ -989,14 +986,14 @@ struct LayoutPreferencesTests {
         #expect(still100Regions.showsSelector && !still100.showsSelector && still100.filmstripHeight == 0)
         #expect(still100Regions.showsStyleCarousel && still100.showsStyleCarousel && still100.styleCarouselHeight == 65)
         #expect(still100.canvasHeight == 1 && still100.controlsRowHeight == 34 && still100.columnHeight == 100)
-        #expect(!still100.showsTray && still100.pictureAnchor == .bottom)
+        #expect(!still100.showsTray && still100.pictureAnchor == .center)
 
         // Explicit collapse at height 35 (Media still strip): both selector and style shelf collapse while policy stays true.
         let still35 = still100Regions.measured(in: CGSize(width: 300, height: 35))
         #expect(still100Regions.showsSelector && !still35.showsSelector && still35.filmstripHeight == 0)
         #expect(still100Regions.showsStyleCarousel && !still35.showsStyleCarousel && still35.styleCarouselHeight == 0)
         #expect(still35.canvasHeight == 1 && still35.controlsRowHeight == 34 && still35.columnHeight == 35)
-        #expect(!still35.showsTray && still35.pictureAnchor == .bottom)
+        #expect(!still35.showsTray && still35.pictureAnchor == .center)
 
         // Explicit collapse at height 120 (Media video strip + moments): selector collapses and tray keeps fixed video slot.
         let video120Inputs = PreviewLayout.Inputs(
@@ -1008,7 +1005,7 @@ struct LayoutPreferencesTests {
         #expect(video120Regions.showsSelector && !video120.showsSelector && video120.filmstripHeight == 0)
         #expect(video120.controlsRowHeight == 0 && video120.videoControlsHeight == 156)
         #expect(video120.canvasHeight == 1 && video120.trayTop == 1 && video120.columnHeight == 157)
-        #expect(video120.showsTray && video120.pictureAnchor == .bottom)
+        #expect(video120.showsTray && video120.pictureAnchor == .center)
 
         for height in [1.0, 20, 40, 100, 150] {
             let size = CGSize(width: 300, height: height)

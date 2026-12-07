@@ -549,13 +549,14 @@ public enum SettingsRegistry {
             section: .appearance,
             order: 10,
             title: "Theme",
-            summary: "Window surface palette used for the canvas, rail, and inspector.",
-            searchTerms: ["theme", "appearance", "colour", "color", "nearBlack", "graphite", "dark"],
+            summary: "Window surface and accent palette used for the canvas, rail, and inspector.",
+            searchTerms: ["theme", "appearance", "colour", "color", "neon", "nearBlack", "graphite", "dark"],
             kind: .choice([
+                SettingChoice(value: "neon", title: "Neon"),
                 SettingChoice(value: "nearBlack", title: "Near Black"),
                 SettingChoice(value: "graphite", title: "Graphite"),
             ]),
-            defaultValue: .string("nearBlack"),
+            defaultValue: .string("neon"),
             legacyStorage: .preferencesV1("appearance")
         ),
         SettingDescriptor(

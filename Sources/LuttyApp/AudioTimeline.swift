@@ -183,7 +183,7 @@ struct AudioTimelineLeadingControls: View {
         let edits = workspace.grade.audio
         if workspace.audioChannelCount == 0 {
             Image(systemName: "speaker.slash")
-                .font(LuttyTheme.secondaryFont)
+                .font(LuttyTheme.iconSmallFont)
                 .foregroundStyle(LuttyTheme.secondary.opacity(LuttyTheme.disabledOpacity))
                 .frame(minWidth: 26, minHeight: 24)
                 .accessibilityLabel("No audio track")

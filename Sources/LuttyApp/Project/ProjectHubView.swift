@@ -66,8 +66,8 @@ struct ProjectHubView: View {
                         isBusy: session.isTransitioning,
                         allowsDefaultActionShortcut: !isHubUtility
                     )
-                    LuttyDivider()
                     recentProjectsSection(recents: session.recentProjects, isBusy: session.isTransitioning)
+                        .padding(.top, 8)
                     if !workspace.recentFolders.isEmpty {
                         legacyRecentFoldersSection(selectedKind: selectedKind, isBusy: session.isTransitioning)
                     }
@@ -167,7 +167,10 @@ struct ProjectHubView: View {
     private func bannersSection(session: ProjectSessionStore) -> some View {
         let hasError = session.errorMessage?.isEmpty == false
         let hasRecoverable = !session.recoverableScratchProjects.isEmpty
-        let hasLegacyComposites = !session.legacyCompositeProjects.isEmpty
+        let visibleLegacyComposites = session.legacyCompositeProjects.filter {
+            !settings.isTipDismissed("hub.legacyComposite.\($0.id)")
+        }
+        let hasLegacyComposites = !visibleLegacyComposites.isEmpty
 
         if hasError || hasRecoverable || hasLegacyComposites {
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
@@ -185,18 +188,22 @@ struct ProjectHubView: View {
                     recoverableScratchBanner(summaries: session.recoverableScratchProjects, isBusy: session.isTransitioning)
                 }
 
-                ForEach(session.legacyCompositeProjects) { composite in
+                ForEach(visibleLegacyComposites) { composite in
                     let sourceCount = composite.sources.count
                     let sourceWord = sourceCount == 1 ? "source" : "sources"
                     LuttyBanner(
                         severity: .info,
-                        title: "Legacy Composite Project",
-                        message: "‘\(composite.name)’ (\(sourceCount) \(sourceWord)) from your earlier library can be imported into a new Talk & Composite project.",
+                        title: "Legacy Composite",
+                        message: "‘\(composite.name)’ (\(sourceCount) \(sourceWord)) from your earlier library can be imported into Talk & Composite.",
                         systemImage: "rectangle.split.2x1",
-                        actionTitle: "Import as .luttyproj…"
-                    ) {
-                        Task { await workspace.importLegacyCompositeProject(composite) }
-                    }
+                        actionTitle: "Import…",
+                        action: {
+                            Task { await workspace.importLegacyCompositeProject(composite) }
+                        },
+                        dismissAction: {
+                            settings.dismissTip("hub.legacyComposite.\(composite.id)")
+                        }
+                    )
                     .disabled(session.isTransitioning)
                     .accessibilityIdentifier("lutty.project.hub.legacyComposite.\(composite.id)")
                 }
@@ -395,14 +402,15 @@ struct ProjectHubView: View {
         } label: {
             Label("Start \(selectedKind.displayName)", systemImage: selectedKind.symbolName)
                 .font(LuttyTheme.secondaryFont.weight(.semibold))
-                .foregroundStyle(LuttyTheme.accent)
+                .foregroundStyle(LuttyTheme.accentInk)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(.leading, 12)
-                .padding(.trailing, 10)
-                .frame(minHeight: LuttyTheme.actionMinSize)
+                .padding(.leading, 14)
+                .padding(.trailing, 11)
+                .frame(minHeight: 36)
         }
         .buttonStyle(SplitActionHalfButtonStyle())
+        .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
         .disabled(isBusy)
         .accessibilityLabel("Start \(selectedKind.displayName)")
         .accessibilityIdentifier("lutty.project.hub.start")
@@ -411,13 +419,13 @@ struct ProjectHubView: View {
             detail: "Start a new \(selectedKind.displayName) scratch project immediately. Press Return to launch."
         )
 
-        return LuttyFlowLayout(spacing: LuttyTheme.rowSpacing, rowSpacing: LuttyTheme.rowSpacing, alignment: .center) {
+        return LuttyFlowLayout(spacing: 10, rowSpacing: LuttyTheme.rowSpacing, alignment: .center) {
             HStack(spacing: 0) {
                 applyDefaultActionShortcut(startButton, enabled: allowsDefaultActionShortcut)
 
                 Rectangle()
-                    .fill(LuttyTheme.accent.opacity(0.35))
-                    .frame(width: 1, height: 18)
+                    .fill(LuttyTheme.accentInk.opacity(0.22))
+                    .frame(width: 1, height: 16)
                     .accessibilityHidden(true)
 
                 Menu {
@@ -430,13 +438,14 @@ struct ProjectHubView: View {
                 } label: {
                     Image(systemName: "chevron.down")
                         .font(LuttyTheme.microFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.accent)
-                        .frame(width: 28, height: LuttyTheme.actionMinSize)
+                        .foregroundStyle(LuttyTheme.accentInk)
+                        .frame(width: 30, height: 36)
                         .contentShape(Rectangle())
                 }
                 .menuIndicator(.hidden)
                 .menuStyle(.button)
                 .buttonStyle(.plain)
+                .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
                 .fixedSize()
                 .disabled(isBusy)
                 .accessibilityLabel("Create & Save Options")
@@ -446,8 +455,16 @@ struct ProjectHubView: View {
                     detail: "Choose a .luttyproj package location on disk before opening your new \(selectedKind.displayName) project."
                 )
             }
-            .background { LuttyTheme.optionSurface(selected: true) }
+            .background {
+                RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                    .fill(LuttyTheme.accent)
+            }
             .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+            .shadow(
+                color: (LuttyTheme.isNeon && !isBusy) ? LuttyTheme.accent.opacity(0.22) : .clear,
+                radius: 10,
+                y: 0
+            )
             .opacity(isBusy ? LuttyTheme.disabledOpacity : 1)
 
             if selectedKind != .stream {
@@ -464,26 +481,31 @@ struct ProjectHubView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "folder")
-                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                            .font(LuttyTheme.iconSmallFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.secondary)
                             .accessibilityHidden(true)
                         Text("Add Media")
                             .font(LuttyTheme.secondaryFont.weight(.medium))
                             .lineLimit(1)
                         Image(systemName: "chevron.down")
                             .font(LuttyTheme.microFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.secondary)
+                            .foregroundStyle(LuttyTheme.muted)
                             .accessibilityHidden(true)
                     }
                     .foregroundStyle(LuttyTheme.primary)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: LuttyTheme.actionMinSize)
-                    .background { LuttyTheme.optionSurface(selected: false) }
+                    .padding(.horizontal, 13)
+                    .frame(minHeight: 36)
+                    .background {
+                        RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                            .fill(LuttyTheme.surface)
+                    }
                     .contentShape(Rectangle())
                     .accessibilityElement(children: .ignore)
                 }
                 .menuIndicator(.hidden)
                 .menuStyle(.button)
                 .buttonStyle(.plain)
+                .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
                 .fixedSize()
                 .disabled(isBusy)
                 .accessibilityLabel("Add Media")
@@ -587,7 +609,12 @@ struct ProjectHubView: View {
                 }
             }
         }
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius)
+                .fill(LuttyTheme.chrome)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.project.hub.recentProjects")
     }
@@ -810,47 +837,70 @@ private struct ProjectHubKindCard: View {
 
     var body: some View {
         let accent = kind.accentColor
+        let shape = RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius)
+        let fullKeyboardAccess = NSApp.isFullKeyboardAccessEnabled
         Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: LuttyTheme.rowSpacing) {
-                    Image(systemName: kind.symbolName)
-                        .font(LuttyTheme.largeIconRegularFont)
-                        .foregroundStyle(accent)
-                        .frame(width: 28, height: 28, alignment: .leading)
-                        .accessibilityHidden(true)
+                    ZStack {
+                        RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                            .fill(Color.white.opacity(0.04))
+                            .frame(width: 32, height: 32)
+                        Image(systemName: kind.symbolName)
+                            .font(LuttyTheme.iconMediumFont)
+                            .foregroundStyle(accent)
+                    }
+                    .accessibilityHidden(true)
 
                     Spacer(minLength: 4)
 
-                    LuttyStatusPill(kind.shortDeliverableBadge, tint: accent, style: .badge)
+                    HStack(spacing: 5) {
+                        Text(kind.shortDeliverableBadge.uppercased())
+                            .font(LuttyTheme.microFont.weight(.semibold))
+                            .tracking(0.6)
+                            .foregroundStyle(isSelected ? accent : LuttyTheme.muted)
+                        if isSelected {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(accent)
+                                .accessibilityHidden(true)
+                        }
+                    }
                 }
 
-                Text(kind.displayName)
-                    .font(LuttyTheme.bodyFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(kind.displayName)
+                        .font(LuttyTheme.bodyFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.primary)
+                        .lineLimit(1)
 
-                Text(kind.subtitle)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .lineLimit(3)
+                    Text(kind.subtitle)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(3)
+                }
 
                 Spacer(minLength: 0)
             }
-            .padding(14)
+            .padding(16)
             .frame(maxWidth: .infinity, minHeight: 148, alignment: .topLeading)
             .background {
-                ZStack {
-                    RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius)
-                        .fill(LuttyTheme.inspector.opacity(isSelected ? 0.96 : (hover.isHovered ? 0.92 : 0.84)))
-                    LuttyTheme.optionSurface(selected: isSelected, cornerRadius: LuttyTheme.panelCornerRadius)
+                ZStack(alignment: .top) {
+                    shape.fill(isSelected ? LuttyTheme.elevated : (hover.isHovered ? LuttyTheme.surface : LuttyTheme.panel))
+                    if isSelected {
+                        Capsule()
+                            .fill(accent)
+                            .frame(height: 2)
+                            .padding(.horizontal, 16)
+                            .shadow(color: LuttyTheme.isNeon ? accent.opacity(0.55) : .clear, radius: 4, y: 0)
+                    }
                 }
             }
             .overlay {
-                if isFocused {
-                    RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius)
-                        .strokeBorder(isSelected ? LuttyTheme.primary : LuttyTheme.accent, lineWidth: 2)
+                if isFocused && fullKeyboardAccess {
+                    shape.strokeBorder(LuttyTheme.primary.opacity(0.65), lineWidth: 1.5)
                         .allowsHitTesting(false)
                 }
             }
@@ -858,6 +908,7 @@ private struct ProjectHubKindCard: View {
         }
         .buttonStyle(.plain)
         .focused($isFocused)
+        .focusEffectDisabled(!fullKeyboardAccess)
         .simultaneousGesture(
             TapGesture(count: 2).onEnded {
                 onStartImmediately()
@@ -981,19 +1032,17 @@ private struct RecentProjectHubRow: View {
             .accessibilityIdentifier("lutty.project.hub.recent.menu.\(recent.id.uuidString)")
         }
         .background {
-            ZStack {
-                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                    .fill(LuttyTheme.inspector.opacity(hover.isHovered && available ? 0.94 : 0.84))
-                LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius)
-            }
+            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                .fill(hover.isHovered && available ? LuttyTheme.elevated : LuttyTheme.surface)
         }
         .overlay {
-            if isFocused {
-                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                    .strokeBorder(LuttyTheme.accent, lineWidth: 2)
+            if isFocused && NSApp.isFullKeyboardAccessEnabled {
+                RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                    .strokeBorder(LuttyTheme.primary.opacity(0.65), lineWidth: 1.5)
                     .allowsHitTesting(false)
             }
         }
+        .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
         .onHover { hover.isHovered = $0 }
     }
 

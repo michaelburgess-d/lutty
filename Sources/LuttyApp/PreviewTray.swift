@@ -191,15 +191,14 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
 
     private func symbol(for toggle: TrayToggleState, showsTitle: Bool) -> String {
         if let explicit = toggle.symbol { return explicit }
-        if !showsTitle {
-            switch toggle.id {
-            case "inspector": return "sidebar.right"
-            case "timeline": return "timeline.selection"
-            case "media": return MediaSelector.symbol(.strip)
-            default: break
-            }
+        // Distinct semantic glyphs at every width (`DESIGN-GUIDE.md §5.2`, DG-11 — retires triple Eye icons).
+        let _ = showsTitle
+        switch toggle.id {
+        case "inspector": return "sidebar.right"
+        case "timeline": return "film"
+        case "media": return "photo.stack"
+        default: return toggle.shown ? "eye" : "eye.slash"
         }
-        return toggle.shown ? "eye" : "eye.slash"
     }
 
     private func leftZone(spacing: CGFloat) -> some View {

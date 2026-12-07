@@ -37,6 +37,14 @@ struct LuttyPaneMasthead: View {
                 TabArtwork(page: page)
                     .frame(minWidth: 0, maxWidth: Self.artWidth)
                     .frame(height: Self.height)
+                    .opacity(0.28)
+                    .mask(
+                        LinearGradient(
+                            colors: [.clear, .black.opacity(0.85), .black],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
             } else {
                 Spacer(minLength: 0)
@@ -252,6 +260,9 @@ struct LuttyPaneMasthead: View {
                                identifier: "lutty.section.audio")),
         ]
         let words = allWords.filter { policy.isVisible($0.tab) }.map(\.word)
+        let subtabTutorialTarget: TutorialTarget = workspace.tutorials.expected == .tab(.videoEffects)
+            ? .tab(.videoEffects)
+            : .tab(.audio)
         if words.count <= 1 {
             let only = words.first
             singleMastheadTitle(
@@ -259,6 +270,7 @@ struct LuttyPaneMasthead: View {
                 accessibilityTitle: only?.accessibilityTitle ?? Page.video.accessibilityTitle,
                 identifier: only?.identifier ?? "lutty.section.video"
             )
+            .tutorialTarget(subtabTutorialTarget)
         } else {
             fittedSwitcher { fit in
                 LuttyWordSwitcher(words: words, current: page, fit: fit, currentValue: "Current page") { chosen in
@@ -267,6 +279,7 @@ struct LuttyPaneMasthead: View {
                     workspace.tutorials.perform(.tab(chosen))
                 }
             }
+            .tutorialTarget(subtabTutorialTarget)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Video sections")
             .accessibilityIdentifier("lutty.sections.video")
@@ -453,30 +466,29 @@ struct LuttySectionsChevron: View {
                 workspace.setAllSections(action.expands, in: scope)
             }
         } label: {
+            HStack(spacing: 4) {
+                Image(systemName: action.expands ? "chevron.up.chevron.down" : "chevron.down.chevron.up")
+                    .font(LuttyTheme.microFont.weight(.semibold))
+                    .accessibilityHidden(true)
                 Text(label)
-                    .font(LuttyTheme.microFont.weight(.medium))
-                    .foregroundStyle(hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary.opacity(0.85))
+                    .font(LuttyTheme.captionFont.weight(.medium))
                     .lineLimit(1)
                     .fixedSize()
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                                .fill(LuttyTheme.inspector)
-                            if hover.isHovered {
-                                LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.badgeCornerRadius)
-                            }
-                        }
-                    }
-                    .padding(.leading, 4)
-                    // The pane's opaque colour behind the pill lets the horizontal rule break cleanly around it.
-                    .background(LuttyTheme.inspector)
-                    // Expand hit target to >= 24 pt (`UX-202`) while keeping the visual pill compact.
-                    .frame(minHeight: 24)
-                    .contentShape(Rectangle())
+            }
+            .foregroundStyle(hover.isHovered ? LuttyTheme.primary : LuttyTheme.muted)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background {
+                if hover.isHovered {
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        .fill(LuttyTheme.surface)
+                }
+            }
+            .frame(minHeight: 24)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
         .onHover { hover.isHovered = $0 }
         .optionTooltip(action.title, detail: detail)
         .accessibilityLabel(action.title)
@@ -571,9 +583,9 @@ struct LuttyWordSwitcher<Value: Hashable>: View {
     }
 
     private var separatorText: some View {
-        Text("|")
-            .font(.system(size: fit.size, weight: .light).width(fit.width))
-            .foregroundStyle(LuttyTheme.secondary.opacity(0.5))
+        // Pipe-free whitespace grouping (`DESIGN-GUIDE.md §1`, DG-12).
+        Color.clear
+            .frame(width: 8, height: 1)
             .accessibilityHidden(true)
     }
 
@@ -687,6 +699,7 @@ private struct LuttySwitcherWord<Value: Hashable>: View {
     var body: some View {
         let emphasise = differentiateWithoutColor || contrast == .increased
         let highlighted = !current && (hover.isHovered || isFocused)
+        let fullKeyboardAccess = NSApp.isFullKeyboardAccessEnabled
         Button(action: open) {
             HStack(spacing: 5) {
                 Text(word.title)
@@ -712,11 +725,13 @@ private struct LuttySwitcherWord<Value: Hashable>: View {
                 }
             }
         }
-        .buttonStyle(SwitcherWordButtonStyle(current: current, isHovered: hover.isHovered, isFocused: isFocused,
+        .buttonStyle(SwitcherWordButtonStyle(current: current, isHovered: hover.isHovered,
+                                             isKeyboardFocused: isFocused && fullKeyboardAccess,
                                              gap: fit.gap, reach: Self.reach))
         .onHover { hover.isHovered = $0 }
         .focusable()
         .focused($isFocused)
+        .focusEffectDisabled(!fullKeyboardAccess)
         .onKeyPress(keys: [.return, .space]) { press in
             guard press.phase == .down else { return .ignored }
             open()
@@ -733,25 +748,26 @@ private struct LuttySwitcherWord<Value: Hashable>: View {
 private struct SwitcherWordButtonStyle: ButtonStyle {
     let current: Bool
     let isHovered: Bool
-    let isFocused: Bool
+    let isKeyboardFocused: Bool
     let gap: CGFloat
     let reach: CGFloat
 
     func makeBody(configuration: Configuration) -> some View {
-        let showPill = !current && (isHovered || configuration.isPressed || isFocused)
+        let showHover = !current && (isHovered || configuration.isPressed)
         let inset: CGFloat = 2
+        let shape = RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
         configuration.label
             .padding(.horizontal, max(2, gap - inset))
             .padding(.vertical, max(2, reach - inset))
             .background {
-                if showPill {
-                    ZStack {
-                        if configuration.isPressed {
-                            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                                .fill(LuttyTheme.primary.opacity(0.08))
-                        }
-                        LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius)
-                    }
+                if showHover {
+                    shape.fill(configuration.isPressed ? LuttyTheme.elevated : LuttyTheme.surface)
+                }
+            }
+            .overlay {
+                if isKeyboardFocused {
+                    shape.strokeBorder(LuttyTheme.primary.opacity(0.65), lineWidth: 1.5)
+                        .allowsHitTesting(false)
                 }
             }
             .padding(.horizontal, inset)

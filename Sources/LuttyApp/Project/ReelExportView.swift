@@ -264,8 +264,8 @@ struct ReelExportView: View {
     }
 
     private var formatDetail: String {
-        let codec = unify.options.codec == .hevc ? "HEVC" : "H.264"
-        return "\(compactCanvasTitle) · \(unify.options.fps) fps · \(codec)"
+        // Concise summary avoiding duplication with the structured output card above (`DESIGN-GUIDE.md §5.6`, DG-03).
+        compactCanvasTitle
     }
 
     @ViewBuilder

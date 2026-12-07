@@ -479,7 +479,7 @@ struct NLEZoomToolbarControls: View {
                 )
             } label: {
                 Image(systemName: "minus.magnifyingglass")
-                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .font(LuttyTheme.iconSmallFont)
             }
             .disabled(!zoomEnabled || state.isFitted)
 
@@ -495,7 +495,7 @@ struct NLEZoomToolbarControls: View {
                 )
             } label: {
                 Image(systemName: "plus.magnifyingglass")
-                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .font(LuttyTheme.iconSmallFont)
             }
             .disabled(!canZoomIn)
         }

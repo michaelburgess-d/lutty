@@ -1,3 +1,4 @@
+import AppKit
 import LuttyCore
 import SwiftUI
 
@@ -176,6 +177,7 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
                 .accessibilityLabel(detail.map { "\(title), \($0)" } ?? title)
                 .accessibilityValue(open ? "Expanded" : "Collapsed")
                 .accessibilityAddTraits(.isHeader)
@@ -202,12 +204,8 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
                 .accessibilityHidden(true)
-            }
-            if section {
-                Rectangle().fill(LuttyTheme.divider).frame(height: 1)
-                    .padding(.top, 3)
-                    .accessibilityHidden(true)
             }
             if open {
                 VStack(
@@ -216,10 +214,10 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
                     content: content
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, section ? 12 : 6)
+                .padding(.top, section ? 10 : 6)
             }
         }
-        .padding(.top, section ? 10 : 6)
+        .padding(.top, section ? 14 : 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .onAppear {

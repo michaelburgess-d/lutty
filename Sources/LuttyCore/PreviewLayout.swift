@@ -575,7 +575,9 @@ extension PreviewLayout {
         }
 
         static func resolvedPictureAnchor(showsRail: Bool, showsLanes: Bool, showsSelector: Bool) -> PictureAnchor {
-            (showsRail && (showsLanes || showsSelector)) ? .bottom : .center
+            // Plan 129/130 (DESIGN-GUIDE §5.4): always optically centre the media in the viewport.
+            let _ = (showsRail, showsLanes, showsSelector)
+            return .center
         }
 
         /// Effective Inspector width in a window of `windowWidth`, applying clamping and small-window automatic fallback (`UX-288`).

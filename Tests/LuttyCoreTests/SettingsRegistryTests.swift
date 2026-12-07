@@ -225,7 +225,9 @@ struct SettingsRegistryTests {
         }
 
         // Choice
+        #expect(try SettingsRegistry.parseCLIValue("NEON", for: "appearance.theme") == .string("neon"))
         #expect(try SettingsRegistry.parseCLIValue("GRAPHITE", for: "appearance.theme") == .string("graphite"))
+        #expect(try SettingsRegistry.parseCLIValue("NEARBLACK", for: "appearance.theme") == .string("nearBlack"))
         #expect(throws: Error.self) {
             _ = try SettingsRegistry.parseCLIValue("magenta", for: "appearance.theme")
         }
@@ -275,10 +277,10 @@ struct SettingsRegistryTests {
 
         // Setting a non-default records override; setting back to default removes override.
         let r1 = try store.set(.string("graphite"), for: "appearance.theme")
-        #expect(r1.old == .string("nearBlack") && r1.new == .string("graphite") && r1.changed)
+        #expect(r1.old == .string("neon") && r1.new == .string("graphite") && r1.changed)
         #expect(store.isOverridden("appearance.theme"))
 
-        let r2 = try store.set(.string("nearBlack"), for: "appearance.theme")
+        let r2 = try store.set(.string("neon"), for: "appearance.theme")
         #expect(r2.changed && !store.isOverridden("appearance.theme"))
         #expect(store.allOverrides().isEmpty)
 
@@ -446,7 +448,7 @@ struct SettingsRegistryTests {
         let second = try SettingsMigration.migrateIfNeeded(from: defaults, into: reopened)
         #expect(!second.didMigrate && second.migratedKeys.isEmpty)
         #expect(reopened.allOverrides().isEmpty)
-        #expect(reopened.string(for: "appearance.theme") == "nearBlack")
+        #expect(reopened.string(for: "appearance.theme") == "neon")
     }
 
     // MARK: - 6. Privacy Defaults
@@ -834,12 +836,12 @@ struct SettingsRegistryTests {
         #expect(store.isOverridden("editing.stylePreviewDelay"))
 
         // applyImport setting an overridden key back to its default clears the override.
-        let resetImportData = Data(#"{"version":2,"overrides":{"appearance.theme":"nearBlack"}}"#.utf8)
+        let resetImportData = Data(#"{"version":2,"overrides":{"appearance.theme":"neon"}}"#.utf8)
         let resetPlan = try store.importPlan(from: resetImportData)
-        #expect(resetPlan.changes.count == 1 && resetPlan.changes[0].newValue == .string("nearBlack"))
+        #expect(resetPlan.changes.count == 1 && resetPlan.changes[0].newValue == .string("neon"))
         try store.applyImport(resetPlan)
         #expect(!store.isOverridden("appearance.theme"))
-        #expect(store.string(for: "appearance.theme") == "nearBlack")
+        #expect(store.string(for: "appearance.theme") == "neon")
 
         // Batch reset(keys:) atomicity: unknown key aborts without resetting valid keys.
         #expect(throws: Error.self) {
@@ -850,7 +852,7 @@ struct SettingsRegistryTests {
         // reload() picks up external file updates and surfaces corrupt file errors.
         let externalStore = SettingsStore(directory: dir)
         try externalStore.set(.string("graphite"), for: "appearance.theme")
-        #expect(store.string(for: "appearance.theme") == "nearBlack")
+        #expect(store.string(for: "appearance.theme") == "neon")
         try store.reload()
         #expect(store.string(for: "appearance.theme") == "graphite")
 
@@ -1032,7 +1034,7 @@ struct SettingsRegistryTests {
         #expect(multiPerPage == LayoutPreferences.multiPerPageChoices)
 
         let themeChoices = SettingsRegistry.descriptor(for: "appearance.theme")?.choices?.map(\.value)
-        #expect(themeChoices == ["nearBlack", "graphite"])
+        #expect(themeChoices == ["neon", "nearBlack", "graphite"])
 
         let anchorChoices = SettingsRegistry.descriptor(for: "appearance.layout.infoOverlayAnchor")?.choices?.map(\.value)
         #expect(anchorChoices == OverlayAnchor.allCases.map(\.rawValue))

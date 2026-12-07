@@ -470,8 +470,8 @@ struct PreviewLayoutTests {
                             recordPhase: phase
                         )
                     )
-                    let expectsBottom = (expectedTransport.supportsLanes && lanes) || selector != .hidden
-                    let expectedAnchor: PictureAnchor = expectsBottom ? .bottom : .center
+                    let _ = expectedTransport
+                    let expectedAnchor: PictureAnchor = .center
                     #expect(layout.pictureAnchor == expectedAnchor, "sec:\(String(describing: section)) phase:\(String(describing: phase)) lanes:\(lanes) sel:\(selector)")
                 }
             }
@@ -620,7 +620,7 @@ struct PreviewLayoutTests {
             #expect(arrival.showsTransport && arrival.transport == .clip, "\(destination)")
             #expect(arrival.lanesHeight == 0 && arrival.videoControlsHeight == PreviewLayout.transportHeight, "\(destination)")
             #expect(!arrival.showsMomentsLane && arrival.momentsReady, "\(destination)")
-            #expect(arrival.pictureAnchor == .bottom, "\(destination)") // selector is shown
+            #expect(arrival.pictureAnchor == .center, "\(destination)") // Plan 130: optically centred preview
 
             // With selector hidden too, hidden lanes centre the picture.
             let hiddenSelector = PreviewLayout(

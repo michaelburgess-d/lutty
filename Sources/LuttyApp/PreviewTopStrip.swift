@@ -1,3 +1,4 @@
+import AppKit
 import LuttyCore
 import SwiftUI
 
@@ -57,21 +58,18 @@ struct PreviewTopStripBar<Leading: View, Trailing: View>: View {
         .frame(height: PreviewTopStripMetrics.height)
         .frame(maxWidth: .infinity)
         .clipped()
-        .background(LuttyTheme.rail)
-        .overlay(alignment: .bottom) {
-            LuttyDivider()
-        }
+        .background(LuttyTheme.chrome)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.stage.topStrip")
     }
 }
 
-/// Subtle vertical separator between logical groups inside `PreviewTopStripBar`.
+/// Pipe-free spatial gap between logical groups inside `PreviewTopStripBar` (`DESIGN-GUIDE.md §5.4`, DG-12).
 struct PreviewTopStripDivider: View {
     var body: some View {
-        LuttyDivider(vertical: true)
-            .frame(height: 14)
-            .padding(.horizontal, 3)
+        Color.clear
+            .frame(width: 12, height: 1)
+            .accessibilityHidden(true)
     }
 }
 
@@ -115,10 +113,10 @@ struct PreviewTopStripButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 if let systemImage {
                     Image(systemName: systemImage)
-                        .font(LuttyTheme.captionFont.weight(isSelected ? .semibold : .medium))
+                        .font(LuttyTheme.iconSmallFont.weight(isSelected ? .medium : .regular))
                 }
                 if let title, !title.isEmpty {
                     Text(title)
@@ -127,20 +125,21 @@ struct PreviewTopStripButton: View {
                 }
             }
             .foregroundStyle(isSelected ? activeTint : (hover.isHovered && isEnabled ? LuttyTheme.primary : LuttyTheme.primary.opacity(0.88)))
-            .padding(.horizontal, title == nil ? 6 : 8)
-            .frame(minWidth: 24, minHeight: 24)
+            .padding(.horizontal, title == nil ? 6 : 9)
+            .frame(minWidth: 26, minHeight: 26)
             .background {
                 if isSelected {
                     RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                         .fill(activeTint.opacity(0.16))
                 } else if hover.isHovered && isEnabled {
                     RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                        .fill(LuttyTheme.raised.opacity(0.85))
+                        .fill(LuttyTheme.elevated)
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
         .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
         .onHover { hover.isHovered = $0 }
         .accessibilityLabel(accessibilityLabel ?? title ?? "")
@@ -350,14 +349,12 @@ struct StagePreviewTopStrip: View {
                 }
 
                 if showsResetEdits {
-                    PreviewTopStripButton(
-                        systemImage: "arrow.counterclockwise",
-                        accessibilityLabel: "Revert Edits",
+                    StageRevertEditsButton(
+                        canRevert: canRevertEdits && lockReason == nil,
+                        compact: compactEnhance,
+                        detail: resetDetail,
                         action: workspace.resetCurrentEdits
                     )
-                    .disabled(lockReason != nil || !canRevertEdits)
-                    .accessibilityIdentifier("lutty.stage.resetEdits")
-                    .optionTooltip("Revert Edits", detail: resetDetail, action: .resetEdits)
                 }
 
                 // Group B: Frame Capture
@@ -506,5 +503,58 @@ private struct StageTopStripSaveFrameMenu: View {
                     : "Select a video first."),
             action: .grabFrame
         )
+    }
+}
+
+/// Clearly legible labelled **Revert** control beside Enhance (`DESIGN-GUIDE.md §5.4`, DG-10).
+/// Stays discoverable even when clean, and elevates onto a tonal pill with a warm indicator when edits exist.
+@MainActor
+private struct StageRevertEditsButton: View {
+    let canRevert: Bool
+    var compact: Bool = false
+    let detail: String
+    let action: () -> Void
+
+    @StateObject private var hover = LuttyHoverBox()
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.counterclockwise")
+                    .font(LuttyTheme.iconSmallFont.weight(.medium))
+                    .foregroundStyle(canRevert ? LuttyTheme.warning : LuttyTheme.secondary)
+                    .accessibilityHidden(true)
+                if !compact {
+                    Text("Revert")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .foregroundStyle(canRevert ? LuttyTheme.primary : LuttyTheme.secondary)
+                        .lineLimit(1)
+                }
+                if canRevert {
+                    Circle()
+                        .fill(LuttyTheme.warning)
+                        .frame(width: 5, height: 5)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, compact ? 7 : 9)
+            .frame(minWidth: 26, minHeight: 26)
+            .background {
+                if canRevert {
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        .fill(hover.isHovered ? LuttyTheme.elevated : LuttyTheme.surface)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+        .disabled(!canRevert)
+        .opacity(canRevert ? 1 : 0.62)
+        .onHover { hover.isHovered = $0 }
+        .accessibilityLabel("Revert Edits")
+        .accessibilityValue(canRevert ? "Has edits" : "No edits")
+        .accessibilityIdentifier("lutty.stage.resetEdits")
+        .optionTooltip("Revert Edits", detail: detail, action: .resetEdits)
     }
 }

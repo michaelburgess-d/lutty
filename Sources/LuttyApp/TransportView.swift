@@ -1,3 +1,4 @@
+import AppKit
 import LuttyCore
 import SwiftUI
 
@@ -72,7 +73,7 @@ struct TransportView: View {
             .accessibilityHint("Click to return to start.")
             .optionTooltip("Timecode", detail: timeTooltip)
 
-            LuttyDivider(vertical: true).frame(height: 16)
+            Spacer().frame(width: 4)
             SpeedMenu(speed: $workspace.speed)
         }
         .padding(.leading, 8)
@@ -106,6 +107,7 @@ struct TimelineControl: View {
                     .frame(width: width, height: 3)
                 Capsule().fill(LuttyTheme.accent)
                     .frame(width: position, height: 3)
+                    .shadow(color: LuttyTheme.isNeon ? LuttyTheme.accent.opacity(0.50) : .clear, radius: 5, y: 0)
                 if !isDemoted {
                     Circle().fill(workspace.scrubbing ? LuttyTheme.accent : LuttyTheme.primary)
                         .frame(width: 7, height: 7)
@@ -187,7 +189,8 @@ private struct SpeedMenu: View {
             .frame(minHeight: TrayIconButton.rowSize.height)
             .background {
                 if isCustom {
-                    LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius)
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        .fill(LuttyTheme.surface)
                 }
             }
             .contentShape(Rectangle())
@@ -195,6 +198,7 @@ private struct SpeedMenu: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
+        .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
         .fixedSize()
         .accessibilityLabel("Preview Speed")
         .accessibilityValue("\(speedText) times preview")

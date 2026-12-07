@@ -38,6 +38,7 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
     var snapTargets: [NLESnapTarget] = []
     var snappingEnabled: Bool = true
     var emptyLaneHint: String? = nil
+    var onDismissEmptyLaneHint: (() -> Void)? = nil
     @ObservedObject var state: NLETimelineViewState
     @ObservedObject var filmstripLoader: NLEFilmstripLoader
     let interaction: NLETimelineActionHandler
@@ -71,6 +72,7 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
         snapTargets: [NLESnapTarget] = [],
         snappingEnabled: Bool = true,
         emptyLaneHint: String? = nil,
+        onDismissEmptyLaneHint: (() -> Void)? = nil,
         state: NLETimelineViewState,
         filmstripLoader: NLEFilmstripLoader,
         interaction: NLETimelineActionHandler,
@@ -98,6 +100,7 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
         self.snapTargets = snapTargets
         self.snappingEnabled = snappingEnabled
         self.emptyLaneHint = emptyLaneHint
+        self.onDismissEmptyLaneHint = onDismissEmptyLaneHint
         self.state = state
         self.filmstripLoader = filmstripLoader
         self.interaction = interaction
@@ -372,18 +375,34 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
     }
 
     private func teachingHintOverlay(hint: String) -> some View {
-        Text(hint)
-            .font(LuttyTheme.captionFont)
-            .foregroundStyle(LuttyTheme.primary.opacity(0.72))
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2)
-            .background(LuttyTheme.canvas.opacity(0.55), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-            .frame(width: contentWidth, height: height, alignment: .bottom)
-            .padding(.bottom, 2)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        HStack(spacing: 6) {
+            Text(hint)
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let onDismissEmptyLaneHint {
+                Button(action: onDismissEmptyLaneHint) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(LuttyTheme.muted)
+                        .frame(width: 16, height: 16)
+                        .background(LuttyTheme.elevated, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+                .accessibilityLabel("Dismiss timeline tip")
+                .optionTooltip("Dismiss Tip", detail: "Hide this timeline hint.")
+            }
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, onDismissEmptyLaneHint != nil ? 5 : 9)
+        .padding(.vertical, 3)
+        .background(LuttyTheme.surface.opacity(0.92), in: Capsule())
+        .frame(width: contentWidth, height: height, alignment: .bottomTrailing)
+        .padding(.trailing, 6)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder

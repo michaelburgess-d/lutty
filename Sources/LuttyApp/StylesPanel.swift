@@ -366,8 +366,6 @@ struct StylesPanel: View {
                 if !workspace.isEditingShotPicture { autoNotes }
             }
 
-            LuttyDivider()
-
             if workspace.isEditingShotPicture {
                 PictureAdjustmentControls(
                     adjustments: workspace.shotPictureAdjustmentsBinding,
@@ -896,48 +894,46 @@ struct StylesPanel: View {
         let shotScope = workspace.isEditingShotPicture
         let shotReason = "Auto Adjust sets the clip's Adjustments. Switch the scope to Clip to run it."
         return HStack(spacing: 6) {
-            LuttyIconButton(
+            LuttySplitButton(
                 title: "Auto Adjust",
                 systemImage: "wand.and.stars",
+                tint: LuttyTheme.railAccent(for: .looks),
                 detail: shotScope ? shotReason : "Sets Exposure, Warmth & Tint, Brilliance and tone from this picture using "
                     + "the \(settings.styleAutoMethod.title) method, leaving the values editable. ⌘Z restores them.",
-                showsTitle: true
-            ) {
-                workspace.runAutoStyleControls(method: settings.styleAutoMethod)
-            }
-            LuttyIconMenu(
-                title: "Auto Adjust Options",
-                systemImage: "chevron.down",
-                detail: shotScope ? shotReason : "Choose Auto Adjust method (\(settings.styleAutoMethod.title)) or run on a single control."
-            ) {
-                Section("Method") {
-                    ForEach(StyleAutoMethod.allCases) { method in
-                        Button {
-                            settings.styleAutoMethod = method
-                        } label: {
-                            let itemTitle = "\(method.title) — \(Self.methodSubtitle(method))"
-                            if settings.styleAutoMethod == method {
-                                Label(itemTitle, systemImage: "checkmark")
-                            } else {
-                                Text(itemTitle)
+                menuTitle: "Auto Adjust Options",
+                menuDetail: shotScope ? shotReason : "Choose Auto Adjust method (\(settings.styleAutoMethod.title)) or run on a single control.",
+                action: {
+                    workspace.runAutoStyleControls(method: settings.styleAutoMethod)
+                },
+                menuContent: {
+                    Section("Method") {
+                        ForEach(StyleAutoMethod.allCases) { method in
+                            Button {
+                                settings.styleAutoMethod = method
+                            } label: {
+                                let itemTitle = "\(method.title) — \(Self.methodSubtitle(method))"
+                                if settings.styleAutoMethod == method {
+                                    Label(itemTitle, systemImage: "checkmark")
+                                } else {
+                                    Text(itemTitle)
+                                }
                             }
                         }
                     }
-                }
-                Section("Run Auto Adjust On") {
-                    Button("Everything Auto Adjust Can Set") { workspace.runAutoStyleControls(method: settings.styleAutoMethod) }
-                    Button("Exposure") { workspace.runAutoStyleControls([.exposure], method: settings.styleAutoMethod) }
-                    Button("Warmth & Tint") {
-                        workspace.runAutoStyleControls(StyleAutoControl.temperature, method: settings.styleAutoMethod)
+                    Section("Run Auto Adjust On") {
+                        Button("Everything Auto Adjust Can Set") { workspace.runAutoStyleControls(method: settings.styleAutoMethod) }
+                        Button("Exposure") { workspace.runAutoStyleControls([.exposure], method: settings.styleAutoMethod) }
+                        Button("Warmth & Tint") {
+                            workspace.runAutoStyleControls(StyleAutoControl.temperature, method: settings.styleAutoMethod)
+                        }
+                        Button("Brilliance") { workspace.runAutoStyleControls([.brilliance], method: settings.styleAutoMethod) }
+                        Button("Tone") {
+                            workspace.runAutoStyleControls(StyleAutoControl.tone, method: settings.styleAutoMethod)
+                        }
+                        Button("Vibrance") { workspace.runAutoStyleControls([.vibrance], method: settings.styleAutoMethod) }
                     }
-                    Button("Brilliance") { workspace.runAutoStyleControls([.brilliance], method: settings.styleAutoMethod) }
-                    Button("Tone") {
-                        workspace.runAutoStyleControls(StyleAutoControl.tone, method: settings.styleAutoMethod)
-                    }
-                    Button("Vibrance") { workspace.runAutoStyleControls([.vibrance], method: settings.styleAutoMethod) }
                 }
-            }
-            .opacity(shotScope ? LuttyTheme.disabledOpacity : 1)
+            )
             if workspace.styleAutoRunning {
                 ProgressView().controlSize(.small).accessibilityLabel("Measuring")
             }

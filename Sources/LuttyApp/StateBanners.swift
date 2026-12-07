@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // Plan 65 UX-204 / UXP-14 & Plan 100: shared empty, error, stale, notice banner and status pill forms.
@@ -70,14 +71,9 @@ struct LuttyStatusPill: View {
             case .badge:
                 RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                     .fill(tint.opacity(0.14))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                            .strokeBorder(tint.opacity(0.45), lineWidth: 1)
-                    )
             case .capsule:
                 Capsule()
                     .fill(tint.opacity(0.14))
-                    .overlay(Capsule().strokeBorder(tint.opacity(0.45), lineWidth: 1))
             }
         }
         .accessibilityElement(children: .combine)
@@ -140,60 +136,62 @@ struct LuttyBanner: View {
 
     var body: some View {
         let tint = severity.tint
-        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            HStack(alignment: .top, spacing: LuttyTheme.rowSpacing) {
-                Image(systemName: systemImage ?? severity.defaultSystemImage)
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .foregroundStyle(tint)
-                    .accessibilityHidden(true)
+        let shape = RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius + 2)
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: systemImage ?? severity.defaultSystemImage)
+                .font(LuttyTheme.iconMediumFont)
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    if let title, !title.isEmpty {
-                        Text(title)
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Text(message)
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(title == nil ? LuttyTheme.primary : LuttyTheme.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                if let title, !title.isEmpty {
+                    Text(title)
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.primary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .accessibilityElement(children: .combine)
-
-                if let dismissAction {
-                    Spacer(minLength: 4)
-                    Button(action: dismissAction) {
-                        Image(systemName: "xmark")
-                            .font(LuttyTheme.captionFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss")
-                    .optionTooltip("Dismiss", detail: "Dismiss this notice.")
-                }
+                Text(message)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(title == nil ? LuttyTheme.primary : LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .accessibilityElement(children: .combine)
+
+            Spacer(minLength: 6)
 
             if let actionTitle, !actionTitle.isEmpty, let action {
-                HStack(spacing: LuttyTheme.rowSpacing) {
-                    Button(actionTitle, action: action)
-                        .buttonStyle(LuttyButtonStyle(compact: true))
-                        .font(LuttyTheme.captionFont.weight(.medium))
-                    Spacer(minLength: 0)
+                Button(actionTitle, action: action)
+                    .buttonStyle(LuttyButtonStyle(compact: true))
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .fixedSize()
+            }
+
+            if let dismissAction {
+                Button(action: dismissAction) {
+                    Image(systemName: "xmark")
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.muted)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+                .accessibilityLabel("Dismiss")
+                .optionTooltip("Dismiss", detail: "Dismiss this notice.")
             }
         }
-        .padding(8)
+        .padding(.vertical, 10)
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                .fill(tint.opacity(0.10))
-                .overlay(
-                    RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                        .strokeBorder(tint.opacity(0.35), lineWidth: 1)
-                )
+            ZStack(alignment: .leading) {
+                shape.fill(LuttyTheme.surface)
+                Rectangle()
+                    .fill(tint)
+                    .frame(width: 3)
+            }
+            .clipShape(shape)
         }
         .accessibilityElement(children: .contain)
     }

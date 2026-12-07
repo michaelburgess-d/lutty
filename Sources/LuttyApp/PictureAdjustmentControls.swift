@@ -82,32 +82,34 @@ struct PictureAdjustmentControls: View {
             }
 
             LuttyDisclosure("Light", id: "styles.controls.light", detail: lightDetail, level: .group) {
-                // Adjustment layers render display-referred (Rec.709), so their Exposure reads in EV
-                // only — a camera ISO equivalent would misdescribe a local adjustment.
-                slider((isShotDelta || isVideo || mode == .adjustmentLayer) ? "Exposure" : "Exposure / ISO", value: $adjustments.exposure,
-                       control: .exposure, scale: .exposure, step: 0.05, keyStep: 0.1,
-                       readout: exposureReadout, auto: .exposure,
-                       palette: .exposure,
-                       detail: isShotDelta
-                           ? "Shot offset in stops (0 keeps the clip value). Adjusts exposure on top of the clip."
-                           : (isVideo || mode == .adjustmentLayer)
-                               ? "Adjusts digital exposure in stops."
-                               : "Adjusts digital exposure in stops. ISO is an equivalent relative to ISO 100.")
-                slider("Brilliance", value: $adjustments.brilliance, control: .brilliance, auto: .brilliance,
-                       palette: .brilliance,
-                       detail: "Lifts midtones and softens bright areas.")
-                slider("Contrast", value: $adjustments.contrast, control: .contrast, auto: .contrast,
-                       palette: .contrast,
-                       detail: "Changes the separation between dark and light tones.")
-                slider("Highlights", value: $adjustments.highlights, control: .highlights, auto: .highlights,
-                       palette: .highlights,
-                       detail: "Adjusts the brightest tones.")
-                slider("Shadows", value: $adjustments.shadows, control: .shadows, auto: .shadows,
-                       palette: .shadows,
-                       detail: "Adjusts the darkest tones.")
-                slider("Black Point", value: $adjustments.blackPoint, control: .blackPoint, auto: .blackPoint,
-                       palette: .blackPoint,
-                       detail: "Deepens the darkest tones toward black, or lifts them for a faded look. Midtones and highlights stay put.")
+                twoColumnGrid {
+                    // Adjustment layers render display-referred (Rec.709), so their Exposure reads in EV
+                    // only — a camera ISO equivalent would misdescribe a local adjustment.
+                    slider((isShotDelta || isVideo || mode == .adjustmentLayer) ? "Exposure" : "Exposure", value: $adjustments.exposure,
+                           control: .exposure, scale: .exposure, step: 0.05, keyStep: 0.1,
+                           readout: exposureReadout, auto: .exposure,
+                           palette: .exposure,
+                           detail: isShotDelta
+                               ? "Shot offset in stops (0 keeps the clip value). Adjusts exposure on top of the clip."
+                               : (isVideo || mode == .adjustmentLayer)
+                                   ? "Adjusts digital exposure in stops."
+                                   : "Adjusts digital exposure in stops. ISO \(adjustments.isoEquivalent) equivalent relative to ISO 100.")
+                    slider("Brilliance", value: $adjustments.brilliance, control: .brilliance, auto: .brilliance,
+                           palette: .brilliance,
+                           detail: "Lifts midtones and softens bright areas.")
+                    slider("Contrast", value: $adjustments.contrast, control: .contrast, auto: .contrast,
+                           palette: .contrast,
+                           detail: "Changes the separation between dark and light tones.")
+                    slider("Highlights", value: $adjustments.highlights, control: .highlights, auto: .highlights,
+                           palette: .highlights,
+                           detail: "Adjusts the brightest tones.")
+                    slider("Shadows", value: $adjustments.shadows, control: .shadows, auto: .shadows,
+                           palette: .shadows,
+                           detail: "Adjusts the darkest tones.")
+                    slider("Black Point", value: $adjustments.blackPoint, control: .blackPoint, auto: .blackPoint,
+                           palette: .blackPoint,
+                           detail: "Deepens the darkest tones toward black, or lifts them for a faded look. Midtones and highlights stay put.")
+                }
             }
             .resetAction(title: "Reset Light",
                          detail: "Resets Exposure, Brilliance, Contrast, Highlights, Shadows and Black Point to neutral. ⌘Z restores them.",
@@ -117,18 +119,20 @@ struct PictureAdjustmentControls: View {
             }
 
             LuttyDisclosure("Colour", id: "styles.controls.color", detail: colorDetail, level: .group) {
-                slider("Saturation", value: $adjustments.saturation, control: .saturation,
-                       palette: .saturation,
-                       detail: "Changes the intensity of all colours.")
-                slider("Vibrance", value: $adjustments.vibrance, control: .vibrance, auto: .vibrance,
-                       palette: .vibrance,
-                       detail: "Changes the intensity of muted colours while leaving already vivid colours alone.")
-                slider("Warmth", value: $adjustments.warmth, control: .warmth, auto: .warmth,
-                       palette: .warmth,
-                       detail: "Shifts the colour balance toward blue or amber.")
-                slider("Tint", value: $adjustments.tint, control: .tint, auto: .tint,
-                       palette: .tint,
-                       detail: "Shifts the colour balance toward green or magenta.")
+                twoColumnGrid {
+                    slider("Saturation", value: $adjustments.saturation, control: .saturation,
+                           palette: .saturation,
+                           detail: "Changes the intensity of all colours.")
+                    slider("Vibrance", value: $adjustments.vibrance, control: .vibrance, auto: .vibrance,
+                           palette: .vibrance,
+                           detail: "Changes the intensity of muted colours while leaving already vivid colours alone.")
+                    slider("Warmth", value: $adjustments.warmth, control: .warmth, auto: .warmth,
+                           palette: .warmth, accent: LuttyTheme.warning,
+                           detail: "Shifts the colour balance toward blue or amber.")
+                    slider("Tint", value: $adjustments.tint, control: .tint, auto: .tint,
+                           palette: .tint, accent: LuttyTheme.success,
+                           detail: "Shifts the colour balance toward green or magenta.")
+                }
             }
             .resetAction(title: "Reset Colour",
                          detail: "Resets Saturation, Vibrance, Warmth and Tint to neutral. ⌘Z restores them.",
@@ -155,19 +159,21 @@ struct PictureAdjustmentControls: View {
             }
 
             LuttyDisclosure("Detail", id: "styles.controls.detail", detail: detailDetail, level: .group) {
-                slider("Definition", value: $adjustments.definition, control: .definition, scale: .amount,
-                       palette: .definition,
-                       detail: "Adds local contrast to midtones without clipping blacks or whites.")
-                slider("Noise Reduction", value: $adjustments.noiseReduction, control: .noiseReduction, scale: .amount,
-                       palette: .noiseReduction,
-                       detail: "Smooths grain and colour noise.")
-                slider("Sharpness", value: $adjustments.sharpness, control: .sharpness, scale: .amount,
-                       palette: .sharpness,
-                       detail: "Brings out fine edges and detail.")
-                if mode != .adjustmentLayer {
-                    slider("Vignette", value: $adjustments.vignette, control: .vignette, scale: .amount,
-                           palette: .vignette,
-                           detail: "Darkens the picture toward its edges.")
+                twoColumnGrid {
+                    slider("Definition", value: $adjustments.definition, control: .definition, scale: .amount,
+                           palette: .definition,
+                           detail: "Adds local contrast to midtones without clipping blacks or whites.")
+                    slider("Denoise", value: $adjustments.noiseReduction, control: .noiseReduction, scale: .amount,
+                           palette: .noiseReduction,
+                           detail: "Smooths grain and colour noise.")
+                    slider("Sharpness", value: $adjustments.sharpness, control: .sharpness, scale: .amount,
+                           palette: .sharpness,
+                           detail: "Brings out fine edges and detail.")
+                    if mode != .adjustmentLayer {
+                        slider("Vignette", value: $adjustments.vignette, control: .vignette, scale: .amount,
+                               palette: .vignette,
+                               detail: "Darkens the picture toward its edges.")
+                    }
                 }
             }
             .resetAction(title: "Reset Detail",
@@ -254,9 +260,7 @@ struct PictureAdjustmentControls: View {
     private var exposureReadout: String {
         let stops = adjustments.exposure.formatted(.number.sign(strategy: .always(includingZero: false))
             .precision(.fractionLength(1...2)))
-        return (isShotDelta || isVideo || mode == .adjustmentLayer)
-            ? "\(stops) EV"
-            : "\(stops) EV · ISO \(adjustments.isoEquivalent)"
+        return "\(stops) EV"
     }
 
     /// Resolves the active slider scale for a control. Shot offsets centre 0–1 amounts on `.bipolar` (-1...1, never
@@ -279,10 +283,19 @@ struct PictureAdjustmentControls: View {
             : value.formatted(.percent.precision(.fractionLength(0)))
     }
 
+    private func twoColumnGrid<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        let columns = [
+            GridItem(.flexible(minimum: 120), spacing: 7),
+            GridItem(.flexible(minimum: 120), spacing: 7),
+        ]
+        return LazyVGrid(columns: columns, spacing: 7, content: content)
+    }
+
     private func slider(_ title: String, value: Binding<Double>, control: ShotPictureDelta.Control,
                         scale baseScale: StyleControlScale = .bipolar,
                         step: Double = 0.01, keyStep: Double? = nil, readout: String? = nil,
-                        auto: StyleAutoControl? = nil, palette: PaletteDestination, detail baseDetail: String) -> some View {
+                        auto: StyleAutoControl? = nil, palette: PaletteDestination,
+                        accent: Color? = nil, detail baseDetail: String) -> some View {
         let scale = draggedScales.scales[palette] ?? resolvedScale(for: baseScale, value: value.wrappedValue)
         let detail: String
         if isShotDelta && readout == nil {
@@ -292,17 +305,7 @@ struct PictureAdjustmentControls: View {
             detail = baseDetail
         }
         let displayValue = readout ?? percentReadout(value.wrappedValue)
-        let hasOffset = isShotDelta && value.wrappedValue != 0
         let nudge = keyStep ?? step
-        // Native stepped sliders take substantially longer to lay out on macOS. Keep the native continuous
-        // control on the reshaped position and save the value on the control's increment grid.
-        let position = Binding {
-            scale.position(forValue: value.wrappedValue)
-        } set: { proposed in
-            let next = scale.snapped(scale.value(forPosition: proposed), step: step)
-            if next != value.wrappedValue { value.wrappedValue = next }
-        }
-        // Keys and accessibility actions move in value units, so one press is always one increment.
         let move: (Int) -> Void = { steps in
             let next = scale.nudged(value.wrappedValue, by: steps, step: nudge)
             if next != value.wrappedValue { value.wrappedValue = next }
@@ -322,28 +325,23 @@ struct PictureAdjustmentControls: View {
                 onEditingChanged(false)
             }
         }
-        let resetBinding = Binding(get: { value.wrappedValue }, set: { _ in reset() })
         let focused = focusedControl == palette
         let fullKeyboardAccess = NSApp.isFullKeyboardAccessEnabled
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 5) {
-                Text(title).font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(focused && !fullKeyboardAccess ? LuttyTheme.accent : LuttyTheme.primary)
-                Spacer()
-                Text(displayValue)
-                    .font(LuttyTheme.secondaryFont.monospacedDigit().weight(hasOffset ? .semibold : .regular))
-                    .foregroundStyle(hasOffset ? LuttyTheme.primary : LuttyTheme.secondary)
-            }
-            .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
-            // The gap above the slider belongs to the title, so no point between them misses both.
-            .padding(.bottom, 2)
-            .contentShape(Rectangle())
-            .overlay {
-                // Click focuses the row for arrow keys; double-click resets to neutral (`UX-055`).
-                StyleTilePointer(single: { _ in focusedControl = palette }, double: { reset() })
-                    .accessibilityHidden(true)
-            }
-            Slider(value: position, in: scale.range, label: { Text(title) }, onEditingChanged: { editing in
+        let resolvedAccent = accent ?? LuttyTheme.railAccent(for: .looks)
+        let isBipolar = baseScale != .amount || isShotDelta
+
+        return LuttyScrubberPill(
+            title: title,
+            value: value,
+            scale: scale,
+            step: step,
+            keyStep: nudge,
+            displayValue: displayValue,
+            accent: resolvedAccent,
+            isBipolar: isBipolar,
+            isFocused: focused,
+            onFocus: { focusedControl = palette },
+            onEditingChanged: { editing in
                 if editing {
                     focusedControl = palette
                     draggedScales.scales[palette] = scale
@@ -351,28 +349,12 @@ struct PictureAdjustmentControls: View {
                     draggedScales.scales.removeValue(forKey: palette)
                 }
                 onEditingChanged(editing)
-            })
-                .labelsHidden()
-                .accessibilityValue(displayValue)
-                .accessibilityAdjustableAction { direction in
-                    switch direction {
-                    case .increment: move(1)
-                    case .decrement: move(-1)
-                    @unknown default: break
-                    }
-                }
-                .accessibilityAction(named: "Reset \(title)", reset)
-                .modifier(OptionalAccessibilityAction(name: runAuto == nil ? nil : "Auto \(title)", action: runAuto))
-                // The row below takes keyboard focus, so the slider is not a second stop with its own arrow steps.
-                .focusable(false)
-                .sliderReset(title, value: resetBinding, to: scale.neutral,
-                             defaultLabel: control == .exposure ? "0 EV" : "0%",
-                             undoable: true)
-        }
-        .contentShape(Rectangle())
+            },
+            onReset: reset
+        )
+        .modifier(OptionalAccessibilityAction(name: runAuto == nil ? nil : "Auto \(title)", action: runAuto))
         .focusable(interactions: .edit)
         .focused($focusedControl, equals: palette)
-        // Without Full Keyboard Access the system ring would appear on every drag; the accent title shows focus.
         .focusEffectDisabled(!fullKeyboardAccess)
         .onKeyPress(phases: [.down, .repeat]) { press in
             let steps = press.modifiers.contains(.shift) ? 10 : 1
@@ -383,7 +365,6 @@ struct PictureAdjustmentControls: View {
             case .end: value.wrappedValue = scale.range.upperBound
             default: return .ignored
             }
-            // Like the other sliders, a run of key presses settles into one recorded step after a pause.
             return .handled
         }
         .contextMenu {
@@ -405,8 +386,8 @@ struct PictureAdjustmentControls: View {
         note: String?
     ) -> String {
         let keyHint = control == .exposure
-            ? "Arrow keys: 0.1 EV · Shift-arrow: 1 EV · Double-click label resets."
-            : "Arrow keys: 1% · Shift-arrow: 10% · Double-click label resets."
+            ? "Drag or scroll pill (⌥ fine) · Arrow keys: 0.1 EV · Double-click resets."
+            : "Drag or scroll pill (⌥ fine) · Arrow keys: 1% · Double-click resets."
         let autoHint = (hasAuto && auto != nil) ? " Right-click for Auto \(auto!.title)." : ""
         let combined = "\(base)\n\(keyHint)\(autoHint)"
         return note.map { combined + "\n\nAuto Adjust: " + $0 } ?? combined
