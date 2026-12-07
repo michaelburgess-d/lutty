@@ -401,3 +401,168 @@ public enum FrameProcessingEstimator {
         )
     }
 }
+
+/// Apple Super Resolution system asset (macOS-managed download; not a ModelStore model).
+public enum SuperResolutionAsset {
+    /// Coordinates single-resume delivery between the completion callback, task cancellation,
+    /// and monotonic progress polling so the continuation can neither leak nor double-resume.
+    private final class DownloadWaiter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, Error>?
+        private var terminalResult: Result<Void, Error>?
+        private var cancelled = false
+        private var lastReportedProgress = -1.0
+
+        /// Installs `continuation`; returns `true` if waiting should start, or `false` if already
+        /// completed/cancelled (in which case `continuation` is resumed immediately).
+        func install(_ continuation: CheckedContinuation<Void, Error>) -> Bool {
+            let immediate: Result<Void, Error>?
+            lock.lock()
+            if let result = terminalResult {
+                immediate = result
+            } else if cancelled {
+                immediate = .failure(CancellationError())
+            } else {
+                self.continuation = continuation
+                immediate = nil
+            }
+            lock.unlock()
+            if let immediate {
+                continuation.resume(with: immediate)
+                return false
+            }
+            return true
+        }
+
+        func complete(with result: Result<Void, Error>) {
+            let cont: CheckedContinuation<Void, Error>?
+            lock.lock()
+            if terminalResult == nil {
+                terminalResult = result
+            }
+            cont = continuation
+            continuation = nil
+            lock.unlock()
+            cont?.resume(with: result)
+        }
+
+        func cancel() {
+            let cont: CheckedContinuation<Void, Error>?
+            lock.lock()
+            cancelled = true
+            if terminalResult == nil {
+                terminalResult = .failure(CancellationError())
+            }
+            cont = continuation
+            continuation = nil
+            lock.unlock()
+            cont?.resume(throwing: CancellationError())
+        }
+
+        func reportProgress(_ raw: Double, to onProgress: (@Sendable (Double) -> Void)?) {
+            guard let onProgress, raw.isFinite else { return }
+            let clamped = min(1.0, max(0.0, raw))
+            let shouldReport: Bool
+            lock.lock()
+            if clamped > lastReportedProgress && terminalResult == nil && !cancelled {
+                lastReportedProgress = clamped
+                shouldReport = true
+            } else {
+                shouldReport = false
+            }
+            lock.unlock()
+            if shouldReport {
+                onProgress(clamped)
+            }
+        }
+
+        func reportReady(to onProgress: (@Sendable (Double) -> Void)?) {
+            guard let onProgress else { return }
+            let shouldReport: Bool
+            lock.lock()
+            if lastReportedProgress < 1.0 && !cancelled {
+                lastReportedProgress = 1.0
+                shouldReport = true
+            } else {
+                shouldReport = false
+            }
+            lock.unlock()
+            if shouldReport {
+                onProgress(1.0)
+            }
+        }
+    }
+
+    /// "ready" | "download-required" | "downloading" | "unsupported" (matches probe()).
+    public static func status() -> String {
+        let capability = FrameProcessingCapabilities.probe().superResolution
+        return capability.available ? (capability.assetStatus ?? "unsupported") : "unsupported"
+    }
+
+    /// Downloads the system asset, reporting fraction available (0...1) as it changes.
+    /// Returns immediately when already ready. Throws LuttyError on unsupported/failure.
+    /// Cancellation stops waiting; macOS may still finish the install in the background.
+    public static func download(onProgress: (@Sendable (Double) -> Void)? = nil) async throws {
+        guard #available(macOS 26.0, *),
+              VTSuperResolutionScalerConfiguration.isSupported else {
+            throw LuttyError.message("Super Resolution requires macOS 26 on supported hardware.")
+        }
+
+        let scaleFactor = VTSuperResolutionScalerConfiguration.supportedScaleFactors.first ?? 4
+        guard let configuration = VTSuperResolutionScalerConfiguration(
+            frameWidth: 960,
+            frameHeight: 540,
+            scaleFactor: scaleFactor,
+            inputType: .video,
+            usePrecomputedFlow: false,
+            qualityPrioritization: .normal,
+            revision: VTSuperResolutionScalerConfiguration.defaultRevision
+        ) else {
+            throw LuttyError.message("Super Resolution is unavailable on this Mac.")
+        }
+
+        if configuration.configurationModelStatus == .ready {
+            onProgress?(1.0)
+            return
+        }
+
+        try Task.checkCancellation()
+
+        let waiter = DownloadWaiter()
+        let pollTask = Task {
+            while !Task.isCancelled {
+                waiter.reportProgress(
+                    Double(configuration.configurationModelPercentageAvailable),
+                    to: onProgress
+                )
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        defer { pollTask.cancel() }
+
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                guard waiter.install(continuation) else {
+                    return
+                }
+                configuration.downloadConfigurationModel { error in
+                    if let error {
+                        waiter.complete(with: .failure(
+                            LuttyError.message("Super Resolution download failed: \(error.localizedDescription)")
+                        ))
+                    } else {
+                        waiter.complete(with: .success(()))
+                    }
+                }
+            }
+        } onCancel: {
+            pollTask.cancel()
+            waiter.cancel()
+        }
+
+        guard configuration.configurationModelStatus == .ready else {
+            throw LuttyError.message("Super Resolution download did not leave the asset ready.")
+        }
+        waiter.reportReady(to: onProgress)
+    }
+}

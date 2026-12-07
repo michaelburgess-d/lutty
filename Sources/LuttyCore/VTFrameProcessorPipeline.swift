@@ -83,6 +83,18 @@ final class VTFrameProcessorPipeline {
         let usePrecomputedFlow: Bool
     }
 
+    private struct TemporalDenoiseSessionKey: Equatable {
+        let width: Int
+        let height: Int
+        let sourcePixelFormat: OSType
+    }
+
+    private struct SuperResolutionSessionKey: Equatable {
+        let width: Int
+        let height: Int
+        let scaleFactor: Int
+    }
+
     private struct SessionSlot<Key: Equatable> {
         var key: Key?
         var processorStorage: AnyObject?
@@ -116,6 +128,11 @@ final class VTFrameProcessorPipeline {
     private var flowSlot = SessionSlot<FlowSessionKey>()
     private var frcSlot = SessionSlot<FRCSessionKey>()
     private var blurSlot = SessionSlot<MotionBlurSessionKey>()
+    private var temporalDenoiseSlot = SessionSlot<TemporalDenoiseSessionKey>()
+    private var superResolutionSlot = SessionSlot<SuperResolutionSessionKey>()
+    private var superResolutionPreviousInputFrameStorage: AnyObject?  // VTFrameProcessorFrame when available
+    private var superResolutionPreviousOutputFrameStorage: AnyObject? // VTFrameProcessorFrame when available
+    private var pixelTransferSession: VTPixelTransferSession?
 
     init() {}
 
@@ -127,6 +144,18 @@ final class VTFrameProcessorPipeline {
         flowSlot.end()
         frcSlot.end()
         blurSlot.end()
+        temporalDenoiseSlot.end()
+        superResolutionSlot.end()
+        clearSuperResolutionHistory()
+        if let pixelTransferSession {
+            VTPixelTransferSessionInvalidate(pixelTransferSession)
+            self.pixelTransferSession = nil
+        }
+    }
+
+    private func clearSuperResolutionHistory() {
+        superResolutionPreviousInputFrameStorage = nil
+        superResolutionPreviousOutputFrameStorage = nil
     }
 
     func opticalFlow(
@@ -548,6 +577,311 @@ final class VTFrameProcessorPipeline {
         return output.transformed(by: CGAffineTransform(translationX: targetRect.minX, y: targetRect.minY))
     }
 
+    /// Temporal noise reduction (macOS 26+). `previous`/`next` are in ascending presentation-time order.
+    /// `strength` 0...1 -> `filterStrength`. Returns `nil` when unsupported/invalid/timed out.
+    func temporalDenoise(
+        current: CIImage,
+        currentTime: CMTime,
+        previous: [(image: CIImage, time: CMTime)],
+        next: [(image: CIImage, time: CMTime)],
+        strength: Double,
+        isDiscontinuity: Bool,
+        context: CIContext
+    ) -> CIImage? {
+        guard #available(macOS 26.0, *),
+              VTTemporalNoiseFilterConfiguration.isSupported,
+              strength.isFinite else {
+            return nil
+        }
+
+        let clampedStrength = min(1.0, max(0.0, strength))
+        guard clampedStrength > 0 else {
+            return nil
+        }
+
+        guard let (targetRect, width, height) = validatedIntegralExtent(current) else {
+            return nil
+        }
+
+        var validatedPrevious: [(image: CIImage, rect: CGRect, time: CMTime)] = []
+        validatedPrevious.reserveCapacity(previous.count)
+        for entry in previous {
+            guard let (rect, w, h) = validatedIntegralExtent(entry.image),
+                  w == width, h == height else {
+                return nil
+            }
+            validatedPrevious.append((entry.image, rect, entry.time))
+        }
+
+        var validatedNext: [(image: CIImage, rect: CGRect, time: CMTime)] = []
+        validatedNext.reserveCapacity(next.count)
+        for entry in next {
+            guard let (rect, w, h) = validatedIntegralExtent(entry.image),
+                  w == width, h == height else {
+                return nil
+            }
+            validatedNext.append((entry.image, rect, entry.time))
+        }
+
+        // Fail closed: only use formats we can populate exactly (a known uncompressed format,
+        // or a compressed format with a known uncompressed staging equivalent). Rendering
+        // directly into an unmapped compressed surface corrupts gradients (see staging helper).
+        guard let sourcePixelFormat = VTTemporalNoiseFilterConfiguration.supportedSourcePixelFormats.first(where: { candidate in
+            uncompressedStagingFormat(for: candidate) != nil
+                || candidate == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                || candidate == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                || candidate == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                || candidate == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        }) else {
+            return nil
+        }
+
+        guard let (processor, configuration) = ensureTemporalDenoiseSession(
+            width: width,
+            height: height,
+            sourcePixelFormat: sourcePixelFormat
+        ) else {
+            return nil
+        }
+
+        let cappedPrevious: [(image: CIImage, rect: CGRect, time: CMTime)]
+        if let maxPrevious = configuration.previousFrameCount {
+            cappedPrevious = maxPrevious > 0 ? Array(validatedPrevious.suffix(maxPrevious)) : []
+        } else {
+            cappedPrevious = validatedPrevious
+        }
+
+        let cappedNext: [(image: CIImage, rect: CGRect, time: CMTime)]
+        if let maxNext = configuration.nextFrameCount {
+            cappedNext = maxNext > 0 ? Array(validatedNext.prefix(maxNext)) : []
+        } else {
+            cappedNext = validatedNext
+        }
+
+        guard !cappedPrevious.isEmpty || !cappedNext.isEmpty else {
+            return nil
+        }
+
+        let originBounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let sourceAttrs = configuration.sourcePixelBufferAttributes
+
+        let currentAtOrigin = current.transformed(by: CGAffineTransform(translationX: -targetRect.minX, y: -targetRect.minY))
+        guard let currentPrepared = renderTemporalDenoiseInputBuffer(
+            currentAtOrigin,
+            bounds: originBounds,
+            width: width,
+            height: height,
+            pixelFormat: sourcePixelFormat,
+            attributes: sourceAttrs,
+            context: context
+        ),
+        let currentFrame = VTFrameProcessorFrame(buffer: currentPrepared, presentationTimeStamp: currentTime) else {
+            return nil
+        }
+
+        var previousFrames: [VTFrameProcessorFrame] = []
+        previousFrames.reserveCapacity(cappedPrevious.count)
+        for entry in cappedPrevious {
+            let atOrigin = entry.image.transformed(by: CGAffineTransform(translationX: -entry.rect.minX, y: -entry.rect.minY))
+            guard let prepared = renderTemporalDenoiseInputBuffer(
+                atOrigin,
+                bounds: originBounds,
+                width: width,
+                height: height,
+                pixelFormat: sourcePixelFormat,
+                attributes: sourceAttrs,
+                context: context
+            ),
+            let frame = VTFrameProcessorFrame(buffer: prepared, presentationTimeStamp: entry.time) else {
+                return nil
+            }
+            previousFrames.append(frame)
+        }
+
+        var nextFrames: [VTFrameProcessorFrame] = []
+        nextFrames.reserveCapacity(cappedNext.count)
+        for entry in cappedNext {
+            let atOrigin = entry.image.transformed(by: CGAffineTransform(translationX: -entry.rect.minX, y: -entry.rect.minY))
+            guard let prepared = renderTemporalDenoiseInputBuffer(
+                atOrigin,
+                bounds: originBounds,
+                width: width,
+                height: height,
+                pixelFormat: sourcePixelFormat,
+                attributes: sourceAttrs,
+                context: context
+            ),
+            let frame = VTFrameProcessorFrame(buffer: prepared, presentationTimeStamp: entry.time) else {
+                return nil
+            }
+            nextFrames.append(frame)
+        }
+
+        let destAttrs = configuration.destinationPixelBufferAttributes
+        let destSpec = flowBufferSpec(
+            from: destAttrs,
+            fallbackWidth: width,
+            fallbackHeight: height,
+            fallbackFormat: sourcePixelFormat
+        )
+        guard let destinationBuffer = allocatePixelBuffer(
+            width: destSpec.width,
+            height: destSpec.height,
+            pixelFormat: destSpec.pixelFormat,
+            requiredAttributes: destAttrs
+        ) else {
+            return nil
+        }
+        attachRec709ColorMetadata(to: destinationBuffer)
+
+        guard let destFrame = VTFrameProcessorFrame(buffer: destinationBuffer, presentationTimeStamp: currentTime) else {
+            return nil
+        }
+
+        guard let parameters = VTTemporalNoiseFilterParameters(
+            sourceFrame: currentFrame,
+            nextFrames: nextFrames,
+            previousFrames: previousFrames,
+            destinationFrame: destFrame,
+            filterStrength: Float(clampedStrength),
+            hasDiscontinuity: isDiscontinuity || !temporalDenoiseSlot.hasSubmitted
+        ) else {
+            return nil
+        }
+
+        guard runProcess(
+            processor: processor,
+            parameters: parameters,
+            retainedOutputs: [destinationBuffer],
+            slot: &temporalDenoiseSlot
+        ) else {
+            return nil
+        }
+
+        temporalDenoiseSlot.hasSubmitted = true
+        temporalDenoiseSlot.lastPair = (cappedPrevious.last?.time ?? .invalid, cappedNext.first?.time ?? .invalid)
+        let output = CIImage(cvPixelBuffer: destinationBuffer)
+            .cropped(to: originBounds)
+        return output.transformed(by: CGAffineTransform(translationX: targetRect.minX, y: targetRect.minY))
+    }
+
+    /// Super resolution (macOS 26+, 4x on current hardware). Stateful: retains previous input/output
+    /// for sequential submission; pass `isDiscontinuity` at cuts. Returns an image at origin (0, 0)
+    /// scaled by the configuration's scale factor (downstream placement aligns by extent),
+    /// or `nil` when unsupported, asset not ready, oversize (> 1920x1080), or timed out.
+    func superResolve(
+        _ image: CIImage,
+        time: CMTime,
+        isDiscontinuity: Bool,
+        context: CIContext
+    ) -> CIImage? {
+        guard #available(macOS 26.0, *),
+              VTSuperResolutionScalerConfiguration.isSupported else {
+            return nil
+        }
+
+        guard let scaleFactor = VTSuperResolutionScalerConfiguration.supportedScaleFactors.first,
+              scaleFactor > 0 else {
+            return nil
+        }
+
+        guard let (targetRect, width, height) = validatedIntegralExtent(image),
+              width <= 1920, height <= 1080 else {
+            return nil
+        }
+
+        guard let (processor, configuration) = ensureSuperResolutionSession(
+            width: width,
+            height: height,
+            scaleFactor: scaleFactor
+        ) else {
+            return nil
+        }
+
+        guard configuration.configurationModelStatus == .ready else {
+            return nil
+        }
+
+        guard let pixelFormat = preferredPixelFormat(from: configuration.supportedPixelFormats) else {
+            return nil
+        }
+
+        let originBounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let imageAtOrigin = image.transformed(by: CGAffineTransform(translationX: -targetRect.minX, y: -targetRect.minY))
+        guard let inputPrepared = renderInputBuffer(
+            imageAtOrigin,
+            bounds: originBounds,
+            width: width,
+            height: height,
+            pixelFormat: pixelFormat,
+            attributes: configuration.sourcePixelBufferAttributes,
+            context: context
+        ),
+        let currentFrame = VTFrameProcessorFrame(buffer: inputPrepared, presentationTimeStamp: time) else {
+            return nil
+        }
+
+        let destAttrs = configuration.destinationPixelBufferAttributes
+        let destSpec = flowBufferSpec(
+            from: destAttrs,
+            fallbackWidth: width * scaleFactor,
+            fallbackHeight: height * scaleFactor,
+            fallbackFormat: pixelFormat
+        )
+        guard let destinationBuffer = allocatePixelBuffer(
+            width: destSpec.width,
+            height: destSpec.height,
+            pixelFormat: destSpec.pixelFormat,
+            requiredAttributes: destAttrs
+        ),
+        let destFrame = VTFrameProcessorFrame(buffer: destinationBuffer, presentationTimeStamp: time) else {
+            return nil
+        }
+
+        if isDiscontinuity {
+            clearSuperResolutionHistory()
+        }
+
+        let previousInput = superResolutionPreviousInputFrameStorage as? VTFrameProcessorFrame
+        let previousOutput = superResolutionPreviousOutputFrameStorage as? VTFrameProcessorFrame
+        let useSequential = !isDiscontinuity
+            && superResolutionSlot.hasSubmitted
+            && previousInput != nil
+            && previousOutput != nil
+        let submissionMode: VTSuperResolutionScalerParameters.SubmissionMode = useSequential ? .sequential : .random
+
+        guard let parameters = VTSuperResolutionScalerParameters(
+            sourceFrame: currentFrame,
+            previousFrame: useSequential ? previousInput : nil,
+            previousOutputFrame: useSequential ? previousOutput : nil,
+            opticalFlow: nil,
+            submissionMode: submissionMode,
+            destinationFrame: destFrame
+        ) else {
+            return nil
+        }
+
+        guard runProcess(
+            processor: processor,
+            parameters: parameters,
+            retainedOutputs: [destinationBuffer],
+            slot: &superResolutionSlot
+        ) else {
+            clearSuperResolutionHistory()
+            return nil
+        }
+
+        superResolutionSlot.hasSubmitted = true
+        superResolutionPreviousInputFrameStorage = currentFrame
+        superResolutionPreviousOutputFrameStorage = destFrame
+        let destBounds = CGRect(x: 0, y: 0, width: destSpec.width, height: destSpec.height)
+        // VTSuperResolutionScaler leaves the alpha channel of 64RGBAHalf outputs as NaN;
+        // set alpha to 1.0 so downstream Core Image color matching/premultiplication stays opaque.
+        return CIImage(cvPixelBuffer: destinationBuffer, options: [.colorSpace: GradeEngine.rec709])
+            .settingAlphaOne(in: destBounds)
+            .cropped(to: destBounds)
+    }
+
     // MARK: - Session Management
 
     @available(macOS 15.4, *)
@@ -687,6 +1021,88 @@ final class VTFrameProcessorPipeline {
         return (processor, config)
     }
 
+    @available(macOS 26.0, *)
+    private func ensureTemporalDenoiseSession(
+        width: Int,
+        height: Int,
+        sourcePixelFormat: OSType
+    ) -> (VTFrameProcessor, VTTemporalNoiseFilterConfiguration)? {
+        let key = TemporalDenoiseSessionKey(
+            width: width,
+            height: height,
+            sourcePixelFormat: sourcePixelFormat
+        )
+        if temporalDenoiseSlot.key == key,
+           let processor = temporalDenoiseSlot.processorStorage as? VTFrameProcessor,
+           let config = temporalDenoiseSlot.configurationStorage as? VTTemporalNoiseFilterConfiguration {
+            return (processor, config)
+        }
+        temporalDenoiseSlot.end()
+        guard let config = VTTemporalNoiseFilterConfiguration(
+            frameWidth: width,
+            frameHeight: height,
+            sourcePixelFormat: sourcePixelFormat
+        ) else {
+            return nil
+        }
+        let processor = VTFrameProcessor()
+        do {
+            try processor.startSession(configuration: config)
+        } catch {
+            return nil
+        }
+        temporalDenoiseSlot.processorStorage = processor
+        temporalDenoiseSlot.configurationStorage = config
+        temporalDenoiseSlot.key = key
+        temporalDenoiseSlot.resetSubmissionHistory()
+        return (processor, config)
+    }
+
+    @available(macOS 26.0, *)
+    private func ensureSuperResolutionSession(
+        width: Int,
+        height: Int,
+        scaleFactor: Int
+    ) -> (VTFrameProcessor, VTSuperResolutionScalerConfiguration)? {
+        let key = SuperResolutionSessionKey(
+            width: width,
+            height: height,
+            scaleFactor: scaleFactor
+        )
+        if superResolutionSlot.key == key,
+           let processor = superResolutionSlot.processorStorage as? VTFrameProcessor,
+           let config = superResolutionSlot.configurationStorage as? VTSuperResolutionScalerConfiguration {
+            return (processor, config)
+        }
+        superResolutionSlot.end()
+        clearSuperResolutionHistory()
+        guard let config = VTSuperResolutionScalerConfiguration(
+            frameWidth: width,
+            frameHeight: height,
+            scaleFactor: scaleFactor,
+            inputType: .video,
+            usePrecomputedFlow: false,
+            qualityPrioritization: .normal,
+            revision: VTSuperResolutionScalerConfiguration.defaultRevision
+        ) else {
+            return nil
+        }
+        guard config.configurationModelStatus == .ready else {
+            return nil
+        }
+        let processor = VTFrameProcessor()
+        do {
+            try processor.startSession(configuration: config)
+        } catch {
+            return nil
+        }
+        superResolutionSlot.processorStorage = processor
+        superResolutionSlot.configurationStorage = config
+        superResolutionSlot.key = key
+        superResolutionSlot.resetSubmissionHistory()
+        return (processor, config)
+    }
+
     // MARK: - Execution & Pixel Buffer Helpers
 
     @available(macOS 15.4, *)
@@ -777,6 +1193,94 @@ final class VTFrameProcessorPipeline {
         }
 
         return (width, height, pixelFormat)
+    }
+
+    private func attachRec709ColorMetadata(to buffer: CVPixelBuffer) {
+        let attachments: [CFString: Any] = [
+            kCVImageBufferColorPrimariesKey: kCVImageBufferColorPrimaries_ITU_R_709_2,
+            kCVImageBufferTransferFunctionKey: kCVImageBufferTransferFunction_ITU_R_709_2,
+            kCVImageBufferYCbCrMatrixKey: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+        ]
+        CVBufferSetAttachments(buffer, attachments as CFDictionary, .shouldPropagate)
+    }
+
+    private func ensurePixelTransferSession() -> VTPixelTransferSession? {
+        if let pixelTransferSession {
+            return pixelTransferSession
+        }
+        var session: VTPixelTransferSession?
+        let status = VTPixelTransferSessionCreate(
+            allocator: kCFAllocatorDefault,
+            pixelTransferSessionOut: &session
+        )
+        guard status == noErr, let session else {
+            return nil
+        }
+        pixelTransferSession = session
+        return session
+    }
+
+    /// Returns the matching uncompressed YCbCr staging format when `pixelFormat` is a compressed
+    /// surface. `CIContext.render` directly into Apple HTPC-compressed surfaces (`&8v0`) corrupts
+    /// gradients across tile boundaries, whereas rendering to uncompressed `420v`/`420f` and
+    /// transferring via `VTPixelTransferSession` produces bit-exact compressed surfaces.
+    private func uncompressedStagingFormat(for pixelFormat: OSType) -> OSType? {
+        switch pixelFormat {
+        case kCVPixelFormatType_Lossless_420YpCbCr8BiPlanarVideoRange,
+             kCVPixelFormatType_Lossy_420YpCbCr8BiPlanarVideoRange:
+            return kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        case kCVPixelFormatType_Lossless_420YpCbCr8BiPlanarFullRange,
+             kCVPixelFormatType_Lossy_420YpCbCr8BiPlanarFullRange:
+            return kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        case kCVPixelFormatType_Lossless_420YpCbCr10PackedBiPlanarVideoRange,
+             kCVPixelFormatType_Lossy_420YpCbCr10PackedBiPlanarVideoRange:
+            return kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        case kCVPixelFormatType_Lossless_420YpCbCr10PackedBiPlanarFullRange:
+            return kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        default:
+            return nil
+        }
+    }
+
+    private func renderTemporalDenoiseInputBuffer(
+        _ image: CIImage,
+        bounds: CGRect,
+        width: Int,
+        height: Int,
+        pixelFormat: OSType,
+        attributes: [String: Any],
+        context: CIContext
+    ) -> CVPixelBuffer? {
+        guard let target = allocatePixelBuffer(
+            width: width,
+            height: height,
+            pixelFormat: pixelFormat,
+            requiredAttributes: attributes
+        ) else {
+            return nil
+        }
+        attachRec709ColorMetadata(to: target)
+
+        if let stagingFormat = uncompressedStagingFormat(for: pixelFormat) {
+            guard let staging = allocatePixelBuffer(
+                width: width,
+                height: height,
+                pixelFormat: stagingFormat,
+                requiredAttributes: [:]
+            ),
+            let transferSession = ensurePixelTransferSession() else {
+                return nil
+            }
+            attachRec709ColorMetadata(to: staging)
+            context.render(image, to: staging, bounds: bounds, colorSpace: GradeEngine.rec709)
+            guard VTPixelTransferSessionTransferImage(transferSession, from: staging, to: target) == noErr else {
+                return nil
+            }
+            return target
+        }
+
+        context.render(image, to: target, bounds: bounds, colorSpace: GradeEngine.rec709)
+        return target
     }
 
     private func renderInputBuffer(
