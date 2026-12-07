@@ -2,6 +2,13 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## v1.3.0 — 2026-12-07
+
+- **Unified Styles Tab (`Look | TouchUp | Frame`)** — Consolidated the separate Styles and Picture rail tabs into one Styles tab with Look, TouchUp, and Frame masthead sub-tabs and a single unified Canvas Mode Bar with inline brush controls. <!-- whats-new try:page:looks -->
+- **Multi-LUT Base Stacking & Non-Destructive Styles Palette** — Added an inline Active Looks stack right beneath the Styles Palette with per-LUT strength sliders, reorder, visibility, and hover `+ Stack` controls, while keeping single-click palette selection non-destructive to Local Masks. <!-- whats-new try:page:looks -->
+- **Hybrid Local Masks, Drill-In Inspector & Unified `+ Add Mask`** — Lifted the hybrid-layer restriction so any Local Mask can combine Style, Adjustments, and Texture under one Strength slider, introduced a calm Whole Picture ↔ Mask drill-in view with a 5-choice `+ Add Mask` chooser (`Subject`, `Select Object`, `Brush`, `Depth`, `People & Sky`) and one `Follow Motion` video tracking toggle, and retired the duplicate Object Tracking section. <!-- whats-new try:page:looks -->
+- **Clean 3-Mode TouchUp & Migrated Brush Presets** — Migrated Dodge, Burn, Sponge, Clarity, Sharpen, and Soften into 1-click editable Local Mask Brush Presets in Look (with `lutty-cli style layers add-adjustment --preset` parity), focused TouchUp Retouch on three pixel-repair modes (`Remove`, `Clone & Repair` with plain-English Blend Texture vs Exact Copy, and `Skin & Eyes`) with collapsible grouped edit history, and paired Retouch with Depth Effects alongside a dedicated Frame sub-tab for Crop, Perspective, and Stabilisation. <!-- whats-new try:page:touchup -->
+
 ## v1.2.1 — 2026-12-07
 
 - **Reliable Frame-0 Auto-Tracking & Live Preview Progress** — Fixed auto-tracking bailing out if playback/scrubbing moved before initial mask resolution finished, added anchor-relative luminance appearance gating so tracking follows objects that leap between stalks (like the bee on frame 0 of Lavender-Rec709), prevented background refreshes from overwriting tracked video masks, auto-started tracking when applying a style to an untracked object, and added a live tracking progress pill directly on the video preview.
