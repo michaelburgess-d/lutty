@@ -1,5 +1,6 @@
 import LuttyCore
 import SwiftUI
+import LuttyTimeline
 
 /// Shared-tray transport bar (`PreviewLayout.transportHeight` = 34 pt) for `Record › Composite`.
 /// Observes `CompositePlaybackEngine` directly so 60 Hz playhead ticks only re-render the transport bar.

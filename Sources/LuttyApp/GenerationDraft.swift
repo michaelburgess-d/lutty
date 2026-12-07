@@ -1,6 +1,7 @@
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyGeneration
 
 @MainActor
 final class GenerationDraft: ObservableObject {

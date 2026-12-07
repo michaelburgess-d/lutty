@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import LuttyCore
+import LuttyRecord
 
 enum WorkspaceInteraction {
     struct Key: Decodable {

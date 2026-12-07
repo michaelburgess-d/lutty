@@ -1,4 +1,5 @@
 import LuttyCore
+import LuttyGeneration
 
 extension GenerationKind {
     var noun: String {

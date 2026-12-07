@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyTimeline
 
 /// Observable UI state for an `NLETimelineView` instance (zoom, scroll, snapping, hover, snap guide, transition selection).
 @MainActor

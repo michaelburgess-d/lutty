@@ -7,6 +7,7 @@ import Foundation
 import Testing
 import simd
 @testable import LuttyCore
+@testable import LuttyGeneration
 
 // Viewer and export must render the same pixels. These tests render one frame through the viewer
 // recipe (`ViewerRenderFrame`, `VideoFrameGeometry`) and the export recipe (`ProductionExport.render`,

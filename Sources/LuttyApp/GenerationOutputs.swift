@@ -4,6 +4,7 @@ import ImageIO
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyGeneration
 
 /// The selected generation job rendered directly inside the shared preview stage (plan 57 E). Shows the selected
 /// output file on the black canvas (still image or video player) or a clean status placeholder while submitting,

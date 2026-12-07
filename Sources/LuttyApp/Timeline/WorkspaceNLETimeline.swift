@@ -3,6 +3,7 @@ import CoreMedia
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyTimeline
 
 @MainActor
 extension Workspace {

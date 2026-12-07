@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import LuttyCore
 import os
+import LuttyRecord
 
 /// Dedicated `NSWindow` subclass identifying Lutty Stream's shareable output window so
 /// picker-based screen capture exclusion never hides Stream's output from meeting apps.

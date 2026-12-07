@@ -2,6 +2,7 @@ import CoreImage
 import CoreMedia
 import Foundation
 import LuttyCore
+import LuttyTimeline
 
 extension WorkspaceOperation {
     func renderFrame() async throws -> [String: Any] {

@@ -12,6 +12,7 @@ struct LuttyCLI {
     ]
 
     static func main() async {
+        LuttyBuiltInPlugins.registerAll()
         var args = CommandLine.arguments.dropFirst()
         var forceJSON = false
         var workspace: String?

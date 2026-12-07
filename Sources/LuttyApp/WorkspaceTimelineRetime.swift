@@ -1,5 +1,6 @@
 import AVFoundation
 import LuttyCore
+import LuttyTimeline
 
 /// Committed timeline speed, speed-ramp, high-FPS conform, and freeze-frame edits (Plan 42).
 /// Review speed stays on the transport.

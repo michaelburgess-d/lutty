@@ -2,6 +2,7 @@ import Foundation
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyRecord
 
 extension ShortcutScope {
     /// Human-readable scope badge shown in Settings › Shortcuts and exported cheat sheets (`UX-123`).

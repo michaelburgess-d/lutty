@@ -1,6 +1,7 @@
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyGeneration
 
 extension View {
     /// Loads the selected model's details and drops a stale quote whenever the request changes.

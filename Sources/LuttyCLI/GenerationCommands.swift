@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyGeneration
 
 enum GenerationCommands {
     static func run(_ command: Invocation, workspace: String?) async throws -> Any {

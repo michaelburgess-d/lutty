@@ -117,9 +117,10 @@ benchmark() {
 }
 
 if [[ $mode == release ]]; then
-    benchmark release-arm64 "${lutty_release_build_args[@]}"
+    benchmark release-arm64-app "${lutty_release_build_args[@]}" --product Lutty
+    benchmark release-arm64-cli "${lutty_release_build_args[@]}" --product lutty-cli
 else
-    for target in LuttyCore LuttyApp LuttyCLI LuttyCoreTests; do
+    for target in LuttyFoundation LuttyCore LuttyGeneration LuttyTimeline LuttyRecord LuttyApp LuttyCLI LuttyCoreTests; do
         benchmark "$target" --target "$target"
     done
 fi

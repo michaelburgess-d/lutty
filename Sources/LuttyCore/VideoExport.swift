@@ -976,7 +976,7 @@ private final class ExportFrames {
 }
 
 /// Shared AAC codec/bitrate validation, HE-AAC selection, sample-rate preservation, and passthrough eligibility.
-enum AudioExportConfig {
+package enum AudioExportConfig {
     struct AACEncodeSettings: Equatable, Sendable {
         let formatID: AudioFormatID
         let sampleRate: Double
@@ -986,7 +986,7 @@ enum AudioExportConfig {
     }
 
     /// An HE-AAC sample entry can describe its half-rate LC core.
-    static func decodedFormat(of format: CMAudioFormatDescription) -> AudioStreamBasicDescription? {
+    package static func decodedFormat(of format: CMAudioFormatDescription) -> AudioStreamBasicDescription? {
         CMAudioFormatDescriptionGetRichestDecodableFormat(format)?.pointee.mASBD
             ?? CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee
     }
@@ -1247,11 +1247,6 @@ enum AudioDownmixer {
             return label >> 16 == 1
         }
     }
-}
-
-final class UncheckedBox<Value>: @unchecked Sendable {
-    let value: Value
-    init(_ value: Value) { self.value = value }
 }
 
 /// The reader may block inside AVFoundation. A separate serial queue drains only

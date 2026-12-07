@@ -1,6 +1,7 @@
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyGeneration
 
 /// The model groups a person curates in Settings ▸ AI. AI Generation shows at most six models per group.
 ///

@@ -1,6 +1,7 @@
 import AVFoundation
 import LuttyCore
 import SwiftUI
+import LuttyTimeline
 
 /// Anchored popover for constant segment speed, pitch mode, slow-motion frame synthesis,
 /// and interactive speed-ramp editing on a playing timeline section (Plan 42).

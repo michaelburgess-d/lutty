@@ -3,6 +3,7 @@ import CoreMedia
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyTimeline
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct PreviewLayoutTests {

@@ -2,6 +2,7 @@ import AppKit
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyRecord
 
 /// The Record tab's inspector (Plan 82 & Plan 64 UX overhaul): pinned `PrimaryActionHeader` (`● Record ⌘↩`,
 /// live consequence or tappable blocking reason, and live preview pause/resume), then task-ordered sections

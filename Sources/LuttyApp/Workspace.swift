@@ -6,6 +6,7 @@ import ImageIO
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyGeneration
 
 @Observable @MainActor
 private final class PlaybackPosition {

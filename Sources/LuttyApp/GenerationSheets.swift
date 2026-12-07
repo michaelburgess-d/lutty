@@ -1,6 +1,7 @@
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyGeneration
 
 func generationMoney(_ amount: Decimal) -> String {
     amount.formatted(.currency(code: "USD").precision(.fractionLength(2...8)))

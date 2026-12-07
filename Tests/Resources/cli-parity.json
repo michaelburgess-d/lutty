@@ -6396,7 +6396,7 @@
     {
       "kind": "workspaceMethod",
       "id": "SingleClipTimelineOperations.trimEdge",
-      "where": "Sources/LuttyCore/Timeline/SingleClipTimelineOperations.swift:237",
+      "where": "Sources/LuttyTimeline/SingleClipTimelineOperations.swift:237",
       "cli": [
         "timeline trim"
       ],
@@ -6409,7 +6409,7 @@
     {
       "kind": "workspaceMethod",
       "id": "SingleClipTimelineOperations.removeCut",
-      "where": "Sources/LuttyCore/Timeline/SingleClipTimelineOperations.swift:468",
+      "where": "Sources/LuttyTimeline/SingleClipTimelineOperations.swift:468",
       "cli": [
         "timeline remove-cut"
       ],
@@ -6422,7 +6422,7 @@
     {
       "kind": "workspaceMethod",
       "id": "SingleClipTimelineOperations.closeGap",
-      "where": "Sources/LuttyCore/Timeline/SingleClipTimelineOperations.swift:505",
+      "where": "Sources/LuttyTimeline/SingleClipTimelineOperations.swift:505",
       "cli": [
         "timeline close-gap"
       ],
@@ -6659,7 +6659,7 @@
     {
       "kind": "workspaceMethod",
       "id": "RecordPlanSettings.micChannelsAndHDR",
-      "where": "Sources/LuttyCore/Record/RecordPlan.swift:185",
+      "where": "Sources/LuttyRecord/RecordPlan.swift:185",
       "cli": [
         "record devices",
         "record plan",

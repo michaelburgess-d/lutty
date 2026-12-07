@@ -1,6 +1,7 @@
 import AppKit
 import LuttyCore
 import SwiftUI
+import LuttyRecord
 
 /// Shared AppKit key-down monitor view backing both `ShortcutRecorder` and `GlobalCueRecorder`.
 /// Captures non-repeat keyDown events in its hosting window and cleans up its local event monitor on detach.

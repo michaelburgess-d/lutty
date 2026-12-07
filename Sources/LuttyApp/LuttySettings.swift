@@ -2,6 +2,8 @@ import AppKit
 import LuttyCore
 import os
 import SwiftUI
+import LuttyGeneration
+import LuttyRecord
 
 private let settingsLogger = Logger(subsystem: "com.lutty.app", category: "LuttySettings")
 

@@ -32,7 +32,14 @@ import re
 import sys
 import tempfile
 
-SCAN_DIRS = ("Sources/LuttyApp", "Sources/LuttyCore")
+SCAN_DIRS = (
+    "Sources/LuttyApp",
+    "Sources/LuttyFoundation",
+    "Sources/LuttyCore",
+    "Sources/LuttyGeneration",
+    "Sources/LuttyTimeline",
+    "Sources/LuttyRecord",
+)
 
 # Retired display phrases from the Plan 65 glossary (case-sensitive: lowercase copies are search synonyms).
 RETIRED = [
@@ -68,6 +75,7 @@ INTERPOLATION = "\ue000"
 ALLOWLIST = {
     ("Sources/LuttyCore/StylePresets.swift", "Auto"),  # darktable/XMP preset field key, read as data
     ("Sources/LuttyApp/WorkspaceWorkflowGraph.swift", "Input"),  # workflow graph input node, not Input Profile
+    ("Sources/LuttyGeneration/GenerationTypes.swift", "Correct unwanted color casts and gently recover washed-out shadows and highlights. Preserve natural skin tones and lighting."),  # LLM API prompt sent to cloud provider, not user-facing UI
 }
 
 

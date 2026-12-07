@@ -3,6 +3,7 @@ import CoreMedia
 import Foundation
 import ImageIO
 import LuttyCore
+import LuttyTimeline
 
 extension WorkspaceOperation {
     mutating func editAudio() async throws -> (Any, WorkspaceState?) {

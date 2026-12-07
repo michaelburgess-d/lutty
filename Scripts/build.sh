@@ -3,9 +3,9 @@ set -euo pipefail
 source "$(dirname "$0")/build-common.sh"
 
 usage() {
-    printf 'Usage: %s [all|core|app|cli|core-tests]\n' "$0"
+    printf 'Usage: %s [all|foundation|core|generation|timeline|record|app|cli|core-tests|tests]\n' "$0"
     printf '       %s cli --print-bin-path\n' "$0"
-    printf '%s\n' 'core-tests builds the test bundle and its dependencies.' \
+    printf '%s\n' 'core-tests and tests build the test targets and their dependencies.' \
         'cli --print-bin-path builds lutty-cli and prints its absolute path to stdout.'
 }
 
@@ -29,10 +29,15 @@ fi
 [[ $# -le 1 ]] || { usage >&2; exit 2; }
 case "${1:-all}" in
     all) set -- ;;
+    foundation) set -- --target LuttyFoundation ;;
     core) set -- --target LuttyCore ;;
+    generation) set -- --target LuttyGeneration ;;
+    timeline) set -- --target LuttyTimeline ;;
+    record) set -- --target LuttyRecord ;;
     app) set -- --target LuttyApp ;;
     cli) set -- --product lutty-cli ;;
     core-tests) set -- --target LuttyCoreTests ;;
+    tests) set -- --build-tests ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac

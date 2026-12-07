@@ -28,17 +28,17 @@ public struct RationalRate: Equatable, Sendable {
     }
 }
 
-enum TimelineTimeMath {
-    static func isTimelineTime(_ time: CMTime) -> Bool {
+package enum TimelineTimeMath {
+    package static func isTimelineTime(_ time: CMTime) -> Bool {
         time.isNumeric && time.timescale > 0 && time.epoch == 0
     }
 
-    static func isExactTime(_ time: CMTime) -> Bool {
+    package static func isExactTime(_ time: CMTime) -> Bool {
         isTimelineTime(time) && !time.hasBeenRounded
     }
 
     /// Starts at the tick displayed at the supplied time and pins to the half-open output range.
-    static func steppedOutputTime(from time: CMTime, by frames: Int, end: CMTime, step: CMTime) -> CMTime? {
+    package static func steppedOutputTime(from time: CMTime, by frames: Int, end: CMTime, step: CMTime) -> CMTime? {
         guard isTimelineTime(time), isExactTime(end), end > .zero,
               isExactTime(step), step > .zero else { return nil }
 
@@ -71,13 +71,13 @@ enum TimelineTimeMath {
         return a
     }
 
-    static func add(_ lhs: CMTime, _ rhs: CMTime) -> CMTime {
+    package static func add(_ lhs: CMTime, _ rhs: CMTime) -> CMTime {
         offset(lhs, from: .zero, to: rhs)
     }
 
     /// Evaluate anchor + (end - start) × multiplier/divisor, reducing before
     /// constructing a CMTime so an unrepresentable intermediate does not round a join.
-    static func offset(_ anchor: CMTime, from start: CMTime, to end: CMTime,
+    package static func offset(_ anchor: CMTime, from start: CMTime, to end: CMTime,
                        multiplier: Int32 = 1, divisor: Int32 = 1) -> CMTime {
         guard isTimelineTime(anchor), isTimelineTime(start), isTimelineTime(end) else { return .invalid }
         let delta = end - start

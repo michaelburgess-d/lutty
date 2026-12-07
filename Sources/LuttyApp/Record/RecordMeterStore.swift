@@ -1,6 +1,7 @@
 import Foundation
 import LuttyCore
 import Observation
+import LuttyRecord
 
 /// High-frequency live audio meter readings, ballistics, recording timer, and disk-headroom telemetry
 /// isolated from `RecordWorkspace.objectWillChange`.

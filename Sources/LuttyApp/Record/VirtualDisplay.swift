@@ -4,6 +4,7 @@ import Foundation
 import LuttyCore
 import ObjectiveC
 import os
+import LuttyRecord
 
 // MARK: - Pure-Swift CGVirtualDisplay ObjC Runtime Bridge
 

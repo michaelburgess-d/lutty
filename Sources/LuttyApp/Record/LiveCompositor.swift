@@ -11,6 +11,7 @@ import Metal
 import os
 import QuartzCore
 import SwiftUI
+import LuttyRecord
 
 // MARK: - Sendable Frame Boxes
 

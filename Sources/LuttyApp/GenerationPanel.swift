@@ -2,6 +2,7 @@ import AppKit
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyGeneration
 
 /// AI Generation inspector (plan 57 E). The shared preview stage on the left shows the selected generation job's
 /// output (or Clean Up's source / selected library media). The standard inspector holds every control in collapsible

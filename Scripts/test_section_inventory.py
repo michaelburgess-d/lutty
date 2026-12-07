@@ -408,8 +408,11 @@ def self_test(root):
     failures = 0
     for name, file, old, new, expected in MUTATIONS:
         with tempfile.TemporaryDirectory() as tmp:
-            for sub in ("Sources/LuttyApp", "Sources/LuttyCore"):
-                shutil.copytree(pathlib.Path(root) / sub, pathlib.Path(tmp) / sub)
+            for sub in ("Sources/LuttyApp", "Sources/LuttyFoundation", "Sources/LuttyCore",
+                        "Sources/LuttyGeneration", "Sources/LuttyTimeline", "Sources/LuttyRecord"):
+                src_sub = pathlib.Path(root) / sub
+                if src_sub.exists():
+                    shutil.copytree(src_sub, pathlib.Path(tmp) / sub)
             target = pathlib.Path(tmp) / APP / file
             text = target.read_text()
             if old not in text:

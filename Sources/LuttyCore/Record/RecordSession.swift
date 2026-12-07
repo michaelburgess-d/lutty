@@ -2,6 +2,12 @@ import CoreMedia
 import Darwin
 import Foundation
 
+/// Role of an external media attachment linked to a Capture session.
+public enum RecordAttachmentRole: String, Codable, CaseIterable, Hashable, Sendable {
+    case background
+    case content
+}
+
 /// Errors thrown while validating, decoding, claiming, inspecting, or persisting a Capture take manifest.
 public enum RecordSessionError: LocalizedError, Equatable, Sendable {
     case unsupportedVersion(found: Int, supported: ClosedRange<Int>)

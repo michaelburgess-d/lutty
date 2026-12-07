@@ -1,6 +1,7 @@
 import AppKit
 import LuttyCore
 import SwiftUI
+import LuttyTimeline
 
 /// The one tray at the bottom of the left-hand column on every tab: transport and lanes, then the media selector.
 /// `WorkspaceView` creates it once, outside the per-tab content, so its identity, scroll position and the

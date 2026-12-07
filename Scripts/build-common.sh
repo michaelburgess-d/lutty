@@ -69,14 +69,14 @@ lutty_swift() (
         fi
         lutty_swift_flags+=(--build-system native -Xswiftc -F -Xswiftc "$frameworks"
                             -Xlinker -rpath -Xlinker "$frameworks")
-        # Native SwiftPM links the single test target into LuttyPackageTests.
+        # Native SwiftPM links all test targets into LuttyPackageTests.
         for ((index = 1; index + 1 < ${#args[@]}; index++)); do
             case "$1:${args[index]}:${args[index+1]}" in
-                build:--target:LuttyCoreTests)
+                build:--target:Lutty*Tests)
                     args[index]=--product
                     args[index+1]=LuttyPackageTests
                     ;;
-                test:--test-product:LuttyCoreTests)
+                test:--test-product:Lutty*Tests)
                     args[index+1]=LuttyPackageTests
                     ;;
             esac

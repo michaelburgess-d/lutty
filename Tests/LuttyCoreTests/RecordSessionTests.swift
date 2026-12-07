@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyRecord
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct RecordSessionTests {

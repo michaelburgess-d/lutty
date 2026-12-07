@@ -8,6 +8,7 @@ import ScreenCaptureKit
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
+@testable import LuttyRecord
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct CompositeLayoutStudioTests {

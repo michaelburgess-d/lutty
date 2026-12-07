@@ -2,6 +2,7 @@ import Carbon.HIToolbox
 import Foundation
 import LuttyCore
 import os
+import LuttyRecord
 
 /// Carbon `RegisterEventHotKey` wrapper for Stage 4 global recording cue keys (`⌃⌥1`–`⌃⌥9`, `⌃⌥Tab`,
 /// `⌃⌥[`, `⌃⌥]`, `⌃⌥M`, `⌃⌥⌫`, `⌃⌥.`).

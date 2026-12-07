@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 /// Start a local tool with literal arguments, drain both pipes and bound their retained data.
-final class FFmpegCall: @unchecked Sendable {
+package final class FFmpegCall: @unchecked Sendable {
     private let process = Process()
     private let lock = NSLock()
     private enum StopReason {
@@ -20,7 +20,7 @@ final class FFmpegCall: @unchecked Sendable {
     private var started = false
     private var exited = false
 
-    static func run(_ executable: URL, arguments: [String], title: String,
+    package static func run(_ executable: URL, arguments: [String], title: String,
                     timeout: Duration? = nil, captureStandardError: Bool = false) async throws -> Data {
         let call = FFmpegCall()
         let deadline = timeout.map { duration in

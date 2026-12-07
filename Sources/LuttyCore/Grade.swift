@@ -4,16 +4,6 @@ import CoreVideo
 import Foundation
 import ImageIO
 
-public enum LuttyError: LocalizedError {
-    case message(String)
-
-    public var errorDescription: String? {
-        switch self {
-        case .message(let message): message
-        }
-    }
-}
-
 public enum InputProfile: String, CaseIterable, Codable, Identifiable, Sendable {
     case display
     /// Force the BT.2100 HLG transfer for video, regardless of its transfer tag.

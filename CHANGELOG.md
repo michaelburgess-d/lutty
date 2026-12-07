@@ -2,6 +2,13 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## v1.0.0-rc2 — 2026-12-07
+
+- **Smoother Live Playback & Recording** — Isolated live audio level meters, recording timers, Unify draft playback, and Composite scrubbers so background redraws no longer interrupt the workspace during editing or capture. <!-- whats-new try:page:record -->
+- **Safer Background Analysis & Concurrency** — Eliminated background pause deadlocks, tightened single-flight cancellation for Smart Masks, Depth, and Stabilisation, and synchronised cross-process settings and export presets between the app and command line.
+- **Stronger App & Command-Line Parity** — Unified Shot Match reference diagnostics, Composite source and region actions, retouch dust healing, export preflight messages, and Depth Blur/Haze undo history across the desktop app and CLI. <!-- whats-new try:page:styles -->
+- **Modular Core & Feature-Plugin Architecture** — Separated foundation primitives, AI Generation, Visual Timeline, and Record & Stream capture into clean compile-time feature modules on top of the media core, alongside faster modular builds and parallel CLI test runs.
+
 ## v1.0.0-rc1 — 2026-12-06
 
 - **Redesigned Workspace & Navigation Rail** — Navigate every editing and creation tab from a permanent labelled side rail with tab-coloured section subheadings, unified masthead subtabs, and a clean preview top strip with quick Add Media and Load Examples access. <!-- whats-new try:page:media -->

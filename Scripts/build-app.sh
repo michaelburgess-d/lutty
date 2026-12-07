@@ -48,7 +48,8 @@ release_cache_entry() {
 cache_record=.build/lutty-release-products
 cache_entry=$(release_cache_entry) || cache_entry=
 if [[ -z $cache_entry || ! -f $cache_record || $cache_entry != "$(<"$cache_record")" ]]; then
-    lutty_swift build "${lutty_release_build_args[@]}"
+    lutty_swift build "${lutty_release_build_args[@]}" --product Lutty
+    lutty_swift build "${lutty_release_build_args[@]}" --product lutty-cli
     cache_entry=
 fi
 for executable in Lutty lutty-cli; do

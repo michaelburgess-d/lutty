@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import LuttyCore
 import os
+import LuttyRecord
 @preconcurrency import ScreenCaptureKit
 
 /// Bridges macOS 14+ `SCContentSharingPicker` to `RecordWorkspace` on `@MainActor`.

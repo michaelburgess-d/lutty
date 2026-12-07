@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyRecord
 
 enum StreamCommands {
     static func run(_ command: Invocation, workspace: String?) throws -> Any {

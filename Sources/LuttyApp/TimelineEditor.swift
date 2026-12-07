@@ -1,6 +1,7 @@
 import AppKit
 import LuttyCore
 import SwiftUI
+import LuttyTimeline
 
 struct TimelineEditor: View {
     @ObservedObject var workspace: Workspace

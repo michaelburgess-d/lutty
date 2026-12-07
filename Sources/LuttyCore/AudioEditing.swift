@@ -954,7 +954,7 @@ public enum AudioEditing {
                                     voiceMode: edits.voiceMode)
     }
 
-    static let floatPCM: [String: Int] = [
+    package static let floatPCM: [String: Int] = [
         AVFormatIDKey: Int(kAudioFormatLinearPCM), AVLinearPCMBitDepthKey: 32,
         AVLinearPCMIsFloatKey: 1, AVLinearPCMIsBigEndianKey: 0, AVLinearPCMIsNonInterleaved: 0,
     ]

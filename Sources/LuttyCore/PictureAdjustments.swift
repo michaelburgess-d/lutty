@@ -183,7 +183,7 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         whiteBalanceGains * Float(exp2(Self.clamp(exposure, to: -4...4)))
     }
 
-    static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
+    package static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
         value.isFinite ? max(range.lowerBound, min(range.upperBound, value)) : 0
     }
 }

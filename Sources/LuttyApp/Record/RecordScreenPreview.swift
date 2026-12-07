@@ -8,6 +8,7 @@ import LuttyCore
 import os
 @preconcurrency import ScreenCaptureKit
 import SwiftUI
+import LuttyRecord
 
 /// Lightweight `@unchecked Sendable` wrapper for bridging non-Sendable ScreenCaptureKit / IOSurface
 /// handles across structured concurrency boundaries under Swift 6 strict concurrency.

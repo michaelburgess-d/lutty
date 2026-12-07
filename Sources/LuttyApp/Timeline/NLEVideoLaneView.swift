@@ -1,6 +1,7 @@
 import AppKit
 import LuttyCore
 import SwiftUI
+import LuttyTimeline
 
 // MARK: - NLEVideoLaneView
 

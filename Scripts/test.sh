@@ -142,13 +142,26 @@ export LUTTY_TEST_TIER="$tier"
 # shellcheck disable=SC1091
 source Scripts/build-common.sh
 lutty_lock_build
-lutty_swift build --target LuttyCoreTests
-
-if [[ $tier == fast && ${LUTTY_SERIAL_TESTS:-0} != 1 && $can_split_fast == 1 ]]; then
-    lutty_swift test --skip-build --test-product LuttyCoreTests --parallel --skip "$fast_serial_filter" "$@"
-    lutty_swift test --skip-build --test-product LuttyCoreTests --no-parallel --filter "$fast_serial_filter" "$@"
-elif [[ $pass_no_parallel == 1 ]]; then
-    lutty_swift test --skip-build --test-product LuttyCoreTests --no-parallel "$@"
+if [[ ${LUTTY_NATIVE_DEBUG:-0} == 1 ]]; then
+    lutty_swift build --target LuttyCoreTests
+    if [[ $tier == fast && ${LUTTY_SERIAL_TESTS:-0} != 1 && $can_split_fast == 1 ]]; then
+        lutty_swift test --skip-build --test-product LuttyCoreTests --parallel --skip "$fast_serial_filter" "$@"
+        lutty_swift test --skip-build --test-product LuttyCoreTests --no-parallel --filter "$fast_serial_filter" "$@"
+    elif [[ $pass_no_parallel == 1 ]]; then
+        lutty_swift test --skip-build --test-product LuttyCoreTests --no-parallel "$@"
+    else
+        lutty_swift test --skip-build --test-product LuttyCoreTests "$@"
+    fi
 else
-    lutty_swift test --skip-build --test-product LuttyCoreTests "$@"
+    for test_target in LuttyFoundationTests LuttyGenerationTests LuttyTimelineTests LuttyRecordTests LuttyCoreTests; do
+        lutty_swift build --target "$test_target"
+    done
+    if [[ $tier == fast && ${LUTTY_SERIAL_TESTS:-0} != 1 && $can_split_fast == 1 ]]; then
+        lutty_swift test --skip-build --parallel --skip "$fast_serial_filter" "$@"
+        lutty_swift test --skip-build --no-parallel --filter "$fast_serial_filter" "$@"
+    elif [[ $pass_no_parallel == 1 ]]; then
+        lutty_swift test --skip-build --no-parallel "$@"
+    else
+        lutty_swift test --skip-build "$@"
+    fi
 fi

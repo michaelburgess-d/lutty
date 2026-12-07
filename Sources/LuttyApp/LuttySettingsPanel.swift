@@ -2,6 +2,7 @@ import AppKit
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyRecord
 
 /// The Settings inspector's sections. Each holds collapsible subsections (`LuttyDisclosure`).
 enum SettingsSection: String, CaseIterable, Identifiable {

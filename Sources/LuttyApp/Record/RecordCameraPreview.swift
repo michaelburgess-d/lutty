@@ -6,6 +6,7 @@ import CoreVideo
 import LuttyCore
 import os
 import SwiftUI
+import LuttyRecord
 
 /// The setup preview's live camera (plan 82). A plain `AVCaptureSession` shown through
 /// `AVCaptureVideoPreviewLayer`; it runs only while setting up with the Capture stage on screen and is closed before

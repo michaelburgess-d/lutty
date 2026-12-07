@@ -7,6 +7,7 @@ import LuttyCore
 import os
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyRecord
 
 /// UI titles, shortcuts, and descriptions for `LuttyCore.RecordSection` (plan 82).
 extension RecordSection {

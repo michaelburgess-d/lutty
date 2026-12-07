@@ -11,7 +11,12 @@ import UniformTypeIdentifiers
 /// (its `WindowGroup` scene and `.commands` hierarchy) never re-evaluates on `Workspace.objectWillChange`.
 @MainActor
 private final class AppWorkspaceOwner: ObservableObject {
-    let workspace = Workspace()
+    let workspace: Workspace
+
+    init() {
+        LuttyBuiltInPlugins.registerAll()
+        self.workspace = Workspace()
+    }
 }
 
 @main
