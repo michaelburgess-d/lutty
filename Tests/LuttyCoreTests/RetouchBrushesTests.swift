@@ -581,7 +581,7 @@ struct RetouchBrushesTests {
         let onStill = preparedRecipe.applying(to: Grade(), isVideo: false)
         #expect(onStill.retouch == [spot] && onStill.retouchOperations == [stroke])
         let onVideo = preparedRecipe.applying(to: Grade(), isVideo: true)
-        #expect(onVideo.retouch.isEmpty && onVideo.retouchOperations == [stroke])
+        #expect(onVideo.retouch == [spot] && onVideo.retouchOperations == [stroke])
 
         // Mislabelled v8 recipe with retouch is rejected
         var badRecipeObj = try #require(try JSONSerialization.jsonObject(with: encodedRecipe) as? [String: Any])
@@ -1070,25 +1070,41 @@ struct RetouchBrushesTests {
         #expect(appliedOps.retouch.isEmpty)
         #expect(appliedOps.retouchOperations == [newStroke])
 
-        // 2. Spots-only recipe replaces target's existing operations with [] and updates spots.
+        // 2. Spots-only recipe replaces target's existing operations with [] and updates spots on both stills and video.
         var spotsSource = Grade()
         spotsSource.retouch = [newSpot]
         let spotsRecipe = try PortableEditRecipe(name: "Spots Only", grade: spotsSource, groups: [.retouch])
-        let appliedSpots = try spotsRecipe.prepared(groups: [.retouch], availableStyles: [:]).applying(to: target, isVideo: false)
+        let preparedSpots = try spotsRecipe.prepared(groups: [.retouch], availableStyles: [:])
+        #expect(preparedSpots.applicableGroups(isVideo: false) == [.retouch])
+        #expect(preparedSpots.applicableGroups(isVideo: true) == [.retouch])
+        let appliedSpots = preparedSpots.applying(to: target, isVideo: false)
         #expect(appliedSpots.retouch == [newSpot])
         #expect(appliedSpots.retouchOperations.isEmpty)
+        let appliedSpotsVideo = preparedSpots.applying(to: target, isVideo: true)
+        #expect(appliedSpotsVideo.retouch == [newSpot])
+        #expect(appliedSpotsVideo.retouchOperations.isEmpty)
 
         // 3. Public Prepared.applying(to:) (without isVideo:) preserves still spots instead of dropping them.
         let publicApplied = try spotsRecipe.applying(to: Grade(), groups: [.retouch], availableStyles: [:])
         #expect(publicApplied.retouch == [newSpot])
 
-        // 4. Timed video operations are dropped when applying .retouch onto a still (isVideo: false), kept on video.
+        // 4. Timed video spots and operations are dropped when applying .retouch onto a still (isVideo: false), kept on video.
+        let timedSpot = try RetouchSpot(mode: .clone, center: CGPoint(x: 0.45, y: 0.45), radius: 0.03,
+                                        sourceOffset: CGPoint(x: 0.15, y: 0), start: 0.5, end: 1.5)
         var mixedSource = Grade()
+        mixedSource.retouch = [newSpot, timedSpot]
         mixedSource.retouchOperations = [newStroke, timedStroke]
         let mixedRecipe = try PortableEditRecipe(name: "Timed", grade: mixedSource, groups: [.retouch])
-        let preparedMixed = try mixedRecipe.prepared(groups: [.retouch], availableStyles: [:])
+        #expect(mixedRecipe.version == 9)
+        let roundTrippedMixed = try JSONDecoder().decode(PortableEditRecipe.self,
+                                                         from: JSONEncoder().encode(mixedRecipe))
+        let preparedMixed = try roundTrippedMixed.prepared(groups: [.retouch], availableStyles: [:])
+        #expect(preparedMixed.applicableGroups(isVideo: false) == [.retouch])
+        #expect(preparedMixed.applicableGroups(isVideo: true) == [.retouch])
         let onStill = preparedMixed.applying(to: Grade(), isVideo: false)
         let onVideo = preparedMixed.applying(to: Grade(), isVideo: true)
+        #expect(onStill.retouch == [newSpot])
+        #expect(onVideo.retouch == [newSpot, timedSpot])
         #expect(onStill.retouchOperations == [newStroke])
         #expect(onVideo.retouchOperations == [newStroke, timedStroke])
 

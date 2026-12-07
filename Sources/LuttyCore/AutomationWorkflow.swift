@@ -840,6 +840,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             state: inout StepExecutionState,
             source: URL
         ) throws {
+            guard GradeEngine.isStill(source) else { return }
             if state.grade.retouch != original.retouch, !state.grade.retouch.isEmpty {
                 try Task.checkCancellation()
                 let input = state.grade.input.supported(for: source)
@@ -1229,7 +1230,9 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         }
 
         func apply(to grade: inout Grade, isVideo: Bool) throws {
-            guard !isVideo else { throw LuttyError.message("Retouch requires a still image.") }
+            if !isVideo, after.contains(where: \.isTimed) {
+                throw LuttyError.message("Timed retouch spots require a video.")
+            }
             guard grade.retouch == before || grade.retouch == after else {
                 throw LuttyError.message("The image has other retouch spots. Start with the recorded spots before replaying this step.")
             }
@@ -1344,6 +1347,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         timeline != nil || shotGrades != nil || audio != nil || stabilisation != nil || moments != nil ||
             input.flatMap(InputProfile.init(rawValue:))?.requiresVideo == true ||
             text?.upserts.contains { $0.start != nil || $0.end != nil } == true ||
+            retouch?.after.contains(where: \.isTimed) == true ||
             retouchOperations?.after.contains(where: \.isTimed) == true
     }
 

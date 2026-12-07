@@ -104,7 +104,12 @@ struct EditRecipe {
             if groups.contains(.text) { decision.textOverlays = edited.textOverlays }
             if groups.contains(.match) { decision.shotMatch = edited.shotMatch }
             if groups.contains(.retouch) {
-                if !isVideo { decision.retouch = edited.retouch }
+                if isVideo {
+                    decision.retouch = edited.retouch
+                } else {
+                    let filtered = edited.retouch?.filter { !$0.isTimed }
+                    decision.retouch = (filtered?.isEmpty == false) ? filtered : nil
+                }
                 decision.retouchOperations = edited.retouchOperations
             }
             return decision
