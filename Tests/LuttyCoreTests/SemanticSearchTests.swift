@@ -274,6 +274,279 @@ struct SemanticSearchTests {
         }
     }
 
+    // MARK: - CLIPTokenizer
+
+    private static func makeSyntheticCLIPTokenizer(
+        merges: [(String, String)]? = nil
+    ) -> CLIPTokenizer {
+        // Construct symbols via CLIP's byte-encoder mapping so BPE exercises the real encoder table.
+        let a = CLIPTokenizer.byteEncodedSymbol(for: UInt8(ascii: "a"))
+        let b = CLIPTokenizer.byteEncodedSymbol(for: UInt8(ascii: "b"))
+        let c = CLIPTokenizer.byteEncodedSymbol(for: UInt8(ascii: "c"))
+        let d = CLIPTokenizer.byteEncodedSymbol(for: UInt8(ascii: "d"))
+        let o = CLIPTokenizer.byteEncodedSymbol(for: UInt8(ascii: "o"))
+        let n = CLIPTokenizer.byteEncodedSymbol(for: UInt8(ascii: "n"))
+        let t = CLIPTokenizer.byteEncodedSymbol(for: UInt8(ascii: "t"))
+        let apos = CLIPTokenizer.byteEncodedSymbol(for: UInt8(ascii: "'"))
+        let s = CLIPTokenizer.byteEncodedSymbol(for: UInt8(ascii: "s"))
+        let u = CLIPTokenizer.byteEncodedSymbol(for: UInt8(ascii: "u"))
+
+        let vocab: [String: Int] = [
+            a: 10,
+            b: 11,
+            c: 12,
+            "\(a)</w>": 13,
+            "\(b)</w>": 14,
+            "\(c)</w>": 15,
+            "\(a)\(b)": 20,
+            "\(b)\(c)</w>": 21,
+            "\(a)\(b)\(c)</w>": 22,
+            d: 30,
+            o: 31,
+            "\(n)</w>": 32,
+            "\(d)\(o)": 33,
+            "\(d)\(o)\(n)</w>": 34,
+            apos: 35,
+            "\(t)</w>": 36,
+            "\(apos)\(t)</w>": 37,
+            s: 40,
+            u: 41,
+            "\(s)\(u)": 42,
+            "\(s)\(u)\(n)</w>": 43,
+            CLIPTokenizer.startOfTextToken: Int(CLIPTokenizer.startOfTextID),
+            CLIPTokenizer.endOfTextToken: Int(CLIPTokenizer.endOfTextID),
+        ]
+
+        let defaultMerges: [(String, String)] = [
+            (a, b),
+            ("\(a)\(b)", "\(c)</w>"),
+            (d, o),
+            ("\(d)\(o)", "\(n)</w>"),
+            (apos, "\(t)</w>"),
+            (s, u),
+            ("\(s)\(u)", "\(n)</w>"),
+        ]
+
+        return CLIPTokenizer(vocab: vocab, merges: merges ?? defaultMerges)
+    }
+
+    @Test func clipTokenizerFramingPaddingAndByteEncoderTable() {
+        #expect(CLIPTokenizer.startOfTextID == 49406)
+        #expect(CLIPTokenizer.endOfTextID == 49407)
+        #expect(CLIPTokenizer.contextLength == 77)
+
+        // Spot-check standard CLIP/GPT-2 byte-encoder boundary mappings.
+        #expect(CLIPTokenizer.byteEncodedSymbol(for: 0) == "\u{0100}")
+        #expect(CLIPTokenizer.byteEncodedSymbol(for: 32) == "\u{0120}") // space -> 'Ġ'
+        #expect(CLIPTokenizer.byteEncodedSymbol(for: 33) == "!")
+        #expect(CLIPTokenizer.byteEncodedSymbol(for: 126) == "~")
+        #expect(CLIPTokenizer.byteEncodedSymbol(for: 127) == "\u{0121}")
+        #expect(CLIPTokenizer.byteEncodedSymbol(for: 161) == "¡")
+        #expect(CLIPTokenizer.byteEncodedSymbol(for: 173) == "\u{0143}")
+        #expect(CLIPTokenizer.byteEncodedSymbol(for: 174) == "®")
+        #expect(CLIPTokenizer.byteEncodedSymbol(for: 255) == "ÿ")
+
+        let tokenizer = Self.makeSyntheticCLIPTokenizer()
+
+        // Empty and whitespace-only strings produce [SOT, EOT, 0, ... 0] of length 77.
+        for emptyInput in ["", "   ", "\t\n  \r\n"] {
+            let ids = tokenizer.encode(emptyInput)
+            #expect(ids.count == CLIPTokenizer.contextLength)
+            #expect(ids[0] == CLIPTokenizer.startOfTextID)
+            #expect(ids[1] == CLIPTokenizer.endOfTextID)
+            #expect(ids.dropFirst(2).allSatisfy { $0 == 0 })
+        }
+
+        // Short string frames merged tokens cleanly and zero-pads the tail.
+        let short = tokenizer.encode("sun abc")
+        #expect(short.count == CLIPTokenizer.contextLength)
+        #expect(Array(short.prefix(4)) == [
+            CLIPTokenizer.startOfTextID,
+            43, // "sun</w>"
+            22, // "abc</w>"
+            CLIPTokenizer.endOfTextID,
+        ])
+        #expect(short.dropFirst(4).allSatisfy { $0 == 0 })
+    }
+
+    @Test func clipTokenizerRespectsMergeRankOrder() {
+        let a = CLIPTokenizer.byteEncodedSymbol(for: UInt8(ascii: "a"))
+        let b = CLIPTokenizer.byteEncodedSymbol(for: UInt8(ascii: "b"))
+        let c = CLIPTokenizer.byteEncodedSymbol(for: UInt8(ascii: "c"))
+
+        // Rank order 1: ("a", "b") has higher priority than ("b", "c</w>"),
+        // leaving ["ab", "c</w>"] (no ("ab", "c</w>") merge defined).
+        let abFirst = Self.makeSyntheticCLIPTokenizer(merges: [
+            (a, b),
+            (b, "\(c)</w>"),
+        ])
+        let abIDs = abFirst.encode("abc")
+        #expect(Array(abIDs.prefix(4)) == [
+            CLIPTokenizer.startOfTextID,
+            20, // "ab"
+            15, // "c</w>"
+            CLIPTokenizer.endOfTextID,
+        ])
+
+        // Rank order 2: ("b", "c</w>") has higher priority than ("a", "b"),
+        // leaving ["a", "bc</w>"] (no ("a", "bc</w>") merge defined).
+        let bcFirst = Self.makeSyntheticCLIPTokenizer(merges: [
+            (b, "\(c)</w>"),
+            (a, b),
+        ])
+        let bcIDs = bcFirst.encode("abc")
+        #expect(Array(bcIDs.prefix(4)) == [
+            CLIPTokenizer.startOfTextID,
+            10, // "a"
+            21, // "bc</w>"
+            CLIPTokenizer.endOfTextID,
+        ])
+    }
+
+    @Test func clipTokenizerLowercasesCollapsesWhitespaceAndSplitsContractions() {
+        let tokenizer = Self.makeSyntheticCLIPTokenizer()
+
+        let mixed = tokenizer.encode("  Don't\t\n  SUN  ")
+        let lower = tokenizer.encode("don't sun")
+        #expect(mixed == lower)
+
+        // "don't" splits into separate regex pieces "don" -> "don</w>" (34) and "'t" -> "'t</w>" (37).
+        #expect(Array(mixed.prefix(5)) == [
+            CLIPTokenizer.startOfTextID,
+            34, // "don</w>"
+            37, // "'t</w>"
+            43, // "sun</w>"
+            CLIPTokenizer.endOfTextID,
+        ])
+        #expect(mixed.dropFirst(5).allSatisfy { $0 == 0 })
+    }
+
+    @Test func clipTokenizerTruncatesLongInputWithEOTLast() {
+        let tokenizer = Self.makeSyntheticCLIPTokenizer()
+
+        // 100 tokens exceeds the 75-token body budget (77 - SOT - EOT).
+        let longText = Array(repeating: "sun", count: 100).joined(separator: " ")
+        let ids = tokenizer.encode(longText)
+        #expect(ids.count == CLIPTokenizer.contextLength)
+        #expect(ids[0] == CLIPTokenizer.startOfTextID)
+        #expect(ids[CLIPTokenizer.contextLength - 1] == CLIPTokenizer.endOfTextID)
+        #expect(ids[1..<(CLIPTokenizer.contextLength - 1)].allSatisfy { $0 == 43 })
+
+        // Verify distinct trailing token past index 75 is dropped while EOT stays at index 76.
+        let overflowText = (Array(repeating: "sun", count: 75) + ["abc", "abc"]).joined(separator: " ")
+        let overflowIDs = tokenizer.encode(overflowText)
+        #expect(overflowIDs.count == CLIPTokenizer.contextLength)
+        #expect(overflowIDs[75] == 43)
+        #expect(overflowIDs[76] == CLIPTokenizer.endOfTextID)
+    }
+
+    @Test func clipTokenizerHandlesUnicodeAndEmojiWithoutCrashing() {
+        // Include the byte-encoded UTF-8 bytes of "é" (0xC3, 0xA9) merged into one token
+        // to prove multi-byte UTF-8 runs through the byte encoder, while unmapped emoji bytes
+        // are safely skipped without crashing.
+        let eAcuteBytes = Array("é".utf8)
+        let b0 = CLIPTokenizer.byteEncodedSymbol(for: eAcuteBytes[0])
+        let b1 = CLIPTokenizer.byteEncodedSymbol(for: eAcuteBytes[1])
+        let sun = CLIPTokenizer.byteEncode("sun") + "</w>"
+
+        let vocab: [String: Int] = [
+            b0: 100,
+            "\(b1)</w>": 101,
+            "\(b0)\(b1)</w>": 102,
+            sun: 43,
+            CLIPTokenizer.startOfTextToken: Int(CLIPTokenizer.startOfTextID),
+            CLIPTokenizer.endOfTextToken: Int(CLIPTokenizer.endOfTextID),
+        ]
+        let merges: [(String, String)] = [
+            (b0, "\(b1)</w>"),
+            ("s", "u"),
+            ("su", "n</w>"),
+        ]
+        let tokenizer = CLIPTokenizer(vocab: vocab, merges: merges)
+
+        let ids = tokenizer.encode("🌅 é 日本語 sun 🌸")
+        #expect(ids.count == CLIPTokenizer.contextLength)
+        #expect(Array(ids.prefix(4)) == [
+            CLIPTokenizer.startOfTextID,
+            102, // byte-encoded "é</w>"
+            43,  // "sun</w>"
+            CLIPTokenizer.endOfTextID,
+        ])
+        #expect(ids.dropFirst(4).allSatisfy { $0 == 0 })
+
+        // Pure unknown emoji/unicode still produces cleanly framed [SOT, EOT, 0...].
+        let emojiOnly = tokenizer.encode("🌅🌸🏔️ 日本語")
+        #expect(emojiOnly.count == CLIPTokenizer.contextLength)
+        #expect(emojiOnly[0] == CLIPTokenizer.startOfTextID)
+        #expect(emojiOnly[1] == CLIPTokenizer.endOfTextID)
+        #expect(emojiOnly.dropFirst(2).allSatisfy { $0 == 0 })
+    }
+
+    @Test func clipTokenizerLoadsVocabAndMergesFilesRoundTrip() throws {
+        try TempDirectory.withTemporaryDirectory(prefix: "lutty-clip-tokenizer") { dir in
+            let vocabURL = dir.appendingPathComponent("vocab.json")
+            let mergesURL = dir.appendingPathComponent("merges.txt")
+
+            let vocab: [String: Int] = [
+                "a": 10,
+                "b": 11,
+                "c</w>": 15,
+                "ab": 20,
+                "abc</w>": 22,
+                "d": 30,
+                "o": 31,
+                "n</w>": 32,
+                "do": 33,
+                "don</w>": 34,
+                "'": 35,
+                "t</w>": 36,
+                "'t</w>": 37,
+                "<|startoftext|>": Int(CLIPTokenizer.startOfTextID),
+                "<|endoftext|>": Int(CLIPTokenizer.endOfTextID),
+            ]
+            let mergesText = """
+            #version: 0.2
+            a b
+            ab c</w>
+            d o
+            do n</w>
+            ' t</w>
+            """
+
+            try JSONEncoder().encode(vocab).write(to: vocabURL)
+            try Data(mergesText.utf8).write(to: mergesURL)
+
+            let fromFiles = try CLIPTokenizer(vocabURL: vocabURL, mergesURL: mergesURL)
+            let fromMemory = CLIPTokenizer(
+                vocab: vocab,
+                merges: [
+                    ("a", "b"),
+                    ("ab", "c</w>"),
+                    ("d", "o"),
+                    ("do", "n</w>"),
+                    ("'", "t</w>"),
+                ]
+            )
+
+            let sample = "Don't abc"
+            #expect(fromFiles.encode(sample) == fromMemory.encode(sample))
+            #expect(Array(fromFiles.encode(sample).prefix(5)) == [
+                CLIPTokenizer.startOfTextID,
+                34, // "don</w>"
+                37, // "'t</w>"
+                22, // "abc</w>"
+                CLIPTokenizer.endOfTextID,
+            ])
+
+            // Malformed merge line throws a descriptive error.
+            let badMergesURL = dir.appendingPathComponent("bad-merges.txt")
+            try Data("#version: 0.2\nonly_one_token\n".utf8).write(to: badMergesURL)
+            #expect(throws: (any Error).self) {
+                _ = try CLIPTokenizer(vocabURL: vocabURL, mergesURL: badMergesURL)
+            }
+        }
+    }
+
     // MARK: - Tiny 64×36 Synthetic Fixture Generators
 
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
