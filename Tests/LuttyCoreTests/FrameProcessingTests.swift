@@ -1,3 +1,4 @@
+import CoreImage
 import Foundation
 import Testing
 import VideoToolbox
@@ -395,5 +396,367 @@ struct FrameProcessingTests {
         ))
         #expect(zeroBaseline.speedMultiplier == 1.0)
         #expect(zeroBaseline.estimatedSeconds > 0)
+    }
+
+    // MARK: - Stage 1 Slice 2: PictureAdjustments & ProductionExport Plan/Settings
+
+    private static func renderRGBA(_ image: CIImage, engine: GradeEngine) -> [UInt8] {
+        let bounds = image.extent.integral
+        let width = Int(bounds.width)
+        let height = Int(bounds.height)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        pixels.withUnsafeMutableBytes { bytes in
+            engine.context.render(
+                image, toBitmap: bytes.baseAddress!, rowBytes: width * 4,
+                bounds: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB
+            )
+        }
+        return pixels
+    }
+
+    @Test(.fastTest) func pictureAdjustmentsFrameFXCodableNormalizationAndBounds() throws {
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        let defaults = PictureAdjustments()
+        #expect(defaults.temporalNoiseReduction == false)
+        #expect(defaults.motionBlur == 0.0)
+        #expect(defaults.isIdentity)
+        #expect(defaults.isValid)
+        #expect(defaults.hasValidBounds)
+
+        let defaultData = try encoder.encode(defaults)
+        let defaultJSON = try #require(try JSONSerialization.jsonObject(with: defaultData) as? [String: Any])
+        #expect(defaultJSON["motionBlur"] == nil)
+        #expect(defaultJSON["temporalNoiseReduction"] == nil)
+
+        // Legacy JSON omits both keys and decodes to defaults.
+        let legacy = try decoder.decode(PictureAdjustments.self, from: Data(#"{"exposure":1.0}"#.utf8))
+        #expect(legacy.exposure == 1.0)
+        #expect(legacy.temporalNoiseReduction == false)
+        #expect(legacy.motionBlur == 0.0)
+
+        // Round-trip when both are set.
+        var active = PictureAdjustments()
+        active.temporalNoiseReduction = true
+        active.motionBlur = 0.5
+        #expect(!active.isIdentity)
+        #expect(active.isValid)
+        #expect(active.hasValidBounds)
+        #expect(!active.hasDetailAdjustments())
+
+        let activeData = try encoder.encode(active)
+        let activeJSON = try #require(try JSONSerialization.jsonObject(with: activeData) as? [String: Any])
+        #expect(activeJSON["temporalNoiseReduction"] as? Bool == true)
+        #expect(activeJSON["motionBlur"] as? Double == 0.5)
+        let decodedActive = try decoder.decode(PictureAdjustments.self, from: activeData)
+        #expect(decodedActive == active)
+
+        // resetDetail must leave Motion / Temporal Denoise untouched.
+        active.sharpness = 0.3
+        active.resetDetail()
+        #expect(active.sharpness == 0)
+        #expect(active.temporalNoiseReduction == true)
+        #expect(active.motionBlur == 0.5)
+
+        // Identity reacts to each field independently.
+        var motionOnly = PictureAdjustments()
+        motionOnly.motionBlur = 0.5
+        #expect(!motionOnly.isIdentity)
+
+        var temporalOnly = PictureAdjustments()
+        temporalOnly.temporalNoiseReduction = true
+        #expect(!temporalOnly.isIdentity)
+
+        // Normalization clamping (and decoded clamping).
+        var high = PictureAdjustments()
+        high.motionBlur = 2.0
+        #expect(high.normalized().motionBlur == 1.0)
+
+        var negative = PictureAdjustments()
+        negative.motionBlur = -1.0
+        #expect(negative.normalized().motionBlur == 0.0)
+
+        var nanValue = PictureAdjustments()
+        nanValue.motionBlur = .nan
+        #expect(!nanValue.isValid)
+        #expect(!nanValue.hasValidBounds)
+        #expect(nanValue.normalized().motionBlur == 0.0)
+
+        let decodedHigh = try decoder.decode(PictureAdjustments.self, from: Data(#"{"motionBlur":2.0}"#.utf8))
+        #expect(decodedHigh.motionBlur == 1.0)
+        let decodedLow = try decoder.decode(PictureAdjustments.self, from: Data(#"{"motionBlur":-1.0}"#.utf8))
+        #expect(decodedLow.motionBlur == 0.0)
+
+        // Bounds checks.
+        var outOfBounds = PictureAdjustments()
+        outOfBounds.motionBlur = 1.5
+        #expect(outOfBounds.isValid)
+        #expect(!outOfBounds.hasValidBounds)
+
+        var inBounds = PictureAdjustments()
+        inBounds.motionBlur = 0.5
+        #expect(inBounds.hasValidBounds)
+    }
+
+    @Test(.fastTest) func adjustPictureNoOpsForMotionBlurAndSkipsSpatialDenoise() {
+        let engine = GradeEngine()
+        let width = 64
+        let height = 36
+        // Patterned 64x36 image so spatial noise reduction actually changes pixels when enabled.
+        var raw = [UInt8](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = (y * width + x) * 4
+                let checker: UInt8 = ((x + y) % 2 == 0) ? 200 : 120
+                raw[offset] = checker
+                raw[offset + 1] = UInt8((x * 3 + y * 5) % 256)
+                raw[offset + 2] = 255 - checker
+                raw[offset + 3] = 255
+            }
+        }
+        let source = CIImage(
+            bitmapData: Data(raw),
+            bytesPerRow: width * 4,
+            size: CGSize(width: width, height: height),
+            format: .RGBA8,
+            colorSpace: GradeEngine.sRGB
+        )
+
+        let defaultBytes = Self.renderRGBA(
+            engine.adjustPicture(source, with: PictureAdjustments()),
+            engine: engine
+        )
+
+        var motionBlurOnly = PictureAdjustments()
+        motionBlurOnly.motionBlur = 0.5
+        let motionBlurBytes = Self.renderRGBA(
+            engine.adjustPicture(source, with: motionBlurOnly),
+            engine: engine
+        )
+        #expect(motionBlurBytes == defaultBytes)
+
+        var denoise = PictureAdjustments()
+        denoise.noiseReduction = 0.5
+        let skippedDenoiseBytes = Self.renderRGBA(
+            engine.adjustPicture(source, with: denoise, skipSpatialNoiseReduction: true),
+            engine: engine
+        )
+        #expect(skippedDenoiseBytes == defaultBytes)
+
+        let appliedDenoiseBytes = Self.renderRGBA(
+            engine.adjustPicture(source, with: denoise, skipSpatialNoiseReduction: false),
+            engine: engine
+        )
+        #expect(appliedDenoiseBytes != defaultBytes)
+    }
+
+    @Test(.fastTest) func productionExportConfigurationAndPlanFrameProcessing() throws {
+        let videoURL = URL(fileURLWithPath: "/synthetic.mp4")
+        let stillURL = URL(fileURLWithPath: "/synthetic.jpg")
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        let configured = try ProductionExport.Configuration(
+            source: videoURL,
+            preset: "youtube-4k",
+            settings: [
+                "frameRateMode": "optical-flow",
+                "targetFps": "60",
+                "enhanceResolution": "true",
+                "frameProcessingQuality": "high",
+            ]
+        )
+        let plan = try configured.resolve(
+            bounds: CGRect(x: 0, y: 0, width: 1280, height: 720),
+            grade: Grade(),
+            aspect: "keep",
+            ext: "mp4",
+            duration: 8.0,
+            fps: 30_000.0 / 1001.0
+        )
+        #expect(plan.frameProcessing == ExportFrameProcessing(
+            frameRateMode: .opticalFlow,
+            targetFrameRate: .rate60,
+            enhanceResolution: true,
+            quality: .highQuality
+        ))
+        // Stage 1 leaves outputRate / regridsFrameRate unchanged.
+        #expect(plan.frameRate == .ntsc29_97)
+        #expect(!plan.regridsFrameRate)
+
+        let estimate = try #require(plan.frameProcessingEstimate)
+        #expect(estimate.activeProcessors.contains("frameRateConversion"))
+        #expect(estimate.activeProcessors.contains("superResolution"))
+
+        let planData = try encoder.encode(plan)
+        let planJSON = try #require(try JSONSerialization.jsonObject(with: planData) as? [String: Any])
+        let fpJSON = try #require(planJSON["frameProcessing"] as? [String: Any])
+        #expect(fpJSON["frameRateMode"] as? String == "optical-flow")
+        #expect(planJSON["frameProcessingEstimate"] != nil)
+
+        let decodedPlan = try decoder.decode(ProductionExport.Plan.self, from: planData)
+        #expect(decodedPlan.frameProcessing == plan.frameProcessing)
+        #expect(decodedPlan.frameProcessingEstimate == plan.frameProcessingEstimate)
+
+        // Empty settings omit frameProcessing and frameProcessingEstimate from JSON.
+        let plainConfig = try ProductionExport.Configuration(source: videoURL, preset: "youtube-4k", settings: [:])
+        let plainPlan = try plainConfig.resolve(
+            bounds: CGRect(x: 0, y: 0, width: 1280, height: 720),
+            grade: Grade(),
+            aspect: "keep",
+            ext: "mp4",
+            duration: 8.0,
+            fps: 30_000.0 / 1001.0
+        )
+        #expect(plainPlan.frameProcessing == nil)
+        #expect(plainPlan.frameProcessingEstimate == nil)
+        let plainData = try encoder.encode(plainPlan)
+        let plainJSON = try #require(try JSONSerialization.jsonObject(with: plainData) as? [String: Any])
+        #expect(plainJSON["frameProcessing"] == nil)
+        #expect(plainJSON["frameProcessingEstimate"] == nil)
+
+        // Target FPS parsing: "29.97" -> .ntsc29_97; "source" alone -> nil (isDefault).
+        let ntscConfig = try ProductionExport.Configuration(
+            source: videoURL,
+            preset: "youtube-4k",
+            settings: ["targetFps": "29.97"]
+        )
+        let ntscPlan = try ntscConfig.resolve(
+            bounds: CGRect(x: 0, y: 0, width: 1280, height: 720),
+            grade: Grade(),
+            aspect: "keep",
+            ext: "mp4",
+            duration: 8.0,
+            fps: 30_000.0 / 1001.0
+        )
+        #expect(ntscPlan.frameProcessing?.targetFrameRate == .ntsc29_97)
+
+        let sourceFPSConfig = try ProductionExport.Configuration(
+            source: videoURL,
+            preset: "youtube-4k",
+            settings: ["targetFps": "source"]
+        )
+        let sourceFPSPlan = try sourceFPSConfig.resolve(
+            bounds: CGRect(x: 0, y: 0, width: 1280, height: 720),
+            grade: Grade(),
+            aspect: "keep",
+            ext: "mp4",
+            duration: 8.0,
+            fps: 30_000.0 / 1001.0
+        )
+        #expect(sourceFPSPlan.frameProcessing == nil)
+
+        // Still outputs always leave frameProcessing and frameProcessingEstimate nil.
+        let stillConfig = try ProductionExport.Configuration(
+            source: stillURL,
+            preset: "instagram-feed",
+            settings: ["enhanceResolution": "true"]
+        )
+        var motionGrade = Grade()
+        motionGrade.picture.motionBlur = 0.5
+        let stillPlan = try stillConfig.resolve(
+            bounds: CGRect(x: 0, y: 0, width: 640, height: 360),
+            grade: motionGrade,
+            aspect: "keep",
+            ext: "jpg"
+        )
+        #expect(stillPlan.frameProcessing == nil)
+        #expect(stillPlan.frameProcessingEstimate == nil)
+
+        // Invalid setting values throw.
+        #expect(throws: LuttyError.self) {
+            _ = try ProductionExport.Configuration(
+                source: videoURL,
+                preset: "youtube-4k",
+                settings: ["frameRateMode": "smooth"]
+            )
+        }
+        #expect(throws: LuttyError.self) {
+            _ = try ProductionExport.Configuration(
+                source: videoURL,
+                preset: "youtube-4k",
+                settings: ["targetFps": "45"]
+            )
+        }
+        #expect(throws: LuttyError.self) {
+            _ = try ProductionExport.Configuration(
+                source: videoURL,
+                preset: "youtube-4k",
+                settings: ["frameProcessingQuality": "ultra"]
+            )
+        }
+    }
+
+    @Test(.tags(.media), .mediaTest) func productionExportPlanOnLavenderSampleReportsFrameProcessing() async throws {
+        let sampleURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appending(path: "Samples/Extra/Lavender-Rec709.mp4")
+        let destination = FileManager.default.temporaryDirectory
+            .appending(path: "frame-fx-plan-\(UUID().uuidString).mp4")
+
+        let plan = try await ProductionExport.plan(
+            source: sampleURL,
+            grade: Grade(),
+            destination: destination,
+            preset: "youtube-4k",
+            aspect: "keep",
+            settings: [
+                "frameRateMode": "optical-flow",
+                "targetFps": "60",
+                "enhanceResolution": "true",
+                "frameProcessingQuality": "high",
+            ]
+        )
+        #expect(plan.frameProcessing == ExportFrameProcessing(
+            frameRateMode: .opticalFlow,
+            targetFrameRate: .rate60,
+            enhanceResolution: true,
+            quality: .highQuality
+        ))
+        let estimate = try #require(plan.frameProcessingEstimate)
+        #expect(estimate.activeProcessors.contains("frameRateConversion"))
+        #expect(estimate.activeProcessors.contains("superResolution"))
+
+        let encoded = try JSONEncoder().encode(plan)
+        let json = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let fp = try #require(json["frameProcessing"] as? [String: Any])
+        #expect(fp["frameRateMode"] as? String == "optical-flow")
+
+        let plainPlan = try await ProductionExport.plan(
+            source: sampleURL,
+            grade: Grade(),
+            destination: destination,
+            preset: "youtube-4k",
+            aspect: "keep",
+            settings: [:]
+        )
+        #expect(plainPlan.frameProcessing == nil)
+        #expect(plainPlan.frameProcessingEstimate == nil)
+        let plainEncoded = try JSONEncoder().encode(plainPlan)
+        let plainJSON = try #require(try JSONSerialization.jsonObject(with: plainEncoded) as? [String: Any])
+        #expect(plainJSON["frameProcessing"] == nil)
+
+        // Picture-level temporal denoise / motion blur propagate through PlanInputs into ProductionExport.plan.
+        var fxGrade = Grade()
+        fxGrade.picture.temporalNoiseReduction = true
+        fxGrade.picture.noiseReduction = 0.4
+        fxGrade.picture.motionBlur = 0.5
+        let pictureFXPlan = try await ProductionExport.plan(
+            source: sampleURL,
+            grade: fxGrade,
+            destination: destination,
+            preset: "youtube-4k",
+            aspect: "keep",
+            settings: [:]
+        )
+        #expect(pictureFXPlan.frameProcessing == nil)
+        let pictureFXEstimate = try #require(pictureFXPlan.frameProcessingEstimate)
+        #expect(pictureFXEstimate.activeProcessors.contains("temporalDenoise"))
+        if FrameProcessingCapabilities.probe().motionBlur.available {
+            #expect(pictureFXEstimate.activeProcessors.contains("motionBlur"))
+        }
     }
 }
