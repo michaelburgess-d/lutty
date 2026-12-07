@@ -47,11 +47,20 @@ struct PostNotesSection: View {
         }
     }
 
+    private var isInstagramCounterContext: Bool {
+        if workspace.batchExportMode == .carousel { return true }
+        if workspace.batchExportMode == .exportSet, let set = workspace.selectedExportSet {
+            return set.members.contains { InstagramPreflight.isInstagramPreset($0.preset) }
+        }
+        return workspace.activeExportBaseTarget.isSocialPreset
+    }
+
     var body: some View {
         let notes = workspace.currentPostNotes
         let metrics = notes.metrics
         let hasSelection = workspace.selection != nil
-        let isSocialPreset = workspace.activeExportBaseTarget.isSocialPreset
+        let isSocialPreset = isInstagramCounterContext
+        let showsMultiScopeNote = workspace.exportScope != .current
         LuttyDisclosure("Post Notes", id: "export.notes", systemImage: "text.quote",
                         detail: headerDetail(for: notes)) {
             if !hasSelection {
@@ -68,6 +77,11 @@ struct PostNotesSection: View {
                     : "\(metrics.altTextCount.formatted()) chars"
 
                 VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                    if showsMultiScopeNote, let currentFile = workspace.selection {
+                        LuttyRowNote("Notes are saved per file. Editing notes for \(currentFile.lastPathComponent).")
+                            .accessibilityIdentifier("lutty.export.postNotes.perFileNote")
+                    }
+
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text("Caption")
@@ -79,6 +93,10 @@ struct PostNotesSection: View {
                                     .font(LuttyTheme.captionFont.monospacedDigit())
                                     .foregroundStyle(overHardLimit ? LuttyTheme.error : LuttyTheme.secondary)
                                     .optionTooltip("Caption Limits", detail: captionTooltip)
+                            } else if metrics.characterCount > 0 {
+                                Text("\(metrics.characterCount.formatted()) chars")
+                                    .font(LuttyTheme.captionFont.monospacedDigit())
+                                    .foregroundStyle(LuttyTheme.secondary)
                             }
                         }
                         TextEditor(text: captionBinding)
@@ -97,13 +115,17 @@ struct PostNotesSection: View {
                         level: .group
                     ) {
                         VStack(alignment: .leading, spacing: 4) {
-                            if isSocialPreset {
-                                HStack {
-                                    Spacer(minLength: 4)
+                            HStack {
+                                Spacer(minLength: 4)
+                                if isSocialPreset {
                                     Text("\(metrics.altTextCount.formatted()) / 1,000")
                                         .font(LuttyTheme.captionFont.monospacedDigit())
                                         .foregroundStyle(metrics.exceedsAltTextLimit ? LuttyTheme.error : LuttyTheme.secondary)
                                         .optionTooltip("Alt Text Limits", detail: altTextTooltip)
+                                } else if metrics.altTextCount > 0 {
+                                    Text("\(metrics.altTextCount.formatted()) chars")
+                                        .font(LuttyTheme.captionFont.monospacedDigit())
+                                        .foregroundStyle(LuttyTheme.secondary)
                                 }
                             }
                             TextEditor(text: altTextBinding)
@@ -145,6 +167,10 @@ struct PostNotesSection: View {
 
                     Toggle("Write caption .txt sidecar", isOn: $workspace.exportWriteCaptionSidecar)
                         .optionTooltip("Write Caption Sidecar", detail: "Writes a UTF-8 <stem>.txt sidecar file beside exported media when caption or alt text is non-empty.")
+
+                    LuttyDivider()
+
+                    ExportPhoneAndPhotosHandoffStrip()
                 }
             }
         }

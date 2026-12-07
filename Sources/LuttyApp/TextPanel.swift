@@ -284,14 +284,20 @@ struct TextPanel: View {
     // MARK: - Safe-Zone Overlap Callout (UX-078)
 
     private func safeZoneOverlapCallout(overlaps: [String]) -> some View {
+        let isGuideOn = workspace.layout.safeZoneGuide != .off
         let resolvedGuide = workspace.layout.safeZoneGuide.resolved(forExportPreset: workspace.activeExportBaseTarget.rawValue)
         let countLabel = overlaps.count == 1 ? "1 layer may be covered" : "\(overlaps.count) layers may be covered"
         let header = "Guide: \(resolvedGuide.title) — \(countLabel)"
         return LuttyBanner(
             severity: .warning,
             title: header,
-            message: overlaps.joined(separator: "\n")
+            message: overlaps.joined(separator: "\n"),
+            actionTitle: isGuideOn ? "Hide Safe-Zone Guide" : "Show Safe-Zone Guide",
+            action: {
+                workspace.setSafeZoneGuide(isGuideOn ? .off : .followExportPreset)
+            }
         )
+        .accessibilityIdentifier("lutty.text.safeZoneOverlapCallout")
     }
 
     // MARK: - Layer Rows

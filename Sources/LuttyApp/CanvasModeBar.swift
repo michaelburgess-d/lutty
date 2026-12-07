@@ -704,16 +704,12 @@ extension Workspace {
         )
     }
 
-    /// Passive stage labels for the non-default views whose text is exact from state today. The export label
-    /// names only the plan's pixel size: `ProductionExport.Plan` carries no preset name, and whether the frame
-    /// is padded is a viewer-layout result, so both belong to the Export wave that owns that copy.
+    /// Passive stage label for Multi view. Export preview stage labels are rendered exclusively through
+    /// `PreviewOverlays.resolvedStagePill()` using `Workspace.exportPreviewStageLabel` (Plan 117 §2.3).
     private var stageLabelModel: CanvasModeBarModel? {
         if multiPreviewEffective {
             let count = multiPreviewFiles.count
             return .passive("Multi · \(count) file\(count == 1 ? "" : "s")", systemImage: "square.grid.2x2")
-        }
-        if page == .export, let plan = exportPreviewPlan, selection != nil, exportPreviewSource == selection {
-            return .passive("Export frame · \(plan.width) × \(plan.height)")
         }
         return nil
     }

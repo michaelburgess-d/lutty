@@ -225,26 +225,29 @@ enum LuttySectionRegistry {
 
     private static let export: [LuttySectionEntry] = [
         .section("export.presets", .page(.export)),
-        .group("export.presets.checks", .page(.export)),
+        .section("export.carousel", .page(.export)),
+        .section("export.carousel.destination", .page(.export)),
         .section("export.settings", .page(.export)),
         .group("export.settings.destination", .page(.export)),
         .group("export.settings.framing", .page(.export)),
-        .group("export.settings.carousel", .page(.export)),
         .group("export.settings.reelCover", .page(.export)),
         .group("export.settings.frameProcessing", .page(.export)),
         .group("export.settings.format", .page(.export)),
         .section("export.sets", .page(.export)),
+        .section("export.sets.destination", .page(.export)),
+        .section("export.preflight", .page(.export)),
         .section("export.notes", .page(.export)),
         .group("export.postNotes.altText", .page(.export)),
         .section("export.queue", .page(.export)),
     ]
 
-    /// Export Reel sections (`HCI-B3`). Runtime scope is `.exportReel` so Reel Export seeds `export.reel.format`
-    /// independently of Photo & Video Export; entries keep `.page(.export)` raw declarations for
-    /// `Scripts/test_section_inventory.py` compatibility.
+    /// Export Reel sections (`HCI-B3`, Plan 117). Runtime scope is `.exportReel` so Reel Export seeds
+    /// `export.reel.format` independently of Photo & Video Export; entries keep `.page(.export)` raw declarations
+    /// for `Scripts/test_section_inventory.py` compatibility.
     private static let exportReelRaw: [LuttySectionEntry] = [
         .section("export.reel.format", .page(.export)),
         .section("export.reel.destination", .page(.export)),
+        .section("export.reel.cover", .page(.export)),
         .section("export.reel.preflight", .page(.export)),
         .section("export.reel.notes", .page(.export)),
         .section("export.reel.queue", .page(.export)),
@@ -346,14 +349,9 @@ enum LuttySectionRegistry {
     ]
 
     private static let batch: [LuttySectionEntry] = [
-        .section("batch.selection", .page(.batch)),
-        .group("batch.selection.arrange", .page(.batch)),
         .section("batch.apply", .page(.batch)),
         .group("batch.apply.details", .page(.batch)),
-        .section("batch.audio", .page(.batch)),
-        .section("batch.match", .page(.batch)),
-        .section("batch.export", .page(.batch)),
-        .group("batch.export.frameProcessing", .page(.batch)),
+        .group("batch.recipes.groups", .page(.batch)),
     ]
 
     private static let generation: [LuttySectionEntry] = [
@@ -377,10 +375,8 @@ enum LuttySectionRegistry {
         .section("workflows.nodePalette", .page(.automation)),
         .section("workflows.record", .page(.automation)),
         .section("workflows.save", .page(.automation)),
-        .section("workflows.run", .page(.automation)),
         .section("workflows.library", .page(.automation)),
         .section("workflows.lastRun", .page(.automation)),
-        // Shown in Batch's Apply section when it applies a workflow.
         .group("workflows.results", .page(.automation)),
     ]
 
@@ -503,13 +499,13 @@ enum LuttySectionRegistry {
         case .recordStream:
             return [state.streamIsOnAir ? "record.stream.connect" : "record.stream.display"]
         case .page(.unify): return ["unify.style"]
-        case .page(.batch): return state.batchSelectionIsEmpty ? ["batch.selection"] : []
+        case .page(.batch): return ["batch.apply"]
         case .page(.generation): return ["generation.prompt"]
         case .page(.automation):
-            if let preferred = state.workflowsPreferredSectionID {
+            if let preferred = state.workflowsPreferredSectionID, preferred != "workflows.run" {
                 return [preferred]
             }
-            return state.hasSavedWorkflow ? ["workflows.run"] : ["workflows.record"]
+            return state.hasSavedWorkflow ? ["workflows.workflow"] : ["workflows.record"]
         case .page(.help): return ["help.startHere"]
         case .page(.updates): return ["updates.whatsNew"]
         case .settings(.interface): return ["settings.ui.appearance"]

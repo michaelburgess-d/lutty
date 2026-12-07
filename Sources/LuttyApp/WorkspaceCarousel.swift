@@ -10,6 +10,14 @@ enum BatchExportMode: String, CaseIterable, Identifiable {
     case carousel = "Carousel"
 
     var id: Self { self }
+
+    var mastheadTitle: String {
+        switch self {
+        case .files: "Files"
+        case .carousel: "Carousel"
+        case .exportSet: "Sets"
+        }
+    }
 }
 
 /// Slide ordering source for Batch › Export Carousel mode (`UX-251`).
@@ -24,17 +32,57 @@ enum BatchCarouselOrderMode: String, CaseIterable, Identifiable, Sendable {
 /// Carousel split-panorama and Batch Carousel export helpers on `Workspace`.
 @MainActor
 extension Workspace {
-    /// True when the current Export preset and selected still support panoramic Carousel Split.
-    var isCarouselSplitSupported: Bool {
-        exportMediaMode == .photo
-            && !isVideo
-            && selectedUserExportPresetID == nil
-            && (exportTarget == .instagramFeed || exportTarget == .instagramPortrait)
+    /// Effective Carousel sub-mode under `Export › Carousel` (Plan 117 §2.2).
+    /// Auto-defaults to `Split Panorama` for a single still photo and `Multi-Slide` for 2+ files or videos.
+    var effectiveCarouselDeliveryMode: CarouselDeliveryMode {
+        if let override = carouselDeliveryModeOverride {
+            return override
+        }
+        let scoped = exportScopedURLs(for: exportScope)
+        if scoped.count == 1, let only = scoped.first, GradeEngine.isStill(only) {
+            return .splitPanorama
+        }
+        return .multiSlide
     }
 
-    /// True when Carousel Split is both supported and enabled (`2...5` slides).
+    /// Preset target used for Split Panorama (`4:5` -> `instagram-feed`, `3:4` -> `instagram-portrait`).
+    var carouselSplitPresetTarget: ExportTarget {
+        batchCarouselOptions.frame == .portrait3x4 ? .instagramPortrait : .instagramFeed
+    }
+
+    /// Plain-language reason when Split Panorama cannot run on the current scope.
+    var carouselSplitUnavailableReason: String? {
+        let scoped = exportScopedURLs(for: exportScope)
+        guard !scoped.isEmpty else {
+            return "Select a still photo to split into seamless panorama slides."
+        }
+        if scoped.count > 1 {
+            return "Split Panorama splits a single photo. Choose Current file or switch to Multi-Slide."
+        }
+        if let only = scoped.first, GradeEngine.isVideo(only) {
+            return "Split Panorama is available for still photos only. Select a photo or switch to Multi-Slide."
+        }
+        return nil
+    }
+
+    /// Ensures `carouselSplitSlides` holds a valid `2...5` count when Split Panorama is entered.
+    func ensureValidCarouselSplitSlideCount() {
+        if !CarouselSplitPlan.slideRange.contains(carouselSplitSlides) {
+            carouselSplitSlides = recommendedCarouselSplitSlides
+        }
+    }
+
+    /// True when the current scope supports panoramic Carousel Split inside `Export › Carousel`.
+    var isCarouselSplitSupported: Bool {
+        carouselSplitUnavailableReason == nil
+    }
+
+    /// True when Carousel Split is active in `Export › Carousel` (`2...5` slides on a single still photo).
     var isCarouselSplitActive: Bool {
-        isCarouselSplitSupported && CarouselSplitPlan.slideRange.contains(carouselSplitSlides)
+        batchExportMode == .carousel
+            && effectiveCarouselDeliveryMode == .splitPanorama
+            && isCarouselSplitSupported
+            && CarouselSplitPlan.slideRange.contains(carouselSplitSlides)
     }
 
     /// Cropped and geometry-oriented source bounds matching `ProductionExport.Configuration.resolve`.
@@ -50,7 +98,7 @@ extension Workspace {
     /// across async `exportPreviewPlan` refreshes.
     var currentCarouselSplitPlan: CarouselSplitPlan? {
         guard isCarouselSplitActive, let cropped = carouselSplitCroppedSize else { return nil }
-        let slideHeight = exportTarget == .instagramPortrait ? 1440 : 1350
+        let slideHeight = carouselSplitPresetTarget == .instagramPortrait ? 1440 : 1350
         return try? CarouselSplitPlan.resolve(
             croppedSize: cropped,
             slideCount: carouselSplitSlides,
@@ -63,7 +111,7 @@ extension Workspace {
     /// Suggested slide count (`2...5`) derived from the current cropped still aspect and preset frame.
     var recommendedCarouselSplitSlides: Int {
         guard let cropped = carouselSplitCroppedSize else { return CarouselSplitPlan.slideRange.lowerBound }
-        let slideHeight = exportTarget == .instagramPortrait ? 1440 : 1350
+        let slideHeight = carouselSplitPresetTarget == .instagramPortrait ? 1440 : 1350
         return CarouselSplitPlan.recommendedSlideCount(for: cropped, slideWidth: 1080, slideHeight: slideHeight)
     }
 
@@ -112,39 +160,64 @@ extension Workspace {
         return (projected.flippedFrame, split, focus)
     }
 
-    /// Default root folder for Batch Carousel subfolders (`export-carousel` beside source, or in Documents for samples).
-    func defaultCarouselExportRoot(for source: URL) -> URL {
-        let parent = source.deletingLastPathComponent()
-        if source.path.hasPrefix((Bundle.main.resourceURL?.path ?? "\u{0}") + "/") {
-            return URL.documentsDirectory.appending(path: "export-carousel", directoryHint: .isDirectory)
+    /// Resolves the output folder for Carousel exports (both Multi-Slide and Split Panorama) honouring
+    /// `ProjectExportDestination` (`Exports/<Project>/<name>-carousel/` for saved projects, `export-carousel/`
+    /// beside source for scratch/besideSource, or a subfolder inside a chosen custom folder) (Plan 117 §2.2).
+    func resolvedCarouselOutputFolder(for firstSource: URL, preferredSubfolderName: String) -> URL {
+        let config = liveProjectExportConfiguration()
+        let projectName = activeProject?.displayName ?? ProjectKind.mediaEdit.untitledName
+        let packageURL = activeProject?.packageURL
+        let isScratch = activeProject?.isScratch ?? true
+        let resolved = CarouselBatchPlan.destinationDirectory(
+            configuration: config,
+            projectName: projectName,
+            packageURL: packageURL,
+            isScratch: isScratch,
+            firstSourceURL: firstSource,
+            isBundledExample: isBundledExampleMedia(firstSource)
+        )
+        var directoryNames = ExportNames(reserving: reservedExportDestinations)
+        if !isScratch, config.destination == .projectExportsFolder {
+            // Saved project default already resolves to `Exports/<Project>/<Project>-carousel/`.
+            return directoryNames.allocateDirectory(resolved)
         }
-        return parent.appending(path: "export-carousel", directoryHint: .isDirectory)
+        return directoryNames.allocateDirectory(
+            resolved.appending(path: preferredSubfolderName, directoryHint: .isDirectory)
+        )
     }
 
-    /// Enqueues a single-pass panoramic split export into a dedicated numbered subfolder.
+    /// Enqueues a single-pass panoramic split export into a dedicated numbered subfolder honouring
+    /// `ProjectExportDestination` and `Include Location (GPS)`.
     @discardableResult
     func enqueueCarouselSplit(for source: URL, preset: ExportTarget, location: Bool, directory: URL?) -> Bool {
         if exportPreparation != nil {
             status = "Already preparing an export."
             return false
         }
+        let splitPreset: ExportTarget = (preset == .instagramPortrait) ? .instagramPortrait : .instagramFeed
+        let slideCount = CarouselSplitPlan.slideRange.contains(carouselSplitSlides)
+            ? carouselSplitSlides
+            : recommendedCarouselSplitSlides
         guard !GradeEngine.isVideo(source),
-              preset == .instagramFeed || preset == .instagramPortrait,
-              CarouselSplitPlan.slideRange.contains(carouselSplitSlides) else {
-            status = "Carousel split requires a still photo with Instagram Feed (4:5) or (3:4)."
+              CarouselSplitPlan.slideRange.contains(slideCount) else {
+            status = "Split Panorama requires a still photo."
             return false
         }
         guard whenCameraTagsKnown([source], { [weak self] in
-            self?.enqueueCarouselSplit(for: source, preset: preset, location: location, directory: directory)
+            self?.enqueueCarouselSplit(for: source, preset: splitPreset, location: location, directory: directory)
         }) else { return true }
         guard whenTextTokenMetadataKnown([source], { [weak self] in
-            self?.enqueueCarouselSplit(for: source, preset: preset, location: location, directory: directory)
+            self?.enqueueCarouselSplit(for: source, preset: splitPreset, location: location, directory: directory)
         }) else { return true }
 
-        let baseDirectory = directory ?? defaultExportDirectory(for: source, batch: false)
         let stem = source.deletingPathExtension().lastPathComponent
-        var names = ExportNames(reserving: reservedExportDestinations)
-        let folder = names.allocateDirectory(baseDirectory.appending(path: "\(stem)__carousel", directoryHint: .isDirectory))
+        let folder: URL
+        if let directory {
+            var names = ExportNames(reserving: reservedExportDestinations)
+            folder = names.allocateDirectory(directory.appending(path: "\(stem)-carousel", directoryHint: .isDirectory))
+        } else {
+            folder = resolvedCarouselOutputFolder(for: source, preferredSubfolderName: "\(stem)-carousel")
+        }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         } catch {
@@ -152,11 +225,10 @@ extension Workspace {
             return false
         }
 
-        let slideCount = carouselSplitSlides
         var slideNames = ExportNames(reserving: reservedExportDestinations)
         let outputs: [URL] = (1...slideCount).map { index in
             slideNames.allocateNumbered(in: folder, index: index, total: slideCount,
-                                        stem: "\(stem)__\(preset.rawValue)", ext: "jpg")
+                                        stem: "\(stem)__\(splitPreset.rawValue)", ext: "jpg")
         }
         guard let primaryDestination = outputs.first else { return false }
 
@@ -166,14 +238,27 @@ extension Workspace {
             decision.textTokenContext = textTokenContext(for: source)
         }
 
-        let settings = exportSettings(for: source)
+        var settings: [String: String] = [
+            "carouselSlides": String(slideCount),
+            "stripGPS": location ? "false" : "true",
+        ]
+        if carouselSplitAlignment != 0 {
+            settings["carouselAlign"] = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), carouselSplitAlignment)
+        }
+        if !exportIncludeMetadata {
+            settings["includeMetadata"] = "false"
+        }
+        if batchCarouselOptions.autoFit8MB {
+            settings["autoFit8MB"] = "on"
+        }
+
         let groupID = UUID()
         let job = AppExportJob(
             source: source,
             destination: primaryDestination,
             grade: decision,
-            preset: preset,
-            aspect: exportAspect,
+            preset: splitPreset,
+            aspect: .set,
             location: location,
             settings: settings,
             groupID: groupID,
@@ -186,11 +271,12 @@ extension Workspace {
         exportJobs.append(job)
         trackQueuedExports([job])
         scheduleExports()
-        status = "Queued \(slideCount)-slide carousel split · \(folder.lastPathComponent)"
+        status = "Queued \(slideCount)-slide panorama split · \(folder.lastPathComponent)"
         return true
     }
 
-    /// Enqueues an ordered multi-item Batch Carousel export into a unique subfolder.
+    /// Enqueues an ordered multi-item Carousel export into a unique subfolder honouring `ProjectExportDestination`
+    /// and `Include Location (GPS)` (Plan 117 §2.2).
     @discardableResult
     func enqueueBatchCarousel(_ sources: [URL]) -> Bool {
         if exportPreparation != nil {
@@ -208,20 +294,27 @@ extension Workspace {
             self?.enqueueBatchCarousel(sources)
         }) else { return true }
 
-        let root = defaultCarouselExportRoot(for: firstSource)
         let baseName = (currentFolder?.lastPathComponent).flatMap { $0.isEmpty ? nil : $0 }
             ?? firstSource.deletingPathExtension().lastPathComponent
-        var directoryNames = ExportNames(reserving: reservedExportDestinations)
-        let folder = directoryNames.allocateDirectory(root.appending(path: "\(baseName)-carousel", directoryHint: .isDirectory))
+        let folder = resolvedCarouselOutputFolder(for: firstSource, preferredSubfolderName: "\(baseName)-carousel")
 
+        var options = batchCarouselOptions
+        options.includeLocation = exportLocation
+        var extraSettings: [String: String] = [
+            "stripGPS": exportLocation ? "false" : "true",
+        ]
+        if !exportIncludeMetadata {
+            extraSettings["includeMetadata"] = "false"
+        }
         let plan = CarouselBatchPlan.resolve(
             sources: sources,
             directory: folder,
-            options: batchCarouselOptions,
-            reserving: reservedExportDestinations
+            options: options,
+            reserving: reservedExportDestinations,
+            extraSettings: extraSettings
         )
         guard !plan.slides.isEmpty else {
-            status = plan.skipped.first?.reason ?? "None of the selected files are compatible with \(batchCarouselOptions.frame.title)."
+            status = plan.skipped.first?.reason ?? "None of the selected files are compatible with \(options.frame.title)."
             return false
         }
         do {
@@ -233,7 +326,7 @@ extension Workspace {
 
         let groupID = UUID()
         let slideCount = plan.slides.count
-        let groupTitle = "Carousel · \(slideCount) \(slideCount == 1 ? "slide" : "slides") (\(batchCarouselOptions.frame.rawValue))"
+        let groupTitle = "Carousel · \(slideCount) \(slideCount == 1 ? "slide" : "slides") (\(options.frame.rawValue))"
         var pending: [AppExportJob] = []
         pending.reserveCapacity(slideCount)
         for slide in plan.slides {
@@ -250,7 +343,7 @@ extension Workspace {
                 grade: decision,
                 preset: target,
                 aspect: aspect,
-                location: batchCarouselOptions.includeLocation,
+                location: options.includeLocation,
                 settings: slide.settings,
                 groupID: groupID,
                 groupKind: .carousel,

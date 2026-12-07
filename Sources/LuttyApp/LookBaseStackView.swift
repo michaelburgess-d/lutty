@@ -55,6 +55,16 @@ private struct LookBaseStackRow: View {
     let canMoveUp: Bool
     let canMoveDown: Bool
     let showsReorder: Bool
+    @StateObject private var rowState = RowState()
+
+    @MainActor
+    private final class RowState: ObservableObject {
+        @Published var editingAdjustments = false
+    }
+
+    private var hasAdjustments: Bool {
+        layer.hasEffectiveAdjustments || (layer.isAdjustmentLayer && layer.styleKey == nil)
+    }
 
     private var strengthBinding: Binding<Double> {
         Binding(
@@ -102,6 +112,34 @@ private struct LookBaseStackRow: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
+
+                if hasAdjustments {
+                    Button {
+                        rowState.editingAdjustments.toggle()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(LuttyTheme.microFont.weight(.semibold))
+                                .accessibilityHidden(true)
+                            Text("Adj")
+                                .font(LuttyTheme.microFont.weight(.semibold))
+                        }
+                        .foregroundStyle(rowState.editingAdjustments ? LuttyTheme.accent : LuttyTheme.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(
+                            rowState.editingAdjustments ? LuttyTheme.accent.opacity(0.16) : LuttyTheme.raised,
+                            in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(rowState.editingAdjustments ? "Hide adjustments on \(layer.name)" : "Edit adjustments on \(layer.name)")
+                    .optionTooltip(
+                        "Layer Adjustments",
+                        detail: "Inspect and edit the adjustments carried by \(layer.name), or move them to Whole Picture Adjustments."
+                    )
+                }
 
                 if showsReorder {
                     HStack(spacing: 2) {
@@ -171,6 +209,46 @@ private struct LookBaseStackRow: View {
             .disabled(!layer.enabled)
             .opacity(layer.enabled ? 1 : LuttyTheme.disabledOpacity)
             .optionTooltip("Strength", detail: "Adjusts how strongly \(layer.name) blends onto the picture.")
+
+            if hasAdjustments && rowState.editingAdjustments {
+                VStack(alignment: .leading, spacing: 6) {
+                    LuttyDivider()
+                    HStack(spacing: 6) {
+                        Text("Carried Adjustments")
+                            .font(LuttyTheme.captionFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.secondary)
+                        Spacer(minLength: 4)
+                        Button("Move to Adjustments") {
+                            rowState.editingAdjustments = false
+                            workspace.bakeBaseLayerAdjustmentsToWholePicture(layer.id)
+                        }
+                        .buttonStyle(LuttyLinkButtonStyle())
+                        .optionTooltip(
+                            "Move to Whole Picture Adjustments",
+                            detail: "Moves these sliders into Whole Picture Adjustments so you can edit them directly. ⌘Z restores this layer."
+                        )
+                    }
+                    PictureAdjustmentControls(
+                        adjustments: workspace.baseLayerAdjustmentBinding(for: layer.id),
+                        onEditingChanged: workspace.sliderEditing,
+                        onAuto: nil,
+                        autoNotes: [:],
+                        paletteAnchors: false,
+                        mode: .adjustmentLayer,
+                        headerTitle: layer.name,
+                        resetTitle: "Reset \(layer.name)",
+                        showsHeader: false,
+                        showsHeaderReset: false,
+                        onResetAll: { workspace.resetAdjustmentLayer(layer.id) },
+                        onResetRGB: { workspace.resetTonalRGB(range: $0, channel: $1, forLayer: layer.id) },
+                        onResetGroup: { workspace.resetPictureAdjustmentGroup($0, mode: .adjustmentLayer, layerID: layer.id) },
+                        rendersScene: workspace.grade.rendersScene,
+                        isVideo: workspace.isVideo
+                    )
+                    .disabled(!layer.enabled || workspace.selection == nil)
+                }
+                .padding(.top, 2)
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)

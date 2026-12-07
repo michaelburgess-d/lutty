@@ -1026,8 +1026,16 @@ struct ExportFrameProcessingControls: View {
         isUpscaling || workspace.exportFrameProcessing.enhanceResolution
     }
 
+    private var showsMultiFileHighFPSConform: Bool {
+        workspace.exportScope != .current
+            && workspace.exportScopeMediaComposition().hasVideos
+    }
+
     private var disclosureDetail: String {
         var active: [String] = []
+        if showsMultiFileHighFPSConform && workspace.batchConformHighFPS != .off {
+            active.append(workspace.batchConformHighFPS.title)
+        }
         if workspace.exportFrameProcessing.frameRateMode == .opticalFlow && (fpsDiffers || workspace.exportFrameProcessing.targetFrameRate != nil) {
             active.append(caps.frameRateConversion.available ? "Optical Flow" : "Frame Blend")
         }
@@ -1048,6 +1056,7 @@ struct ExportFrameProcessingControls: View {
     private var isAtDefault: Bool {
         workspace.exportFrameProcessing == ExportFrameProcessing()
             && (!baseTarget.isCustomPreset || workspace.customExport.targetFps == "source")
+            && (!showsMultiFileHighFPSConform || workspace.batchConformHighFPS == .off)
     }
 
     var body: some View {
@@ -1056,9 +1065,22 @@ struct ExportFrameProcessingControls: View {
             id: "export.settings.frameProcessing",
             detail: disclosureDetail,
             level: .group,
-            revealed: !workspace.exportFrameProcessing.isDefault || showsEnhanceResolution || showsFrameRateMode
+            revealed: !workspace.exportFrameProcessing.isDefault || showsEnhanceResolution || showsFrameRateMode || (showsMultiFileHighFPSConform && workspace.batchConformHighFPS != .off)
         ) {
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                if showsMultiFileHighFPSConform {
+                    LuttyPicker(
+                        "High-FPS Conform",
+                        selection: $workspace.batchConformHighFPS,
+                        choices: HighFPSConform.BatchOption.allCases.map { .init($0, $0.title) }
+                    )
+                    .optionTooltip(
+                        "High-FPS Conform",
+                        detail: "Conforms 100+ fps clips in this multi-file export to smooth slow-motion playback at the chosen frame rate without dropping frames."
+                    )
+                    .accessibilityIdentifier("lutty.export.highFPSConform")
+                }
+
                 if !baseTarget.isCustomPreset {
                     LuttyPicker(
                         "Target frame rate",
@@ -1107,6 +1129,9 @@ struct ExportFrameProcessingControls: View {
             workspace.exportFrameProcessing = ExportFrameProcessing()
             if baseTarget.isCustomPreset {
                 workspace.customExport.targetFps = "source"
+            }
+            if showsMultiFileHighFPSConform {
+                workspace.batchConformHighFPS = .off
             }
         }
         .accessibilityIdentifier("lutty.export.frameProcessing")
@@ -1205,119 +1230,6 @@ struct ExportFrameProcessingControls: View {
         case 1000..<1400: return "1080p"
         case 680..<1000: return "720p"
         default: return "\(height)p"
-        }
-    }
-}
-
-// MARK: - Batch Panel Frame Processing Section
-
-/// Batch › Export › Frame Processing disclosure (`Plans/40-frame-processing-NEXT.md`).
-struct BatchFrameProcessingControls: View {
-    @ObservedObject var workspace: Workspace
-
-    private var caps: FrameProcessingCapabilities { FrameFXSupport.capabilities }
-
-    private var detailText: String {
-        var parts: [String] = []
-        if workspace.batchFrameProcessing.frameRateMode == .opticalFlow {
-            parts.append(caps.frameRateConversion.available ? "Optical Flow" : "Frame Blend")
-        }
-        if workspace.batchFrameProcessing.enhanceResolution {
-            parts.append("Enhance")
-        }
-        return parts.isEmpty ? "On-device" : parts.joined(separator: " + ")
-    }
-
-    var body: some View {
-        LuttyDisclosure(
-            "Frame Processing",
-            id: "batch.export.frameProcessing",
-            detail: detailText,
-            level: .group,
-            revealed: !workspace.batchFrameProcessing.isDefault
-        ) {
-            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                let smoothTitle = caps.frameRateConversion.available ? "Optical Flow" : "Frame Blend"
-                let smoothDetail = caps.frameRateConversion.available
-                    ? "Synthesises intermediate frames using optical flow for video clips whose source rate differs from the export target rate. On-device."
-                    : "Blends adjacent frames for video clips whose source rate differs from the export target rate. On-device."
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Frame rate conversion")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .foregroundStyle(LuttyTheme.primary)
-                    LuttySegments(
-                        title: "Export frame rate conversion mode",
-                        selection: $workspace.batchFrameProcessing.frameRateMode,
-                        choices: [
-                            .init(.cadence, "Cadence"),
-                            .init(.opticalFlow, smoothTitle),
-                        ],
-                        showsTitle: true,
-                        detail: { mode in
-                            switch mode {
-                            case .cadence:
-                                "Preserves native cadence for video clips whose source rate differs from the export target rate. Clips already at the target rate pass through untouched. On-device."
-                            case .opticalFlow:
-                                smoothDetail
-                            }
-                        }
-                    )
-                    if !caps.frameRateConversion.available && workspace.batchFrameProcessing.frameRateMode == .opticalFlow {
-                        LuttyRowNote("Optical flow requires macOS 15.4 on Apple silicon. Using Frame Blend fallback.")
-                    }
-                }
-
-                LuttyToggleRow(
-                    title: "Enhance Resolution (upscales only)",
-                    isOn: $workspace.batchFrameProcessing.enhanceResolution,
-                    tooltipTitle: "Enhance Resolution",
-                    detail: "Uses on-device super resolution on video clips smaller than the target preset size. Larger clips skip it automatically."
-                )
-                .accessibilityLabel("Enhance resolution")
-
-                if workspace.batchFrameProcessing.enhanceResolution {
-                    if !caps.superResolution.available {
-                        LuttyBanner(
-                            severity: .warning,
-                            message: "Super Resolution requires macOS 26 on Apple silicon.",
-                            actionTitle: "Use Standard Scaling",
-                            action: { workspace.batchFrameProcessing.enhanceResolution = false }
-                        )
-                    } else if workspace.superResolutionAssetStatus != "ready" {
-                        SuperResolutionAssetBanner(
-                            workspace: workspace,
-                            onUseStandardScaling: { workspace.batchFrameProcessing.enhanceResolution = false }
-                        )
-                    }
-                }
-
-                LuttyPicker(
-                    "Quality",
-                    selection: $workspace.batchFrameProcessing.quality,
-                    choices: [
-                        .init(.balanced, "Balanced"),
-                        .init(.highQuality, "High Quality"),
-                    ],
-                    accessibilityTitle: "Frame processing quality"
-                )
-                .optionTooltip(
-                    "Processing Quality",
-                    detail: "High Quality improves edge coherence on complex motion at roughly 1.6× render time."
-                )
-
-                LuttyRowNote("Applies only to video clips where upscaling or frame-rate conversion is needed. On-device.")
-            }
-        }
-        .resetAction(
-            title: "Reset Frame Processing",
-            detail: "Restore default batch frame rate conversion, resolution enhancement and quality settings.",
-            disabled: workspace.batchFrameProcessing == ExportFrameProcessing()
-        ) {
-            workspace.batchFrameProcessing = ExportFrameProcessing()
-        }
-        .accessibilityIdentifier("lutty.batch.frameProcessing")
-        .onAppear {
-            workspace.refreshSuperResolutionAssetStatus()
         }
     }
 }

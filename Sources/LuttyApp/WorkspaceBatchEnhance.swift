@@ -41,9 +41,27 @@ private enum BatchEnhanceItem: Sendable {
 
 @MainActor
 extension Workspace {
+    /// Ordered target files for the active Batch Target Scope (`Selected`, `Picked`, or `Shown`, Plan 116 §2.1).
+    var batchTargetURLs: [URL] {
+        switch batchTargetScope {
+        case .selected:
+            return LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
+        case .picked:
+            return media.filter { workflow.mark(for: $0) == .pick }
+        case .shown:
+            return visibleMedia
+        }
+    }
+
     /// Why Batch Enhance cannot start now. Nil means it can.
     var batchEnhanceUnavailableReason: String? {
-        if batchSelection.isEmpty { return "Select photos or videos first." }
+        if batchTargetURLs.isEmpty {
+            switch batchTargetScope {
+            case .selected: return "Select photos or videos first."
+            case .picked: return "Mark files as Pick first."
+            case .shown: return "No shown files to enhance."
+            }
+        }
         if automation.running { return "Wait for the running workflow to finish." }
         if EnhancePreferences.steps(video: false).isEmpty && EnhancePreferences.steps(video: true).isEmpty {
             return "Choose at least one correction in Settings › Editing › Enhance."
@@ -51,7 +69,7 @@ extension Workspace {
         return nil
     }
 
-    /// Runs the ticked Enhance steps on every selected file and commits the result as one edit.
+    /// Runs the ticked Enhance steps on every file in the active Batch target scope and commits the result as one edit.
     func enhanceBatch() {
         if let reason = batchEnhanceUnavailableReason {
             batchEnhance.summary = reason
@@ -60,17 +78,17 @@ extension Workspace {
         }
         stopBatchEnhance(announce: false)
         let request = batchEnhanceRequest
-        let members = batchSelection
+        let ordered = batchTargetURLs
+        let members = Set(ordered)
         let stillSteps = EnhancePreferences.steps(video: false)
         let videoSteps = EnhancePreferences.steps(video: true)
         let automaticLoudness = ProductionExport.defaultLoudnessTarget(forPreset: effectiveBatchVideoPresetID)
-        let ordered = media.filter { members.contains($0) }
         let selected = ordered.compactMap { url -> (URL, [EnhanceStep])? in
             let steps = GradeEngine.isVideo(url) ? videoSteps : stillSteps
             return steps.isEmpty ? nil : (url, steps)
         }
         batchEnhance = BatchEnhanceState(running: true, done: 0, total: selected.count)
-        status = "Enhancing \(selected.count) selected files…"
+        status = "Enhancing \(selected.count) \(selected.count == 1 ? "file" : "files")…"
         teardownBag.replace(
             "batchEnhanceProgressDelay",
             task: BackgroundJobs.scheduleDelayed(after: .milliseconds(500)) { [weak self] in
@@ -94,7 +112,7 @@ extension Workspace {
                                    styleAutoMethod: styleMethod)
             }
             self.analyseBatchEnhance(targets, request: request, members: members,
-                                     noSteps: ordered.count - selected.count, outsideFolder: members.count - ordered.count)
+                                     noSteps: ordered.count - selected.count, outsideFolder: 0)
         }
         // A clip that was never opened follows its camera's tag, as in export.
         if whenCameraTagsKnown(selected.map(\.0), begin) { begin() }
@@ -104,19 +122,26 @@ extension Workspace {
                                      noSteps: Int, outsideFolder: Int) {
         let engine = previewEngine
         batchEnhanceTask = Task { [weak self] in
+            let autoBiasEntries = await Task.detached(priority: .userInitiated) {
+                (try? AutoBiasStore.shared.entries()) ?? []
+            }.value
             var items: [BatchEnhanceItem] = []
             for target in targets {
                 let item: BatchEnhanceItem
                 do {
-                    item = try await BatchEnhanceAnalysis.analyse(target, engine: engine)
+                    item = try await BatchEnhanceAnalysis.analyse(
+                        target,
+                        autoBiasEntries: autoBiasEntries,
+                        engine: engine
+                    )
                 } catch {
                     guard let self, self.batchEnhanceRequest == request, !Task.isCancelled else { return }
                     self.finishBatchEnhance("Enhance stopped before applying any edits.")
                     return
                 }
                 guard let self, self.batchEnhanceRequest == request, !Task.isCancelled else { return }
-                guard self.batchSelection == members else {
-                    self.finishBatchEnhance("The selection changed, so Enhance stopped. Nothing was changed.")
+                guard Set(self.batchTargetURLs) == members else {
+                    self.finishBatchEnhance("The target files changed, so Enhance stopped. Nothing was changed.")
                     return
                 }
                 items.append(item)
@@ -162,8 +187,8 @@ extension Workspace {
     }
 
     private func commitBatchEnhance(_ items: [BatchEnhanceItem], members: Set<URL>, noSteps: Int, outsideFolder: Int) {
-        guard batchSelection == members else {
-            finishBatchEnhance("The selection changed, so Enhance stopped. Nothing was changed.")
+        guard Set(batchTargetURLs) == members else {
+            finishBatchEnhance("The target files changed, so Enhance stopped. Nothing was changed.")
             return
         }
         var changes: [EditHistoryChange] = []
@@ -335,8 +360,8 @@ extension Workspace {
         case .copiedEdits:
             if case let .success(copy) = EditClipboard.shared.load() {
                 let sourceURL = copy.sourceURL?.standardizedFileURL
-                let groups = PortableEditRecipe.defaultCopyGroups.intersection(copy.recipe.groups)
-                let audioOnly = groups == [.audio]
+                let groups = batchCopiedEditGroups.intersection(copy.recipe.groups)
+                let audioOnly = !groups.isEmpty && groups == [.audio]
                 var skippedSource = false
                 var skippedStills = 0
                 var eligible: [URL] = []
@@ -373,25 +398,28 @@ extension Workspace {
             return BatchApplyTargetSummary(eligible: targets, skippedCount: 0, skipSummary: nil, tooltipNote: nil, hiddenCount: hidden)
 
         case .match:
-            return BatchApplyTargetSummary(eligible: targets, skippedCount: 0, skipSummary: nil, tooltipNote: nil, hiddenCount: hidden)
-
-        case .workflow:
-            if let wf = automation.batchWorkflow, !wf.hasBranchingGraph && wf.requiresVideo {
+            switch batchMatchSubMode {
+            case .colour:
+                let active = selection?.standardizedFileURL
+                let eligible = active.map { ref in targets.filter { $0.standardizedFileURL != ref } } ?? []
+                let skipped = targets.count - eligible.count
+                return BatchApplyTargetSummary(eligible: eligible, skippedCount: skipped, skipSummary: nil, tooltipNote: nil, hiddenCount: hidden)
+            case .audio:
                 let eligible = targets.filter(GradeEngine.isVideo)
                 let skipped = targets.count - eligible.count
-                let skipSummary = skipped > 0 ? "\(skipped) \(skipped == 1 ? "still" : "stills") skipped" : nil
+                let skipSummary = skipped > 0 ? "\(skipped) \(skipped == 1 ? "photo" : "photos") skipped" : nil
                 return BatchApplyTargetSummary(eligible: eligible, skippedCount: skipped, skipSummary: skipSummary, tooltipNote: skipSummary.map { "(\($0))" }, hiddenCount: hidden)
             }
-            return BatchApplyTargetSummary(eligible: targets, skippedCount: 0, skipSummary: nil, tooltipNote: nil, hiddenCount: hidden)
         }
     }
 
-    /// True while any Batch Apply operation (Enhance, Copied Edits, Recipe, or Workflow) is running.
+    /// True while any Batch Apply operation (Enhance, Copied Edits, Recipe, or Match) is running.
     var isAnyBatchApplyRunning: Bool {
         batchEnhance.running || automation.running || BatchApplySessionStore.shared.running
+            || (batchApplyKind == .match && shotMatchState.isRunning)
     }
 
-    /// Starts the chosen Batch Apply operation with in-place progress and Cancel (`UX-286`).
+    /// Starts the chosen Batch Apply operation with in-place progress and Cancel (`UX-286`, Plan 116 §2.1).
     func runBatchApply(kind: BatchApplyKind, targets: [URL]) {
         let summary = batchApplyTargetSummary(for: kind, targets: targets)
         guard !summary.eligible.isEmpty else { return }
@@ -410,16 +438,13 @@ extension Workspace {
                 objectMaskHandling: workflow.batchObjectMaskHandling
             )
         case .match:
-            break
-        case .workflow:
-            guard let wf = automation.batchWorkflow else { return }
-            BatchApplySessionStore.shared.recordBatchWorkflowRunStarted(workflowID: wf.id, workflowName: wf.name)
-            runAutomation(
-                wf,
-                on: summary.eligible,
-                purpose: .apply,
-                objectMaskHandling: wf.hasObjectSmartMasks ? workflow.batchObjectMaskHandling : nil
-            )
+            switch batchMatchSubMode {
+            case .colour:
+                guard let active = selection else { return }
+                matchSelectedMedia(to: .file(url: active), targets: Set(targets))
+            case .audio:
+                BatchApplySessionStore.shared.requestOpenAudioMatch()
+            }
         }
     }
 
@@ -427,6 +452,10 @@ extension Workspace {
     func cancelActiveBatchApply() {
         if batchEnhance.running {
             cancelBatchEnhance()
+            return
+        }
+        if shotMatchState.isRunning {
+            cancelShotMatch()
             return
         }
         let session = BatchApplySessionStore.shared
@@ -581,9 +610,9 @@ extension Workspace {
             reportWorkflowStatus(error.localizedDescription)
             return
         case .success(let copy):
-            let groups = PortableEditRecipe.defaultCopyGroups.intersection(copy.recipe.groups)
+            let groups = batchCopiedEditGroups.intersection(copy.recipe.groups)
             guard !groups.isEmpty else {
-                reportWorkflowStatus("Choose at least one group of edits to paste.")
+                reportWorkflowStatus("Tick at least one group of edits to paste.")
                 return
             }
             if cropEditing, let selection, targets.contains(selection) { finishCrop() }
@@ -674,8 +703,14 @@ final class BatchApplySessionStore: ObservableObject {
     @Published var batchStillAutoFit8MB = false
     /// Carousel slide order mode (`UX-251`).
     @Published var batchCarouselOrderMode: BatchCarouselOrderMode = .library
+    /// Signal from pinned `BatchPrimaryActionHeader` to present `BatchAudioMatchSheet` in `BatchPanel` (Plan 116 §2.1).
+    @Published private(set) var openAudioMatchToken: Int = 0
 
     private var cancelHandler: (() -> Void)?
+
+    func requestOpenAudioMatch() {
+        openAudioMatchToken &+= 1
+    }
 
     func begin(kind: BatchApplyKind, total: Int, onCancel: @escaping () -> Void) {
         self.kind = kind
@@ -718,7 +753,11 @@ final class BatchApplySessionStore: ObservableObject {
 
 /// Analyses one selected file off the main actor with the Enhance control's runner.
 private enum BatchEnhanceAnalysis {
-    static func analyse(_ target: BatchEnhanceTarget, engine: GradeEngine) async throws -> BatchEnhanceItem {
+    static func analyse(
+        _ target: BatchEnhanceTarget,
+        autoBiasEntries: [AutoBiasStore.Entry],
+        engine: GradeEngine
+    ) async throws -> BatchEnhanceItem {
         try Task.checkCancellation()
         guard let fingerprint = target.fingerprint else { return .unavailable(target.url, "missing or unreadable") }
         guard UnifyFileFingerprint.resolved(target.url) == fingerprint else { return .changed(target.url) }
@@ -728,9 +767,15 @@ private enum BatchEnhanceAnalysis {
         var declined = target.declined
         if target.keepFraming { declined.insert(.level) }
         do {
+            let autoBias = await Workspace.resolveAutoBias(
+                for: target.url,
+                input: target.grade.input.supported(for: target.url),
+                preloadedEntries: autoBiasEntries
+            )
             let result = try await EnhanceAnalysis.run(target.grade, source: target.url, steps: target.steps,
                                                        declined: declined, loudnessTarget: target.loudnessTarget,
                                                        styleAutoMethod: target.styleAutoMethod,
+                                                       autoBias: autoBias,
                                                        engine: engine)
             return .analysed(target, fingerprint, result)
         } catch is CancellationError {

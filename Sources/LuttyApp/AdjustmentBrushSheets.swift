@@ -221,13 +221,35 @@ struct SaveCustomStyleSheet: View {
 
     var body: some View {
         let items = AdjustmentSummaryFormatter.summaryItems(for: adjustments, includeVignette: false)
+        let includedLooks: [String] = {
+            if let layerID {
+                guard let layer = workspace.grade.styleLayers.first(where: { $0.id == layerID }) else { return [] }
+                var names: [String] = []
+                if let key = layer.styleKey, !key.isEmpty {
+                    let title = workspace.titleForStyleKey(key) ?? URL(fileURLWithPath: key).deletingPathExtension().lastPathComponent
+                    names.append(title)
+                }
+                if let tex = layer.texture, tex.isActive {
+                    names.append("Texture")
+                }
+                return names
+            } else {
+                return workspace.baseLookLayers.filter(\.enabled).map { layer in
+                    if layer.texture?.isActive == true {
+                        return "\(layer.name) + Texture"
+                    }
+                    return layer.name
+                }
+            }
+        }()
+        let hasContent = !items.isEmpty || !includedLooks.isEmpty
         let trimmed = form.name.trimmingCharacters(in: .whitespacesAndNewlines)
 
         VStack(alignment: .leading, spacing: 12) {
             Text("Save as Custom Style")
                 .font(LuttyTheme.sectionFont)
-            Text("Saves adjustment values and tonal RGB ranges into Style Library. Brush strokes stay on this image, "
-                 + "and existing applications retain their own values if this library entry changes.")
+            Text("Saves active looks, texture and adjustment values app-wide into Style Library › Custom. "
+                 + "Masks and brush strokes stay on this file, and existing applications keep their own values.")
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -238,29 +260,44 @@ struct SaveCustomStyleSheet: View {
                     .onChange(of: form.name) { _, _ in form.errorMessage = nil }
             }
 
-            if !items.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Included Adjustments")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                    Text(items.joined(separator: " · "))
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.primary)
-                        .fixedSize(horizontal: false, vertical: true)
+            if hasContent {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !includedLooks.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Included Looks & Texture")
+                                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                                .foregroundStyle(LuttyTheme.secondary)
+                            Text(includedLooks.joined(separator: " → "))
+                                .font(LuttyTheme.secondaryFont)
+                                .foregroundStyle(LuttyTheme.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if !items.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Included Adjustments")
+                                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                                .foregroundStyle(LuttyTheme.secondary)
+                            Text(items.joined(separator: " · "))
+                                .font(LuttyTheme.secondaryFont)
+                                .foregroundStyle(LuttyTheme.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 7) }
+                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
             } else {
-                Text("No non-zero Light, Colour, RGB or Detail controls to save.")
+                Text("Apply a style, texture or adjustment control before saving.")
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(LuttyTheme.warning)
             }
 
             if let errorMessage = form.errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle")
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(LuttyTheme.error)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -279,7 +316,7 @@ struct SaveCustomStyleSheet: View {
                 LuttyIconButton(
                     title: "Save Custom Style",
                     systemImage: "square.and.arrow.down.on.square",
-                    detail: "Save these adjustments into Style Library under this name.",
+                    detail: "Save these looks and adjustments into Style Library under this name.",
                     prominent: true,
                     showsTitle: true
                 ) {
@@ -291,7 +328,7 @@ struct SaveCustomStyleSheet: View {
                     }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(trimmed.isEmpty || items.isEmpty)
+                .disabled(trimmed.isEmpty || !hasContent)
             }
         }
         .luttyFormControls()

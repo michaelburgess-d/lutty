@@ -684,6 +684,12 @@ struct PicturePanel: View {
                 detail: "Shows where Instagram's buttons and captions will cover your picture. One setting for every tab; never exported."
             )
             .paletteTarget(.safeZoneGuide)
+            Toggle("Show 3:4 Grid Crop on Reel", isOn: workspace.showReelGridCropBinding())
+                .optionTooltip(
+                    "Show 3:4 Grid Crop on Reel",
+                    detail: "Overlays the 3:4 profile-grid centre crop on top of the 9:16 Instagram Reel safe-zone guide. View only."
+                )
+                .accessibilityIdentifier("lutty.picture.showReelGridCrop")
         }
     }
 

@@ -225,15 +225,8 @@ struct PreviewOverlays: ViewModifier {
             return .passive("Multi · \(count) file\(count == 1 ? "" : "s")", systemImage: "square.grid.2x2")
         }
         if workspace.page == .export,
-           workspace.selection != nil,
-           workspace.exportPreviewSource == workspace.selection,
            let label = workspace.exportPreviewStageLabel {
-            return .passive(label)
-        }
-        _ = settings.expandedSections
-        if workspace.batchExportPreviewActive,
-           let label = workspace.batchExportPreviewStageLabel {
-            return .passive(label)
+            return .passive(label, systemImage: Page.export.icon)
         }
         return activeModeBar
     }
@@ -468,6 +461,7 @@ struct PreviewControls: View {
                 HStack(spacing: 2) {
                     CompareControl(workspace: workspace)
                     arrangementControl
+                    StageGuidesHUDControl(workspace: workspace)
                     if showsPaging, workspace.multiPreviewEffective {
                         MultiPreviewPaging(workspace: workspace, model: workspace.multiPreview, compact: true)
                     }
@@ -560,6 +554,33 @@ struct PreviewControls: View {
                             Text("Profile Grid")
                         }
                     }
+                }
+            }
+            Menu("Guides") {
+                ForEach(SafeZoneGuide.allCases) { guide in
+                    Button {
+                        workspace.setSafeZoneGuide(guide)
+                    } label: {
+                        if workspace.layout.safeZoneGuide == guide {
+                            Label(guide.title, systemImage: "checkmark")
+                        } else {
+                            Text(guide.title)
+                        }
+                    }
+                }
+                Divider()
+                Button {
+                    workspace.setShowReelGridCrop(!workspace.layout.showReelGridCrop)
+                } label: {
+                    if workspace.layout.showReelGridCrop {
+                        Label("Show 3:4 Grid Crop on Reel", systemImage: "checkmark")
+                    } else {
+                        Text("Show 3:4 Grid Crop on Reel")
+                    }
+                }
+                Divider()
+                Button("Profile Grid Preview", systemImage: "square.grid.3x3") {
+                    workspace.openProfileGridPreview()
                 }
             }
             if workspace.selection != nil, !workspace.multiPreviewEffective {
@@ -666,6 +687,81 @@ struct PreviewControls: View {
         )
         .accessibilityLabel("Exit Full Screen")
         .accessibilityIdentifier("lutty.stage.fullscreen")
+    }
+}
+
+// MARK: - Stage HUD Guides Popover (`Plan 117 §2.3`)
+
+/// Compact labelled `Guides` HUD button & popover alongside `Compare` and `Multi` on the stage,
+/// providing one-click access to `Safe-Zone Guide`, `Show 3:4 Grid Crop on Reel`, and `Profile Grid Preview`.
+@MainActor
+private struct StageGuidesHUDControl: View {
+    @ObservedObject var workspace: Workspace
+    @StateObject private var presentation = BoolBox(false)
+
+    var body: some View {
+        let guideActive = workspace.layout.safeZoneGuide != .off
+        let profileGridActive = workspace.layout.arrangement == .multi && workspace.layout.multiStyle == .profileGrid
+        let highlighted = guideActive || profileGridActive
+
+        Button {
+            presentation.value.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "viewfinder")
+                    .font(.system(size: LuttyTheme.trayGlyphSize, weight: .regular))
+                    .foregroundStyle(highlighted ? LuttyTheme.accent : LuttyTheme.primary)
+                    .accessibilityHidden(true)
+                Text("Guides")
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .foregroundStyle(highlighted ? LuttyTheme.accent : LuttyTheme.primary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: TrayIconButton.rowSize.height)
+            .background {
+                if highlighted {
+                    RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                        .fill(LuttyTheme.accent.opacity(0.18))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                                .strokeBorder(LuttyTheme.accent.opacity(0.55), lineWidth: 1)
+                        }
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $presentation.value, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                Text("Stage Guides")
+                    .font(LuttyTheme.bodyFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+                ExportSafeZoneGuideControls(workspace: workspace)
+                LuttyDivider()
+                LuttyIconButton(
+                    title: "Profile Grid Preview",
+                    systemImage: "square.grid.3x3",
+                    detail: "Open the 3-column Instagram Profile Grid preview on the stage.",
+                    prominent: profileGridActive,
+                    showsTitle: true
+                ) {
+                    presentation.value = false
+                    workspace.openProfileGridPreview()
+                }
+                .accessibilityIdentifier("lutty.stage.guides.profileGrid")
+            }
+            .padding(12)
+            .frame(width: 270)
+        }
+        .accessibilityLabel("Guides")
+        .accessibilityValue(guideActive ? workspace.layout.safeZoneGuide.title : "Off")
+        .accessibilityAddTraits(highlighted ? .isSelected : [])
+        .accessibilityIdentifier("lutty.stage.guides")
+        .optionTooltip(
+            "Stage Guides",
+            detail: "Toggle Instagram Safe-Zone Guides, 3:4 Reel grid crop, or jump to Profile Grid Preview."
+        )
     }
 }
 

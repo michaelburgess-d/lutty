@@ -2402,7 +2402,6 @@ final class Workspace: ObservableObject {
         batchWorkflowWatch = nil
         workflowGraphWatch = Publishers.MergeMany([
             automation.$viewMode.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            automation.$batchViewMode.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             automation.$graphUndo.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             automation.$recordingAsset.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             automation.$recordingUnify.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),

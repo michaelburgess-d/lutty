@@ -578,7 +578,7 @@ extension Workspace {
     }
 
     private func batchApplyKind(fromProjectValue value: String) -> BatchApplyKind {
-        if let parsed = BatchApplyKind(rawValue: value), parsed != .workflow { return parsed }
+        if let parsed = BatchApplyKind(rawValue: value) { return parsed }
         switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "enhance": return .enhance
         case "copiededits", "copied edits", "copied-edits": return .copiedEdits
@@ -595,7 +595,6 @@ extension Workspace {
         case .copiedEdits: "copiedEdits"
         case .recipe: "recipe"
         case .match: "match"
-        case .workflow: "enhance"
         }
     }
 

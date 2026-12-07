@@ -39,10 +39,10 @@ extension EnhanceStep {
         case .whiteBalance: "Colour in Styles"
         case .vibrance: "Colour in Styles"
         case .clarity: "Detail in Styles"
-        case .level: "Crop & Framing in Picture"
+        case .level: "Crop & Framing in Styles › Frame"
         case .audio: "Loudness in Audio"
         case .audioClean: "Cleanup in Audio"
-        case .stabilise: "Stabilisation in Picture"
+        case .stabilise: "Stabilisation in Styles › Frame"
         }
     }
 
@@ -341,6 +341,7 @@ extension Workspace {
         let start = grade
         let target = previewLoudnessTarget
         let styleMethod = LuttySettings.shared.styleAutoMethod
+        let supportedInput = start.input.supported(for: asset)
         let engine = previewEngine
         enhanceRequest += 1
         let request = enhanceRequest
@@ -355,9 +356,10 @@ extension Workspace {
             // The analysis runs off the main actor; cancelling this task cancels it, as Auto Frame's does.
             let outcome: Result<EnhanceResult, Error>
             do {
+                let autoBias = await Workspace.resolveAutoBias(for: asset, input: supportedInput)
                 outcome = .success(try await EnhanceAnalysis.run(start, source: asset, steps: steps, declined: declined,
                                                                  loudnessTarget: target, styleAutoMethod: styleMethod,
-                                                                 engine: engine))
+                                                                 autoBias: autoBias, engine: engine))
             } catch {
                 outcome = .failure(error)
             }
@@ -629,10 +631,12 @@ enum EnhanceAnalysis {
     static func run(_ grade: Grade, source: URL, steps: [EnhanceStep], declined: Set<EnhanceStep>,
                     loudnessTarget: AudioEdits.LoudnessTarget,
                     styleAutoMethod: StyleAutoMethod = .standard,
+                    autoBias: AutoBias? = nil,
                     engine: GradeEngine) async throws -> sending EnhanceResult {
         let options = Enhance.Options(steps: steps, declined: declined,
                                       automaticLoudnessTarget: loudnessTarget,
-                                      styleAutoMethod: styleAutoMethod)
+                                      styleAutoMethod: styleAutoMethod,
+                                      autoBias: autoBias)
         return try await Enhance.run(grade, source: source, options: options, analyzers: .live(engine: engine))
     }
 }

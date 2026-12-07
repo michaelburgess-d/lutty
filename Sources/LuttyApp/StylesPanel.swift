@@ -9,6 +9,7 @@ struct StylesPanel: View {
     @ObservedObject private var settings = LuttySettings.shared
     @FocusState private var searchFocused: Bool
     @FocusState private var inputProfileFocused: Bool
+    @Environment(\.inspectorPopoverEdge) private var popoverEdge
     @StateObject private var modals = ModalState()
     @AppStorage(StyleTilePreviewMode.defaultsKey) private var tilePreviewModeRaw = StyleTilePreviewMode.thisPicture.rawValue
     @AppStorage("LuttyAdjustmentsStarterTipDismissed") private var starterTipDismissed = false
@@ -32,6 +33,7 @@ struct StylesPanel: View {
         @Published var activeSheet: Sheet?
         @Published var showAddMaskPopover = false
         @Published var addMaskInitialTab: AddMaskChooserTab = .subject
+        @Published var showApplyEditsTo = false
     }
 
     init(workspace: Workspace) {
@@ -113,8 +115,14 @@ struct StylesPanel: View {
         .onChange(of: tutorials.expected, initial: true) { _, expected in
             handleTutorialExpected(expected)
         }
+        .onAppear {
+            workspace.syncCustomStylesFromStore()
+        }
         .sheet(item: $modals.activeSheet) { sheet in
             modalSheetContent(sheet)
+        }
+        .sheet(item: $workspace.personalAutoReview) { review in
+            PersonalAutoReviewSheet(workspace: workspace, review: review)
         }
     }
 
@@ -198,7 +206,7 @@ struct StylesPanel: View {
                         showsTitle: true,
                         action: workspace.importLooks
                     )
-                    applyToOtherFilesMenu
+                    applyEditsToButton
                 }
             }
 
@@ -254,6 +262,7 @@ struct StylesPanel: View {
                     CustomStyleTile(
                         style: customStyle,
                         workspace: workspace,
+                        photo: tilePhoto,
                         onRename: { modals.activeSheet = .renameCustomStyle(customStyle) }
                     )
                 }
@@ -350,6 +359,9 @@ struct StylesPanel: View {
                     MatchToReferenceButton(workspace: workspace)
                         .paletteTarget(.shotMatch)
                 }
+                if !workspace.isEditingShotPicture {
+                    AdjustmentsPersonalAutoBar(workspace: workspace)
+                }
                 adjustmentsStatusSlot
                 if !workspace.isEditingShotPicture { autoNotes }
             }
@@ -395,10 +407,10 @@ struct StylesPanel: View {
                     .disabled(workspace.selection == nil)
                 }
 
-                if workspace.grade.picture.withoutVignette != PictureAdjustments() {
+                if workspace.canSaveWholePictureCustomStyle {
                     saveCustomStyleFooterButton(
                         layerID: nil,
-                        defaultName: "Custom Style",
+                        defaultName: workspace.baseLookLayers.last?.name ?? "Custom Style",
                         adjustments: workspace.grade.picture.withoutVignette
                     )
                 }
@@ -446,7 +458,7 @@ struct StylesPanel: View {
             )
             .disabled(workspace.selection == nil)
 
-            if layer.hasEffectiveAdjustments {
+            if layer.hasActiveContent {
                 saveCustomStyleFooterButton(
                     layerID: layer.id,
                     defaultName: layer.name,
@@ -698,64 +710,23 @@ struct StylesPanel: View {
 
     // MARK: - Style Library Controls
 
-    private var applyToOtherFilesMenu: some View {
-        let counts = workspace.fileScopeCounts
-        let hasOtherSelected = workspace.selectedTargets.contains { $0 != workspace.selection }
-        let selectedAvailability = ActionAvailability.when(
-            hasOtherSelected,
-            item: FileScopeLabel.selectedFiles(counts.selected),
-            requirement: "select another file; this one is the source"
-        )
-        let shownAvailability = ActionAvailability.when(
-            counts.shown > 1 || (counts.shown == 1 && !workspace.visibleMedia.contains { $0 == workspace.selection }),
-            item: FileScopeLabel.shownFiles(counts.shown, of: counts.total),
-            requirement: counts.total <= 1 ? "add more files to the folder first" : "clear filters to show other files"
-        )
-        let folderLabel = "\(FileScopeLabel.wholeFolder) (\(counts.total))"
-        let folderAvailability = ActionAvailability.when(
-            counts.total > 1,
-            item: folderLabel,
-            requirement: "add more files to the folder first"
-        )
-        return LuttyTitleMenu(
-            "Apply to…",
+    private var applyEditsToButton: some View {
+        LuttyIconButton(
+            title: "Apply Edits to…",
             systemImage: "square.stack",
-            detail: "Copies this file's styles to other files in your selection, filter or folder. ⌘Z restores them.",
-            accessibilityLabel: "Apply to…"
+            detail: "Choose edit groups (Styles, Adjustments, Source Profile, and more) and apply them to Selected, Shown, Picked, or Whole folder in one undoable step.",
+            showsTitle: true
         ) {
-            Button(selectedAvailability.inlineLabel(FileScopeLabel.selectedFiles(counts.selected))) {
-                workspace.applyStyle(to: workspace.selectedTargets)
-            }
-            .disabled(selectedAvailability.isDisabled)
-            .help(selectedAvailability.menuHelpTag ?? "Copy this file's styles to the selected files.")
-
-            Button(shownAvailability.inlineLabel(FileScopeLabel.shownFiles(counts.shown, of: counts.total))) {
-                workspace.applyStyle(to: Set(workspace.visibleMedia))
-            }
-            .disabled(shownAvailability.isDisabled)
-            .help(shownAvailability.menuHelpTag ?? "Copy this file's styles to every shown file.")
-
-            if counts.picked > 0 {
-                Button(FileScopeLabel.pickedFiles(counts.picked)) {
-                    let picked = Set(workspace.media.filter { workspace.workflow.mark(for: $0) == .pick })
-                    workspace.applyStyle(to: picked)
-                }
-                .help("Copy this file's styles to every file marked Pick.")
-            }
-
-            Button(folderAvailability.inlineLabel(folderLabel)) {
-                workspace.applyLookToFolder()
-            }
-            .disabled(folderAvailability.isDisabled)
-            .help(folderAvailability.menuHelpTag ?? "Copy this file's styles to every file in the folder.")
-
-            Divider()
-
-            Toggle("Also Copy Input Profile", isOn: $workspace.copyStyleInput)
-                .help("Also copies this file's Input Profile and log Conversion alongside its styles.")
+            modals.showApplyEditsTo.toggle()
         }
         .fixedSize()
         .disabled(workspace.selection == nil)
+        .accessibilityIdentifier("lutty.styles.applyEditsTo")
+        .popover(isPresented: $modals.showApplyEditsTo, arrowEdge: popoverEdge) {
+            ApplyEditsToPopover(workspace: workspace) {
+                modals.showApplyEditsTo = false
+            }
+        }
     }
 
     private func collectionTooltip(_ collection: StyleCollection?) -> String {
@@ -1038,16 +1009,69 @@ struct StylesPanel: View {
     }
 }
 
-/// Library tile for a saved `CustomAdjustmentStyle`: single-click applies as base look (or onto the drilled mask),
-/// double-click stacks on the base band, and right-click offers Use Only, Stack, Brush In, Rename… and Delete.
+/// Library tile for a saved `CustomAdjustmentStyle`: renders live current-frame preview thumbnail + compact badge
+/// (`LUT + Adj`, `LUT`, or `Adj`), supports `⌥`-click & `Apply to Selected files (n)`, single-click apply, and double-click stack (Plan 115 §2.1).
 private struct CustomStyleTile: View {
     let style: CustomAdjustmentStyle
     @ObservedObject var workspace: Workspace
+    var photo: StyleThumbnailRenderer.Photo?
     let onRename: () -> Void
+    @StateObject private var state = TileState()
+
+    @MainActor
+    private final class TileState: ObservableObject {
+        @Published var preview: CGImage?
+        @Published var fallbackPreview: CGImage?
+    }
+
+    private struct ThumbnailKey: Equatable {
+        let styleID: UUID
+        let updatedAt: TimeInterval
+        let generation: Int
+        let revision: Int?
+        let input: InputProfile?
+        let rendering: LogRendering?
+        let technicalLookID: UUID?
+        let pausedForPlayback: Bool
+    }
+
+    private var hasAdjustments: Bool {
+        if style.adjustments.withoutVignette != PictureAdjustments() { return true }
+        return style.baseLayers?.contains(where: { $0.hasEffectiveAdjustments }) == true
+    }
+
+    private var compactBadge: String {
+        switch (style.hasStyleOrTexture, hasAdjustments) {
+        case (true, true): "LUT + Adj"
+        case (true, false): "LUT"
+        case (false, _): "Adj"
+        }
+    }
+
+    private var badgeSymbol: String {
+        style.hasStyleOrTexture ? "camera.filters" : "slider.horizontal.3"
+    }
 
     var body: some View {
         let summary = AdjustmentSummaryFormatter.summaryItems(for: style.adjustments, includeVignette: false)
-        let summaryText = summary.isEmpty ? "Neutral" : summary.prefix(2).joined(separator: " · ")
+        let counts = workspace.fileScopeCounts
+        let hasOtherSelected = workspace.selectedTargets.contains { $0 != workspace.selection }
+        let applySelectedTitle = "Apply to \(FileScopeLabel.selectedFiles(counts.selected))"
+        let applySelectedAvailability = ActionAvailability.when(
+            hasOtherSelected,
+            item: applySelectedTitle,
+            requirement: "select another file; this one is the source"
+        )
+        let thumbnailKey = ThumbnailKey(
+            styleID: style.id,
+            updatedAt: style.updatedAt.timeIntervalSinceReferenceDate,
+            generation: workspace.styleThumbnailGeneration,
+            revision: workspace.playing ? nil : photo?.revision,
+            input: workspace.playing ? nil : photo?.input,
+            rendering: workspace.playing ? nil : photo?.rendering,
+            technicalLookID: workspace.playing ? nil : photo?.technicalLook?.id,
+            pausedForPlayback: workspace.playing
+        )
 
         VStack(spacing: 0) {
             VStack(spacing: 1) {
@@ -1063,32 +1087,36 @@ private struct CustomStyleTile: View {
             .frame(height: 32)
             .background(LuttyTheme.canvas)
 
-            ZStack(alignment: .bottomLeading) {
-                LuttyTheme.raised
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(summaryText)
-                        .font(LuttyTheme.captionFont.weight(.medium))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Spacer(minLength: 0)
-                    HStack(spacing: 0) {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(LuttyTheme.captionFont.weight(.semibold))
-                            .frame(width: 17, height: 16)
-                            .background(.black.opacity(0.83), in: .rect(cornerRadius: LuttyTheme.badgeCornerRadius))
-                        Spacer(minLength: 2)
-                        Text("Custom")
-                            .font(LuttyTheme.captionFont.weight(.semibold))
-                            .padding(.horizontal, 4)
-                            .frame(height: 16)
-                            .background(.black.opacity(0.83), in: .rect(cornerRadius: LuttyTheme.badgeCornerRadius))
-                    }
-                    .foregroundStyle(.white)
+            GeometryReader { bounds in
+                if let preview = state.preview ?? state.fallbackPreview {
+                    Image(decorative: preview, scale: 1)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: bounds.size.width, height: bounds.size.height)
+                        .clipped()
+                } else {
+                    LuttyTheme.raised
                 }
-                .padding(3)
             }
             .frame(height: 44)
+            .overlay(alignment: .bottom) {
+                HStack(spacing: 0) {
+                    Image(systemName: badgeSymbol)
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .frame(width: 17, height: 16)
+                        .background(.black.opacity(0.82), in: .rect(cornerRadius: LuttyTheme.badgeCornerRadius))
+                    Spacer(minLength: 2)
+                    Text(compactBadge)
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .padding(.horizontal, 4)
+                        .frame(height: 16)
+                        .background(.black.opacity(0.84), in: .rect(cornerRadius: LuttyTheme.badgeCornerRadius))
+                }
+                .foregroundStyle(.white)
+                .padding(3)
+            }
         }
         .clipShape(.rect(cornerRadius: LuttyTheme.badgeCornerRadius))
         .overlay {
@@ -1100,7 +1128,7 @@ private struct CustomStyleTile: View {
         .overlay {
             if workspace.selection != nil {
                 StyleTilePointer(
-                    single: { _ in useOnly() },
+                    single: { modifiers in useOnly(modifiers: modifiers) },
                     double: {
                         if workspace.drilledLocalMaskLayer != nil {
                             workspace.applyCustomAdjustmentStyle(style, mode: .only)
@@ -1127,29 +1155,56 @@ private struct CustomStyleTile: View {
                     .disabled(workspace.selection == nil)
                 Button("Apply \(style.name), Then Brush Out") { workspace.applyCustomAdjustmentStyle(style, mode: .brushOut) }
                     .disabled(workspace.selection == nil)
+                Divider()
+                Button(applySelectedAvailability.inlineLabel(applySelectedTitle)) {
+                    workspace.endBrushing()
+                    workspace.applyCustomAdjustmentStyle(style, mode: .only)
+                    workspace.applyCustomStyle(style, to: workspace.selectedTargets)
+                }
+                .disabled(applySelectedAvailability.isDisabled)
+                .help(applySelectedAvailability.menuHelpTag ?? "Apply “\(style.name)” to this file and the selected files, keeping their Local Masks and Normalise Source settings.")
             }
             Divider()
             Button("Rename…", action: onRename)
             Button("Delete", role: .destructive) { workspace.deleteCustomAdjustmentStyle(style.id) }
         }
+        .task(id: thumbnailKey, priority: .utility) {
+            guard !workspace.playing else { return }
+            let generation = workspace.styleThumbnailGeneration
+            let fallback = await workspace.styleThumbnails.image(for: nil, generation: generation, photo: nil)
+            if state.preview == nil {
+                state.fallbackPreview = fallback
+            }
+            let styles = workspace.importedLayerStyles
+            let rendered = await CustomStyleThumbnailRenderer.shared.image(
+                for: style,
+                generation: generation,
+                photo: photo,
+                fallbackBase: fallback,
+                availableStyles: styles
+            )
+            guard !Task.isCancelled, generation == workspace.styleThumbnailGeneration else { return }
+            state.preview = rendered
+        }
         .optionTooltip(
             style.name,
-            detail: (summary.isEmpty ? "Custom adjustment style." : summary.joined(separator: ", ") + ".")
+            detail: "\(compactBadge) custom style."
+                + (summary.isEmpty ? "" : " " + summary.joined(separator: ", ") + ".")
                 + (workspace.brushEditing
                     ? "\nFinish painting (Done or Esc) to apply styles."
-                    : "\nClick to apply; double-click to stack on the base look. Right-click to brush in, rename or delete.")
+                    : "\nClick to apply; double-click to stack on the base look; ⌥-click applies to selected files.")
         )
         .focusable(workspace.selection != nil)
         .onKeyPress(keys: [.return, .space]) { event in
             guard workspace.selection != nil, event.phase == .down else { return .ignored }
-            useOnly()
+            useOnly(modifiers: [])
             return .handled
         }
         .accessibilityRepresentation {
             Button(style.name) {
-                useOnly()
+                useOnly(modifiers: [])
             }
-            .accessibilityValue("Custom style")
+            .accessibilityValue("Custom style, \(compactBadge)")
             .accessibilityActions {
                 if workspace.selection != nil {
                     Button("Stack on Base Look") { workspace.applyCustomAdjustmentStyle(style, mode: .stack) }
@@ -1162,12 +1217,15 @@ private struct CustomStyleTile: View {
         }
     }
 
-    private func useOnly() {
+    private func useOnly(modifiers: NSEvent.ModifierFlags) {
         guard workspace.selection != nil else { return }
         if workspace.brushEditing {
             workspace.notifyBrushTileBlocked()
             return
         }
         workspace.applyCustomAdjustmentStyle(style, mode: .only)
+        if modifiers.contains(.option), workspace.drilledLocalMaskLayer == nil {
+            workspace.applyCustomStyle(style, to: workspace.selectedTargets)
+        }
     }
 }

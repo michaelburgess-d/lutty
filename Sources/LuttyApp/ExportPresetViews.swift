@@ -392,6 +392,22 @@ struct VideoOutputSettingsView: View {
                     .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        } else if base == .posterFrame {
+            if workspace.isVideo && workspace.grade.reelCover != nil {
+                LuttySegments(
+                    title: "Frame source",
+                    selection: $workspace.posterFrameSource,
+                    choices: PosterFrameSource.allCases.map { .init($0, $0.rawValue) },
+                    showsTitle: true,
+                    detail: { source in
+                        switch source {
+                        case .playhead: "Export the frame at the current playhead position."
+                        case .reelCover: "Export this clip's committed Reel Cover frame."
+                        }
+                    }
+                )
+                .accessibilityIdentifier("lutty.export.posterFrameSource")
+            }
         } else if base == .customVideo || base == .custom {
             CustomExportControls(settings: $workspace.customExport, showsStill: false,
                                  showsVideo: true, targetSize: workspace.deliveryBudget.enabled)
@@ -454,207 +470,7 @@ struct RenameExportPresetSheet: View {
     }
 }
 
-/// Photo | Video split export controls mounted inside `Batch › Export` for non-guided Files mode (`UX-100`, `UX-102`, `UX-250`).
-struct BatchFilesExportControls: View {
-    @ObservedObject var workspace: Workspace
-    @ObservedObject private var session = BatchApplySessionStore.shared
-    let targets: [URL]
-
-    private static let dpiChoices: [LuttyChoice<Int?>] = [
-        .init(nil, "Preset Default"),
-        .init(72, "72 DPI"),
-        .init(150, "150 DPI"),
-        .init(300, "300 DPI"),
-        .init(600, "600 DPI"),
-    ]
-
-    var body: some View {
-        let count = targets.count
-        let summary = workspace.batchMixedSummary(for: targets)
-        let preflight = workspace.batchPreflightSummary(for: targets)
-        let destPhrase = workspace.exportDestinationPhrase(directory: nil, scope: .selected, batch: true)
-        VStack(alignment: .leading, spacing: 8) {
-            // Always-visible clickable dual summary (`UX-100`), even at 0 selected.
-            VStack(alignment: .leading, spacing: 3) {
-                Button {
-                    workspace.setBatchExportMediaModeManually(.photo)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "photo")
-                            .font(LuttyTheme.microFont.weight(.semibold))
-                            .foregroundStyle(workspace.batchExportMediaMode == .photo ? LuttyTheme.accent : LuttyTheme.secondary)
-                        Text(summary.photoCount > 0
-                             ? "Photos (\(summary.photoCount)) → \(summary.photoPresetTitle)"
-                             : "Photos → \(summary.photoPresetTitle)")
-                            .font(LuttyTheme.secondaryFont.weight(workspace.batchExportMediaMode == .photo ? .semibold : .regular))
-                            .foregroundStyle(workspace.batchExportMediaMode == .photo ? LuttyTheme.primary : LuttyTheme.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 0)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .optionTooltip("Photo Batch Preset", detail: "Click to edit the preset used for photos in this batch.")
-
-                Button {
-                    workspace.setBatchExportMediaModeManually(.video)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "film")
-                            .font(LuttyTheme.microFont.weight(.semibold))
-                            .foregroundStyle(workspace.batchExportMediaMode == .video ? LuttyTheme.accent : LuttyTheme.secondary)
-                        Text(summary.videoCount > 0
-                             ? "Videos (\(summary.videoCount)) → \(summary.videoPresetTitle)"
-                             : "Videos → \(summary.videoPresetTitle)")
-                            .font(LuttyTheme.secondaryFont.weight(workspace.batchExportMediaMode == .video ? .semibold : .regular))
-                            .foregroundStyle(workspace.batchExportMediaMode == .video ? LuttyTheme.primary : LuttyTheme.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 0)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .optionTooltip("Video Batch Preset", detail: "Click to edit the preset used for videos in this batch.")
-            }
-            .padding(7)
-            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
-            .accessibilityIdentifier("lutty.batch.dualPresetSummary")
-
-            // Explicit `Preset to edit:` label (`UX-100`).
-            HStack(spacing: 8) {
-                Text("Preset to edit:")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                LuttySegments(
-                    title: "Preset to edit",
-                    selection: Binding(
-                        get: { workspace.batchExportMediaMode },
-                        set: { workspace.setBatchExportMediaModeManually($0) }
-                    ),
-                    choices: ExportMediaKind.allCases.map { .init($0, $0.title) },
-                    showsTitle: true,
-                    symbol: \.systemImage,
-                    detail: { $0 == .photo ? "Edit the preset applied to photos in Batch export." : "Edit the preset applied to videos in Batch export." }
-                )
-                .frame(width: 146)
-                if count > 0 {
-                    Text(selectionCountLabel(photos: summary.photoCount, videos: summary.videoCount))
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-
-            if workspace.batchExportMediaMode == .photo {
-                BatchGroupedPresetPicker(
-                    title: "Photo preset",
-                    kind: .photo,
-                    selection: Binding(
-                        get: { workspace.effectiveBatchPhotoPresetID },
-                        set: { next in
-                            workspace.batchPhotoPresetID = next
-                            workspace.batchPhotoStripGPS = !ExportSetMember.defaultLocation(forPreset: next)
-                            workspace.batchPhotoIncludeMetadata = UserExportPresetStore.shared.preset(id: next)?.includeMetadata ?? true
-                        }
-                    ),
-                    savedPresets: workspace.userExportPresets.filter { $0.mediaKind == .photo }
-                )
-                let isCustomPhoto = workspace.effectiveBatchPhotoPresetID == ExportTarget.customPhoto.rawValue
-                    || workspace.effectiveBatchPhotoPresetID == ExportTarget.custom.rawValue
-                if isCustomPhoto {
-                    CustomExportControls(settings: $workspace.batchCustomExport, showsStill: true, showsVideo: false)
-                } else {
-                    LuttyPicker("DPI", selection: $workspace.batchPhotoDPI, choices: Self.dpiChoices)
-                }
-                if InstagramPreflight.isInstagramPreset(workspace.effectiveBatchPhotoPresetID) {
-                    Toggle("Fit under 8 MB", isOn: $session.batchStillAutoFit8MB)
-                        .optionTooltip(
-                            "Fit Under 8 MB",
-                            detail: "Automatically adjust JPEG quality so batch Instagram photo exports stay under 8 MB."
-                        )
-                }
-                Toggle("Include EXIF / Camera Info", isOn: $workspace.batchPhotoIncludeMetadata)
-                    .optionTooltip(
-                        "Include EXIF / Camera Info",
-                        detail: "Preserve camera model, lens, exposure and capture date metadata in exported batch photos."
-                    )
-                Toggle("Strip Location (GPS)", isOn: $workspace.batchPhotoStripGPS)
-                    .optionTooltip(
-                        "Strip Location (GPS)",
-                        detail: "Remove GPS coordinates from exported batch photo metadata for privacy."
-                    )
-            } else {
-                BatchGroupedPresetPicker(
-                    title: "Video preset",
-                    kind: .video,
-                    selection: Binding(
-                        get: { workspace.effectiveBatchVideoPresetID },
-                        set: { workspace.batchVideoPresetID = $0 }
-                    ),
-                    savedPresets: workspace.userExportPresets.filter { $0.mediaKind == .video }
-                )
-                let isCustomVideo = workspace.effectiveBatchVideoPresetID == ExportTarget.customVideo.rawValue
-                    || workspace.effectiveBatchVideoPresetID == ExportTarget.custom.rawValue
-                if isCustomVideo {
-                    CustomExportControls(settings: $workspace.batchCustomExport, showsStill: false, showsVideo: true)
-                }
-                LuttyPicker(
-                    "High-FPS Conform",
-                    selection: $workspace.batchConformHighFPS,
-                    choices: HighFPSConform.BatchOption.allCases.map { .init($0, $0.title) }
-                )
-                BatchFrameProcessingControls(workspace: workspace)
-            }
-
-            if !preflight.isEmpty {
-                BatchPreflightStripView(workspace: workspace, summary: preflight)
-            }
-
-            // Explicit read-only Destination row + live example filename + collision rule (`UX-102`).
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Destination: export-batch/ beside each source (fixed for Batch)")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .help(destPhrase.tooltip)
-                if let example = workspace.batchExampleFilenameLine(for: targets) {
-                    Text(example)
-                        .font(LuttyTheme.secondaryFont.monospacedDigit())
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(example)
-                }
-                Text(Workspace.exportCollisionRuleDescription)
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            // Single Export & Queue buttons live in the pinned Batch header (A5-02).
-            if count == 0 {
-                Button("Select files to export — Selection") {
-                    workspace.openInspectorSection("batch.selection")
-                }
-                .buttonStyle(LuttyLinkButtonStyle())
-            } else if let blocked = preflight.blockingReason {
-                LuttyBanner(severity: .warning, message: blocked)
-            }
-        }
-    }
-
-    private func selectionCountLabel(photos: Int, videos: Int) -> String {
-        var parts: [String] = []
-        if photos > 0 { parts.append("\(photos) \(photos == 1 ? "photo" : "photos")") }
-        if videos > 0 { parts.append("\(videos) \(videos == 1 ? "video" : "videos")") }
-        return parts.joined(separator: " · ")
-    }
-}
-
-/// Aggregated Batch `InstagramPreflight` strip with expandable per-file breakdown (`UX-250`).
+/// Aggregated multi-file `InstagramPreflight` strip with expandable per-file breakdown (`UX-250`).
 struct BatchPreflightStripView: View {
     @ObservedObject var workspace: Workspace
     let summary: InstagramPreflight.BatchSummary
@@ -741,74 +557,6 @@ struct BatchPreflightStripView: View {
             .padding(7)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
-        }
-    }
-}
-
-/// Categorized preset menu matching `LuttyPicker`'s exact visual chrome, including saved user presets,
-/// deciding-attribute subtitles (`UX-099`), and `(photo + video)` dual-preset annotation (`UX-100`).
-private struct BatchGroupedPresetPicker: View {
-    let title: String
-    let kind: ExportMediaKind
-    @Binding var selection: String
-    let savedPresets: [UserExportPreset]
-
-    private var currentTitle: String {
-        if let saved = savedPresets.first(where: { $0.id == selection }) {
-            return saved.name
-        }
-        return ExportTarget(rawValue: selection)?.title ?? ExportSet.presetTitle(for: selection)
-    }
-
-    private func menuTitle(for target: ExportTarget) -> String {
-        let dual = target.isDualMedia ? " (photo + video)" : ""
-        let subtitle = target.tileSubtitle(for: kind)
-        return "\(target.title)\(dual) — \(subtitle)"
-    }
-
-    var body: some View {
-        LuttyFormRow(title, field: true) {
-            LuttyTitleMenu(
-                currentTitle,
-                fillsWidth: true,
-                accessibilityLabel: title
-            ) {
-                ForEach(ExportPresetCategory.uiCategories(for: kind)) { category in
-                    let builtIn = ExportTarget.presets(for: kind, category: category)
-                    if !builtIn.isEmpty {
-                        Section(category.sectionTitle(for: kind)) {
-                            ForEach(builtIn) { target in
-                                Button {
-                                    selection = target.rawValue
-                                } label: {
-                                    let labelText = menuTitle(for: target)
-                                    if selection == target.rawValue {
-                                        Label(labelText, systemImage: "checkmark")
-                                    } else {
-                                        Text(labelText)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if !savedPresets.isEmpty {
-                    Section("Saved Presets") {
-                        ForEach(savedPresets) { preset in
-                            Button {
-                                selection = preset.id
-                            } label: {
-                                if selection == preset.id {
-                                    Label(preset.name, systemImage: "checkmark")
-                                } else {
-                                    Text(preset.name)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .accessibilityValue(currentTitle)
         }
     }
 }

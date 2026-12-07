@@ -41,7 +41,9 @@ final class WorkflowStore {
 
     private static let defaultsKey = "lutty.workflow.v1"
     private let defaults: UserDefaults
+    private let recipeStore: RecipeLibraryStore
     private var saved: Saved
+    private var storedRecipes: [SavedEditRecipe] = []
     private var marksTable: MediaMarkTable
     /// Invoked when live marks change via `applyMarks(_:)` with only the changed entries so the library writes dirty rows.
     var onMarkDeltasChanged: (([URL: MediaMark]) -> Void)?
@@ -63,8 +65,9 @@ final class WorkflowStore {
     /// How Batch Apply handles source-specific `.object` smart mask layers in recipes and workflows.
     var batchObjectMaskHandling: BatchObjectMaskHandling = .skipLayer
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, recipeStore: RecipeLibraryStore = .shared) {
         self.defaults = defaults
+        self.recipeStore = recipeStore
         do {
             if let value = defaults.object(forKey: Self.defaultsKey) {
                 guard let data = value as? Data else {
@@ -89,6 +92,13 @@ final class WorkflowStore {
             recoveryMessage = "Could not read saved recipes and marks. Workflow changes last only for this session. "
                 + error.localizedDescription
         }
+        // Plan 115 §2.3: idempotent one-time migration of legacy UserDefaults recipes into app-wide RecipeLibraryStore,
+        // keeping UserDefaults intact for downgrade safety.
+        if recoveryMessage == nil, !saved.recipes.isEmpty {
+            let legacyEntries = saved.recipes.map { SavedEditRecipe(id: $0.id, name: $0.name, recipe: $0) }
+            _ = try? recipeStore.importLegacyRecipesIfNeeded(legacyEntries)
+        }
+        storedRecipes = recipeStore.list()
     }
 
     var lastExport: QuickExportConfiguration? {
@@ -99,22 +109,39 @@ final class WorkflowStore {
         }
     }
 
-    var recipes: [PortableEditRecipe] { saved.recipes }
+    var recipes: [PortableEditRecipe] { storedRecipes.map(\.recipe) }
     var batchRecipe: PortableEditRecipe? { recipes.first { $0.id == selectedBatchRecipeID } }
 
-    func saveRecipe(_ recipe: PortableEditRecipe) {
-        if let index = saved.recipes.firstIndex(where: { $0.id == recipe.id }) {
-            saved.recipes[index] = recipe
-        } else {
-            saved.recipes.append(recipe)
+    func reloadRecipes() {
+        let fresh = recipeStore.list()
+        if fresh != storedRecipes {
+            storedRecipes = fresh
         }
-        save()
+    }
+
+    func saveRecipe(_ recipe: PortableEditRecipe) {
+        let now = Date()
+        let existingCreated = storedRecipes.first(where: { $0.id == recipe.id })?.createdAt ?? now
+        let entry = SavedEditRecipe(
+            id: recipe.id,
+            name: recipe.name,
+            recipe: recipe,
+            createdAt: existingCreated,
+            updatedAt: now
+        )
+        if (try? recipeStore.save(entry)) != nil {
+            storedRecipes = recipeStore.list()
+        } else if let index = storedRecipes.firstIndex(where: { $0.id == entry.id }) {
+            storedRecipes[index] = entry
+        } else {
+            storedRecipes.insert(entry, at: 0)
+        }
     }
 
     func removeRecipe(_ id: UUID) {
-        saved.recipes.removeAll { $0.id == id }
+        try? recipeStore.remove(id: id)
+        storedRecipes = recipeStore.list()
         if selectedBatchRecipeID == id { selectBatchRecipe(nil) }
-        save()
     }
 
     func selectBatchRecipe(_ id: UUID?) {

@@ -219,7 +219,7 @@ struct StyleTile: View {
                 workspace.tutorials.perform(.style(stock))
             }
         } else if modifiers.contains(.option) {
-            workspace.applyStyle(to: workspace.selectedTargets)
+            workspace.applySingleLook(look, to: workspace.selectedTargets)
         }
     }
 

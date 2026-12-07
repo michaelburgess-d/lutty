@@ -546,47 +546,36 @@ private struct StageTopStripAddMediaMenu: View {
     }
 }
 
-/// Direct icon-only **Save Frame** menu (`camera`) on `StagePreviewTopStrip` for video clips.
+/// Labelled **Frame ▾** capture & Reel Cover menu on `StagePreviewTopStrip` for video clips (`UXP-11`, Plan 117 §2.3).
 @MainActor
 private struct StageTopStripSaveFrameMenu: View {
     @ObservedObject var workspace: Workspace
     let modeLockReason: String?
-    @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
         let disabled = modeLockReason != nil || workspace.duration <= 0
         Menu {
             SaveFrameMenuItems(workspace: workspace)
         } label: {
-            Image(systemName: "camera")
-                .font(LuttyTheme.captionFont.weight(.medium))
-                .foregroundStyle(
-                    hover.isHovered && !disabled ? LuttyTheme.primary : LuttyTheme.primary.opacity(0.88)
-                )
-                .padding(.horizontal, 6)
-                .frame(minWidth: 24, minHeight: 24)
-                .background {
-                    if hover.isHovered && !disabled {
-                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                            .fill(LuttyTheme.raised.opacity(0.85))
-                    }
-                }
-                .contentShape(Rectangle())
+            PreviewTopStripMenuLabel(
+                title: "Frame",
+                systemImage: "camera",
+                showsChevron: true
+            )
         }
         .menuIndicator(.hidden)
         .menuStyle(.button)
         .buttonStyle(.plain)
         .fixedSize()
-        .onHover { hover.isHovered = $0 }
         .disabled(disabled)
         .opacity(disabled ? LuttyTheme.disabledOpacity : 1)
-        .accessibilityLabel("Save Frame")
+        .accessibilityLabel("Frame")
         .accessibilityIdentifier("lutty.stage.topStrip.saveFrame")
         .optionTooltip(
-            "Save Frame",
+            "Frame",
             detail: modeLockReason
                 ?? (workspace.duration > 0
-                    ? "Save or copy the current frame at full resolution, or set it as the reel cover."
+                    ? "Save or copy the graded video frame at full resolution, or set the playhead as the Reel Cover."
                     : "Select a video first."),
             action: .grabFrame
         )

@@ -25,6 +25,7 @@ enum WorkflowViewMode: String, CaseIterable, Sendable {
 enum WorkflowRunScope: String, CaseIterable, Identifiable, Sendable {
     case current
     case selected
+    case picked
     case shown
     case unifyReel
     case compositeProject
@@ -33,7 +34,7 @@ enum WorkflowRunScope: String, CaseIterable, Identifiable, Sendable {
 
     var runsOnFiles: Bool {
         switch self {
-        case .current, .selected, .shown: true
+        case .current, .selected, .picked, .shown: true
         case .unifyReel, .compositeProject: false
         }
     }
@@ -175,16 +176,12 @@ final class AutomationWorkspace: ObservableObject {
         recordingAsset != nil || recordingUnify || recordingComposite
     }
 
-    /// Stateful starting section for Workflows (`UX-108`, `O-1`, `UXP-1`) for `LuttySectionRegistry`:
+    /// Stateful starting section for Workflows (`UX-108`, `O-1`, `UXP-1`, Plan 116 §2.2) for `LuttySectionRegistry`:
     /// - Empty draft: `"workflows.record"`
-    /// - Saved library workflow open without unsaved edits: `"workflows.run"`
-    /// - Draft with steps: `"workflows.workflow"`
+    /// - Draft with steps (saved or unsaved): `"workflows.workflow"` (since Run header is pinned!)
     var preferredStartingSectionID: String {
         if draft.actionableCount == 0 {
             return "workflows.record"
-        }
-        if !unsaved, saved.contains(where: { $0.id == draft.id }) {
-            return "workflows.run"
         }
         return "workflows.workflow"
     }
@@ -274,12 +271,13 @@ final class AutomationWorkspace: ObservableObject {
         }
     }
 
-    /// Maps `ProjectTabPolicy.allowedWorkflowRunScopes` to `WorkflowRunScope` values in policy order (Plan 104.2).
+    /// Maps `ProjectTabPolicy.allowedWorkflowRunScopes` to `WorkflowRunScope` values in policy order (Plan 104.2, Plan 116 §2.2).
     func allowedRunScopes(for policy: ProjectTabPolicy) -> [WorkflowRunScope] {
         policy.allowedWorkflowRunScopes.compactMap { name in
             switch name {
             case "current": .current
             case "selected": .selected
+            case "picked": .picked
             case "shown": .shown
             case "unifyReel": .unifyReel
             case "compositeProject": .compositeProject
@@ -370,7 +368,7 @@ final class AutomationWorkspace: ObservableObject {
             guard let workflow = saved.first(where: { $0.id == id }) else { return }
             draft = workflow
             viewMode = canvasViewStates[workflow.id]?.viewMode ?? .list
-            LuttySectionRegistry.open("workflows.run")
+            LuttySectionRegistry.open("workflows.workflow")
         } else {
             draft = AutomationWorkflow(name: "Untitled Workflow")
             viewMode = .list

@@ -10,11 +10,26 @@ struct SettingsEditingSection: View {
     @ObservedObject private var settings = LuttySettings.shared
     @EnvironmentObject private var workspace: Workspace
     @StateObject private var photosAlbumState = PhotosAlbumState()
+    @StateObject private var autoBiasCount = AutoBiasCountState()
 
     @MainActor
     private final class PhotosAlbumState: ObservableObject {
         @Published var customMode = false
         @Published var customDraft = ""
+    }
+
+    @MainActor
+    private final class AutoBiasCountState: ObservableObject {
+        @Published var count: Int? = nil
+
+        func refresh() {
+            Task { [weak self] in
+                let loaded = await Task.detached(priority: .utility) {
+                    (try? AutoBiasStore.shared.entries().count) ?? 0
+                }.value
+                self?.count = loaded
+            }
+        }
     }
 
     private static let enhanceKeys = ["editing.enhance.stillSteps", "editing.enhance.videoSteps"]
@@ -135,9 +150,18 @@ struct SettingsEditingSection: View {
                 }
             }
 
+            let autoBiasDetail: String = if let savedCount = autoBiasCount.count {
+                savedCount == 0 ? "None saved" : "\(savedCount) saved"
+            } else {
+                "None saved"
+            }
             LuttyDisclosure("Remembered Tweaks", id: "settings.editing.myAuto", systemImage: "wand.and.stars",
-                            detail: "Per camera") {
+                            detail: autoBiasDetail) {
                 PersonalAutoSettings(showsTitle: false)
+            }
+            .onAppear { autoBiasCount.refresh() }
+            .onReceive(NotificationCenter.default.publisher(for: .luttyAutoBiasStoreDidChange)) { _ in
+                autoBiasCount.refresh()
             }
 
             LuttyDisclosure("Place Names", id: "settings.editing.places", systemImage: "mappin.and.ellipse",
@@ -211,7 +235,7 @@ struct SettingsEditingSection: View {
                 title: "Crop Overlay Guide",
                 valueText: cropGuideLabel,
                 scope: "App",
-                caption: "Change directly in Picture › Crop & Framing.",
+                caption: "Change directly in Styles › Frame › Crop & Framing.",
                 onShowControl: { workspace.beginPaletteJump(.cropPresets, page: .picture) }
             )
             LuttySettingSliderRow(

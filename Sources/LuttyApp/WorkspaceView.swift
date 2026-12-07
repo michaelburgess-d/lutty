@@ -596,7 +596,7 @@ struct WorkspaceView: View {
             }
             .devLabel("GenerationPanel", .above)
         case .automation:
-            AutomationPanel(workspace: workspace, automation: workspace.automation)
+            AutomationPanel(workspace: workspace, automation: workspace.automation, showsPinnedHeader: false)
                 .devLabel("AutomationPanel", .above)
         case .settings:
             LuttySettingsPanel(section: $navigation.settingsSection, generation: workspace.generation,
@@ -746,7 +746,6 @@ private struct InfoTrayHost: View {
             depthSession.depthMaskPickLayerID,
             depthSession.cinematicFocus.isPickingSubject,
             automation.viewMode,
-            automation.batchViewMode,
             automation.isRecording,
             tutorials.run != nil,
             settings.showTimelyTips

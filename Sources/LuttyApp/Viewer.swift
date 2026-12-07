@@ -882,7 +882,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             grade.picture.temporalNoiseReduction = false
         }
         grade.autoAdjustment = workspace.compareMode == "normalized" ? nil : workspace.currentAutoAdjustment
-        let exportPreviewOn = workspace.page == .export || workspace.batchExportPreviewActive
+        let exportPreviewOn = workspace.page == .export
         let exportPlan = (exportPreviewOn && workspace.exportPreviewSource == workspace.selection)
             ? workspace.exportPreviewPlan
             : nil
@@ -1353,7 +1353,7 @@ struct ExportFramingLegendOverlay: View {
     }
 
     private func legendLayout(in pointSize: CGSize) -> LegendLayout? {
-        guard workspace.page == .export || workspace.batchExportPreviewActive,
+        guard workspace.page == .export,
               workspace.selection != nil,
               workspace.exportPreviewSource == workspace.selection,
               let plan = workspace.exportPreviewPlan,

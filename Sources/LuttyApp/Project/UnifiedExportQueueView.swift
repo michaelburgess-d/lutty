@@ -12,13 +12,14 @@ struct UnifiedExportQueueView: View {
 
     var body: some View {
         let projectKind = workspace.activeProject?.kind ?? .mediaEdit
-        let hasMediaJobs = !workspace.exportJobs.isEmpty
+        let deliveries = workspace.recentExportDeliveries
+        let hasMediaJobs = !deliveries.isEmpty
         let hasUnifyJobs = projectKind == .reel && workspace.unifyLoaded && !workspace.unify.exports.isEmpty
         let composite = projectKind == .composite ? workspace.loadedRecord?.composite : nil
         let hasCompositeJob = composite.map { $0.isExporting || $0.lastExportURL != nil || $0.exportError != nil } ?? false
 
         if !hasMediaJobs && !hasUnifyJobs && !hasCompositeJob {
-            LuttyRowNote("No exports in the queue yet.")
+            LuttyRowNote("No recent deliveries yet.")
                 .accessibilityIdentifier("lutty.export.queue.empty")
         } else {
             LazyVStack(alignment: .leading, spacing: 14) {
@@ -30,7 +31,7 @@ struct UnifiedExportQueueView: View {
                     UnifiedCompositeQueueRow(workspace: workspace, composite: composite)
                 }
 
-                ForEach(mediaQueueEntries) { entry in
+                ForEach(deliveries) { entry in
                     switch entry {
                     case .single(let job):
                         ExportJobRowView(job: job, workspace: workspace)
@@ -52,59 +53,6 @@ struct UnifiedExportQueueView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("lutty.export.queue.list")
         }
-    }
-
-    private enum MediaQueueEntry: Identifiable {
-        case single(AppExportJob)
-        case carouselGroup(id: UUID, title: String, directory: URL?, jobs: [AppExportJob])
-        case exportSetGroup(id: UUID, jobs: [AppExportJob])
-
-        var id: UUID {
-            switch self {
-            case .single(let job): job.id
-            case let .carouselGroup(id, _, _, _): id
-            case let .exportSetGroup(id, _): id
-            }
-        }
-    }
-
-    private var mediaQueueEntries: [MediaQueueEntry] {
-        var entries: [MediaQueueEntry] = []
-        var groupedIndices: [UUID: Int] = [:]
-        for job in workspace.exportJobs {
-            guard let groupID = job.groupID else {
-                entries.append(.single(job))
-                continue
-            }
-            if let existing = groupedIndices[groupID] {
-                switch entries[existing] {
-                case let .carouselGroup(id, title, directory, jobs):
-                    entries[existing] = .carouselGroup(
-                        id: id,
-                        title: title,
-                        directory: directory ?? job.groupDirectory,
-                        jobs: jobs + [job]
-                    )
-                case let .exportSetGroup(id, jobs):
-                    entries[existing] = .exportSetGroup(id: id, jobs: jobs + [job])
-                case .single:
-                    break
-                }
-            } else {
-                groupedIndices[groupID] = entries.count
-                if job.isExportSetGroup {
-                    entries.append(.exportSetGroup(id: groupID, jobs: [job]))
-                } else {
-                    entries.append(.carouselGroup(
-                        id: groupID,
-                        title: job.groupTitle ?? job.destination.lastPathComponent,
-                        directory: job.groupDirectory,
-                        jobs: [job]
-                    ))
-                }
-            }
-        }
-        return entries
     }
 }
 

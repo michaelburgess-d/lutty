@@ -135,11 +135,10 @@ struct WorkflowNodeCanvas: View {
     private static let maxZoom: CGFloat = 2.0
     private static let canvasSpace = "luttyWorkflowCanvas"
 
-    private var isBatchInspectMode: Bool { workspace.page == .batch }
-    private var isEditable: Bool { !isBatchInspectMode && automation.canEdit && !automation.running }
+    private var isEditable: Bool { automation.canEdit && !automation.running }
 
     private var displayedWorkflow: AutomationWorkflow? {
-        isBatchInspectMode ? automation.batchWorkflow : automation.draft
+        automation.draft
     }
 
     private var graph: WorkflowGraph {
@@ -157,15 +156,11 @@ struct WorkflowNodeCanvas: View {
     }
 
     private var selectedNodeID: UUID? {
-        get { isBatchInspectMode ? automation.selectedBatchNodeID : automation.selectedNodeID }
+        automation.selectedNodeID
     }
 
     private func setSelectedNodeID(_ id: UUID?) {
-        if isBatchInspectMode {
-            automation.selectedBatchNodeID = id
-        } else {
-            automation.selectedNodeID = id
-        }
+        automation.selectedNodeID = id
     }
 
     private var matchingDryRunReport: WorkflowDryRunReport? {
@@ -205,17 +200,10 @@ struct WorkflowNodeCanvas: View {
     var body: some View {
         VStack(spacing: 0) {
             topStripBar
-            if let error = automation.graphError, !isBatchInspectMode {
+            if let error = automation.graphError {
                 errorBanner(error)
             }
-            if isBatchInspectMode, let consequence = workspace.batchBranchConsequenceSummary(for: displayedWorkflow) {
-                batchConsequenceBanner(consequence)
-            }
-            if isBatchInspectMode, displayedWorkflow == nil {
-                batchEmptyState
-            } else {
-                canvasBody
-            }
+            canvasBody
         }
         .background(LuttyTheme.canvas)
         .task(id: focusedTraceKey) {
@@ -252,70 +240,26 @@ struct WorkflowNodeCanvas: View {
         showScope: Bool,
         compactPreview: Bool
     ) -> some View {
-        let workflowTitle = displayedWorkflow?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            ? displayedWorkflow!.name
-            : "Untitled Workflow"
+        PreviewTopStripBar {
+            addNodeMenu
 
-        return PreviewTopStripBar {
-            if isBatchInspectMode {
-                HStack(spacing: 5) {
-                    Image(systemName: WorkflowViewMode.graph.symbol)
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.accent)
-                        .accessibilityHidden(true)
-                    if showScope {
-                        Text("Batch Pipeline")
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.primary)
-                            .lineLimit(1)
-                            .fixedSize()
-                        LuttyMiddleDot(font: LuttyTheme.secondaryFont)
-                    }
-                    Text(workflowTitle)
-                        .font(LuttyTheme.secondaryFont.weight(showScope ? .regular : .semibold))
-                        .foregroundStyle(showScope ? LuttyTheme.secondary : LuttyTheme.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(minWidth: 40, idealWidth: 110, maxWidth: 220, alignment: .leading)
-                        .layoutPriority(-1)
+            if let selectedEdgeID = automation.selectedEdgeID {
+                PreviewTopStripButton(
+                    systemImage: "scissors",
+                    isDestructive: true,
+                    accessibilityLabel: "Disconnect Wire"
+                ) {
+                    automation.disconnectGraphEdge(selectedEdgeID)
                 }
-                .layoutPriority(-1)
-                .accessibilityIdentifier("lutty.workflows.graphModeHeadline")
+                .fixedSize()
+                .disabled(!isEditable)
+                .opacity(isEditable ? 1 : LuttyTheme.disabledOpacity)
+                .help("Disconnect the selected wire (⌫).")
+            }
 
-                if displayedWorkflow != nil {
-                    PreviewTopStripDivider()
-                    PreviewTopStripButton(
-                        "Edit",
-                        systemImage: "pencil",
-                        isSelected: true,
-                        accessibilityLabel: "Edit in Workflows"
-                    ) {
-                        workspace.openBatchWorkflowInGraphEditor(selectingNodeID: automation.selectedBatchNodeID)
-                    }
-                    .fixedSize()
-                    .help("Open this workflow in Workflows › Graph for editing.")
-                }
-            } else {
-                addNodeMenu
-
-                if let selectedEdgeID = automation.selectedEdgeID {
-                    PreviewTopStripButton(
-                        systemImage: "scissors",
-                        isDestructive: true,
-                        accessibilityLabel: "Disconnect Wire"
-                    ) {
-                        automation.disconnectGraphEdge(selectedEdgeID)
-                    }
-                    .fixedSize()
-                    .disabled(!isEditable)
-                    .opacity(isEditable ? 1 : LuttyTheme.disabledOpacity)
-                    .help("Disconnect the selected wire (⌫).")
-                }
-
-                if showScope {
-                    PreviewTopStripDivider()
-                    scopeStatusLabel
-                }
+            if showScope {
+                PreviewTopStripDivider()
+                scopeStatusLabel
             }
         } trailing: {
             previewFlowButton(targetCount: targetCount, compact: compactPreview)
@@ -338,6 +282,33 @@ struct WorkflowNodeCanvas: View {
                         }
                     } label: {
                         Label(preset.title, systemImage: preset.symbol)
+                    }
+                }
+                if !workspace.workflow.recipes.isEmpty {
+                    Divider()
+                    Menu {
+                        ForEach(workspace.workflow.recipes) { recipe in
+                            Button(recipe.name) {
+                                if let step = try? workspace.makeWorkflowStep(from: recipe) {
+                                    automation.addGraphNode(.step(step))
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("Apply Saved Recipe…", systemImage: "doc.text")
+                    }
+                }
+                if !workspace.customStyles.isEmpty {
+                    Menu {
+                        ForEach(workspace.customStyles) { customStyle in
+                            Button(customStyle.name) {
+                                if let step = try? workspace.makeWorkflowStep(from: customStyle) {
+                                    automation.addGraphNode(.step(step))
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("Apply Custom Style…", systemImage: "camera.filters")
                     }
                 }
                 if let selection = workspace.selection {
@@ -412,13 +383,6 @@ struct WorkflowNodeCanvas: View {
             .help("Change Run Scope in the Workflows header.")
     }
 
-    private func batchConsequenceBanner(_ text: String) -> some View {
-        LuttyBanner(severity: .info, message: text, systemImage: "arrow.triangle.branch")
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .accessibilityIdentifier("lutty.workflows.batchConsequence")
-    }
-
     private func previewFlowButton(targetCount: Int, compact: Bool = false) -> some View {
         let filesUnit = targetCount == 1 ? "file" : "files"
         let disabled = targetCount == 0 || automation.dryRunRunning || displayedWorkflow == nil
@@ -463,31 +427,29 @@ struct WorkflowNodeCanvas: View {
             detail: "Undo, Redo, Tidy, Fit, Zoom (\(percent)%), Minimap, and Mini Preview.",
             accessibilityLabel: "View (\(percent)%)"
         ) {
-            if !isBatchInspectMode {
-                Button {
-                    automation.undoGraph()
-                } label: {
-                    Label(automation.undoGraphTitle ?? "Undo", systemImage: "arrow.uturn.backward")
-                }
-                .disabled(!automation.canUndoGraph)
-
-                Button {
-                    automation.redoGraph()
-                } label: {
-                    Label(automation.redoGraphTitle ?? "Redo", systemImage: "arrow.uturn.forward")
-                }
-                .disabled(!automation.canRedoGraph)
-
-                Divider()
-
-                Button {
-                    automation.tidyGraphLayout()
-                    fitGraph()
-                } label: {
-                    Label("Tidy Layout", systemImage: "rectangle.3.group")
-                }
-                .disabled(!isEditable)
+            Button {
+                automation.undoGraph()
+            } label: {
+                Label(automation.undoGraphTitle ?? "Undo", systemImage: "arrow.uturn.backward")
             }
+            .disabled(!automation.canUndoGraph)
+
+            Button {
+                automation.redoGraph()
+            } label: {
+                Label(automation.redoGraphTitle ?? "Redo", systemImage: "arrow.uturn.forward")
+            }
+            .disabled(!automation.canRedoGraph)
+
+            Divider()
+
+            Button {
+                automation.tidyGraphLayout()
+                fitGraph()
+            } label: {
+                Label("Tidy Layout", systemImage: "rectangle.3.group")
+            }
+            .disabled(!isEditable)
 
             Button { fitGraph() } label: {
                 Label("Fit Graph", systemImage: "arrow.up.left.and.arrow.down.right")
@@ -535,18 +497,14 @@ struct WorkflowNodeCanvas: View {
     }
 
     private var viewModeToggle: some View {
-        let activeMode: WorkflowViewMode = isBatchInspectMode ? automation.batchViewMode : automation.viewMode
+        let activeMode: WorkflowViewMode = automation.viewMode
         return HStack(spacing: 2) {
             PreviewTopStripButton(
                 "List",
                 isSelected: activeMode == .list,
                 accessibilityLabel: "Return to List view"
             ) {
-                if isBatchInspectMode {
-                    automation.batchViewMode = .list
-                } else {
-                    automation.viewMode = .list
-                }
+                automation.viewMode = .list
             }
             .fixedSize()
             .accessibilityIdentifier("lutty.workflows.exitGraphMode")
@@ -557,11 +515,7 @@ struct WorkflowNodeCanvas: View {
                 isSelected: activeMode == .graph,
                 accessibilityLabel: "Graph view"
             ) {
-                if isBatchInspectMode {
-                    automation.batchViewMode = .graph
-                } else {
-                    automation.viewMode = .graph
-                }
+                automation.viewMode = .graph
             }
             .fixedSize()
             .accessibilityIdentifier("lutty.workflows.graphModeButton")
@@ -579,23 +533,6 @@ struct WorkflowNodeCanvas: View {
         )
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-    }
-
-    private var batchEmptyState: some View {
-        VStack(spacing: LuttyTheme.controlSpacing) {
-            LuttyEmptyState(
-                "Choose a saved workflow in Batch › Apply › Workflow to inspect its pipeline graph.",
-                systemImage: "point.3.connected.trianglepath.dotted"
-            ) {
-                Button("Open Workflows") {
-                    automation.viewMode = .graph
-                    workspace.page = .automation
-                }
-                .buttonStyle(LuttyLinkButtonStyle())
-            }
-            .frame(maxWidth: 360)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Canvas Body
@@ -1226,7 +1163,7 @@ struct WorkflowNodeCanvas: View {
             .contentShape(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
             .onTapGesture(count: 2) {
                 setSelectedNodeID(node.id)
-                LuttySectionRegistry.open(isBatchInspectMode ? "batch.apply" : "workflows.nodeInspector")
+                LuttySectionRegistry.open("workflows.nodeInspector")
                 workspace.showLayoutRegion(.inspector)
                 automation.showMiniPreview = true
                 workspace.inspectWorkflowNodePreview(nodeID: node.id)
@@ -1241,7 +1178,7 @@ struct WorkflowNodeCanvas: View {
             }
             .accessibilityAction(named: Text("Inspect Node")) {
                 setSelectedNodeID(node.id)
-                LuttySectionRegistry.open(isBatchInspectMode ? "batch.apply" : "workflows.nodeInspector")
+                LuttySectionRegistry.open("workflows.nodeInspector")
                 workspace.showLayoutRegion(.inspector)
                 automation.showMiniPreview = true
                 workspace.inspectWorkflowNodePreview(nodeID: node.id)

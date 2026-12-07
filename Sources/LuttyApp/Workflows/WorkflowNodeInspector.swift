@@ -692,6 +692,52 @@ struct WorkflowNodePaletteView: View {
                     .disabled(!editable)
                 }
 
+                let savedRecipes = workspace.workflow.recipes
+                LuttyTitleMenu(
+                    "+ Apply Saved Recipe",
+                    systemImage: "doc.text",
+                    fillsWidth: true,
+                    detail: savedRecipes.isEmpty
+                        ? "Save an Edit Recipe in Styles › Recipes first."
+                        : "Embed a portable snapshot of a saved Edit Recipe as a step in this workflow."
+                ) {
+                    ForEach(savedRecipes) { recipe in
+                        Button(recipe.name) {
+                            do {
+                                let step = try workspace.makeWorkflowStep(from: recipe)
+                                automation.addGraphNode(.step(step))
+                            } catch {
+                                workspace.reportWorkflowStatus(error.localizedDescription)
+                            }
+                        }
+                    }
+                }
+                .disabled(!editable || savedRecipes.isEmpty)
+                .accessibilityIdentifier("lutty.workflows.palette.applyRecipe")
+
+                let savedCustomStyles = workspace.customStyles
+                LuttyTitleMenu(
+                    "+ Apply Custom Style",
+                    systemImage: "camera.filters",
+                    fillsWidth: true,
+                    detail: savedCustomStyles.isEmpty
+                        ? "Save a Custom Style in Styles › Style Library first."
+                        : "Embed a portable snapshot of a saved Custom Style as a step in this workflow."
+                ) {
+                    ForEach(savedCustomStyles) { customStyle in
+                        Button(customStyle.name) {
+                            do {
+                                let step = try workspace.makeWorkflowStep(from: customStyle)
+                                automation.addGraphNode(.step(step))
+                            } catch {
+                                workspace.reportWorkflowStatus(error.localizedDescription)
+                            }
+                        }
+                    }
+                }
+                .disabled(!editable || savedCustomStyles.isEmpty)
+                .accessibilityIdentifier("lutty.workflows.palette.applyCustomStyle")
+
                 if let selection = workspace.selection {
                     LuttyIconButton(
                         title: "Record Steps…",
@@ -729,6 +775,10 @@ struct WorkflowNodePaletteView: View {
                 }
             }
             .disabled(!editable || automation.unsaved)
+        }
+        .onAppear {
+            workspace.workflow.reloadRecipes()
+            workspace.syncCustomStylesFromStore()
         }
     }
 

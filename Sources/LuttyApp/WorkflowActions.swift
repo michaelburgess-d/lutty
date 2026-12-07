@@ -39,8 +39,37 @@ extension Workspace {
         }
     }
 
+    /// Saves the current graded video frame directly to the active project's configured `ProjectExportDestination`
+    /// and logs it in `Recent Deliveries` so `Show in Finder`, `Share…`, and `Save to Photos` work immediately
+    /// (Plan 117 §2.3).
+    func saveCurrentFrameToExports() {
+        guard let source = selection, isVideo else { return }
+        let directory = mainExportDestination ?? defaultExportDirectory(for: source, batch: false)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            reportWorkflowStatus(error.localizedDescription)
+            return
+        }
+        let stem = source.deletingPathExtension().lastPathComponent + "__frame"
+        var names = ExportNames(reserving: reservedExportDestinations)
+        let target = names.allocate(directory.appending(path: "\(stem).png"))
+        captureAndSaveCurrentFrame(source: source, destination: target)
+    }
+
     func saveCurrentFrame() {
         guard let source = selection, isVideo else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png, .jpeg]
+        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-frame.png"
+        panel.directoryURL = mainExportDestination ?? source.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let path = panel.url else { return }
+        var names = ExportNames(reserving: reservedExportDestinations)
+        let target = names.allocate(path)
+        captureAndSaveCurrentFrame(source: source, destination: target)
+    }
+
+    private func captureAndSaveCurrentFrame(source: URL, destination target: URL) {
         let exactTime = currentDisplayedFrameCMTime
         let fallbackTime = overlayTime ?? playhead
         var decision = grade
@@ -48,22 +77,30 @@ extension Workspace {
         let savedPlaces = needsTokens ? placeNames.savedNames : nil
         let tokenIndex = needsTokens ? textTokenIndex(for: source) : nil
         let cachedMetadata = needsTokens ? cachedTextTokenMetadata(for: source) : nil
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.png, .jpeg]
-        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-frame.png"
-        panel.directoryURL = source.deletingLastPathComponent()
-        guard panel.runModal() == .OK, let path = panel.url else { return }
         if needsTokens, let cachedMetadata {
             decision.textTokenContext = TextTokenContext(source: source, metadata: cachedMetadata,
                                                          savedPlaces: savedPlaces, index: tokenIndex)
         }
         let frozenDecision = decision
+        let deliveryJob = AppExportJob(
+            source: source,
+            destination: target,
+            grade: nil,
+            preset: .posterFrame,
+            aspect: .keep,
+            location: false,
+            settings: [:],
+            status: .rendering,
+            writeCaptionSidecar: exportWriteCaptionSidecar,
+            userPresetTitle: "Frame Capture"
+        )
+        let deliveryID = deliveryJob.id
+        exportJobs.append(deliveryJob)
+        let jobID = jobs.start("Save Frame", kind: .export, detail: target.lastPathComponent)
         Task {
             reportWorkflowStatus("Rendering frame…")
             do {
                 let destination = try await Task.detached(priority: .userInitiated) {
-                    var names = ExportNames()
-                    let target = names.allocate(path)
                     let engine = GradeEngine()
                     var renderGrade = frozenDecision
                     if needsTokens, renderGrade.textTokenContext == nil {
@@ -85,8 +122,31 @@ extension Workspace {
                     try engine.writeCapturedFrame(frame.image, to: target)
                     return target
                 }.value
+                let bytes = Int64((try? destination.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                if let idx = exportJobs.firstIndex(where: { $0.id == deliveryID }) {
+                    exportJobs[idx].status = .done
+                    exportJobs[idx].actualBytes = bytes > 0 ? bytes : nil
+                }
+                let notes = postNotes(for: source)
+                let writtenSidecar = didCompleteExportHandoff(
+                    outputs: [destination],
+                    captionText: notes.caption,
+                    sidecarText: exportWriteCaptionSidecar ? notes.sidecarText() : nil,
+                    sidecarDestination: destination
+                )
+                if let writtenSidecar, let idx = exportJobs.firstIndex(where: { $0.id == deliveryID }) {
+                    exportJobs[idx].captionSidecarOutput = writtenSidecar
+                }
+                trimExportHistory()
+                jobs.finish(jobID, detail: "Saved \(destination.lastPathComponent)")
                 reportWorkflowStatus("Saved \(destination.lastPathComponent).")
             } catch {
+                if let idx = exportJobs.firstIndex(where: { $0.id == deliveryID }) {
+                    exportJobs[idx].status = .failed
+                    exportJobs[idx].error = error.localizedDescription
+                }
+                trimExportHistory()
+                jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
                 reportWorkflowStatus(error.localizedDescription)
             }
         }
@@ -207,9 +267,9 @@ enum CanonicalMediaThumbnailMenu {
         }
         LuttyNativeMenu.addItem(
             to: menu,
-            title: "Open in Picture",
+            title: "Open in Styles › Frame",
             symbol: "slider.horizontal.3",
-            toolTip: "Open this file in the Picture tab (same as double-clicking)."
+            toolTip: "Open this file in Styles › Frame (same as double-clicking)."
         ) {
             workspace.openExample(url)
             workspace.page = .picture
@@ -501,26 +561,32 @@ enum CanonicalMediaThumbnailMenu {
     }
 }
 
-/// Shared menu items for **Save Frame** (`UX-033`, `O-7`) used in the compact `Actions ▾` menu.
+/// Shared menu items for the labelled **Frame ▾** capture & Reel Cover menu (`UX-033`, Plan 117 §2.3).
 struct SaveFrameMenuItems: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
 
     var body: some View {
         let canCapture = workspace.isVideo && workspace.duration > 0
-        Button("Save Frame…", systemImage: "square.and.arrow.down", action: workspace.saveCurrentFrame)
+        Button("Save Frame to Exports", systemImage: "square.and.arrow.down", action: workspace.saveCurrentFrameToExports)
             .menuShortcut(.grabFrame, in: settings.shortcuts)
             .disabled(!canCapture)
-            .help(canCapture ? "Save this frame as a PNG or JPEG at full resolution." : "Select a video first.")
-        Button("Copy Frame", systemImage: "document.on.document", action: workspace.copyCurrentFrame)
+            .help(canCapture
+                  ? "Save this graded frame directly to the project's Exports folder and log it in Recent Deliveries."
+                  : "Select a video first.")
+        Button("Save Frame As…", systemImage: "square.and.arrow.down.on.square", action: workspace.saveCurrentFrame)
+            .disabled(!canCapture)
+            .help(canCapture ? "Choose a location and format (PNG or JPEG) to save this graded frame at full resolution." : "Select a video first.")
+        Button("Copy Graded Frame", systemImage: "document.on.document", action: workspace.copyCurrentFrame)
             .menuShortcut(.copyFrame, in: settings.shortcuts)
             .disabled(!canCapture)
-            .help(canCapture ? "Copy this frame to the clipboard at full resolution." : "Select a video first.")
+            .help(canCapture ? "Copy this graded frame to the clipboard at full resolution." : "Select a video first.")
         Divider()
-        Button("Set as Reel Cover", systemImage: "pin", action: workspace.setReelCoverToPlayhead)
+        Button("Set Playhead as Reel Cover", systemImage: "pin", action: workspace.setReelCoverToPlayhead)
+            .menuShortcut(.setReelCover, in: settings.shortcuts)
             .disabled(!canCapture)
             .help(canCapture
-                  ? "Use this frame as the reel cover, the opening still, when this clip is in a Unify reel."
+                  ? "Use the current playhead frame as this clip's Instagram Reel Cover image (exported as <stem>__cover.jpg)."
                   : "Select a video first.")
     }
 }

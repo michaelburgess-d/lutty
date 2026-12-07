@@ -140,6 +140,16 @@ struct ReelCoverControls: View {
                     }
                 }
 
+                Button("Preview in Profile Grid →") {
+                    workspace.openProfileGridPreview()
+                }
+                .buttonStyle(LuttyLinkButtonStyle())
+                .optionTooltip(
+                    "Preview in Profile Grid",
+                    detail: "Open Profile Grid on the stage to check how this Reel Cover's 3:4 grid crop sits alongside neighbouring posts."
+                )
+                .accessibilityIdentifier("lutty.export.reelCover.openProfileGrid")
+
                 if isReelTarget {
                     Toggle("Export Cover JPEG", isOn: $workspace.exportReelCover)
                         .optionTooltip("Export Cover JPEG", detail: "Writes a matching 1080 × 1920 <stem>__cover.jpg beside the Reel MP4.")

@@ -616,7 +616,7 @@ extension Workspace {
         }
     }
 
-    // MARK: Custom Styles Library
+    // MARK: Custom Styles Library (Plan 115 §2.1 — App-wide CustomStyleStore)
 
     var visibleCustomStyles: [CustomAdjustmentStyle] {
         guard styleCollection == nil || styleCollection == .custom else { return [] }
@@ -625,46 +625,176 @@ extension Workspace {
         return customStyles.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
-    /// Saves Whole Image adjustments (when `layerID` is nil) or an adjustment layer's values as a reusable
-    /// entry in Style Library. Strokes stay on the current image; existing applications keep their own values.
+    /// True when the active Whole Picture has at least one whole-frame Look, texture, or non-vignette adjustment
+    /// that can be saved as an app-wide Custom Style.
+    var canSaveWholePictureCustomStyle: Bool {
+        !baseLookLayers.isEmpty || grade.picture.withoutVignette != PictureAdjustments()
+    }
+
+    /// Loads app-wide Custom Styles from `CustomStyleStore.shared`, union-importing any legacy
+    /// `library_meta.customStyles` rows once without mutating or deleting them.
+    func syncCustomStylesFromStore() {
+        let legacy = libraryGlobal.customStyles ?? []
+        let loaded: [CustomAdjustmentStyle]
+        if !legacy.isEmpty, let merged = try? CustomStyleStore.shared.mergeLegacyStyles(legacy) {
+            loaded = merged
+        } else {
+            loaded = CustomStyleStore.shared.load()
+        }
+        if customStyles != loaded {
+            customStyles = loaded
+        }
+    }
+
+    /// Reads and writes adjustments on one whole-frame base look layer (so Custom Styles carrying LUTs + Adjustments
+    /// remain directly editable in `LookBaseStackView`, Plan 115 §2.1).
+    func baseLayerAdjustmentBinding(for layerID: UUID) -> Binding<PictureAdjustments> {
+        Binding(
+            get: { [self] in
+                displayedStyleLayer(withID: layerID)?.adjustments?.withoutVignette ?? PictureAdjustments()
+            },
+            set: { [self] newValue in
+                let sanitized = newValue.withoutVignette
+                guard let index = grade.styleLayers.firstIndex(where: { $0.id == layerID && $0.isWholeFrameLook }) else {
+                    return
+                }
+                let nextAdjustments: PictureAdjustments? = (sanitized == PictureAdjustments() && (grade.styleLayers[index].styleKey != nil || grade.styleLayers[index].texture?.isActive == true))
+                    ? nil
+                    : sanitized
+                guard grade.styleLayers[index].adjustments?.withoutVignette != nextAdjustments?.withoutVignette
+                        || (grade.styleLayers[index].adjustments == nil) != (nextAdjustments == nil) else {
+                    return
+                }
+                var layers = grade.styleLayers
+                layers[index].adjustments = nextAdjustments
+                grade.styleLayers = layers
+            }
+        )
+    }
+
+    /// Moves a whole-frame base layer's carried adjustments into Whole Picture `grade.picture` in one undoable edit
+    /// so the user can edit them with the main Adjustments sliders (Plan 115 §2.1).
+    func bakeBaseLayerAdjustmentsToWholePicture(_ layerID: UUID) {
+        guard let index = grade.styleLayers.firstIndex(where: { $0.id == layerID && $0.isWholeFrameLook }),
+              let layerAdj = grade.styleLayers[index].adjustments?.withoutVignette,
+              layerAdj != PictureAdjustments() else { return }
+        let layer = grade.styleLayers[index]
+        var next = grade
+        let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
+        next.picture = Self.mergingBaseAdjustments(layerAdj, strength: strength, into: next.picture)
+        if layer.styleKey == nil && layer.texture?.isActive != true {
+            next.styleLayers.remove(at: index)
+        } else {
+            next.styleLayers[index].adjustments = nil
+        }
+        edit("Move \(layer.name) Adjustments to Whole Picture", scope: .styles, grade: next)
+        LuttySectionRegistry.open("styles.controls")
+    }
+
+    private static func mergingBaseAdjustments(
+        _ source: PictureAdjustments,
+        strength: Double,
+        into base: PictureAdjustments
+    ) -> PictureAdjustments {
+        var result = base
+        let s = PictureAdjustments.clamp(strength, to: 0...1)
+        result.exposure = PictureAdjustments.clamp(result.exposure + source.exposure * s, to: -4...4)
+        result.contrast = PictureAdjustments.clamp(result.contrast + source.contrast * s, to: -1...1)
+        result.brilliance = PictureAdjustments.clamp(result.brilliance + source.brilliance * s, to: -1...1)
+        result.blackPoint = PictureAdjustments.clamp(result.blackPoint + source.blackPoint * s, to: -1...1)
+        result.saturation = PictureAdjustments.clamp(result.saturation + source.saturation * s, to: -1...1)
+        result.vibrance = PictureAdjustments.clamp(result.vibrance + source.vibrance * s, to: -1...1)
+        result.highlights = PictureAdjustments.clamp(result.highlights + source.highlights * s, to: -1...1)
+        result.shadows = PictureAdjustments.clamp(result.shadows + source.shadows * s, to: -1...1)
+        result.warmth = PictureAdjustments.clamp(result.warmth + source.warmth * s, to: -1...1)
+        result.tint = PictureAdjustments.clamp(result.tint + source.tint * s, to: -1...1)
+        result.definition = PictureAdjustments.clamp(result.definition + source.definition * s, to: 0...1)
+        result.noiseReduction = PictureAdjustments.clamp(result.noiseReduction + source.noiseReduction * s, to: 0...1)
+        result.sharpness = PictureAdjustments.clamp(result.sharpness + source.sharpness * s, to: 0...1)
+        for range in TonalRGBRange.allCases {
+            for channel in TonalRGBChannel.allCases {
+                let combined = result.rgb[range, channel] + source.rgb[range, channel] * s
+                result.rgb[range, channel] = PictureAdjustments.clamp(combined, to: -1...1)
+            }
+        }
+        return result
+    }
+
+    /// Saves Whole Picture (base LUT stack + texture + adjustments) when `layerID` is nil, or a Local Mask's
+    /// styleKey + texture + adjustments when `layerID` is provided, into the app-wide `CustomStyleStore.shared`.
     func saveCustomAdjustmentStyle(name: String, fromLayer layerID: UUID?) throws {
         let validName = try CustomAdjustmentStyle.validatedName(name)
         let sourceAdjustments: PictureAdjustments
+        let sourceStyleKey: String?
+        let sourceTexture: StyleTexture?
+        let sourceBaseLayers: [StyleLayerDecision]?
+
         if let layerID {
-            guard let layer = grade.styleLayers.first(where: { $0.id == layerID && $0.isAdjustmentLayer }),
-                  let adjustments = layer.adjustments else {
-                throw LuttyError.message("Select an adjustment layer to save.")
+            guard let layer = grade.styleLayers.first(where: { $0.id == layerID }) else {
+                throw LuttyError.message("Select a layer to save as a custom style.")
             }
-            sourceAdjustments = adjustments.withoutVignette
+            sourceAdjustments = layer.adjustments?.withoutVignette ?? PictureAdjustments()
+            sourceStyleKey = layer.styleKey?.isEmpty == true ? nil : layer.styleKey
+            sourceTexture = layer.texture?.isActive == true ? layer.texture : nil
+            sourceBaseLayers = nil
+            guard sourceStyleKey != nil || sourceTexture != nil || sourceAdjustments != PictureAdjustments() else {
+                throw LuttyError.message("Add a style, texture or adjustment before saving a custom style.")
+            }
         } else {
             sourceAdjustments = grade.picture.withoutVignette
+            let base = baseLookLayers.filter(\.enabled).map { layer -> StyleLayerDecision in
+                var clean = layer
+                clean.mask = .whole
+                clean.strokes = []
+                clean.smartMask = nil
+                clean.brushTrack = nil
+                if let adj = clean.adjustments {
+                    clean.adjustments = adj.withoutVignette == PictureAdjustments() ? nil : adj.withoutVignette
+                }
+                if let tex = clean.texture, !tex.isActive {
+                    clean.texture = nil
+                }
+                return clean
+            }
+            sourceBaseLayers = base.isEmpty ? nil : base
+            sourceStyleKey = base.last?.styleKey
+            sourceTexture = base.last?.texture?.isActive == true ? base.last?.texture : nil
+            guard !base.isEmpty || sourceAdjustments != PictureAdjustments() else {
+                throw LuttyError.message("Apply a style or adjust at least one Light, Colour, RGB or Detail control before saving a custom style.")
+            }
         }
-        guard sourceAdjustments != PictureAdjustments() else {
-            throw LuttyError.message("Adjust at least one Light, Colour, RGB or Detail control before saving a custom style.")
-        }
+
         let now = Date()
-        if let existingIndex = customStyles.firstIndex(where: { $0.name.caseInsensitiveCompare(validName) == .orderedSame }) {
-            customStyles[existingIndex].name = validName
-            customStyles[existingIndex].adjustments = sourceAdjustments
-            customStyles[existingIndex].updatedAt = now
-        } else {
-            let style = CustomAdjustmentStyle(
-                name: validName,
-                adjustments: sourceAdjustments,
-                createdAt: now,
-                updatedAt: now
-            )
-            customStyles.append(style)
-        }
-        let persistedStyles: [CustomAdjustmentStyle]? = customStyles.isEmpty ? nil : customStyles
-        libraryGlobal.customStyles = persistedStyles
-        pendingLibraryMutations.customStyles = .some(persistedStyles)
-        scheduleLibraryWrite()
+        let existing = customStyles.first { $0.name.caseInsensitiveCompare(validName) == .orderedSame }
+        let entry = CustomAdjustmentStyle(
+            id: existing?.id ?? UUID(),
+            name: validName,
+            adjustments: sourceAdjustments,
+            createdAt: existing?.createdAt ?? now,
+            updatedAt: now,
+            styleKey: sourceStyleKey,
+            texture: sourceTexture,
+            baseLayers: sourceBaseLayers
+        )
+        customStyles = try CustomStyleStore.shared.upsert(entry)
         status = "Saved custom style “\(validName)” to Style Library."
     }
 
-    /// Applies an independent copy of a saved custom adjustment style as a whole-frame layer, stacked layer,
-    /// brush layer, or onto the currently drilled Local Mask (hybrid-preserving its LUT and mask).
+    /// Builds whole-frame base layers for a style-backed Custom Style, attaching `style.adjustments` onto the topmost
+    /// base layer when non-identity and not already carried inside `baseLayers`.
+    func makeWholeFrameLayers(for style: CustomAdjustmentStyle) -> [StyleLayerDecision] {
+        var layers = style.makeBaseLayers()
+        let extraAdj = style.adjustments.withoutVignette
+        if extraAdj != PictureAdjustments(),
+           !layers.isEmpty,
+           !layers.contains(where: { $0.hasEffectiveAdjustments }) {
+            layers[layers.count - 1].adjustments = extraAdj
+        }
+        return layers
+    }
+
+    /// Applies an independent copy of a saved Custom Style as Whole Picture edits, stacked base layer(s),
+    /// brush layer, or onto the currently drilled Local Mask (hybrid-preserving its mask).
     func applyCustomAdjustmentStyle(_ style: CustomAdjustmentStyle, mode: CustomStyleApplyMode) {
         guard selection != nil else { return }
         StyleTileHoverController.shared.cancel(in: self)
@@ -676,43 +806,94 @@ extension Workspace {
             var settings = grade
             promoteLegacyStyle(in: &settings)
             guard let index = settings.styleLayers.firstIndex(where: { $0.id == drilled.id }) else { return }
-            settings.styleLayers[index].adjustments = style.adjustments.withoutVignette
+            let resolvedKey = style.styleKey ?? style.baseLayers?.last?.styleKey
+            let resolvedTexture = style.texture ?? style.baseLayers?.last?.texture
+            if let resolvedKey, !resolvedKey.isEmpty {
+                settings.styleLayers[index].styleKey = resolvedKey
+                if let cube = importedLayerStyles[resolvedKey] {
+                    settings.layerStyles[resolvedKey] = cube
+                }
+            }
+            if let resolvedTexture, resolvedTexture.isActive {
+                settings.styleLayers[index].texture = resolvedTexture
+            }
+            let stripped = style.adjustments.withoutVignette
+            if stripped != PictureAdjustments() || style.isAdjustmentsOnly {
+                settings.styleLayers[index].adjustments = stripped
+            }
             settings.styleLayers[index].enabled = true
             edit("Apply \(style.name) to \(drilled.name)", scope: .styles, grade: settings)
             return
         }
+
         let previousBaseCount = baseLookLayers.count
         var settings = grade
-        let layer: StyleLayerDecision
         let label: String
+        var focusLayerID: UUID?
+
         switch mode {
         case .only:
+            if style.isAdjustmentsOnly {
+                // Plan 115 §2.1: avoid the uneditable whole-frame adjustment shell dead-end — write directly into
+                // Whole Picture Adjustments (preserving Vignette, Depth Effects, and Local Masks).
+                let preservedVignette = settings.picture.vignette
+                let preservedDepth = settings.picture.depth
+                var nextPicture = style.adjustments.withoutVignette
+                nextPicture.vignette = preservedVignette
+                nextPicture.depth = preservedDepth
+                settings.picture = nextPicture
+                label = "Apply " + style.name
+                edit(label, scope: .styles, grade: settings)
+                if page != .looks { page = .looks }
+                LuttySectionRegistry.open("styles.controls")
+                endBrushing()
+                return
+            }
             settings.look = nil
             settings.unresolvedCreativeStyle = nil
             let localMasks = settings.styleLayers.filter(\.isLocalMask)
-            layer = style.makeLayer(mask: .whole)
-            settings.styleLayers = [layer] + localMasks
+            let base = makeWholeFrameLayers(for: style)
+            for layer in base {
+                if let key = layer.styleKey, let cube = importedLayerStyles[key] {
+                    settings.layerStyles[key] = cube
+                }
+            }
+            settings.styleLayers = base + localMasks
+            focusLayerID = base.last?.id
             label = "Use " + style.name
         case .stack:
             promoteLegacyStyle(in: &settings)
-            layer = style.makeLayer(mask: .whole)
-            if let firstLocal = settings.styleLayers.firstIndex(where: \.isLocalMask) {
-                settings.styleLayers.insert(layer, at: firstLocal)
-            } else {
-                settings.styleLayers.append(layer)
+            let base = style.isAdjustmentsOnly ? [style.makeLayer(mask: .whole)] : makeWholeFrameLayers(for: style)
+            for layer in base {
+                if let key = layer.styleKey, let cube = importedLayerStyles[key] {
+                    settings.layerStyles[key] = cube
+                }
             }
+            if let firstLocal = settings.styleLayers.firstIndex(where: \.isLocalMask) {
+                settings.styleLayers.insert(contentsOf: base, at: firstLocal)
+            } else {
+                settings.styleLayers.append(contentsOf: base)
+            }
+            focusLayerID = base.last?.id
             label = "Stack " + style.name
-        case .brush:
+        case .brush, .brushOut:
             promoteLegacyStyle(in: &settings)
-            layer = style.makeLayer(mask: .brush)
+            let mask: StyleMaskMode = mode == .brush ? .brush : .inverseBrush
+            var layer = style.makeLayer(mask: mask)
+            if layer.styleKey == nil, let fallbackKey = style.baseLayers?.last?.styleKey {
+                layer.styleKey = fallbackKey
+            }
+            if layer.texture == nil, let fallbackTex = style.baseLayers?.last?.texture, fallbackTex.isActive {
+                layer.texture = fallbackTex
+            }
+            if let key = layer.styleKey, let cube = importedLayerStyles[key] {
+                settings.layerStyles[key] = cube
+            }
             settings.styleLayers.append(layer)
-            label = "Brush In " + style.name
-        case .brushOut:
-            promoteLegacyStyle(in: &settings)
-            layer = style.makeLayer(mask: .inverseBrush)
-            settings.styleLayers.append(layer)
-            label = "Brush Out " + style.name
+            focusLayerID = layer.id
+            label = (mode == .brush ? "Brush In " : "Brush Out ") + style.name
         }
+
         edit(label, scope: .styles, grade: settings)
         if mode == .only, previousBaseCount >= 2 {
             StylesUndoNotices.shared.show(
@@ -723,42 +904,76 @@ extension Workspace {
             }
         }
         if page != .looks { page = .looks }
-        if mode == .brush || mode == .brushOut {
-            drillIntoLocalMask(layer.id)
+        if (mode == .brush || mode == .brushOut), let focusLayerID {
+            drillIntoLocalMask(focusLayerID)
             beginBrushing(fresh: true, erases: mode == .brushOut)
             LuttySectionRegistry.open("styles.mask")
             LuttySectionRegistry.open("styles.controls")
         } else {
-            selectedStyleLayer = layer.id
+            selectedStyleLayer = focusLayerID
             endBrushing()
         }
     }
 
-    /// Renames a library custom style entry without mutating any layer already applied to media.
+    /// Non-destructively applies a saved Custom Style to other files (preserving each target's Local Masks,
+    /// `autoMode`, and `autoBias`) in one undoable edit (Plan 115 §2.1 & §2.2).
+    func applyCustomStyle(_ style: CustomAdjustmentStyle, to targets: Set<URL>) {
+        var changes: [EditHistoryChange] = []
+        var grades: [URL: Grade] = [:]
+        let styles = importedLayerStyles
+        for url in targets where url != selection {
+            let original = resolvedGrade(for: url)
+            var decision = original
+            if style.isAdjustmentsOnly {
+                let preservedVignette = decision.picture.vignette
+                let preservedDepth = decision.picture.depth
+                var nextPicture = style.adjustments.withoutVignette
+                nextPicture.vignette = preservedVignette
+                nextPicture.depth = preservedDepth
+                decision.picture = nextPicture
+            } else {
+                decision.look = nil
+                decision.unresolvedCreativeStyle = nil
+                decision.strength = 1
+                let localMasks = decision.styleLayers.filter(\.isLocalMask)
+                let base = makeWholeFrameLayers(for: style)
+                for layer in base {
+                    if let key = layer.styleKey, let cube = styles[key] {
+                        decision.layerStyles[key] = cube
+                    }
+                }
+                decision.styleLayers = base + localMasks
+            }
+            let change = EditHistoryChange(media: url, before: original, after: decision)
+            if change.inferredScope != nil {
+                changes.append(change)
+                grades[url] = decision
+            }
+        }
+        guard !changes.isEmpty else {
+            status = "Selected files already match “\(style.name)”."
+            return
+        }
+        applyGradeChanges(changes, grades: grades, label: "Apply \(style.name) to Media", scope: .styles)
+        status = "Applied “\(style.name)” to \(grades.count) \(grades.count == 1 ? "file" : "files")."
+    }
+
+    /// Renames a library custom style entry in `CustomStyleStore.shared` without mutating already-applied layers.
     func renameCustomAdjustmentStyle(_ id: UUID, to name: String) throws {
         let validName = try CustomAdjustmentStyle.validatedName(name)
-        guard let index = customStyles.firstIndex(where: { $0.id == id }) else { return }
-        if customStyles.contains(where: { $0.id != id && $0.name.caseInsensitiveCompare(validName) == .orderedSame }) {
-            throw LuttyError.message("A custom style named “\(validName)” already exists.")
-        }
-        customStyles[index].name = validName
-        customStyles[index].updatedAt = Date()
-        let persistedStyles: [CustomAdjustmentStyle]? = customStyles.isEmpty ? nil : customStyles
-        libraryGlobal.customStyles = persistedStyles
-        pendingLibraryMutations.customStyles = .some(persistedStyles)
-        scheduleLibraryWrite()
+        customStyles = try CustomStyleStore.shared.rename(id: id, to: validName)
         status = "Renamed custom style to “\(validName)”."
     }
 
-    /// Deletes a library custom style entry without mutating any layer already applied to media.
+    /// Deletes a library custom style entry from `CustomStyleStore.shared` without mutating already-applied layers.
     func deleteCustomAdjustmentStyle(_ id: UUID) {
-        guard let index = customStyles.firstIndex(where: { $0.id == id }) else { return }
-        let removed = customStyles.remove(at: index)
-        let persistedStyles: [CustomAdjustmentStyle]? = customStyles.isEmpty ? nil : customStyles
-        libraryGlobal.customStyles = persistedStyles
-        pendingLibraryMutations.customStyles = .some(persistedStyles)
-        scheduleLibraryWrite()
-        status = "Deleted custom style “\(removed.name)” from Style Library."
+        let removedName = customStyles.first(where: { $0.id == id })?.name ?? "Custom Style"
+        do {
+            customStyles = try CustomStyleStore.shared.remove(id: id)
+            status = "Deleted custom style “\(removedName)” from Style Library."
+        } catch {
+            status = error.localizedDescription
+        }
     }
 
     // MARK: Coalescing & Formatting Helpers

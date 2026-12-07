@@ -37,9 +37,25 @@ struct ProfileGridView: View {
     }
 
     var body: some View {
-        let files = workspace.profileGridFiles
         let aspect = workspace.layout.profileGridAspect
-        VStack(spacing: 0) {
+        if workspace.showsPanoramaSplitProfileGrid,
+           let source = workspace.selection,
+           let split = workspace.currentCarouselSplitPlan {
+            PanoramaSplitProfileGridView(
+                workspace: workspace,
+                source: source,
+                split: split,
+                aspect: aspect,
+                cleanExternalOutput: cleanExternalOutput
+            )
+        } else {
+            standardProfileGridBody(aspect: aspect)
+        }
+    }
+
+    private func standardProfileGridBody(aspect: ProfileGridAspect) -> some View {
+        let files = workspace.profileGridFiles
+        return VStack(spacing: 0) {
             if !cleanExternalOutput {
                 headerBar(aspect: aspect)
             }
@@ -354,5 +370,220 @@ private struct ProfileGridContainerDropDelegate: DropDelegate {
         let valid = validateDrop(info: info)
         viewport.draggingURL = nil
         return valid
+    }
+}
+
+/// Virtual Panorama Split tile grid inside Profile Grid when a single photo is being split into
+/// `2...5` seamless Instagram carousel slides (Plan 117 §2.3).
+@MainActor
+private struct PanoramaSplitProfileGridView: View {
+    @ObservedObject var workspace: Workspace
+    let source: URL
+    let split: CarouselSplitPlan
+    let aspect: ProfileGridAspect
+    let cleanExternalOutput: Bool
+    @StateObject private var tilesModel = TilesModel()
+
+    @MainActor
+    private final class TilesModel: ObservableObject {
+        @Published var tiles: [CGImage] = []
+        @Published var failed = false
+    }
+
+    var body: some View {
+        let renderKey = "\(source.path)|\(split.slideCount)|\(split.slideWidth)x\(split.slideHeight)|\((split.alignment * 100).rounded())|\(workspace.grade.crop.rawValue)|\(workspace.carouselSplitPresetTarget.rawValue)"
+        VStack(spacing: 0) {
+            if !cleanExternalOutput {
+                HStack(spacing: 8) {
+                    Text("Profile Grid · Panorama Split (\(split.slideCount) slides)")
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.primary)
+                    Spacer(minLength: 4)
+                    HStack(spacing: 2) {
+                        ForEach(ProfileGridAspect.allCases) { choice in
+                            let selected = choice == aspect
+                            Button {
+                                workspace.setProfileGridAspect(choice)
+                            } label: {
+                                Text(choice.title)
+                                    .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
+                                    .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background {
+                                        if selected {
+                                            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                                                .fill(LuttyTheme.accent.opacity(0.14))
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Grid aspect \(choice.title)")
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                    .padding(2)
+                    .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+
+                    Button("Single Preview") {
+                        workspace.setPreviewArrangement(.single)
+                    }
+                    .buttonStyle(LuttyButtonStyle())
+                    .font(LuttyTheme.secondaryFont)
+                    .optionTooltip("Single Preview", detail: "Return to the single-canvas panorama seam preview.")
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .background(LuttyTheme.rail)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+                }
+            }
+
+            GeometryReader { outer in
+                let availableWidth = max(0, outer.size.width - 16)
+                let layout = ProfileGridLayout(
+                    in: CGSize(width: availableWidth, height: outer.size.height),
+                    itemCount: split.slideCount,
+                    aspect: aspect
+                )
+                ScrollView(.vertical) {
+                    ZStack(alignment: .topLeading) {
+                        Color.clear
+                            .frame(width: max(1, availableWidth), height: max(1, layout.contentHeight))
+                        ForEach(0..<split.slideCount, id: \.self) { index in
+                            let frame = layout.cells[index]
+                            let slideNumber = index + 1
+                            let isFocused = !cleanExternalOutput && workspace.carouselSplitFocusSlide == slideNumber
+                            ZStack(alignment: .topLeading) {
+                                LuttyTheme.canvas
+                                if tilesModel.tiles.indices.contains(index) {
+                                    Image(decorative: tilesModel.tiles[index], scale: 1)
+                                        .resizable()
+                                        .interpolation(.high)
+                                        .scaledToFill()
+                                } else if tilesModel.failed {
+                                    Image(systemName: "exclamationmark.triangle")
+                                        .foregroundStyle(LuttyTheme.secondary)
+                                } else {
+                                    ProgressView().controlSize(.mini)
+                                }
+                                if !cleanExternalOutput {
+                                    Text("\(slideNumber)/\(split.slideCount)")
+                                        .font(LuttyTheme.microFont.weight(.bold).monospacedDigit())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                                        .padding(5)
+                                }
+                            }
+                            .frame(width: frame.width, height: frame.height)
+                            .clipped()
+                            .overlay {
+                                if isFocused {
+                                    Rectangle()
+                                        .strokeBorder(LuttyTheme.accent, lineWidth: 2)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            .offset(x: frame.minX, y: frame.minY)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                workspace.carouselSplitFocusSlide = (workspace.carouselSplitFocusSlide == slideNumber) ? nil : slideNumber
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Panorama slide \(slideNumber) of \(split.slideCount)")
+                            .accessibilityAddTraits(isFocused ? [.isButton, .isSelected] : .isButton)
+                            .accessibilityIdentifier("lutty.stage.profileGrid.panoramaTile.\(slideNumber)")
+                        }
+                    }
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 8)
+                }
+            }
+        }
+        .background(LuttyTheme.canvas)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Profile Grid Panorama Split preview")
+        .accessibilityIdentifier("lutty.stage.profileGrid.panorama")
+        .task(id: renderKey) {
+            await renderTiles()
+        }
+    }
+
+    private func renderTiles() async {
+        let grade = workspace.resolvedGrade(for: source)
+        let preset = workspace.carouselSplitPresetTarget.rawValue
+        let slideCount = split.slideCount
+        let alignment = split.alignment
+        let engine = workspace.previewEngine
+        tilesModel.failed = false
+
+        let result: [CGImage]? = await Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return nil }
+            var settings: [String: String] = ["carouselSlides": String(slideCount)]
+            if alignment != 0 {
+                settings["carouselAlign"] = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), alignment)
+            }
+            guard let plan = try? await ProductionExport.plan(
+                source: source,
+                grade: grade,
+                destination: URL(fileURLWithPath: "/preview.jpg"),
+                preset: preset,
+                aspect: ExportAspect.set.rawValue,
+                settings: settings
+            ),
+                let resolvedSplit = plan.carouselSplit else {
+                return nil
+            }
+            guard !Task.isCancelled else { return nil }
+            let prepared = (try? await engine.preparedGrade(for: source, with: grade)) ?? grade
+            guard let raw = try? engine.openStill(
+                source,
+                preview: true,
+                lensCorrection: prepared.geometry.rawLensCorrection,
+                input: prepared.input
+            ) else { return nil }
+            let previewScale = min(1.0, 1440.0 / CGFloat(max(1, plan.width)))
+            let stripSize = CGSize(
+                width: max(2, (CGFloat(plan.width) * previewScale).rounded()),
+                height: max(2, (CGFloat(plan.height) * previewScale).rounded())
+            )
+            let stripImage = ProductionExport.renderPreview(
+                raw,
+                plan: plan,
+                grade: prepared,
+                engine: engine,
+                size: stripSize
+            )
+            let extent = stripImage.extent
+            guard !extent.isInfinite, extent.width > 0, extent.height > 0 else { return nil }
+            let tileWidth = extent.width / CGFloat(resolvedSplit.slideCount)
+            var out: [CGImage] = []
+            out.reserveCapacity(resolvedSplit.slideCount)
+            for idx in 0..<resolvedSplit.slideCount {
+                guard !Task.isCancelled else { return nil }
+                let tileRect = CGRect(
+                    x: extent.minX + tileWidth * CGFloat(idx),
+                    y: extent.minY,
+                    width: tileWidth,
+                    height: extent.height
+                )
+                if let cg = engine.context.createCGImage(stripImage, from: tileRect, format: .RGBA8, colorSpace: GradeEngine.sRGB) {
+                    out.append(cg)
+                }
+            }
+            return out.count == resolvedSplit.slideCount ? out : nil
+        }.value
+
+        guard !Task.isCancelled else { return }
+        if let tiles = result {
+            tilesModel.tiles = tiles
+            tilesModel.failed = false
+        } else {
+            tilesModel.failed = true
+        }
     }
 }

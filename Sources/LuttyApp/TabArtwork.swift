@@ -328,24 +328,32 @@ struct LuttyPaneMasthead: View {
         } else if workspace.activeProject?.kind == .composite {
             singleMastheadTitle("Export Composite", accessibilityTitle: "Export Composite", identifier: "lutty.section.export")
         } else {
-            let mode = workspace.displayedExportMediaMode(tutorials: workspace.tutorials)
-            let words: [LuttyWord<ExportMediaKind>] = [
-                LuttyWord(.photo, title: "Photo", accessibilityTitle: "Photo export",
-                          detail: "Show photo export presets and still-image output settings.",
-                          identifier: "lutty.section.export.photo"),
-                LuttyWord(.video, title: "Video", accessibilityTitle: "Video export",
-                          detail: "Show video export presets and video output settings.",
-                          identifier: "lutty.section.export.video"),
+            let mode = workspace.batchExportMode
+            let words: [LuttyWord<BatchExportMode>] = [
+                LuttyWord(.files, title: "Files", accessibilityTitle: "Files export",
+                          detail: "Export each file using its Photo or Video preset.",
+                          identifier: "lutty.section.export.files"),
+                LuttyWord(.carousel, title: "Carousel", accessibilityTitle: "Carousel export",
+                          detail: "Split a wide photo into seamless slides or export an ordered multi-slide carousel.",
+                          identifier: "lutty.section.export.carousel"),
+                LuttyWord(.exportSet, title: "Sets", accessibilityTitle: "Export Sets",
+                          detail: "Export every compatible preset in a named Export Set.",
+                          identifier: "lutty.section.export.sets"),
             ]
             fittedSwitcher { fit in
-                LuttyWordSwitcher(words: words, current: mode, fit: fit, currentValue: "Current mode") { chosen in
-                    workspace.setExportMediaMode(chosen)
+                LuttyWordSwitcher(words: words, current: mode, fit: fit, currentValue: "Current deliverable") { chosen in
+                    guard workspace.batchExportMode != chosen else { return }
+                    workspace.batchExportMode = chosen
+                    if chosen == .carousel && workspace.effectiveCarouselDeliveryMode == .splitPanorama {
+                        workspace.ensureValidCarouselSplitSlideCount()
+                    }
+                    workspace.persistExportConfigurationChange()
                 }
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Export media mode")
-            .accessibilityValue(mode.title)
-            .accessibilityIdentifier("lutty.export.mediaMode")
+            .accessibilityLabel("Export deliverable")
+            .accessibilityValue(mode.mastheadTitle)
+            .accessibilityIdentifier("lutty.export.deliveryMode")
         }
     }
 
