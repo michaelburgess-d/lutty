@@ -871,6 +871,487 @@ struct SemanticSearchTests {
         }
     }
 
+    // MARK: - StyleSuggestionEngine
+
+    private static let testStyleSpaceID = "synthetic-clip-4d@v1"
+
+    private static func makeSyntheticPrototypeSet(spaceID: String = testStyleSpaceID) throws -> ScenePrototypeSet {
+        try ScenePrototypeSet(
+            embeddingSpaceID: spaceID,
+            prototypes: [
+                .init(id: "golden_hour", title: "Golden-hour light", vector: [1, 0, 0, 0]),
+                .init(id: "ocean_coast", title: "Ocean coast", vector: [0, 1, 0, 0]),
+                .init(id: "studio_portrait", title: "Studio portrait", vector: [0, 0, 1, 0]),
+                .init(id: "night_neon", title: "Night neon", vector: [0, 0, 0, 1]),
+            ],
+            affinities: [
+                "golden_hour": ["amber": 1.0, "warm": 0.4, "rose-gold": 0.6],
+                "ocean_coast": ["cool": 0.9, "teal-amber": 0.7],
+                "studio_portrait": ["luminous": 0.85, "quiet": 0.5],
+                "night_neon": ["neon-dusk": 10.0, "violet-gold": 5.0],
+            ]
+        )
+    }
+
+    @Test func styleSuggestionColdStartSceneRankingMatchesTop3Softmax() throws {
+        let prototypes = try Self.makeSyntheticPrototypeSet()
+        let engine = StyleSuggestionEngine()
+        let available: [(token: String, title: String)] = [
+            ("amber", "Amber"),
+            ("warm", "Warm"),
+            ("rose-gold", "Rose Gold"),
+            ("cool", "Cool"),
+            ("luminous", "Luminous"),
+            ("neon-dusk", "Neon Dusk"),
+        ]
+
+        // Query strongly aligned with golden_hour (1,0,0,0), modestly with ocean_coast and studio_portrait,
+        // and orthogonal (0) to night_neon -> top-3 are golden_hour, ocean_coast, studio_portrait.
+        let query = SemanticRanking.l2Normalize([0.92, 0.30, 0.25, 0.0])
+        let suggestions = engine.suggest(
+            for: query,
+            embeddingSpaceID: Self.testStyleSpaceID,
+            prototypes: prototypes,
+            history: [],
+            availableStyles: available,
+            now: 1_000_000,
+            limit: 5
+        )
+
+        // Compute expected top-3 softmax weights from first principles.
+        let s0 = Double(SemanticRanking.cosineSimilarity(query, [1, 0, 0, 0]))
+        let s1 = Double(SemanticRanking.cosineSimilarity(query, [0, 1, 0, 0]))
+        let s2 = Double(SemanticRanking.cosineSimilarity(query, [0, 0, 1, 0]))
+        let maxS = max(s0, max(s1, s2))
+        let e0 = exp(s0 - maxS)
+        let e1 = exp(s1 - maxS)
+        let e2 = exp(s2 - maxS)
+        let sumE = e0 + e1 + e2
+        let w0 = e0 / sumE
+        let w1 = e1 / sumE
+        let w2 = e2 / sumE
+
+        #expect(suggestions.count == 5)
+        #expect(suggestions[0].styleToken == "amber")
+        #expect(suggestions[0].title == "Amber")
+        #expect(suggestions[0].reason == "Golden-hour light")
+        #expect(abs(Double(suggestions[0].score) - (w0 * 1.0)) < 1e-5)
+
+        // Verify secondary styles reflect exact softmax * affinity weighting and driving prototype title.
+        let byToken = Dictionary(uniqueKeysWithValues: suggestions.map { ($0.styleToken, $0) })
+        #expect(abs(Double(try #require(byToken["rose-gold"]?.score)) - (w0 * 0.6)) < 1e-5)
+        #expect(byToken["rose-gold"]?.reason == "Golden-hour light")
+        #expect(abs(Double(try #require(byToken["cool"]?.score)) - (w1 * 0.9)) < 1e-5)
+        #expect(byToken["cool"]?.reason == "Ocean coast")
+        #expect(abs(Double(try #require(byToken["luminous"]?.score)) - (w2 * 0.85)) < 1e-5)
+        #expect(byToken["luminous"]?.reason == "Studio portrait")
+    }
+
+    @Test func styleSuggestionSoftmaxTop3ExcludesFourthPrototypeEntirely() throws {
+        let prototypes = try Self.makeSyntheticPrototypeSet()
+        let engine = StyleSuggestionEngine()
+        let available: [(token: String, title: String)] = [
+            ("amber", "Amber"),
+            ("cool", "Cool"),
+            ("luminous", "Luminous"),
+            ("neon-dusk", "Neon Dusk"),
+            ("violet-gold", "Violet & Gold"),
+        ]
+
+        // All 4 prototypes have positive similarity, with night_neon strictly 4th despite huge affinities (10.0, 5.0).
+        let query = SemanticRanking.l2Normalize([0.70, 0.55, 0.42, 0.15])
+        let suggestions = engine.suggest(
+            for: query,
+            embeddingSpaceID: Self.testStyleSpaceID,
+            prototypes: prototypes,
+            history: [],
+            availableStyles: available,
+            now: 1_000_000,
+            limit: 10
+        )
+
+        let returnedTokens = Set(suggestions.map(\.styleToken))
+        #expect(returnedTokens == ["amber", "cool", "luminous"])
+        #expect(!returnedTokens.contains("neon-dusk"))
+        #expect(!returnedTokens.contains("violet-gold"))
+    }
+
+    @Test func styleSuggestionPersonalizationBlendsWithAlphaFormulaAndUpdatesReason() throws {
+        let prototypes = try Self.makeSyntheticPrototypeSet()
+        let engine = StyleSuggestionEngine()
+        let available: [(token: String, title: String)] = [
+            ("amber", "Amber"),
+            ("warm", "Warm"),
+            ("rose-gold", "Rose Gold"),
+        ]
+
+        let query = SemanticRanking.l2Normalize([0.96, 0.20, 0.15, 0.0])
+        let now: TimeInterval = 1_700_000_000
+
+        // Baseline cold start: amber (affinity 1.0) > rose-gold (0.6) > warm (0.4).
+        let coldStart = engine.suggest(
+            for: query,
+            embeddingSpaceID: Self.testStyleSpaceID,
+            prototypes: prototypes,
+            history: [],
+            availableStyles: available,
+            now: now,
+            limit: 5
+        )
+        #expect(coldStart.map(\.styleToken) == ["amber", "rose-gold", "warm"])
+        let coldByToken = Dictionary(uniqueKeysWithValues: coldStart.map { ($0.styleToken, Double($0.score)) })
+        let coldAmber = try #require(coldByToken["amber"])
+        let coldWarm = try #require(coldByToken["warm"])
+
+        // Record 3 fresh history entries of "warm" near the query (cosine >= 0.65).
+        let history: [StyleUsageRecord] = [
+            .init(
+                embeddingSpaceID: Self.testStyleSpaceID,
+                embedding: SemanticRanking.l2Normalize([0.98, 0.15, 0.10, 0.0]),
+                styleToken: "warm",
+                timestamp: now
+            ),
+            .init(
+                embeddingSpaceID: Self.testStyleSpaceID,
+                embedding: SemanticRanking.l2Normalize([0.95, 0.25, 0.15, 0.0]),
+                styleToken: "warm",
+                timestamp: now
+            ),
+            .init(
+                embeddingSpaceID: Self.testStyleSpaceID,
+                embedding: SemanticRanking.l2Normalize([0.90, 0.30, 0.20, 0.0]),
+                styleToken: "warm",
+                timestamp: now
+            ),
+        ]
+
+        let personalized = engine.suggest(
+            for: query,
+            embeddingSpaceID: Self.testStyleSpaceID,
+            prototypes: prototypes,
+            history: history,
+            availableStyles: available,
+            now: now,
+            limit: 5
+        )
+
+        // Expected α = min(0.75, 3 / 6 * 0.75) = 0.375; historyScore("warm") = 1.0, historyScore("amber") = 0.0.
+        let expectedAlpha = min(0.75, (3.0 / 6.0) * 0.75)
+        #expect(abs(expectedAlpha - 0.375) < 1e-12)
+        let expectedWarm = (1.0 - expectedAlpha) * coldWarm + expectedAlpha * 1.0
+        let expectedAmber = (1.0 - expectedAlpha) * coldAmber
+
+        #expect(personalized.map(\.styleToken) == ["warm", "amber", "rose-gold"])
+        #expect(abs(Double(personalized[0].score) - expectedWarm) < 1e-5)
+        #expect(personalized[0].reason == "Used on 3 similar shots")
+        #expect(abs(Double(personalized[1].score) - expectedAmber) < 1e-5)
+        #expect(personalized[1].reason == "Golden-hour light")
+
+        // Singular pluralization check & history-only mode (prototypes == nil -> α treated as 1).
+        let singleHistoryOnly = engine.suggest(
+            for: query,
+            embeddingSpaceID: Self.testStyleSpaceID,
+            prototypes: nil,
+            history: [history[0]],
+            availableStyles: available,
+            now: now,
+            limit: 5
+        )
+        #expect(singleHistoryOnly.count == 1)
+        #expect(singleHistoryOnly[0].styleToken == "warm")
+        #expect(abs(singleHistoryOnly[0].score - 1.0) < 1e-5)
+        #expect(singleHistoryOnly[0].reason == "Used on 1 similar shot")
+    }
+
+    @Test func styleSuggestionRecencyDecayFavorsFreshOver180DayOldRecord() {
+        let engine = StyleSuggestionEngine()
+        let query: [Float] = [1, 0, 0, 0]
+        let now: TimeInterval = 2_000_000_000
+        let days180: TimeInterval = 180.0 * 86_400.0
+
+        // Identical embeddings: fresh record has decay = 1.0; 180-day-old record has decay = 0.5^(180/90) = 0.25.
+        let history: [StyleUsageRecord] = [
+            .init(embeddingSpaceID: Self.testStyleSpaceID, embedding: query, styleToken: "amber", timestamp: now - days180),
+            .init(embeddingSpaceID: Self.testStyleSpaceID, embedding: query, styleToken: "cool", timestamp: now),
+        ]
+        let available: [(token: String, title: String)] = [
+            ("amber", "Amber"),
+            ("cool", "Cool"),
+        ]
+
+        let suggestions = engine.suggest(
+            for: query,
+            embeddingSpaceID: Self.testStyleSpaceID,
+            prototypes: nil,
+            history: history,
+            availableStyles: available,
+            now: now,
+            limit: 5
+        )
+
+        #expect(suggestions.map(\.styleToken) == ["cool", "amber"])
+        // Normalized weights: fresh = 1.0 / 1.25 = 0.8, stale = 0.25 / 1.25 = 0.2.
+        #expect(abs(suggestions[0].score - 0.8) < 1e-5)
+        #expect(suggestions[0].reason == "Used on 1 similar shot")
+        #expect(abs(suggestions[1].score - 0.2) < 1e-5)
+        #expect(suggestions[1].reason == "Used on 1 similar shot")
+    }
+
+    @Test func styleSuggestionIgnoresIncompatibleSpaceIDEvenAtMatching512Dimension() throws {
+        let openCLIPSpace = "openclip-vit-b32@1.0"
+        let sigLIPSpace = "siglip2-base-patch16-256@1.0"
+        let dim = 512
+
+        let query512 = Self.makeNormalizedVector(dim: dim, seed: 7)
+        let wrongDim256 = Self.makeNormalizedVector(dim: 256, seed: 7)
+
+        // Prototypes live in a different 512-d encoder space with an identical vector to the query.
+        let foreignPrototypes = try ScenePrototypeSet(
+            embeddingSpaceID: sigLIPSpace,
+            prototypes: [
+                .init(id: "sunset", title: "Golden-hour light", vector: query512),
+            ],
+            affinities: [
+                "sunset": ["amber": 1.0],
+            ]
+        )
+
+        let now: TimeInterval = 1_750_000_000
+        let incompatibleHistory: [StyleUsageRecord] = [
+            // Same 512-d vector, wrong spaceID -> must be ignored.
+            .init(embeddingSpaceID: sigLIPSpace, embedding: query512, styleToken: "amber", timestamp: now),
+            // Matching spaceID, wrong dimension -> must be ignored.
+            .init(embeddingSpaceID: openCLIPSpace, embedding: wrongDim256, styleToken: "warm", timestamp: now),
+        ]
+        let available: [(token: String, title: String)] = [
+            ("amber", "Amber"),
+            ("warm", "Warm"),
+            ("cool", "Cool"),
+        ]
+
+        let engine = StyleSuggestionEngine()
+        let emptyResult = engine.suggest(
+            for: query512,
+            embeddingSpaceID: openCLIPSpace,
+            prototypes: foreignPrototypes,
+            history: incompatibleHistory,
+            availableStyles: available,
+            now: now
+        )
+        #expect(emptyResult.isEmpty)
+
+        // Adding a single compatible 512-d record in openCLIPSpace produces a pure-history match for that record only.
+        let mixedHistory = incompatibleHistory + [
+            StyleUsageRecord(embeddingSpaceID: openCLIPSpace, embedding: query512, styleToken: "cool", timestamp: now),
+        ]
+        let filteredResult = engine.suggest(
+            for: query512,
+            embeddingSpaceID: openCLIPSpace,
+            prototypes: foreignPrototypes,
+            history: mixedHistory,
+            availableStyles: available,
+            now: now
+        )
+        #expect(filteredResult.count == 1)
+        #expect(filteredResult[0].styleToken == "cool")
+        #expect(abs(filteredResult[0].score - 1.0) < 1e-5)
+        #expect(filteredResult[0].reason == "Used on 1 similar shot")
+    }
+
+    @Test func styleSuggestionFiltersAvailableStylesRespectsLimitTieBreaksAndEmptySignals() throws {
+        let prototypes = try ScenePrototypeSet(
+            embeddingSpaceID: Self.testStyleSpaceID,
+            prototypes: [
+                .init(id: "golden_hour", title: "Golden-hour light", vector: [1, 0, 0, 0]),
+            ],
+            affinities: [
+                "golden_hour": [
+                    "missing-imported-lut": 1.0,
+                    "warm": 0.6,
+                    "amber": 0.6,
+                    "rose-gold": 0.4,
+                    "zero-style": 0.0,
+                    "negative-style": -0.5,
+                ],
+            ]
+        )
+
+        let engine = StyleSuggestionEngine()
+        let query: [Float] = [1, 0, 0, 0]
+        let now: TimeInterval = 1_750_000_000
+        let available: [(token: String, title: String)] = [
+            ("warm", "Warm"),
+            ("amber", "Amber"),
+            ("rose-gold", "Rose Gold"),
+            ("zero-style", "Zero Style"),
+            ("negative-style", "Negative Style"),
+        ]
+
+        // "missing-imported-lut" has top affinity (1.0) but is excluded because it is not in availableStyles.
+        // "zero-style" and "negative-style" are excluded because score <= 0.
+        // "amber" and "warm" tie at 0.6 -> broken deterministically by styleToken ascending ("amber" before "warm").
+        let all = engine.suggest(
+            for: query,
+            embeddingSpaceID: Self.testStyleSpaceID,
+            prototypes: prototypes,
+            history: [],
+            availableStyles: available,
+            now: now,
+            limit: 5
+        )
+        #expect(all.map(\.styleToken) == ["amber", "warm", "rose-gold"])
+
+        let limited = engine.suggest(
+            for: query,
+            embeddingSpaceID: Self.testStyleSpaceID,
+            prototypes: prototypes,
+            history: [],
+            availableStyles: available,
+            now: now,
+            limit: 2
+        )
+        #expect(limited.map(\.styleToken) == ["amber", "warm"])
+        #expect(engine.suggest(
+            for: query,
+            embeddingSpaceID: Self.testStyleSpaceID,
+            prototypes: prototypes,
+            history: [],
+            availableStyles: available,
+            now: now,
+            limit: 0
+        ).isEmpty)
+
+        // Empty signals (no prototypes, no history) -> [].
+        #expect(engine.suggest(
+            for: query,
+            embeddingSpaceID: Self.testStyleSpaceID,
+            prototypes: nil,
+            history: [],
+            availableStyles: available,
+            now: now
+        ).isEmpty)
+
+        // History below cosine threshold (0.65) yields no signal -> [].
+        let dissimilarHistory: [StyleUsageRecord] = [
+            .init(embeddingSpaceID: Self.testStyleSpaceID, embedding: [0.5, 0.866, 0, 0], styleToken: "amber", timestamp: now),
+        ]
+        #expect(engine.suggest(
+            for: query,
+            embeddingSpaceID: Self.testStyleSpaceID,
+            prototypes: nil,
+            history: dissimilarHistory,
+            availableStyles: available,
+            now: now
+        ).isEmpty)
+
+        // Stock convenience helper excludes identity `.natural` and maps all remaining StockLook cases.
+        let stockStyles = StyleSuggestionEngine.availableStockStyles()
+        #expect(stockStyles.count == StockLook.allCases.count - 1)
+        #expect(!stockStyles.contains { $0.token == StockLook.natural.rawValue })
+        #expect(stockStyles.contains { $0.token == "amber" && $0.title == "Amber" })
+        #expect(stockStyles.contains { $0.token == "orange-blue" && $0.title == "Orange & Blue" })
+    }
+
+    @Test func scenePrototypeSetJSONRoundTripNormalizesAndRejectsInvalidInputs() throws {
+        // Raw JSON with unnormalized vector [3, 4, 0, 0] -> normalized to [0.6, 0.8, 0, 0] on load.
+        let rawJSON = """
+        {
+          "embeddingSpaceID": "openclip-vit-b32@1.0",
+          "prototypes": [
+            { "id": "golden_hour", "title": "Golden-hour light", "vector": [3.0, 4.0, 0.0, 0.0] },
+            { "id": "ocean_coast", "title": "Ocean coast", "vector": [0.0, 0.0, 6.0, 8.0] }
+          ],
+          "affinities": {
+            "golden_hour": { "amber": 1.0, "warm": 0.75 },
+            "ocean_coast": { "cool": 0.9 }
+          }
+        }
+        """
+        let loaded = try ScenePrototypeSet(jsonData: Data(rawJSON.utf8))
+        #expect(loaded.schemaVersion == ScenePrototypeSet.currentSchemaVersion)
+        #expect(loaded.embeddingSpaceID == "openclip-vit-b32@1.0")
+        #expect(loaded.dimension == 4)
+        #expect(loaded.prototypes.count == 2)
+        #expect(abs(loaded.prototypes[0].vector[0] - 0.6) < 1e-6)
+        #expect(abs(loaded.prototypes[0].vector[1] - 0.8) < 1e-6)
+        #expect(abs(loaded.prototypes[1].vector[2] - 0.6) < 1e-6)
+        #expect(abs(loaded.prototypes[1].vector[3] - 0.8) < 1e-6)
+
+        // JSON encode -> init(jsonData:) round-trip preserves exact fields.
+        let encoded = try JSONEncoder().encode(loaded)
+        let roundTripped = try ScenePrototypeSet(jsonData: encoded)
+        #expect(roundTripped == loaded)
+
+        // Validation failure: mismatched prototype vector dimensions.
+        let dimMismatchJSON = """
+        {
+          "embeddingSpaceID": "openclip-vit-b32@1.0",
+          "prototypes": [
+            { "id": "a", "title": "A", "vector": [1.0, 0.0, 0.0] },
+            { "id": "b", "title": "B", "vector": [1.0, 0.0] }
+          ],
+          "affinities": {}
+        }
+        """
+        #expect(throws: LuttyError.self) {
+            _ = try ScenePrototypeSet(jsonData: Data(dimMismatchJSON.utf8))
+        }
+
+        // Validation failure: empty prototypes array.
+        let emptyPrototypesJSON = """
+        {
+          "embeddingSpaceID": "openclip-vit-b32@1.0",
+          "prototypes": [],
+          "affinities": {}
+        }
+        """
+        #expect(throws: LuttyError.self) {
+            _ = try ScenePrototypeSet(jsonData: Data(emptyPrototypesJSON.utf8))
+        }
+
+        // Validation failure: zero-norm prototype vector.
+        let zeroVectorJSON = """
+        {
+          "embeddingSpaceID": "openclip-vit-b32@1.0",
+          "prototypes": [
+            { "id": "zero", "title": "Zero", "vector": [0.0, 0.0, 0.0] }
+          ],
+          "affinities": {}
+        }
+        """
+        #expect(throws: LuttyError.self) {
+            _ = try ScenePrototypeSet(jsonData: Data(zeroVectorJSON.utf8))
+        }
+
+        // Validation failure: non-finite vector element & non-finite affinity.
+        #expect(throws: LuttyError.self) {
+            _ = try ScenePrototypeSet(
+                embeddingSpaceID: "openclip-vit-b32@1.0",
+                prototypes: [.init(id: "bad", title: "Bad", vector: [1.0, .nan])],
+                affinities: [:]
+            )
+        }
+        #expect(throws: LuttyError.self) {
+            _ = try ScenePrototypeSet(
+                embeddingSpaceID: "openclip-vit-b32@1.0",
+                prototypes: [.init(id: "ok", title: "OK", vector: [1.0, 0.0])],
+                affinities: ["ok": ["amber": .infinity]]
+            )
+        }
+
+        // Validation failure: duplicate prototype IDs.
+        #expect(throws: LuttyError.self) {
+            _ = try ScenePrototypeSet(
+                embeddingSpaceID: "openclip-vit-b32@1.0",
+                prototypes: [
+                    .init(id: "dup", title: "One", vector: [1.0, 0.0]),
+                    .init(id: "dup", title: "Two", vector: [0.0, 1.0]),
+                ],
+                affinities: [:]
+            )
+        }
+    }
+
     // MARK: - Tiny 64×36 Synthetic Fixture Generators
 
     fileprivate static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
