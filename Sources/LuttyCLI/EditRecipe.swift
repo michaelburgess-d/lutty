@@ -255,7 +255,7 @@ struct EditRecipe {
         var base = settings
         base.rgb = TonalRGBAdjustments()
         base.depth = nil
-        var result = try updating(base, with: updates)
+        var result = try updating(base, with: updates, optional: ["temporalNoiseReduction", "motionBlur"])
         result.rgb = rgb
         result.depth = depth?.normalized()
         guard result.hasValidBounds else {
