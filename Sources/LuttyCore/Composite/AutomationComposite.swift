@@ -267,7 +267,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     }
                     guard CompositeProject.isValidNormalizedRect(region.rect) else {
                         throw LuttyError.message(
-                            "Composite applyRegions region '\(region.id)' rect must be a non-empty normalized rectangle within 0...1."
+                            "Composite applyRegions region '\(region.id)' rect must be a non-empty normalised rectangle within 0...1."
                         )
                     }
                     guard region.confidence.isFinite, (0.0...1.0).contains(region.confidence) else {

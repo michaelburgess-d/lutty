@@ -832,7 +832,12 @@ struct AcknowledgementsView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(LuttyTheme.rowSpacing)
                             .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
-                        LuttyIconButton(title: "Copy Notice", systemImage: "doc.on.doc", showsTitle: true) {
+                        LuttyIconButton(
+                            title: "Copy Notice",
+                            systemImage: "doc.on.doc",
+                            detail: "Copy this model's licence notice text to the clipboard.",
+                            showsTitle: true
+                        ) {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(notice, forType: .string)
                         }

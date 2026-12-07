@@ -147,7 +147,8 @@ struct GenerationModelShelfGrid: View {
                                 detail: "Pick up to six \(GenerationShelf.forDraft(draft).title) models in Settings.",
                                 action: chooseModels)
             }
-            LuttyIconButton(title: "Refresh Models", systemImage: "arrow.clockwise") {
+            LuttyIconButton(title: "Refresh Models", systemImage: "arrow.clockwise",
+                            detail: "Reload the OpenRouter model list for this shelf.") {
                 Task { await model.loadModels(for: draft, refresh: true) }
             }
             .disabled(draft.loading)
@@ -170,7 +171,7 @@ struct GenerationModelShelfGrid: View {
             draft.selectModel(entry.id)
         } label: {
             HStack(spacing: 7) {
-                Image(systemName: entry.symbol).font(.system(size: 14, weight: .medium))
+                Image(systemName: entry.symbol).font(LuttyTheme.secondaryFont.weight(.medium))
                     .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
                     .frame(width: 18)
                 VStack(alignment: .leading, spacing: 1) {
@@ -302,7 +303,8 @@ private struct GenerationShelfSettingsGroup: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 4)
-                        LuttyIconButton(title: "Remove \(id)", systemImage: "minus.circle") {
+                        LuttyIconButton(title: "Remove \(id)", systemImage: "minus.circle",
+                                        detail: "Remove this unlisted model from the shelf.") {
                             generation.setShelf(shelf, models: effective.filter { $0 != id })
                         }
                     }
@@ -369,7 +371,8 @@ struct GenerationModelSettingsControls: View {
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                LuttyIconButton(title: "Refresh Models", systemImage: "arrow.clockwise", showsTitle: true) {
+                LuttyIconButton(title: "Refresh Models", systemImage: "arrow.clockwise",
+                                detail: "Reload the OpenRouter model catalogue.", showsTitle: true) {
                     Task { await generation.loadShelfCatalogs(refresh: true) }
                 }
                 let allAutomatic = GenerationShelf.allCases.allSatisfy { generation.shelves.chosen($0) == nil }

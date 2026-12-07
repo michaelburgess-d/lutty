@@ -254,7 +254,7 @@ struct MediaSelector: View {
                         interaction.dismissedLargeFolderHint = true
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 8.5, weight: .semibold))
+                            .font(LuttyTheme.miniGlyphFont)
                             .foregroundStyle(LuttyTheme.secondary)
                     }
                     .buttonStyle(.plain)
@@ -306,7 +306,7 @@ struct MediaSelector: View {
             HStack(spacing: 4) {
                 if revealTarget != nil {
                     Image(systemName: "eye.fill")
-                        .font(.system(size: 8.5, weight: .semibold))
+                        .font(LuttyTheme.miniGlyphFont)
                         .foregroundStyle(LuttyTheme.primary)
                         .accessibilityHidden(true)
                 }
@@ -1269,7 +1269,7 @@ struct MediaSelector: View {
     }
 
     private func cornerGlyph(_ symbol: String, color: Color) -> some View {
-        Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
+        Image(systemName: symbol).font(LuttyTheme.microFont.weight(.semibold))
             .foregroundStyle(color)
             .padding(4).background(.black.opacity(0.65), in: Circle())
             .accessibilityHidden(true)
@@ -1329,7 +1329,7 @@ struct MediaSelector: View {
     @ViewBuilder
     private func guideRing(_ guided: Bool) -> some View {
         if guided {
-            RoundedRectangle(cornerRadius: 6).strokeBorder(LuttyTheme.accent, lineWidth: 2)
+            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius).strokeBorder(LuttyTheme.accent, lineWidth: 2)
                 .allowsHitTesting(false)
         }
     }
@@ -1337,7 +1337,7 @@ struct MediaSelector: View {
     @ViewBuilder
     private func issueGlyph(_ url: URL, role: TraySelectorRole) -> some View {
         if role == .storyboardMembership, unify?.issues[url] != nil {
-            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10))
+            Image(systemName: "exclamationmark.triangle.fill").font(LuttyTheme.microFont)
                 .foregroundStyle(.yellow)
                 .padding(3).background(.black.opacity(0.65), in: Circle()).padding(3)
                 .accessibilityHidden(true)
@@ -1754,7 +1754,7 @@ struct MediaSelector: View {
                 workspace.toggleSelection(url, extends: MediaTileClick.modifiers().contains(.shift), shown: shown)
             } label: {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: large ? 16 : 13, weight: .semibold))
+                    .font((large ? LuttyTheme.bodyFont : LuttyTheme.secondaryFont).weight(.semibold))
                     .foregroundStyle(selected ? Color.accentColor : .white)
                     .background(Color.black.opacity(0.65), in: Circle())
                     .padding(large ? 4 : 3)
@@ -1762,15 +1762,19 @@ struct MediaSelector: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(selected ? "Deselect" : "Select"): \(workspace.mediaTitle(url))")
+            .optionTooltip(
+                selected ? "Deselect Item" : "Select Item",
+                detail: "Toggle this file in the selection without changing the preview. Shift-click selects a range."
+            )
         case .storyboardMembership:
             Group {
                 if let position = unify?.position(of: url) {
-                    Text(position.formatted()).font(.system(size: large ? 12 : 10, weight: .bold, design: .rounded))
+                    Text(position.formatted()).font((large ? LuttyTheme.captionFont : LuttyTheme.microFont).weight(.bold))
                         .foregroundStyle(.black)
                         .frame(minWidth: large ? 20 : 16, minHeight: large ? 20 : 16)
                         .background(LuttyTheme.accent, in: Capsule())
                 } else {
-                    Image(systemName: "circle").font(.system(size: large ? 16 : 13, weight: .semibold))
+                    Image(systemName: "circle").font((large ? LuttyTheme.bodyFont : LuttyTheme.secondaryFont).weight(.semibold))
                         .foregroundStyle(.white)
                         .background(Color.black.opacity(0.65), in: Circle())
                 }
@@ -1825,7 +1829,7 @@ struct MediaSelector: View {
                 }
             } label: {
                 Image(systemName: !existing.isEmpty ? "checkmark.circle.fill" : "plus.circle.fill")
-                    .font(.system(size: large ? 15 : 13, weight: .semibold))
+                    .font((large ? LuttyTheme.bodyFont : LuttyTheme.secondaryFont).weight(.semibold))
                     .foregroundStyle(!existing.isEmpty ? LuttyTheme.accent : .white)
                     .background(Color.black.opacity(0.68), in: Circle())
                     .padding(large ? 4 : 3)
@@ -1834,10 +1838,16 @@ struct MediaSelector: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .accessibilityLabel(!existing.isEmpty ? "Change Composite role or remove: \(workspace.mediaTitle(url))" : "Add to Composite: \(workspace.mediaTitle(url))")
+            .optionTooltip(
+                !existing.isEmpty ? "Composite Role" : "Add to Composite",
+                detail: !existing.isEmpty
+                    ? "Change this source’s Composite role or remove it from the project."
+                    : "Add this file to the Composite project as a source or overlay."
+            )
         case .recordAttachments:
             if selected {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: large ? 15 : 13, weight: .semibold))
+                    .font((large ? LuttyTheme.bodyFont : LuttyTheme.secondaryFont).weight(.semibold))
                     .foregroundStyle(LuttyTheme.accent)
                     .background(Color.black.opacity(0.65), in: Circle())
                     .padding(3)

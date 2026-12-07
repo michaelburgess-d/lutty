@@ -138,9 +138,9 @@ extension AnalysisStatusInput {
                   analysingLabel: progress.stage)
     }
 
-    /// `Workspace.depthTrackRangeSummary` spells the prefix "Stabilized"; display it in en-GB as a ready detail.
+    /// Formats a depth track range summary for ready-row display (`Workspace.depthTrackRangeSummary` already uses en-GB).
     static func depthSummaryDetail(_ summary: String) -> String {
-        summary.replacingOccurrences(of: "Stabilized", with: "Stabilised")
+        summary
     }
 }
 
@@ -258,7 +258,7 @@ struct AnalysisInspectorStatusRow: View {
                     .fill(Color.orange)
                     .frame(width: 7, height: 7)
                 Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(LuttyTheme.captionFont.weight(.semibold))
                     .foregroundStyle(Color.orange)
             }
             .accessibilityHidden(true)

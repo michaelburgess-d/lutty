@@ -128,7 +128,7 @@ struct RecordPanel: View {
     @ViewBuilder
     private func highlightOverlay(_ sectionID: String) -> some View {
         if record.highlightedSectionID == sectionID {
-            RoundedRectangle(cornerRadius: 6)
+            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
                 .strokeBorder(LuttyTheme.accent, lineWidth: 1.5)
                 .allowsHitTesting(false)
         }

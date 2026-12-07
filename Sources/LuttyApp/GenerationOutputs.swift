@@ -76,7 +76,7 @@ struct GenerationStagePreview: View {
     private func placeholder(symbol: String?, title: String, detail: String, tint: Color = LuttyTheme.secondary) -> some View {
         VStack(spacing: 8) {
             if let symbol {
-                Image(systemName: symbol).font(.system(size: 30, weight: .light)).foregroundStyle(tint)
+                Image(systemName: symbol).font(LuttyTheme.emptyStateGlyphFont).foregroundStyle(tint)
                     .accessibilityHidden(true)
             } else {
                 ProgressView().controlSize(.regular)

@@ -74,9 +74,22 @@ INTERPOLATION = "\ue000"
 # Add an entry only with a reason: an API string, a file-format key, or a proper noun.
 ALLOWLIST = {
     ("Sources/LuttyCore/StylePresets.swift", "Auto"),  # darktable/XMP preset field key, read as data
+    ("Sources/LuttyCore/StylePresets.swift", "Color Grading"),  # verbatim Adobe Lightroom XMP feature name
+    ("Sources/LuttyCore/StylePresets.swift", "Color Grading (inferred zone masks; Adobe's equations are unpublished)"),  # verbatim Adobe Lightroom XMP feature name
+    ("Sources/LuttyCore/StylePresets.swift", "Color grading"),  # verbatim Adobe Lightroom XMP feature group name
+    ("Sources/LuttyCore/StylePresets.swift", "Point Color"),  # verbatim Adobe Lightroom XMP feature name
+    ("Sources/LuttyCore/StyleControlsAuto.swift", f"Unknown Style Control {INTERPOLATION}. Use all, tone, color, temperature or "),  # CLI option token list (`color`)
+    ("Sources/LuttyCore/ProductionExport.swift", "Export fill must be color, blur, or matte."),  # CLI option token list (`color`)
     ("Sources/LuttyApp/WorkspaceWorkflowGraph.swift", "Input"),  # workflow graph input node, not Input Profile
     ("Sources/LuttyGeneration/GenerationTypes.swift", "Correct unwanted color casts and gently recover washed-out shadows and highlights. Preserve natural skin tones and lighting."),  # LLM API prompt sent to cloud provider, not user-facing UI
 }
+
+# (path relative to the checkout, stripped-literal prefix) pairs for large verbatim multiline blocks
+# (embedded HTML/CSS templates or third-party legal notices).
+ALLOWLIST_PREFIXES = (
+    ("Sources/LuttyApp/ShortcutCheatSheetExporter.swift", "<!doctype html>\n"),  # embedded HTML/CSS (`color-scheme`, `color:`)
+    ("Sources/LuttyCore/ML/ModelNotices.swift", "Apache License\n"),  # verbatim Apache 2.0 legal notice
+)
 
 
 # MARK: Swift string-literal extraction
@@ -182,7 +195,12 @@ def problems_in_file(relpath, text):
         if len(shown) > 90:
             shown = shown[:87].rstrip() + "…"
         stripped = content.strip()
-        if not stripped or (relpath, content) in ALLOWLIST or (relpath, stripped) in ALLOWLIST:
+        if (
+            not stripped
+            or (relpath, content) in ALLOWLIST
+            or (relpath, stripped) in ALLOWLIST
+            or any(relpath == p and stripped.startswith(prefix) for p, prefix in ALLOWLIST_PREFIXES)
+        ):
             continue
         # A fragment of a concatenated or interpolated title ("Auto " + name, "Auto \(name)") is not bare.
         fragment = INTERPOLATION in content or (content != stripped and "+" in line_text)

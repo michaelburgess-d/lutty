@@ -58,7 +58,9 @@ struct FFmpegControls: View {
             paths.ffprobe = next ?? ""
         }
         HStack {
-            LuttyIconButton(title: "Apply Paths", systemImage: "checkmark", showsTitle: true, action: save)
+            LuttyIconButton(title: "Apply Paths", systemImage: "checkmark",
+                            detail: "Save these FFmpeg and FFprobe executable paths.",
+                            showsTitle: true, action: save)
         }
     }
 

@@ -989,7 +989,7 @@ struct MediaSectionHeader: View {
             HStack(spacing: 4) {
                 Button { collapse.toggle(section.id) } label: {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(LuttyTheme.microFont.weight(.semibold))
                         .rotationEffect(.degrees(collapsed ? 0 : 90))
                         .frame(width: 16, height: 24)
                         .contentShape(Rectangle())
@@ -1002,7 +1002,7 @@ struct MediaSectionHeader: View {
 
                 Button { workspace.toggleMediaSectionSelection(section.urls) } label: {
                     Image(systemName: checkboxSymbol(selected))
-                        .font(.system(size: 13, weight: .medium))
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
                         .foregroundStyle(selected == .empty ? LuttyTheme.secondary : LuttyTheme.accent)
                         .frame(width: 20, height: 24)
                         .contentShape(Rectangle())

@@ -485,7 +485,7 @@ public enum DepthStabilizer {
         let clockStart = ContinuousClock.now
         try Task.checkCancellation()
         guard GradeEngine.isVideo(source) else {
-            throw LuttyError.message("Video depth stabilization requires a video clip.")
+            throw LuttyError.message("Video depth stabilisation requires a video clip.")
         }
 
         let inputProfile = grade.input.supported(for: source)
@@ -557,7 +557,7 @@ public enum DepthStabilizer {
 
         let job = AnalysisJobRequest(
             cacheKey: trackKey,
-            title: "Depth Stabilization",
+            title: "Depth Stabilisation",
             featureID: "depth.map",
             sourceURL: source,
             modelID: modelID,
@@ -620,11 +620,11 @@ public enum DepthStabilizer {
                 let trackOutput = AVAssetReaderTrackOutput(track: jobTrack, outputSettings: pixelSettings)
                 trackOutput.alwaysCopiesSampleData = false
                 guard reader.canAdd(trackOutput) else {
-                    throw LuttyError.message("Could not read video frames for depth stabilization.")
+                    throw LuttyError.message("Could not read video frames for depth stabilisation.")
                 }
                 reader.add(trackOutput)
                 guard reader.startReading() else {
-                    throw reader.error ?? LuttyError.message("Could not read video frames for depth stabilization.")
+                    throw reader.error ?? LuttyError.message("Could not read video frames for depth stabilisation.")
                 }
                 defer { reader.cancelReading() }
 
@@ -744,7 +744,7 @@ public enum DepthStabilizer {
             }
 
             guard !allCompressed.isEmpty, depthWidth > 0, depthHeight > 0 else {
-                throw LuttyError.message("No video frames could be analyzed for depth.")
+                throw LuttyError.message("No video frames could be analysed for depth.")
             }
 
             // Merge with any previously cached frames & shots outside our newly analyzed spans so partial shot updates accumulate.

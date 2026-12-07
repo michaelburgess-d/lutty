@@ -365,12 +365,12 @@ struct StagePreviewTopStrip: View {
                 if showsResetEdits {
                     PreviewTopStripButton(
                         systemImage: "arrow.counterclockwise",
-                        accessibilityLabel: "Reset Edits",
+                        accessibilityLabel: "Revert Edits",
                         action: workspace.resetCurrentEdits
                     )
                     .disabled(lockReason != nil || !canRevertEdits)
                     .accessibilityIdentifier("lutty.stage.resetEdits")
-                    .optionTooltip("Reset Edits", detail: resetDetail, action: .resetEdits)
+                    .optionTooltip("Revert Edits", detail: resetDetail, action: .resetEdits)
                 }
 
                 // Group B: Video Analysis & Frame

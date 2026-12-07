@@ -123,11 +123,8 @@ struct RetouchControls: View {
 
     @ViewBuilder
     private var inactiveBody: some View {
-        Text(workspace.retouchUnavailableReason
+        LuttyRowNote(workspace.retouchUnavailableReason
             ?? "Heal blemishes, clone texture, patch distractions, or brush local exposure and detail.")
-            .font(LuttyTheme.secondaryFont)
-            .foregroundStyle(LuttyTheme.secondary)
-            .fixedSize(horizontal: false, vertical: true)
 
         Button {
             workspace.beginRetouch()
@@ -151,9 +148,12 @@ struct RetouchControls: View {
         .buttonStyle(LuttyButtonStyle(prominent: true))
         .disabled(!workspace.canRetouch)
         .accessibilityLabel("Start Retouching")
-        .optionTooltip("Start Retouching",
-                       detail: "Enter Retouch mode to heal spots, clone, patch, or brush local adjustments on the picture.",
-                       action: .retouch)
+        .optionTooltip(
+            "Start Retouching",
+            detail: workspace.retouchUnavailableReason
+                ?? "Enter Retouch mode to heal spots, clone, patch, or brush local adjustments on the picture.",
+            action: .retouch
+        )
 
         unifiedLayerList
     }
@@ -430,7 +430,8 @@ struct RetouchControls: View {
             let flowSpacingAdjusted = showsFlowSpacing
                 && (abs(workspace.retouchBrush.flow - 1.0) > 0.005 || abs(workspace.retouchBrush.spacing - 0.15) > 0.005)
             let overlayAdjusted = showsOverlayOpacity && abs(session.sourceOverlayOpacity - 0.65) > 0.005
-            let detail = (flowSpacingAdjusted || overlayAdjusted) ? "Adjusted" : nil
+            let isAdjusted = flowSpacingAdjusted || overlayAdjusted
+            let detail = isAdjusted ? "Adjusted" : nil
             LuttyDisclosure("Brush Dynamics", id: "picture.retouch.brushDynamics", detail: detail, level: .group) {
                 VStack(alignment: .leading, spacing: 8) {
                     if showsFlowSpacing {
@@ -456,19 +457,37 @@ struct RetouchControls: View {
                         )
                     }
                     if showsOverlayOpacity {
-                        LuttySlider(
+                        LuttyInlineSliderRow(
                             title: "Overlay Opacity",
                             value: $session.sourceOverlayOpacity,
                             range: 0.1...1.0,
-                            step: 0.05,
-                            readout: session.sourceOverlayOpacity.formatted(.percent.precision(.fractionLength(0))),
                             resetTo: 0.65,
-                            accessibilityTitle: "Source Overlay Opacity"
+                            step: 0.05,
+                            readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
+                            labelWidth: 65,
+                            readoutWidth: 44,
+                            accessibilityTitle: "Source Overlay Opacity",
+                            undoable: false
                         )
                         .optionTooltip("Overlay Opacity", detail: "Opacity of the live donor texture preview inside the cursor ring.")
                     }
                 }
                 .padding(.leading, LuttyTheme.groupIndent)
+            }
+            .resetAction(
+                title: "Reset Brush Dynamics",
+                detail: "Reset brush flow, spacing and source overlay opacity to defaults.",
+                disabled: !isAdjusted
+            ) {
+                if showsFlowSpacing {
+                    workspace.retouchBrush.flow = 1.0
+                    workspace.retouchBrush.spacing = 0.15
+                    session.syncBrush(workspace.retouchBrush)
+                    session.revision &+= 1
+                }
+                if showsOverlayOpacity {
+                    session.sourceOverlayOpacity = 0.65
+                }
             }
         }
     }
@@ -580,6 +599,7 @@ struct RetouchControls: View {
                         .optionTooltip("Accept All Dust Spots", detail: "Heal every detected dust candidate in one undoable step.")
                     Button("Dismiss") { workspace.dismissAllDustCandidates() }
                         .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                        .optionTooltip("Dismiss Dust Candidates", detail: "Clear all detected dust candidates without healing them.")
                 }
             }
 
@@ -604,10 +624,19 @@ struct RetouchControls: View {
                                 .font(LuttyTheme.secondaryFont.monospacedDigit())
                                 .foregroundStyle(LuttyTheme.secondary)
                             Spacer(minLength: 0)
-                            LuttyIconButton(title: "Accept Dust \(index + 1)", systemImage: "checkmark", prominent: true) {
+                            LuttyIconButton(
+                                title: "Accept Dust \(index + 1)",
+                                systemImage: "checkmark",
+                                detail: "Heal this dust candidate in one undoable step.",
+                                prominent: true
+                            ) {
                                 workspace.acceptDustCandidate(candidate.id)
                             }
-                            LuttyIconButton(title: "Dismiss Dust \(index + 1)", systemImage: "xmark") {
+                            LuttyIconButton(
+                                title: "Dismiss Dust \(index + 1)",
+                                systemImage: "xmark",
+                                detail: "Dismiss this dust candidate without healing it."
+                            ) {
                                 workspace.dismissDustCandidate(candidate.id)
                             }
                         }
@@ -806,29 +835,47 @@ struct RetouchControls: View {
                 .accessibilityLabel("Edit \(index + 1), \(summary)")
                 .accessibilityAddTraits(selected ? .isSelected : [])
 
+                let moveUpAvailability = ActionAvailability.when(
+                    index > 0,
+                    item: "Move Up",
+                    requirement: "already the first edit"
+                )
                 Button {
                     workspace.moveRetouchOperation(operation.id, by: -1)
                 } label: {
                     Image(systemName: "chevron.up")
                         .font(LuttyTheme.captionFont.weight(.semibold))
-                        .frame(width: 20, height: 22)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(index == 0)
+                .disabled(moveUpAvailability.isDisabled)
                 .accessibilityLabel("Move Up")
+                .optionTooltip(
+                    "Move Up",
+                    detail: moveUpAvailability.tooltip(whenEnabled: "Move this retouch edit earlier in the stack.")
+                )
 
+                let moveDownAvailability = ActionAvailability.when(
+                    index < total - 1,
+                    item: "Move Down",
+                    requirement: "already the last edit"
+                )
                 Button {
                     workspace.moveRetouchOperation(operation.id, by: 1)
                 } label: {
                     Image(systemName: "chevron.down")
                         .font(LuttyTheme.captionFont.weight(.semibold))
-                        .frame(width: 20, height: 22)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(index >= total - 1)
+                .disabled(moveDownAvailability.isDisabled)
                 .accessibilityLabel("Move Down")
+                .optionTooltip(
+                    "Move Down",
+                    detail: moveDownAvailability.tooltip(whenEnabled: "Move this retouch edit later in the stack.")
+                )
 
                 LuttyIconButton(
                     title: "Delete \(operation.tool.title)",
@@ -855,6 +902,10 @@ struct RetouchControls: View {
                         onEditingChanged: { editing in
                             workspace.sliderEditing(editing)
                         }
+                    )
+                    .optionTooltip(
+                        "Layer Opacity",
+                        detail: "Strength of this retouch edit from 0% (hidden) to 100% (full strength)."
                     )
 
                     if workspace.isVideo && workspace.duration > 0 {
@@ -910,6 +961,7 @@ struct RetouchControls: View {
                         onSet(nil, nil, false)
                     }
                     .buttonStyle(LuttyLinkButtonStyle())
+                    .optionTooltip("Full Clip", detail: "Apply this retouch edit across the entire video clip.")
                 } else {
                     Button("Use Playhead") {
                         let start = min(max(0, workspace.playhead), max(0, dur - 0.1))
@@ -917,6 +969,7 @@ struct RetouchControls: View {
                         onSet(start, end, false)
                     }
                     .buttonStyle(LuttyLinkButtonStyle())
+                    .optionTooltip("Use Playhead", detail: "Limit this retouch edit to a short time window starting at the current playhead.")
                 }
             }
 
@@ -938,6 +991,7 @@ struct RetouchControls: View {
                     workspace.sliderEditing(editing)
                 }
             )
+            .optionTooltip("Start Time", detail: "Time in the clip where this retouch edit begins.")
 
             LuttySlider(
                 title: "End",
@@ -957,6 +1011,7 @@ struct RetouchControls: View {
                     workspace.sliderEditing(editing)
                 }
             )
+            .optionTooltip("End Time", detail: "Time in the clip where this retouch edit ends.")
         }
     }
 

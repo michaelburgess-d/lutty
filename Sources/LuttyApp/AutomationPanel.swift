@@ -37,7 +37,13 @@ struct AutomationPanel: View {
                     selection: $automation.viewMode,
                     choices: WorkflowViewMode.allCases.map { .init($0, $0.title) },
                     showsTitle: true,
-                    symbol: { $0.symbol }
+                    symbol: { $0.symbol },
+                    detail: { mode in
+                        switch mode {
+                        case .list: "Show workflow steps as an ordered list in the inspector."
+                        case .graph: "Show and connect workflow nodes on the interactive canvas."
+                        }
+                    }
                 )
                 .paletteTarget(.workflowGraph)
                 draftHeader
@@ -969,13 +975,18 @@ struct AutomationPanel: View {
         if isRecording {
             HStack(spacing: 8) {
                 LuttyIconButton(title: "Pause Recording Steps", systemImage: "pause.fill",
+                                detail: "Stop recording edits into this workflow.",
                                 prominent: true, showsTitle: true, action: workspace.pauseWorkflowRecording)
                 if automation.recordingUnify {
-                    LuttyIconButton(title: "Open Unify", systemImage: Page.unify.icon, showsTitle: true) {
+                    LuttyIconButton(title: "Open Unify", systemImage: Page.unify.icon,
+                                    detail: "Switch to Unify to record reel edits.",
+                                    showsTitle: true) {
                         workspace.openUnifyTab()
                     }
                 } else if automation.recordingComposite {
-                    LuttyIconButton(title: "Open Composite", systemImage: Page.record.icon, showsTitle: true) {
+                    LuttyIconButton(title: "Open Composite", systemImage: Page.record.icon,
+                                    detail: "Switch to Composite to record layout edits.",
+                                    showsTitle: true) {
                         workspace.openCompositeTab()
                     }
                 }

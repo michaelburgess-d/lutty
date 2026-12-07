@@ -52,7 +52,7 @@ extension ProductionExport {
         if format == .heif, plan.stillHDR {
             let mapped = StillGamutMapping.applyHDR(viewed, to: .displayP3)
             guard let outputSpace = CGColorSpace(name: CGColorSpace.displayP3_HLG) else {
-                throw LuttyError.message("HDR HEIF color space is unavailable.")
+                throw LuttyError.message("HDR HEIF colour space is unavailable.")
             }
             guard let picture = engine.context.createCGImage(mapped, from: mapped.extent,
                                                              format: .RGBA16,

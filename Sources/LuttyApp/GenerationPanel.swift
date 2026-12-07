@@ -327,7 +327,9 @@ struct GenerationPanel: View {
             // Nothing is open, so the action that helps is opening media, not a disabled Use Selected Media.
             LuttyEmptyState("Open photos or videos in Media, then choose one to clean up with an OpenRouter model.",
                             systemImage: Page.media.icon) {
-                LuttyIconButton(title: "Go to Media", systemImage: Page.media.icon, shortcut: .mediaTab, showsTitle: true) {
+                LuttyIconButton(title: "Go to Media", systemImage: Page.media.icon,
+                                detail: "Switch to the Media tab to open photos or videos.",
+                                shortcut: .mediaTab, showsTitle: true) {
                     workspace.page = .media
                 }
             }
@@ -386,7 +388,14 @@ struct GenerationPanel: View {
     }
 
     private var useSelection: some View {
-        LuttyIconButton(title: "Use Current File", systemImage: "photo.badge.plus", showsTitle: true) {
+        LuttyIconButton(
+            title: "Use Current File",
+            systemImage: "photo.badge.plus",
+            detail: workspace.selection == nil
+                ? "Select a photo or video in Media first."
+                : "Open the current photo or video for Clean Up.",
+            showsTitle: true
+        ) {
             workspace.openCleanup()
         }
         .disabled(workspace.selection == nil)
@@ -426,7 +435,12 @@ struct GenerationPanel: View {
                         presentation.highlightAccount = false
                         presentation.sheet = .key
                     }
-                    LuttyIconButton(title: "Budget", systemImage: "gauge.medium", showsTitle: true) {
+                    LuttyIconButton(
+                        title: "Budget",
+                        systemImage: "gauge.medium",
+                        detail: "Set per-job spending limits and review OpenRouter usage.",
+                        showsTitle: true
+                    ) {
                         presentation.highlightAccount = false
                         presentation.sheet = .budget
                     }
@@ -558,14 +572,16 @@ struct GenerationPanel: View {
 
     private func filePicker(count: Int, index: Int) -> some View {
         HStack(spacing: 4) {
-            LuttyIconButton(title: "Previous File", systemImage: "chevron.left") {
+            LuttyIconButton(title: "Previous File", systemImage: "chevron.left",
+                            detail: "Show the previous output file from this job.") {
                 model.selectedJobFileIndex = max(0, index - 1)
             }
             .disabled(index == 0)
             Text("\(index + 1) of \(count)")
                 .font(LuttyTheme.secondaryFont.monospacedDigit())
                 .lineLimit(1)
-            LuttyIconButton(title: "Next File", systemImage: "chevron.right") {
+            LuttyIconButton(title: "Next File", systemImage: "chevron.right",
+                            detail: "Show the next output file from this job.") {
                 model.selectedJobFileIndex = min(count - 1, index + 1)
             }
             .disabled(index >= count - 1)
@@ -613,7 +629,8 @@ struct GenerationPanel: View {
             }
         }
         if !existing.isEmpty {
-            LuttyIconButton(title: "Reveal in Finder", systemImage: "folder", showsTitle: showsTitles) {
+            LuttyIconButton(title: "Reveal in Finder", systemImage: "folder",
+                            detail: "Show the generated files in Finder.", showsTitle: showsTitles) {
                 NSWorkspace.shared.activateFileViewerSelecting(existing)
             }
         } else if let folder = job.resultFiles.first?.deletingLastPathComponent(),
@@ -655,7 +672,7 @@ private struct GenerationJobRow: View {
                             Image(decorative: poster, scale: 1).resizable().scaledToFill()
                         } else {
                             Image(systemName: job.statusSymbol(waiting: waiting))
-                                .font(.system(size: 13))
+                                .font(LuttyTheme.secondaryFont)
                                 .foregroundStyle(job.state.isProblem ? LuttyTheme.warning : (selected ? LuttyTheme.accent : LuttyTheme.secondary))
                         }
                     }
@@ -687,12 +704,22 @@ private struct GenerationJobRow: View {
                     model.stopWaiting(job.id)
                 }
             } else if job.state == .pending || job.state == .running {
-                LuttyIconButton(title: "Resume Waiting", systemImage: "play") {
+                LuttyIconButton(
+                    title: "Resume Waiting",
+                    systemImage: "play",
+                    detail: model.hasCredential
+                        ? "Continue checking this job’s progress on OpenRouter."
+                        : "Connect an OpenRouter key to resume checking this job."
+                ) {
                     model.startWaiting(job.id)
                 }
                 .disabled(!model.hasCredential)
             } else if job.state == .ready {
-                LuttyIconButton(title: "Download", systemImage: "arrow.down.to.line") {
+                LuttyIconButton(
+                    title: "Download",
+                    systemImage: "arrow.down.to.line",
+                    detail: "Download the finished output files to this Mac."
+                ) {
                     model.download(job.id)
                 }
             }

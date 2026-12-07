@@ -93,7 +93,7 @@ extension StockLook {
             .init(detail: "Open shadows and brighter midtones with a gentle shoulder.", contrast: 0.9, lift: 0.033,
                   midtone: 0.075, saturation: 0.96, protectSkin: 0.2)
         case .quiet:
-            .init(detail: "Muted colors and soft editorial contrast.", contrast: 0.74, lift: 0.022, saturation: 0.68, protectSkin: 0.36)
+            .init(detail: "Muted colours and soft editorial contrast.", contrast: 0.74, lift: 0.022, saturation: 0.68, protectSkin: 0.36)
         case .roseGold:
             .init(detail: "Rose-peach highlights and gentle contrast.", contrast: 0.9, midtone: 0.022,
                   saturation: 0.91, highlights: SIMD3(0.042, 0.01, 0.02), protectSkin: 0.28)
@@ -125,7 +125,7 @@ extension StockLook {
             .init(detail: "Cyan shadows and magenta highlights for night and sci-fi scenes.", contrast: 1.34, saturation: 0.91,
                   shadows: SIMD3(-0.055, 0.05, 0.06), highlights: SIMD3(0.058, -0.034, 0.056), protectSkin: 0.25)
         case .bleachBypass:
-            .init(detail: "Desaturated color, dense shadows and silvery highlights.", contrast: 1.68, midtone: -0.025,
+            .init(detail: "Desaturated colour, dense shadows and silvery highlights.", contrast: 1.68, midtone: -0.025,
                   saturation: 0.43, highlights: SIMD3(0.012, 0.017, 0.022))
         default: nil
         }

@@ -941,7 +941,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
             if let region = source.region {
                 guard Self.isValidNormalizedRect(region.rect) else {
                     throw CompositeProjectError.validationFailed(
-                        "Source '\(source.id)' region rect must be a non-empty normalized rectangle within 0...1."
+                        "Source '\(source.id)' region rect must be a non-empty normalised rectangle within 0...1."
                     )
                 }
                 if let start = region.startSeconds {
@@ -1090,7 +1090,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                       region.x + region.width <= 1.0 + 1e-9,
                       region.y + region.height <= 1.0 + 1e-9 else {
                     throw CompositeProjectError.validationFailed(
-                        "Scene '\(scene.id)' focusRegion must be a non-empty normalized rectangle within 0...1."
+                        "Scene '\(scene.id)' focusRegion must be a non-empty normalised rectangle within 0...1."
                     )
                 }
             }
@@ -1202,7 +1202,7 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
             }
             guard Self.isValidNormalizedRect(ignore.rect) else {
                 throw CompositeProjectError.validationFailed(
-                    "CompositeIgnoreRegion '\(ignore.id)' rect must be a non-empty normalized rectangle within 0...1."
+                    "CompositeIgnoreRegion '\(ignore.id)' rect must be a non-empty normalised rectangle within 0...1."
                 )
             }
             if let start = ignore.startSeconds {

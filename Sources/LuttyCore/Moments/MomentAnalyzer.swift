@@ -203,7 +203,7 @@ public enum MomentAnalyzer {
             }
 
             if audioSignals == nil {
-                context?.reportProgress(AnalysisProgress(fraction: 0.05, stage: "Analyzing audio", detail: url.lastPathComponent))
+                context?.reportProgress(AnalysisProgress(fraction: 0.05, stage: "Analysing audio", detail: url.lastPathComponent))
                 let computedAudio = try await analyzeAudio(asset: asset, duration: duration, context: context)
                 try Task.checkCancellation()
                 audioSignals = computedAudio
@@ -213,7 +213,7 @@ public enum MomentAnalyzer {
             }
 
             if visualSignals == nil {
-                context?.reportProgress(AnalysisProgress(fraction: 0.45, stage: "Analyzing visuals", detail: url.lastPathComponent))
+                context?.reportProgress(AnalysisProgress(fraction: 0.45, stage: "Analysing visuals", detail: url.lastPathComponent))
                 let computedVisual = try await analyzeVisuals(
                     url: url,
                     asset: asset,
@@ -853,7 +853,7 @@ public enum MomentAnalyzer {
 
             if sampleIndex % 4 == 0 || sampleIndex + 1 == sampleCount {
                 let frac = 0.45 + 0.50 * (Double(sampleIndex + 1) / Double(sampleCount))
-                context?.reportProgress(AnalysisProgress(fraction: frac, stage: "Analyzing visuals", detail: url.lastPathComponent))
+                context?.reportProgress(AnalysisProgress(fraction: frac, stage: "Analysing visuals", detail: url.lastPathComponent))
             }
         }
 

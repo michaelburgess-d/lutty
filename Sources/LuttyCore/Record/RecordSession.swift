@@ -978,7 +978,7 @@ public struct RecordSession: Codable, Equatable, Sendable {
         if let createdAt {
             let normalized = try Self.normalizeCreatedAt(createdAt)
             guard normalized == createdAt else {
-                throw RecordSessionError.validationFailed("Session createdAt must be normalized to whole seconds.")
+                throw RecordSessionError.validationFailed("Session createdAt must be normalised to whole seconds.")
             }
         }
         try clock.validate()

@@ -361,32 +361,41 @@ struct WorkflowNodeInspectorView: View {
                         Button {
                             automation.moveSwitchCase(node.id, caseID: routeCase.id, by: -1)
                         } label: {
-                            Image(systemName: "arrow.up").font(LuttyTheme.microFont)
+                            Image(systemName: "arrow.up")
+                                .font(LuttyTheme.microFont)
+                                .frame(width: 22, height: 22)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .disabled(!editable || idx == 0)
                         .accessibilityLabel("Move Case Up")
-                        .help("Move case up")
+                        .optionTooltip("Move Case Up", detail: "Evaluate this branch earlier in the switch order.")
 
                         Button {
                             automation.moveSwitchCase(node.id, caseID: routeCase.id, by: 1)
                         } label: {
-                            Image(systemName: "arrow.down").font(LuttyTheme.microFont)
+                            Image(systemName: "arrow.down")
+                                .font(LuttyTheme.microFont)
+                                .frame(width: 22, height: 22)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .disabled(!editable || idx + 1 >= cases.count)
                         .accessibilityLabel("Move Case Down")
-                        .help("Move case down")
+                        .optionTooltip("Move Case Down", detail: "Evaluate this branch later in the switch order.")
 
                         Button {
                             automation.deleteSwitchCase(node.id, caseID: routeCase.id)
                         } label: {
-                            Image(systemName: "trash").font(LuttyTheme.microFont)
+                            Image(systemName: "trash")
+                                .font(LuttyTheme.microFont)
+                                .frame(width: 22, height: 22)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .disabled(!editable || cases.count <= 1)
                         .accessibilityLabel("Delete Case")
-                        .help("Delete case")
+                        .optionTooltip("Delete Case", detail: "Remove this branch from the switch node.")
                     }
 
                     WorkflowConditionBuilder(
@@ -658,7 +667,7 @@ struct WorkflowNodePaletteView: View {
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: preset.symbol)
-                                .font(.system(size: 12))
+                                .font(LuttyTheme.secondaryFont)
                                 .foregroundStyle(LuttyTheme.accent)
                                 .frame(width: 16)
                             VStack(alignment: .leading, spacing: 1) {
@@ -671,7 +680,7 @@ struct WorkflowNodePaletteView: View {
                             }
                             Spacer(minLength: 0)
                             Image(systemName: "plus")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(LuttyTheme.microFont.weight(.semibold))
                                 .foregroundStyle(LuttyTheme.secondary)
                         }
                         .padding(.horizontal, 8)

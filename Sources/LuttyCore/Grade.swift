@@ -76,8 +76,8 @@ public enum LogRendering: String, CaseIterable, Codable, Identifiable, Sendable 
     public var detail: String {
         switch self {
         case .neutral: "Scene contrast with a soft highlight shoulder."
-        case .standard: "Camera-like contrast and color."
-        case .punchy: "Deeper shadows and richer color."
+        case .standard: "Camera-like contrast and colour."
+        case .punchy: "Deeper shadows and richer colour."
         }
     }
 

@@ -55,13 +55,13 @@ private struct DeveloperLabel: ViewModifier {
 
     private var label: some View {
         Text(name)
-            .font(.system(size: 9, weight: .medium).smallCaps())
+            .font(LuttyTheme.microFont.weight(.medium).smallCaps())
             .foregroundStyle(LuttyTheme.primary.opacity(0.45))
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, 4)
             .padding(.vertical, 1)
-            .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 3))
+            .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: LuttyTheme.microCornerRadius))
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }

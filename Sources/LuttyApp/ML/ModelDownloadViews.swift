@@ -22,7 +22,7 @@ struct OnDeviceBadge: View {
     var body: some View {
         Label("On-Device", systemImage: "lock.shield")
             .labelStyle(OnDeviceBadgeLabelStyle())
-            .font(.system(size: 11, weight: .medium))
+            .font(LuttyTheme.captionFont.weight(.medium))
             .foregroundStyle(LuttyTheme.secondary)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
@@ -46,7 +46,7 @@ struct FromCameraBadge: View {
             Image(systemName: "camera")
             Text("From camera")
         }
-        .font(.system(size: 11, weight: .medium))
+        .font(LuttyTheme.captionFont.weight(.medium))
         .foregroundStyle(LuttyTheme.secondary)
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
@@ -76,7 +76,7 @@ struct ModelLicenceBadge: View {
     var body: some View {
         Button(action: action) {
             Text(spdx)
-                .font(.system(size: 11, weight: .medium))
+                .font(LuttyTheme.captionFont.weight(.medium))
                 .foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(1)
                 .padding(.horizontal, 7)
@@ -121,8 +121,8 @@ struct InlineModelDownloadPrompt: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(LuttyTheme.divider, lineWidth: 1))
+        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+        .overlay(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius).strokeBorder(LuttyTheme.divider, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Self.accessibilityLabel(state, name: controller.descriptor(modelID)?.displayName ?? modelID))
         .task { await controller.refreshIfNeeded() }
@@ -322,7 +322,7 @@ struct ModelProgressBar: View {
                     .accessibilityValue(activity.caption)
             }
             Text(activity.caption)
-                .font(.system(size: 12, design: .monospaced))
+                .font(LuttyTheme.captionFont.monospaced())
                 .foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)

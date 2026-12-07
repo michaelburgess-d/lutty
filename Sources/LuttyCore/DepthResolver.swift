@@ -344,7 +344,7 @@ public actor DepthResolver {
             let anchorTime = sourceTime ?? trackResult.handle.records.first?.seconds ?? 0
             let anchorCM = CMTime(seconds: max(0, anchorTime), preferredTimescale: 600_000)
             guard let anchorImg = trackResult.handle.frame(atSourceTime: anchorCM) ?? trackResult.handle.decodeFrame(at: 0) else {
-                throw LuttyError.message("Stabilized depth track contains no decodable frames.")
+                throw LuttyError.message("Stabilised depth track contains no decodable frames.")
             }
             let info = try? await GradeEngine.videoInfo(source)
             let sourceDuration = info.map { CMTime(seconds: max(0, $0.duration), preferredTimescale: 600_000) }

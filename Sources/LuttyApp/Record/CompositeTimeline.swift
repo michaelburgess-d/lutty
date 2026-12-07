@@ -45,8 +45,8 @@ struct CompositeTransportBar: View {
             }
             .buttonStyle(LuttyButtonStyle(compact: true))
             .disabled(playback.duration <= 0)
-            .help("Previous frame")
             .accessibilityLabel("Previous frame")
+            .optionTooltip("Previous Frame", detail: "Step the Composite playhead back one frame.")
 
             Button {
                 composite.togglePlayback()
@@ -67,8 +67,8 @@ struct CompositeTransportBar: View {
             }
             .buttonStyle(LuttyButtonStyle(compact: true))
             .disabled(playback.duration <= 0)
-            .help("Next frame")
             .accessibilityLabel("Next frame")
+            .optionTooltip("Next Frame", detail: "Step the Composite playhead forward one frame.")
 
             Text("\(LuttyTimeFormat.tenths(playback.currentTime)) / \(LuttyTimeFormat.tenths(playback.duration))")
                 .font(LuttyTheme.captionFont.monospacedDigit())
@@ -492,10 +492,10 @@ struct CompositeTimeline: View {
                             .fill(Color.cyan.opacity(0.85))
                             .frame(width: 1.5, height: Self.scenesRowHeight)
                         Image(systemName: "viewfinder.rectangular")
-                            .font(.system(size: 7.5, weight: .bold))
+                            .font(LuttyTheme.miniGlyphFont)
                             .foregroundStyle(.black)
                             .padding(1.5)
-                            .background(Color.cyan, in: RoundedRectangle(cornerRadius: 2.5))
+                            .background(Color.cyan, in: RoundedRectangle(cornerRadius: LuttyTheme.microCornerRadius))
                     }
                     .offset(x: max(0, x - 5))
                     .allowsHitTesting(false)
@@ -520,7 +520,7 @@ struct CompositeTimeline: View {
                     composite.cutBackToRedoMarker(redo.id)
                 } label: {
                     Image(systemName: "arrow.uturn.backward.circle.fill")
-                        .font(.system(size: 10))
+                        .font(LuttyTheme.microFont)
                         .foregroundStyle(.orange)
                 }
                 .buttonStyle(.plain)
@@ -700,6 +700,11 @@ struct CompositeTimeline: View {
         .frame(width: contentWidth, height: 18)
         .contentShape(Rectangle())
         .onTapGesture {
+            composite.selectedSourceID = source.id
+        }
+        .accessibilityLabel(CompositeWorkspace.displayLabel(for: source))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
             composite.selectedSourceID = source.id
         }
     }

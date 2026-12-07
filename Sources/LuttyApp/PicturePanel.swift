@@ -334,12 +334,13 @@ struct PicturePanel: View {
             }
         } else if let reason = workspace.cropRegion.autoFrameReason, !reason.isEmpty {
             if workspace.cropRegion.autoFrameHasPendingSuggestion && workspace.cropEditing {
-                VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                    Text(reason)
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
+                    LuttyBanner(
+                        severity: .info,
+                        message: reason,
+                        systemImage: "viewfinder"
+                    )
+                    LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                         Button("Apply") {
                             workspace.finishCrop()
                         }
@@ -353,19 +354,7 @@ struct PicturePanel: View {
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                         .buttonStyle(LuttyButtonStyle(compact: true))
                         .optionTooltip("Undo Auto Frame", detail: "Restore the framing from before this Auto Frame suggestion.")
-
-                        Spacer(minLength: 0)
                     }
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background {
-                    RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                        .fill(LuttyTheme.accent.opacity(0.10))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                                .strokeBorder(LuttyTheme.accent.opacity(0.35), lineWidth: 1)
-                        )
                 }
             } else {
                 LuttyBanner(severity: .info, message: reason)

@@ -182,7 +182,7 @@ struct SmartMaskOverlay: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
                             .background(.black.opacity(0.75), in: Capsule())
-                            .overlay(Capsule().strokeBorder(.orange.opacity(0.8), lineWidth: 1))
+                            .overlay(Capsule().strokeBorder(LuttyTheme.warning.opacity(0.8), lineWidth: 1))
                             .padding(.top, 10)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
@@ -320,7 +320,7 @@ struct SmartMaskOverlay: View {
                             HStack(spacing: 6) {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .font(LuttyTheme.captionFont.weight(.semibold))
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(LuttyTheme.warning)
                                     .accessibilityHidden(true)
                                 Text("Object lost — click it to correct")
                                     .font(LuttyTheme.secondaryFont.weight(.medium))
@@ -329,7 +329,7 @@ struct SmartMaskOverlay: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
                             .background(.black.opacity(0.78), in: Capsule())
-                            .overlay(Capsule().strokeBorder(.orange.opacity(0.85), lineWidth: 1))
+                            .overlay(Capsule().strokeBorder(LuttyTheme.warning.opacity(0.85), lineWidth: 1))
                         }
                         .buttonStyle(.plain)
                         .padding(.top, 10)
@@ -584,7 +584,7 @@ struct SmartMaskOverlay: View {
         let minY = corners.map(\.y).min() ?? 0
         let resolvedText = canvas.resolve(
             Text(label)
-                .font(.system(size: 11, weight: (isBound || isHovered) ? .semibold : .medium))
+                .font(LuttyTheme.captionFont.weight((isBound || isHovered) ? .semibold : .medium))
                 .foregroundStyle((isBound || isHovered) ? Color.black : Color.white)
         )
         let maxTextWidth = max(60, canvasSize.width - 16)
@@ -598,7 +598,7 @@ struct SmartMaskOverlay: View {
             ? aboveY
             : min(max(4, minY + 4), max(4, canvasSize.height - pillSize.height - 4))
         let pillRect = CGRect(origin: CGPoint(x: pillX, y: pillY), size: pillSize)
-        let pillPath = Path(roundedRect: pillRect, cornerRadius: 4)
+        let pillPath = Path(roundedRect: pillRect, cornerRadius: LuttyTheme.badgeCornerRadius)
         let pillFill: Color = if isBound {
             LuttyTheme.accent.opacity(dimmed ? 0.5 : 0.95)
         } else if isHovered {
@@ -656,7 +656,7 @@ struct SmartMaskOverlay: View {
         let r = Self.pinDiameter * 0.5
         let circleRect = CGRect(x: center.x - r, y: center.y - r, width: Self.pinDiameter, height: Self.pinDiameter)
         let circle = Path(ellipseIn: circleRect)
-        let fill: Color = positive ? .cyan : .orange
+        let fill: Color = positive ? .cyan : LuttyTheme.warning
         canvas.fill(circle, with: .color(fill))
         canvas.stroke(circle, with: .color(.black.opacity(0.85)), lineWidth: 1.5)
 
@@ -674,7 +674,7 @@ struct SmartMaskOverlay: View {
 
     private func drawDragBox(_ rect: CGRect, in canvas: inout GraphicsContext, blocked: Bool) {
         let path = Path(rect)
-        let color: Color = blocked ? .orange : .cyan
+        let color: Color = blocked ? LuttyTheme.warning : .cyan
         canvas.fill(path, with: .color(color.opacity(0.08)))
         canvas.stroke(path, with: .color(.black.opacity(0.75)), lineWidth: 3)
         canvas.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))

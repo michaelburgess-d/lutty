@@ -206,6 +206,19 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         reason="Canvas pill path uses geometric half-height capsule radius (`pillHeight / 2` / `pillSize.height / 2`).",
         line_regex=r"/\s*2\b",
     ),
+    AllowlistEntry(
+        path_suffix="Sources/LuttyApp/DockProgressReporter.swift",
+        categories=frozenset({"raw-nscolor"}),
+        bucket="appkit_dock_tile",
+        reason="AppKit NSView dockTile progress bar draws directly with NSColor outside SwiftUI.",
+    ),
+    AllowlistEntry(
+        path_suffix="Sources/LuttyApp/Workflows/WorkflowNodeCanvas.swift",
+        categories=frozenset({"raw-corner-radius"}),
+        bucket="minimap_geometry",
+        reason="Canvas minimap draws 2pt-radius miniature node and viewport rectangles scaled to 3–8pt height.",
+        line_regex=r"Path\(roundedRect:\s*(?:rect|viewRect),\s*cornerRadius:\s*2\)",
+    ),
 )
 
 # Forwarding parameter names inside shared surface primitives (not un-tokenised magic numbers).

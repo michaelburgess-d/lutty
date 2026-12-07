@@ -36,7 +36,7 @@ public enum SlowMotionMethod: String, Codable, CaseIterable, Hashable, Sendable 
 
     public var title: String {
         switch self {
-        case .automatic: "Auto"
+        case .automatic: "Automatic"
         case .nearest: "Nearest"
         case .blend: "Blend"
         case .opticalFlow: "Optical Flow"

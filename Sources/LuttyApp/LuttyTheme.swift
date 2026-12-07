@@ -12,8 +12,14 @@ enum LuttyTheme {
     static let secondaryFont: Font = .system(size: 13)
     static let captionFont: Font = .system(size: 11)
     static let microFont: Font = .system(size: 10)
+    static let miniGlyphFont: Font = .system(size: 8.5, weight: .semibold)
     static let sectionFont: Font = .system(size: 17, weight: .semibold)
     static let titleFont: Font = .system(size: 23, weight: .semibold)
+    static let emptyStateGlyphFont: Font = .system(size: 32, weight: .light)
+    static let largeIconCompactFont: Font = .system(size: 18, weight: .medium)
+    static let largeIconRegularFont: Font = .system(size: 24, weight: .medium)
+    static let countdownFont: Font = .system(size: 96, weight: .bold).monospacedDigit()
+    static let stageTimerFont: Font = .system(size: 54, weight: .semibold).monospacedDigit()
     nonisolated static let actionMinSize: CGFloat = 32
     nonisolated static let segmentMinHeight: CGFloat = 28
     nonisolated static let trayControlSize = CGSize(width: 30, height: 28)
@@ -23,6 +29,7 @@ enum LuttyTheme {
     nonisolated static let controlCornerRadius: CGFloat = 8
     nonisolated static let fieldCornerRadius: CGFloat = 6
     nonisolated static let badgeCornerRadius: CGFloat = 5
+    nonisolated static let microCornerRadius: CGFloat = 3
     nonisolated static let sectionSpacing: CGFloat = 20
     nonisolated static let controlSpacing: CGFloat = 12
     nonisolated static let rowSpacing: CGFloat = 8

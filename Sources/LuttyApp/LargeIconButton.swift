@@ -16,7 +16,7 @@ struct LargeIconButtonSystemIcon: View {
 
     var body: some View {
         Image(systemName: systemImage)
-            .font(.system(size: size == .compact ? 18 : 24, weight: .medium))
+            .font(size == .compact ? LuttyTheme.largeIconCompactFont : LuttyTheme.largeIconRegularFont)
             .foregroundStyle(tint)
             .frame(minHeight: size == .compact ? 20 : 26)
             .accessibilityHidden(true)

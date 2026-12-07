@@ -252,6 +252,7 @@ private struct MultiPreviewCellView: View {
                 .clipped()
                 .contentShape(Rectangle())
                 .onTapGesture(perform: choose)
+                .accessibilityAction(named: "Select \(cell.name)", choose)
 
                 if showPlaybackBar {
                     playbackBar
@@ -266,6 +267,7 @@ private struct MultiPreviewCellView: View {
                 captionBar
                     .contentShape(Rectangle())
                     .onTapGesture(perform: choose)
+                    .accessibilityAction(named: "Select \(cell.name)", choose)
             }
         }
         .onHover { hovering in

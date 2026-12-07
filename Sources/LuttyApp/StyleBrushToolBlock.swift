@@ -102,10 +102,9 @@ struct StyleBrushToolBlock: View {
             } else if mode == .brushMask {
                 idleBrushControls
             } else if !layer.strokes.isEmpty {
-                HStack(spacing: 5) {
+                LuttyFlowLayout(spacing: 5, rowSpacing: 6) {
                     undoStrokeButton
                     clearButton
-                    Spacer(minLength: 0)
                 }
             }
         }
@@ -192,10 +191,9 @@ struct StyleBrushToolBlock: View {
                 action: .toggleBrush
             )
 
-            HStack(spacing: 5) {
+            LuttyFlowLayout(spacing: 5, rowSpacing: 6) {
                 fillButton
                 clearButton
-                Spacer(minLength: 4)
                 moreMenu
             }
         }
@@ -266,13 +264,12 @@ struct StyleBrushToolBlock: View {
             )
             .optionTooltip("Brush Feather", detail: "Extends new strokes past the brush radius with a soft falloff.")
 
-            HStack(spacing: 5) {
+            LuttyFlowLayout(spacing: 5, rowSpacing: 6) {
                 undoStrokeButton
                 if mode == .brushMask && !brush.stickyObject {
                     fillButton
                 }
                 clearButton
-                Spacer(minLength: 2)
                 moreMenu
             }
 
@@ -300,6 +297,7 @@ struct StyleBrushToolBlock: View {
                     .lineLimit(1)
             }
             .fixedSize(horizontal: true, vertical: false)
+            .frame(minHeight: LuttyTheme.formControlHeight)
         }
         .buttonStyle(LuttyButtonStyle(compact: true))
         .disabled(availability.isDisabled)
@@ -333,6 +331,7 @@ struct StyleBrushToolBlock: View {
                 .font(LuttyTheme.secondaryFont.weight(.medium))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: LuttyTheme.formControlHeight)
         }
         .buttonStyle(LuttyButtonStyle(compact: true))
         .disabled(availability.isDisabled)
@@ -367,6 +366,7 @@ struct StyleBrushToolBlock: View {
                 .font(LuttyTheme.secondaryFont.weight(.medium))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: LuttyTheme.formControlHeight)
         }
         .buttonStyle(LuttyButtonStyle(compact: true))
         .disabled(availability.isDisabled)

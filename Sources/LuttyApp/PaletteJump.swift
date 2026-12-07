@@ -209,9 +209,9 @@ private struct PaletteSettingTargetObserved<TargetContent: View>: View {
             .id(PaletteScrollID.settingRow(key))
             .overlay {
                 if highlighted {
-                    RoundedRectangle(cornerRadius: 7)
+                    RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
                         .fill(LuttyTheme.accent.opacity(0.14))
-                        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(LuttyTheme.accent, lineWidth: 2) }
+                        .overlay { RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius).strokeBorder(LuttyTheme.accent, lineWidth: 2) }
                         .padding(-3)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -469,9 +469,9 @@ struct PaletteHighlight: View {
     var body: some View {
         GeometryReader { geometry in
             if let request = jump.request, let shown = visibleFrames(for: request, in: geometry) {
-                RoundedRectangle(cornerRadius: 7)
+                RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
                     .fill(LuttyTheme.accent.opacity(0.14))
-                    .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(LuttyTheme.accent, lineWidth: 2) }
+                    .overlay { RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius).strokeBorder(LuttyTheme.accent, lineWidth: 2) }
                     .frame(width: shown.target.width, height: shown.target.height)
                     .position(x: shown.target.midX, y: shown.target.midY)
                     .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)

@@ -476,17 +476,23 @@ struct CarouselQueueGroupRow: View {
             }
             HStack(spacing: 8) {
                 if active {
-                    LuttyIconButton(title: "Cancel All", systemImage: "xmark", showsTitle: true) {
+                    LuttyIconButton(title: "Cancel All", systemImage: "xmark",
+                                    detail: "Stop all remaining slide exports in this carousel.",
+                                    showsTitle: true) {
                         workspace.cancelExportGroup(groupID)
                     }
                 }
                 if failedOrCancelled {
-                    LuttyIconButton(title: "Retry", systemImage: "arrow.clockwise", showsTitle: true) {
+                    LuttyIconButton(title: "Retry", systemImage: "arrow.clockwise",
+                                    detail: "Re-run failed or cancelled slide exports in this carousel.",
+                                    showsTitle: true) {
                         workspace.retryExportGroup(groupID)
                     }
                 }
                 if let directory {
-                    LuttyIconButton(title: "Reveal Folder in Finder", systemImage: "folder", showsTitle: true) {
+                    LuttyIconButton(title: "Reveal Folder in Finder", systemImage: "folder",
+                                    detail: "Show the exported carousel folder in Finder.",
+                                    showsTitle: true) {
                         workspace.revealExportFolder(directory)
                     }
                 }
@@ -537,7 +543,9 @@ struct CarouselQueueGroupRow: View {
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(.secondary)
         case .failed, nil:
-            LuttyIconButton(title: "Save All to Photos", systemImage: "photo.badge.arrow.down", showsTitle: true) {
+            LuttyIconButton(title: "Save All to Photos", systemImage: "photo.badge.arrow.down",
+                            detail: "Add all exported carousel slides to your Photos library.",
+                            showsTitle: true) {
                 workspace.photos.saveBatch(
                     urls,
                     groupID: groupID,

@@ -61,6 +61,19 @@ extension CompositeResizeHandle {
         case .left: CGPoint(x: rect.minX, y: rect.midY)
         }
     }
+
+    var accessibilityTitle: String {
+        switch self {
+        case .topLeft: "Top-left resize handle"
+        case .top: "Top resize handle"
+        case .topRight: "Top-right resize handle"
+        case .right: "Right resize handle"
+        case .bottomRight: "Bottom-right resize handle"
+        case .bottom: "Bottom resize handle"
+        case .bottomLeft: "Bottom-left resize handle"
+        case .left: "Left resize handle"
+        }
+    }
 }
 
 /// Visual glyph for a single corner or edge resize handle inside an interactive hit box.
@@ -163,7 +176,11 @@ struct LuttyResizeHandles: View {
         if onDragChanged != nil || onDragEnded != nil || onDoubleTap != nil {
             let withDoubleTap = Group {
                 if let onDoubleTap {
-                    positioned.onTapGesture(count: 2) { onDoubleTap(handle) }
+                    positioned
+                        .onTapGesture(count: 2) { onDoubleTap(handle) }
+                        .accessibilityLabel(handle.accessibilityTitle)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction(named: "Reset") { onDoubleTap(handle) }
                 } else {
                     positioned
                 }

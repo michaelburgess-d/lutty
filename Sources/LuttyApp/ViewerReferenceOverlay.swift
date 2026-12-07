@@ -306,11 +306,11 @@ struct ViewerReferenceOverlay: View {
     private func badge(_ title: String, detail: String?) -> some View {
         VStack(spacing: 1) {
             Text(title).font(LuttyTheme.secondaryFont.weight(.semibold)).lineLimit(1)
-            if let detail { Text(detail).font(.system(size: 11)).lineLimit(1).truncationMode(.tail) }
+            if let detail { Text(detail).font(LuttyTheme.captionFont).lineLimit(1).truncationMode(.tail) }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+        .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
         .accessibilityElement(children: .combine)
     }
 
@@ -322,7 +322,7 @@ struct ViewerReferenceOverlay: View {
                 VStack(spacing: 8) {
                     Label("Could not read reference frame", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
-                    Text(error).font(.system(size: 11)).foregroundStyle(.white.opacity(0.8))
+                    Text(error).font(LuttyTheme.captionFont).foregroundStyle(.white.opacity(0.8))
                         .lineLimit(3).multilineTextAlignment(.center)
                     HStack {
                         Button("Retry") { workspace.refreshMatchReferencePreview() }
@@ -343,7 +343,7 @@ struct ViewerReferenceOverlay: View {
         }
         .font(LuttyTheme.secondaryFont)
         .padding(10)
-        .background(Color.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
+        .background(Color.black.opacity(0.7), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
         .position(center)
     }
 
@@ -356,7 +356,7 @@ struct ViewerReferenceOverlay: View {
             Circle()
                 .fill(Color.white)
                 .frame(width: 22, height: 22)
-                .overlay { Image(systemName: "arrow.left.and.right").font(.system(size: 10, weight: .bold))
+                .overlay { Image(systemName: "arrow.left.and.right").font(LuttyTheme.microFont.weight(.bold))
                     .foregroundStyle(.black) }
                 .overlay {
                     if handleKeyboardFocus {

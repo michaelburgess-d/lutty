@@ -191,7 +191,7 @@ private struct FaceLoupeStrip: View {
                                     .scaledToFill()
                             } else {
                                 Image(systemName: "person.crop.square")
-                                    .font(.system(size: 20))
+                                    .font(LuttyTheme.largeIconCompactFont)
                                     .foregroundStyle(LuttyTheme.secondary)
                             }
                         } else {

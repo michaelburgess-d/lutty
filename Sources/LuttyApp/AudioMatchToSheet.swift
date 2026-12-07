@@ -201,7 +201,9 @@ struct AudioMatchToSheet: View {
             }
             .disabled(controller.profiling || controller.scope.isEmpty)
             .accessibilityIdentifier("lutty.audioMatchTo.remeasure")
-            LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel, showsTitle: true,
+            LuttyIconButton(title: "Cancel", systemImage: "xmark",
+                            detail: "Close without changing this clip's audio settings.",
+                            role: .cancel, showsTitle: true,
                             action: controller.dismiss)
                 .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("lutty.audioMatchTo.cancel")

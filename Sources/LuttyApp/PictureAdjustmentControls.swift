@@ -78,10 +78,7 @@ struct PictureAdjustmentControls: View {
             }
 
             if mode == .adjustmentLayer && rendersScene {
-                Text("Applies after scene tone rendering.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyRowNote("Applies after scene tone rendering.")
             }
 
             LuttyDisclosure("Light", id: "styles.controls.light", detail: lightDetail, level: .group) {
@@ -159,13 +156,13 @@ struct PictureAdjustmentControls: View {
                 slider("Definition", value: $adjustments.definition, control: .definition, scale: .amount,
                        palette: .definition,
                        detail: "Adds local contrast to midtones without clipping blacks or whites.")
-                VStack(alignment: .leading, spacing: 4) {
-                    if isVideo && mode == .clip {
-                        temporalNoiseReductionControls
-                    }
+                VStack(alignment: .leading, spacing: 6) {
                     slider("Noise Reduction", value: $adjustments.noiseReduction, control: .noiseReduction, scale: .amount,
                            palette: .noiseReduction,
                            detail: "Smooths grain and colour noise.")
+                    if isVideo && mode == .clip {
+                        temporalNoiseReductionControls
+                    }
                 }
                 slider("Sharpness", value: $adjustments.sharpness, control: .sharpness, scale: .amount,
                        palette: .sharpness,
@@ -223,8 +220,8 @@ struct PictureAdjustmentControls: View {
     @ViewBuilder
     private var temporalNoiseReductionControls: some View {
         let available = FrameFXSupport.capabilities.temporalDenoise.available
-        let selection: Binding<Bool> = available
-            ? Binding(
+        if available {
+            let selection = Binding<Bool>(
                 get: { adjustments.temporalNoiseReduction },
                 set: { next in
                     guard adjustments.temporalNoiseReduction != next else { return }
@@ -232,33 +229,25 @@ struct PictureAdjustmentControls: View {
                     adjustments.temporalNoiseReduction = next
                 }
             )
-            : .constant(false)
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Spacer(minLength: 0)
-                Picker("Noise reduction mode", selection: selection) {
-                    Text("Spatial").tag(false)
-                    Text("Temporal").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-                .fixedSize()
-                .disabled(!available)
-                .accessibilityLabel("Noise reduction mode")
-                .optionTooltip(
-                    "Noise Reduction",
-                    detail: available
-                        ? "Temporal compares neighboring frames to remove video noise without softening static detail. On-device."
-                        : "Requires macOS 26 on Apple silicon. Using Spatial noise reduction."
+            LuttyFormRow("Noise Mode", field: true) {
+                LuttySegments(
+                    title: "Noise reduction mode",
+                    selection: selection,
+                    choices: [
+                        .init(false, "Spatial"),
+                        .init(true, "Temporal"),
+                    ],
+                    showsTitle: true,
+                    detail: { isTemporal in
+                        isTemporal
+                            ? "Compares neighbouring frames to remove video noise without softening static detail. On-device."
+                            : "Smooths grain and colour noise within each frame independently. On-device."
+                    }
                 )
+                .frame(minWidth: 164)
             }
-            if !available {
-                Text("Requires macOS 26 on Apple silicon. Using Spatial noise reduction.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        } else {
+            LuttyRowNote("Temporal noise reduction requires macOS 26 on Apple silicon. Using Spatial.")
         }
     }
 

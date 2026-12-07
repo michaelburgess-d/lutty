@@ -298,9 +298,12 @@ private struct WorkflowConditionNodeEditor: View {
                             Image(systemName: "trash")
                                 .font(LuttyTheme.captionFont)
                                 .foregroundStyle(LuttyTheme.secondary)
+                                .frame(minWidth: 24, minHeight: 24)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Delete condition group")
+                        .optionTooltip("Delete Condition Group", detail: "Remove this negated condition group from the workflow.")
                     }
                 }
                 WorkflowConditionNodeEditor(
@@ -378,9 +381,12 @@ private struct WorkflowConditionNodeEditor: View {
                             Image(systemName: "trash")
                                 .font(LuttyTheme.captionFont)
                                 .foregroundStyle(LuttyTheme.secondary)
+                                .frame(minWidth: 24, minHeight: 24)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Delete group")
+                        .optionTooltip("Delete Group", detail: "Remove this condition group and its rules.")
                     }
                 }
             }
@@ -677,10 +683,12 @@ private struct WorkflowPredicateRow: View {
                         Image(systemName: "xmark")
                             .font(LuttyTheme.microFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.secondary)
-                            .frame(width: 20, height: 20)
+                            .frame(minWidth: 24, minHeight: 24)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Remove rule")
+                    .optionTooltip("Remove Rule", detail: "Delete this condition rule from the group.")
                 }
             }
             predicateValueEditor
@@ -956,7 +964,8 @@ private struct WorkflowPredicateRow: View {
             title: "Value",
             selection: Binding(get: { value }, set: { onChange($0) }),
             choices: [.init(true, "Yes"), .init(false, "No")],
-            showsTitle: true
+            showsTitle: true,
+            detail: { $0 ? "Match items where this condition is true." : "Match items where this condition is false." }
         )
     }
 

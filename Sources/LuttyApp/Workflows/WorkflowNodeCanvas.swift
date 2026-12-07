@@ -1234,6 +1234,18 @@ struct WorkflowNodeCanvas: View {
             .onTapGesture(count: 1) {
                 setSelectedNodeID(node.id)
             }
+            .accessibilityLabel(node.displayTitle)
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction {
+                setSelectedNodeID(node.id)
+            }
+            .accessibilityAction(named: Text("Inspect Node")) {
+                setSelectedNodeID(node.id)
+                LuttySectionRegistry.open(isBatchInspectMode ? "batch.apply" : "workflows.nodeInspector")
+                workspace.showLayoutRegion(.inspector)
+                automation.showMiniPreview = true
+                workspace.inspectWorkflowNodePreview(nodeID: node.id)
+            }
             .gesture(nodeDragGesture(for: node))
             .luttyContextMenu(
                 isEnabled: isEditable && !node.isInput,
@@ -1511,10 +1523,12 @@ struct WorkflowNodeCanvas: View {
                         Image(systemName: "arrow.clockwise")
                             .font(LuttyTheme.microFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.secondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Refresh node preview")
-                    .help("Refresh node preview")
+                    .optionTooltip("Refresh Node Preview", detail: "Re-render the mini preview for the selected workflow node.")
                 }
                 Button {
                     automation.showMiniPreview = false
@@ -1622,9 +1636,9 @@ struct WorkflowNodeCanvas: View {
         }
         .frame(width: mapSize.width, height: mapSize.height)
         .background {
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
                 .fill(LuttyTheme.inspector.opacity(0.9))
-                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(LuttyTheme.divider, lineWidth: 1) }
+                .overlay { RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius).strokeBorder(LuttyTheme.divider, lineWidth: 1) }
         }
         .contentShape(Rectangle())
         .gesture(

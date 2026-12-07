@@ -100,7 +100,7 @@ public enum AdjustmentBrushTransfer {
         public var groupName: String {
             switch self {
             case .exposure, .brilliance, .contrast, .highlights, .shadows, .blackPoint: "Light"
-            case .saturation, .vibrance, .warmth, .tint: "Color"
+            case .saturation, .vibrance, .warmth, .tint: "Colour"
             case .rgb: "RGB"
             case .definition, .noiseReduction, .sharpness, .vignette: "Detail"
             }

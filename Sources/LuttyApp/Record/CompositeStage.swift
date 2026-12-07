@@ -23,7 +23,7 @@ struct CompositeStage: View {
             .background(LuttyTheme.canvas)
             .overlay {
                 if dropState.isTargeted {
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
                         .strokeBorder(LuttyTheme.accent, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
                         .allowsHitTesting(false)
                 }
@@ -96,7 +96,7 @@ struct CompositeStage: View {
                 if !composite.isEditingRegions && composite.project.sources.isEmpty && composite.selectedScene?.titleCard == nil {
                     VStack(spacing: 10) {
                         Image(systemName: "rectangle.3.group")
-                            .font(.system(size: 32))
+                            .font(LuttyTheme.emptyStateGlyphFont)
                             .foregroundStyle(LuttyTheme.secondary)
                         Text("Click or drag media from the tray below, or add files to start compositing.")
                             .font(LuttyTheme.bodyFont)
@@ -318,7 +318,7 @@ private struct CompositeFocusRegionOverlay: View {
                     HStack(spacing: 4) {
                         Text("Presets")
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
+                            .font(LuttyTheme.miniGlyphFont)
                     }
                     .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(.white)

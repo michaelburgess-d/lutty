@@ -320,7 +320,11 @@ struct PhotosImportControl<Leading: View>: View {
                 }
                 .disabled(photos.importing)
                 if photos.importing {
-                    LuttyIconButton(title: "Cancel Photos Import", systemImage: "xmark") {
+                    LuttyIconButton(
+                        title: "Cancel Photos Import",
+                        systemImage: "xmark",
+                        detail: "Stop copying the remaining items from Photos."
+                    ) {
                         photos.cancelImport(jobs: workspace.jobs)
                     }
                 } else if FileManager.default.fileExists(atPath: photos.store.directory.path) {
@@ -379,6 +383,7 @@ struct PhotosExportActions<Leading: View>: View {
                             .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
                     case .failed, nil:
                         LuttyIconButton(title: "Save to Photos", systemImage: "photo.badge.arrow.down",
+                                        detail: "Add this exported file to your Photos library.",
                                         showsTitle: true, action: save)
                             .disabled(!FileManager.default.isReadableFile(atPath: url.path))
                     }

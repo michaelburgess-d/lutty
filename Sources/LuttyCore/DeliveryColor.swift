@@ -79,7 +79,7 @@ public enum StillColorSpace: String, CaseIterable, Codable, Identifiable, Sendab
         case "adobe-rgb", "adobergb": self = .adobeRGB
         case "prophoto-rgb", "prophoto", "romm-rgb": self = .proPhotoRGB
         default:
-            throw LuttyError.message("Still color space must be srgb, display-p3, adobe-rgb, or prophoto-rgb.")
+            throw LuttyError.message("Still colour space must be srgb, display-p3, adobe-rgb, or prophoto-rgb.")
         }
     }
 

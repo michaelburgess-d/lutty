@@ -556,7 +556,9 @@ private struct SpeedRampCurveEditor: View {
                         x: plot.minX + point.sourceFraction * plot.width,
                         y: yForRate(point.rate, in: plot)
                     )
-                    Circle()
+                    let isInterior = index > 0 && index < points.count - 1
+                    let summary = "\(Workspace.speedTitle(point.rate)) at \(Int((point.sourceFraction * 100).rounded()))%"
+                    let pointHandle = Circle()
                         .fill(draggedIndex.value == index ? Color.white : LuttyTheme.accent)
                         .overlay { Circle().strokeBorder(.white, lineWidth: 1.5) }
                         .frame(width: 10, height: 10)
@@ -575,8 +577,10 @@ private struct SpeedRampCurveEditor: View {
                         .onTapGesture(count: 2) {
                             removeInteriorPoint(at: index)
                         }
+                        .accessibilityLabel("Ramp Point, \(summary)")
+                        .accessibilityAddTraits(.isButton)
                         .contextMenu {
-                            if index > 0 && index < points.count - 1 {
+                            if isInterior {
                                 Button("Remove Point", role: .destructive) {
                                     removeInteriorPoint(at: index)
                                 }
@@ -584,8 +588,15 @@ private struct SpeedRampCurveEditor: View {
                         }
                         .optionTooltip(
                             "Ramp Point",
-                            detail: "\(Workspace.speedTitle(point.rate)) at \(Int((point.sourceFraction * 100).rounded()))%"
+                            detail: summary
                         )
+                    if isInterior {
+                        pointHandle.accessibilityAction(named: "Remove Point") {
+                            removeInteriorPoint(at: index)
+                        }
+                    } else {
+                        pointHandle
+                    }
                 }
             }
         }

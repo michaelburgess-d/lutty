@@ -195,7 +195,7 @@ public enum ProductionExport {
         public var id: Self { self }
         public var title: String {
             switch self {
-            case .color: "Color"
+            case .color: "Colour"
             case .blur: "Blur"
             case .matte: "Matte"
             }
@@ -846,7 +846,7 @@ public enum ProductionExport {
                 false
             }
             if !covered {
-                warnings.append("Depth map will be analyzed before encoding.")
+                warnings.append("Depth map will be analysed before encoding.")
             }
         }
         for (index, layer) in grade.styleLayers.enumerated() {
@@ -1593,7 +1593,7 @@ extension ProductionExport {
                     matteWidth = width
                 }
                 if let rawColor = settings.removeValue(forKey: "matteColor") {
-                    matteColor = try Self.hexColor(rawColor, label: "Matte color")
+                    matteColor = try Self.hexColor(rawColor, label: "Matte colour")
                 }
                 if let probe = settings.removeValue(forKey: "complexityProbe") {
                     guard ["on", "off"].contains(probe.lowercased()) else {
@@ -1602,7 +1602,7 @@ extension ProductionExport {
                     complexityProbe = probe.lowercased() == "on"
                 }
                 if let rawColor = settings.removeValue(forKey: "fillColor") {
-                    fillColor = try Self.hexColor(rawColor, label: "Fill color")
+                    fillColor = try Self.hexColor(rawColor, label: "Fill colour")
                 }
                 if let rawAutoTrack = settings.removeValue(forKey: "autoTrackMasks") {
                     autoTrackMasks = try Self.parseBoolFlag(rawAutoTrack, label: "autoTrackMasks")
@@ -1909,7 +1909,7 @@ extension ProductionExport {
                 stillHDR = true
                 stillColorSpace = try StillColorSpace(setting: settings["colorSpace"] ?? StillColorSpace.displayP3.rawValue)
                 guard stillColorSpace == .displayP3 else {
-                    throw LuttyError.message("HDR HEIF export requires Display P3 color space.")
+                    throw LuttyError.message("HDR HEIF export requires Display P3 colour space.")
                 }
                 jpegQuality = try Self.parseStillQuality(settings, default: 0.9, range: 0.1...1.0, label: "HEIF quality")
                 viewingTransform = try Self.viewing(settings["viewing"])
@@ -2060,7 +2060,7 @@ extension ProductionExport {
             stillColorSpace = try StillColorSpace(setting: settings["colorSpace"] ?? (stillHDR ? StillColorSpace.displayP3.rawValue : nil))
             if stillHDR {
                 guard stillColorSpace == .displayP3 else {
-                    throw LuttyError.message("HDR HEIF export requires Display P3 color space.")
+                    throw LuttyError.message("HDR HEIF export requires Display P3 colour space.")
                 }
             }
             if let depth = settings["bitDepth"] {
@@ -2609,7 +2609,7 @@ extension ProductionExport {
             let hex = value.hasPrefix("#") ? String(value.dropFirst()) : value
             guard hex.utf8.count == 6,
                   hex.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else {
-                throw LuttyError.message("\(label) must be a six-digit RGB color.")
+                throw LuttyError.message("\(label) must be a six-digit RGB colour.")
             }
             return hex.lowercased()
         }

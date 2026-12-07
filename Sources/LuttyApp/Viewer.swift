@@ -1460,7 +1460,7 @@ struct ExportFramingLegendOverlay: View {
     private func measurePill(_ text: String, in context: inout GraphicsContext) -> CGSize {
         let resolved = context.resolve(
             Text(text)
-                .font(.system(size: 10, weight: .medium))
+                .font(LuttyTheme.microFont.weight(.medium))
                 .foregroundColor(.white.opacity(0.92))
         )
         let measured = resolved.measure(in: CGSize(width: 240, height: 24))
@@ -1470,7 +1470,7 @@ struct ExportFramingLegendOverlay: View {
     private func drawPill(_ text: String, in rect: CGRect, context: inout GraphicsContext) {
         let resolved = context.resolve(
             Text(text)
-                .font(.system(size: 10, weight: .medium))
+                .font(LuttyTheme.microFont.weight(.medium))
                 .foregroundColor(.white.opacity(0.92))
         )
         let capsule = Path(roundedRect: rect, cornerRadius: rect.height / 2)

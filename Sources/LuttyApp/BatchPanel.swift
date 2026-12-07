@@ -507,7 +507,7 @@ struct BatchPanel: View {
             .accessibilityIdentifier("lutty.batch.similarNote")
         }
 
-        HStack(spacing: 6) {
+        LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
             LuttyIconButton(
                 title: "Select Shown (\(shown))",
                 systemImage: "checklist",
@@ -558,7 +558,13 @@ struct BatchPanel: View {
             MediaGroupPicker(workspace: workspace)
             MediaVersionsBar(workspace: workspace, versions: versions)
             PhotosImportControl(workspace: workspace, selectsImported: true) {
-                LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder, action: workspace.openFolder)
+                LuttyIconButton(
+                    title: "Open Folder",
+                    systemImage: "folder",
+                    detail: "Choose a folder of photos and videos to open in the library.",
+                    shortcut: .openFolder,
+                    action: workspace.openFolder
+                )
                 // Triage first: Media in Cull mode scores, stacks and marks the shoot; Select Picks for Batch comes back.
                 LuttyIconButton(title: "Cull Folder…", systemImage: "checkmark.rectangle.stack",
                                 detail: "Open Media in Cull mode to score shots, group bursts and mark picks with P and X. "
@@ -649,6 +655,10 @@ struct BatchPanel: View {
                                 set: { workspace.workflow.batchAutoFocusDepth = $0 }
                             ))
                             .font(LuttyTheme.secondaryFont)
+                            .optionTooltip(
+                                "Auto-focus Foreground per File",
+                                detail: "Automatically place depth focus on each target file's main foreground subject instead of reusing the source focus point."
+                            )
                         }
                         if hasMaskWarning {
                             LuttyRowNote("Click mask is specific to source framing; review prompts on target media.")
@@ -663,6 +673,10 @@ struct BatchPanel: View {
                                 ),
                                 choices: BatchObjectMaskHandling.allCases.map { .init($0, $0.title) },
                                 showsTitle: true
+                            )
+                            .optionTooltip(
+                                "Object Masks",
+                                detail: "Choose how object-masked style layers from this recipe are handled across target files."
                             )
                             if !targets.isEmpty {
                                 let noun = targets.count == 1 ? "file" : "files"
@@ -857,10 +871,20 @@ struct BatchPanel: View {
             let report = (automation.dryRunWorkflowID == workflow.id) ? automation.dryRunReport : nil
             let detailSummary = workflowDetailsSummary(workflow: workflow, maskWarnings: maskWarnings, report: report)
 
+            let previewAvailability = ActionAvailability.firstBlocker([
+                .when(count > 0, item: "Preview", requirement: "select files first"),
+                .when(!automation.running, item: "Preview", requirement: "wait for the running workflow to finish"),
+                .when(automation.canEdit, item: "Preview", requirement: "pause recording or wait for workflows to load"),
+            ])
             HStack(spacing: LuttyTheme.rowSpacing) {
-                LuttyIconButton(title: "Preview", systemImage: "eye",
-                                detail: "Check which selected files the workflow can run on. Nothing is changed.",
-                                showsTitle: true) {
+                LuttyIconButton(
+                    title: "Preview",
+                    systemImage: "eye",
+                    detail: previewAvailability.tooltip(
+                        whenEnabled: "Check which selected files the workflow can run on. Nothing is changed."
+                    ),
+                    showsTitle: true
+                ) {
                     session.recordBatchWorkflowRunStarted(workflowID: workflow.id, workflowName: workflow.name)
                     workspace.runAutomation(
                         workflow,
@@ -869,7 +893,7 @@ struct BatchPanel: View {
                         objectMaskHandling: workflow.hasObjectSmartMasks ? workspace.workflow.batchObjectMaskHandling : nil
                     )
                 }
-                .disabled(count == 0 || automation.running || !automation.canEdit)
+                .disabled(previewAvailability.isDisabled)
 
                 if workflow.hasBranchingGraph {
                     let nodeCount = workflow.effectiveGraph.nodes.count(where: { !$0.isInput })
@@ -886,9 +910,12 @@ struct BatchPanel: View {
                 workflowDetailsContent(workflow: workflow, maskWarnings: maskWarnings, report: report)
             }
         } else {
-            LuttyIconButton(title: "Preview", systemImage: "eye",
-                            detail: "Check which selected files the workflow can run on. Nothing is changed.",
-                            showsTitle: true) {}
+            LuttyIconButton(
+                title: "Preview",
+                systemImage: "eye",
+                detail: ActionAvailability.reason(item: "Preview", requirement: "choose a saved workflow first"),
+                showsTitle: true
+            ) {}
                 .disabled(true)
         }
     }
@@ -922,7 +949,13 @@ struct BatchPanel: View {
             selection: $automation.batchViewMode,
             choices: WorkflowViewMode.allCases.map { .init($0, $0.title) },
             showsTitle: true,
-            symbol: { $0.symbol }
+            symbol: { $0.symbol },
+            detail: { mode in
+                switch mode {
+                case .list: "View workflow steps and dry-run details as a list."
+                case .graph: "View workflow nodes and branch routing as a graph."
+                }
+            }
         )
         ForEach(maskWarnings, id: \.self) { warning in
             LuttyRowNote(warning)
@@ -937,19 +970,31 @@ struct BatchPanel: View {
                 choices: BatchObjectMaskHandling.allCases.map { .init($0, $0.title) },
                 showsTitle: true
             )
+            .optionTooltip(
+                "Object Masks",
+                detail: "Choose how object-masked style layers from this workflow are handled across target files."
+            )
             if !targets.isEmpty {
                 let noun = targets.count == 1 ? "file" : "files"
                 LuttyRowNote("\(targets.count) \(noun): object mask layers will be \(workspace.workflow.batchObjectMaskHandling.consequenceSummary).")
             }
         }
+        let previewFlowAvailability = ActionAvailability.firstBlocker([
+            .when(!automation.dryRunRunning, item: "Preview Flow", requirement: "wait for the current flow preview to finish"),
+            .when(!workspace.workflowDryRunTargets.isEmpty, item: "Preview Flow", requirement: "select files first"),
+        ])
         HStack(spacing: LuttyTheme.rowSpacing) {
-            LuttyIconButton(title: automation.dryRunRunning ? "Flow…" : "Preview Flow",
-                            systemImage: "play.circle",
-                            detail: "Inspect live branch counts across the active media selection.",
-                            showsTitle: true) {
+            LuttyIconButton(
+                title: automation.dryRunRunning ? "Flow…" : "Preview Flow",
+                systemImage: "play.circle",
+                detail: previewFlowAvailability.tooltip(
+                    whenEnabled: "Inspect live branch counts across the active media selection."
+                ),
+                showsTitle: true
+            ) {
                 workspace.runWorkflowDryRun()
             }
-            .disabled(workspace.workflowDryRunTargets.isEmpty || automation.dryRunRunning)
+            .disabled(previewFlowAvailability.isDisabled)
 
             if automation.batchViewMode == .graph {
                 LuttyIconButton(title: "Edit in Workflows", systemImage: "pencil",

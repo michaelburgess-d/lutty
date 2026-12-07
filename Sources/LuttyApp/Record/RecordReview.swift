@@ -259,16 +259,14 @@ struct RecordReviewTransportBar: View {
         let videos = record.review?.files.filter(\.hasVideo) ?? []
 
         HStack(spacing: 8) {
-            Button {
+            LuttyIconButton(
+                title: "Previous Frame",
+                systemImage: "backward.frame",
+                detail: "Step back one frame in the review take."
+            ) {
                 controller.stepFrames(-1)
-            } label: {
-                Image(systemName: "backward.frame")
-                    .font(LuttyTheme.captionFont.weight(.medium))
             }
-            .buttonStyle(LuttyButtonStyle())
             .disabled(!controller.isLoaded)
-            .help("Previous frame")
-            .accessibilityLabel("Previous frame")
 
             Button {
                 controller.togglePlayback()
@@ -281,16 +279,14 @@ struct RecordReviewTransportBar: View {
             .help("Play or pause take review (Space).")
             .accessibilityLabel(controller.isPlaying ? "Pause Review" : "Play Review")
 
-            Button {
+            LuttyIconButton(
+                title: "Next Frame",
+                systemImage: "forward.frame",
+                detail: "Step forward one frame in the review take."
+            ) {
                 controller.stepFrames(1)
-            } label: {
-                Image(systemName: "forward.frame")
-                    .font(LuttyTheme.captionFont.weight(.medium))
             }
-            .buttonStyle(LuttyButtonStyle())
             .disabled(!controller.isLoaded)
-            .help("Next frame")
-            .accessibilityLabel("Next frame")
 
             Slider(
                 value: Binding(

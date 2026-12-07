@@ -284,7 +284,7 @@ private struct RecordSetupStage: View {
                 .font(LuttyTheme.secondaryFont.weight(.semibold))
                 .foregroundStyle(LuttyTheme.secondary)
             Text("\(count)")
-                .font(.system(size: 96, weight: .bold).monospacedDigit())
+                .font(LuttyTheme.countdownFont)
                 .foregroundStyle(LuttyTheme.primary)
             Button("Cancel", action: record.cancelCountdown)
                 .keyboardShortcut(.cancelAction)
@@ -1202,7 +1202,7 @@ private struct RecordElapsedReadout: View {
     var body: some View {
         let text = RecordWorkspace.timeText(meters.elapsed)
         Text(text)
-            .font(.system(size: 54, weight: .semibold).monospacedDigit())
+            .font(LuttyTheme.stageTimerFont)
             .accessibilityLabel("Elapsed")
             .accessibilityValue(text)
     }

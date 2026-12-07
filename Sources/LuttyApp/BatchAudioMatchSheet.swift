@@ -510,7 +510,9 @@ struct BatchAudioMatchSheet: View {
             }
             .disabled(controller.profiling || controller.orderedVideoClips.isEmpty)
             .accessibilityIdentifier("lutty.audioMatch.remeasure")
-            LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel, showsTitle: true,
+            LuttyIconButton(title: "Cancel", systemImage: "xmark",
+                            detail: "Close without changing any clip audio settings.",
+                            role: .cancel, showsTitle: true,
                             action: controller.dismiss)
                 .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("lutty.audioMatch.cancel")

@@ -175,9 +175,17 @@ struct RecipeControls: View {
                 Toggle("Run Auto Frame on each file", isOn: $state.autoFrame)
             }
             HStack {
-                LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel, showsTitle: true) { state.saving = false }
+                LuttyIconButton(
+                    title: "Cancel",
+                    systemImage: "xmark",
+                    detail: "Close without saving an edit recipe.",
+                    role: .cancel,
+                    showsTitle: true
+                ) { state.saving = false }
                 Spacer()
-                LuttyIconButton(title: "Save Recipe", systemImage: "checkmark", prominent: true,
+                LuttyIconButton(title: "Save Recipe", systemImage: "checkmark",
+                                detail: "Save the selected edit groups as a reusable edit recipe.",
+                                prominent: true,
                                 showsTitle: true, action: saveRecipe)
                     .keyboardShortcut(.defaultAction)
                     .disabled(state.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.savedGroups.isEmpty)
@@ -290,12 +298,24 @@ struct PasteSpecialSheet: View {
                 .disabled(group == .audio && request.stills == count)
             }
             HStack {
-                LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel, showsTitle: true) {
+                LuttyIconButton(
+                    title: "Cancel",
+                    systemImage: "xmark",
+                    detail: "Close without pasting copied edits.",
+                    role: .cancel,
+                    showsTitle: true
+                ) {
                     EditClipboard.shared.special = nil
                 }
                 .keyboardShortcut(.cancelAction)
                 Spacer()
-                LuttyIconButton(title: "Paste", systemImage: "doc.on.clipboard", prominent: true, showsTitle: true) {
+                LuttyIconButton(
+                    title: "Paste",
+                    systemImage: "doc.on.clipboard",
+                    detail: "Apply the selected copied edit groups to the target items.",
+                    prominent: true,
+                    showsTitle: true
+                ) {
                     workspace.completePasteSpecial(request, groups: form.selected)
                 }
                 .keyboardShortcut(.defaultAction)

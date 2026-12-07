@@ -492,7 +492,7 @@ extension Workspace {
     func setShotPictureDelta(_ value: Double?, for control: ShotPictureDelta.Control,
                              on sectionID: UUID) throws {
         guard isVideo, grade.timeline.keptSectionIDs.contains(sectionID) else {
-            throw LuttyError.message("Move the playhead onto a shot before adjusting its Style Controls.")
+            throw LuttyError.message("Move the playhead onto a shot before editing its Adjustments.")
         }
         var next = grade
         var delta = next.shotGrades.pictureDelta(for: sectionID) ?? ShotPictureDelta()
@@ -538,7 +538,7 @@ extension Workspace {
                     self.grade = next
                 } else {
                     self.endShotPictureGesture()
-                    self.edit(delta.isEmpty ? "Reset Shot Overrides" : "Adjust Shot Style Controls",
+                    self.edit(delta.isEmpty ? "Reset Shot Overrides" : "Edit Shot Adjustments",
                               scope: .styles, grade: next)
                 }
                 if !self.showsShotPictureScope, self.pictureEditScope != .clip {

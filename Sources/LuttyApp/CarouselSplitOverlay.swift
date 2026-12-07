@@ -91,7 +91,7 @@ private struct CarouselSplitCanvas: View {
             let isFocused = focusSlide == index
             let resolved = context.resolve(
                 Text("\(index)")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(LuttyTheme.captionFont.weight(.semibold).monospacedDigit())
                     .foregroundColor(.white)
             )
             let textSize = resolved.measure(in: CGSize(width: 40, height: 20))

@@ -280,10 +280,10 @@ struct CompositePanel: View {
                         .foregroundStyle(LuttyTheme.primary)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
-                        .background(Color.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 3))
+                        .background(Color.black.opacity(0.68), in: RoundedRectangle(cornerRadius: LuttyTheme.microCornerRadius))
                         .padding(3)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                 Text(layout.name)
                     .font(LuttyTheme.captionFont.weight(isSelected ? .semibold : .regular))
                     .foregroundStyle(isSelected ? LuttyTheme.accent : LuttyTheme.secondary)
@@ -442,13 +442,24 @@ struct CompositePanel: View {
                 ), choices: [LuttyChoice("cut", "Cut"), LuttyChoice("crossfade", "Crossfade (0.35s)")])
 
                 HStack(spacing: 8) {
-                    LuttyIconButton(title: "Cut at Playhead", systemImage: "scissors", showsTitle: true) {
+                    LuttyIconButton(
+                        title: "Cut at Playhead",
+                        systemImage: "scissors",
+                        detail: "Split the current scene at the playhead.",
+                        showsTitle: true
+                    ) {
                         composite.cutSceneAtPlayhead()
                     }
                     .disabled(composite.duration <= 0)
 
                     if composite.project.scenes.count > 1 {
-                        LuttyIconButton(title: "Delete", systemImage: "trash", role: .destructive, showsTitle: true) {
+                        LuttyIconButton(
+                            title: "Delete",
+                            systemImage: "trash",
+                            detail: "Remove the selected scene from the timeline.",
+                            role: .destructive,
+                            showsTitle: true
+                        ) {
                             composite.deleteScene(id: scene.id)
                         }
                     }
@@ -473,7 +484,13 @@ struct CompositePanel: View {
             }
 
             HStack(spacing: 6) {
-                LuttyIconButton(title: "Add Source…", systemImage: "plus", prominent: true, showsTitle: true) {
+                LuttyIconButton(
+                    title: "Add Source…",
+                    systemImage: "plus",
+                    detail: "Choose video, photo, or audio files to add to this Composite project.",
+                    prominent: true,
+                    showsTitle: true
+                ) {
                     composite.presentAddSourcesPanel()
                 }
                 LuttyIconButton(
@@ -553,7 +570,13 @@ struct CompositePanel: View {
                         .buttonStyle(LuttyButtonStyle(compact: true))
                         .disabled(abs(source.offsetSeconds) < 0.0005)
                     Spacer(minLength: 0)
-                    LuttyIconButton(title: "Remove", systemImage: "trash", role: .destructive, showsTitle: true) {
+                    LuttyIconButton(
+                        title: "Remove",
+                        systemImage: "trash",
+                        detail: "Remove this source from the Composite project.",
+                        role: .destructive,
+                        showsTitle: true
+                    ) {
                         composite.removeSource(id: source.id)
                     }
                 }
@@ -713,7 +736,8 @@ struct CompositePanel: View {
                         LuttyChoice(true, "Edit Selected"),
                         LuttyChoice(false, "Insert New"),
                     ],
-                    showsTitle: true
+                    showsTitle: true,
+                    detail: { $0 ? "Edit the selected scene’s title card." : "Insert a new title card scene." }
                 )
             }
 
@@ -827,7 +851,13 @@ struct CompositePanel: View {
                     )
 
                 HStack(spacing: 8) {
-                    LuttyIconButton(title: "At Start", systemImage: "text.badge.plus", prominent: true, showsTitle: true) {
+                    LuttyIconButton(
+                        title: "At Start",
+                        systemImage: "text.badge.plus",
+                        detail: "Insert the title card at the start of the timeline.",
+                        prominent: true,
+                        showsTitle: true
+                    ) {
                         let card = cardDraft.makeCard(fallbackSourceID: visualSources.first?.id)
                         composite.insertTitleCard(
                             card,
@@ -836,7 +866,12 @@ struct CompositePanel: View {
                             shiftTimeline: cardDraft.shiftTimeline
                         )
                     }
-                    LuttyIconButton(title: "At Playhead", systemImage: "plus.rectangle", showsTitle: true) {
+                    LuttyIconButton(
+                        title: "At Playhead",
+                        systemImage: "plus.rectangle",
+                        detail: "Insert the title card at the current playhead time.",
+                        showsTitle: true
+                    ) {
                         let card = cardDraft.makeCard(fallbackSourceID: visualSources.first?.id)
                         composite.insertTitleCard(
                             card,
@@ -957,6 +992,10 @@ struct CompositePanel: View {
             }
         }
         .onTapGesture {
+            composite.selectedSourceID = source.id
+        }
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(named: Text("Select \(CompositeWorkspace.displayLabel(for: source))")) {
             composite.selectedSourceID = source.id
         }
     }

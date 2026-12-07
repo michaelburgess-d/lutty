@@ -135,7 +135,7 @@ struct WorkspaceStage: View {
             + "to the selection that Batch applies edits to and exports."
         }
         return VStack(spacing: LuttyTheme.controlSpacing) {
-            Image(systemName: batch ? Page.batch.icon : "photo.on.rectangle.angled").font(.system(size: 34))
+            Image(systemName: batch ? Page.batch.icon : "photo.on.rectangle.angled").font(LuttyTheme.emptyStateGlyphFont)
                 .accessibilityHidden(true)
             Text(message)
                 .foregroundStyle(.secondary)

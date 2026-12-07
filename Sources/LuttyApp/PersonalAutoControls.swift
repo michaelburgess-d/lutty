@@ -132,12 +132,24 @@ struct PersonalAutoReviewSheet: View {
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
-                LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel, showsTitle: true) {
+                LuttyIconButton(
+                    title: "Cancel",
+                    systemImage: "xmark",
+                    detail: "Close without saving remembered tweaks.",
+                    role: .cancel,
+                    showsTitle: true
+                ) {
                     workspace.personalAutoReview = nil
                 }
                 .keyboardShortcut(.cancelAction)
                 Spacer()
-                LuttyIconButton(title: "Save", systemImage: "checkmark", prominent: true, showsTitle: true) {
+                LuttyIconButton(
+                    title: "Save",
+                    systemImage: "checkmark",
+                    detail: "Save these remembered tweaks for future Auto Adjust runs.",
+                    prominent: true,
+                    showsTitle: true
+                ) {
                     workspace.savePersonalAuto(review, includeFallback: options.includeFallback, applyHere: options.applyHere)
                 }
                 .keyboardShortcut(.defaultAction)
@@ -259,6 +271,7 @@ struct PersonalAutoSettings: View {
                                 detail: "Import offsets and replace matching camera, Input Profile and kind preferences.",
                                 action: model.importPreferences)
                 LuttyIconButton(title: "Export Remembered Tweaks", systemImage: "square.and.arrow.up",
+                                detail: "Save your remembered tweaks to a JSON file.",
                                 action: model.exportPreferences)
             }
             Text("Offsets Auto Adjust adds for each camera, Input Profile and kind. Edited files keep their saved offsets until you update them in Styles.")
@@ -295,7 +308,12 @@ struct PersonalAutoSettings: View {
             HStack {
                 Text(title).font(LuttyTheme.bodyFont.weight(.medium))
                 Spacer()
-                LuttyIconButton(title: "Remove Remembered Tweaks for \(title)", systemImage: "trash", role: .destructive) {
+                LuttyIconButton(
+                    title: "Remove Remembered Tweaks for \(title)",
+                    systemImage: "trash",
+                    detail: "Delete the remembered tweaks saved for \(title).",
+                    role: .destructive
+                ) {
                     model.pendingRemoval = entry.key
                 }
             }

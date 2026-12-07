@@ -220,6 +220,9 @@ struct HistoryStatusItem: View {
                 LuttyIconButton(title: count == 0 ? navigation.direction.title :
                                     "\(navigation.direction.title) \(count) \(count == 1 ? "Edit" : "Edits")",
                                 systemImage: navigation.direction == .undo ? "arrow.uturn.backward" : "arrow.uturn.forward",
+                                detail: detail ?? (navigation.direction == .undo
+                                    ? "Undo edits back to the selected point in history."
+                                    : "Redo edits forward to the selected point in history."),
                                 prominent: true,
                                 showsTitle: true) {
                     guard let target = navigation.target else { return }

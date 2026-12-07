@@ -297,6 +297,10 @@ struct PhotoOutputSettingsView: View {
         }
         if workspace.isInstagramStillTarget {
             Toggle("Fit under 8 MB", isOn: $workspace.instagramStillAutoFit)
+                .optionTooltip(
+                    "Fit Under 8 MB",
+                    detail: "Automatically adjust JPEG quality so the exported photo stays under Instagram's 8 MB upload ceiling."
+                )
         }
     }
 
@@ -567,9 +571,21 @@ struct BatchFilesExportControls: View {
                 }
                 if InstagramPreflight.isInstagramPreset(workspace.effectiveBatchPhotoPresetID) {
                     Toggle("Fit under 8 MB", isOn: $session.batchStillAutoFit8MB)
+                        .optionTooltip(
+                            "Fit Under 8 MB",
+                            detail: "Automatically adjust JPEG quality so batch Instagram photo exports stay under 8 MB."
+                        )
                 }
                 Toggle("Include EXIF / Camera Info", isOn: $workspace.batchPhotoIncludeMetadata)
+                    .optionTooltip(
+                        "Include EXIF / Camera Info",
+                        detail: "Preserve camera model, lens, exposure and capture date metadata in exported batch photos."
+                    )
                 Toggle("Strip Location (GPS)", isOn: $workspace.batchPhotoStripGPS)
+                    .optionTooltip(
+                        "Strip Location (GPS)",
+                        detail: "Remove GPS coordinates from exported batch photo metadata for privacy."
+                    )
             } else {
                 BatchGroupedPresetPicker(
                     title: "Video preset",

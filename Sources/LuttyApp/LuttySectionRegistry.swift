@@ -163,6 +163,7 @@ enum LuttySectionRegistry {
 
     private static let styles: [LuttySectionEntry] = [
         .section("styles.library", .page(.looks)),
+        .group("styles.library.suggested", .page(.looks)),
         .group("styles.library.display", .page(.looks)),
         .section("styles.controls", .page(.looks)),
         .section("styles.layers", .page(.looks)),
@@ -225,7 +226,6 @@ enum LuttySectionRegistry {
         .group("export.settings.carousel", .page(.export)),
         .group("export.settings.reelCover", .page(.export)),
         .group("export.settings.frameProcessing", .page(.export)),
-        .group("export.settings.frameProcessing.advanced", .page(.export)),
         .group("export.settings.format", .page(.export)),
         .section("export.sets", .page(.export)),
         .section("export.notes", .page(.export)),
@@ -318,7 +318,6 @@ enum LuttySectionRegistry {
         .section("batch.match", .page(.batch)),
         .section("batch.export", .page(.batch)),
         .group("batch.export.frameProcessing", .page(.batch)),
-        .group("batch.export.frameProcessing.advanced", .page(.batch)),
     ]
 
     private static let generation: [LuttySectionEntry] = [

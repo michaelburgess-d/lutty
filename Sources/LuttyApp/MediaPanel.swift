@@ -163,7 +163,12 @@ struct MediaPanel: View {
                 Spacer(minLength: 0)
             }
             if workspace.matroskaOpenFailed {
-                LuttyIconButton(title: "Retry Opening MKV", systemImage: "arrow.clockwise", action: workspace.retryMatroska)
+                LuttyIconButton(
+                    title: "Retry Opening MKV",
+                    systemImage: "arrow.clockwise",
+                    detail: "Retry reading the Matroska file with FFmpeg.",
+                    action: workspace.retryMatroska
+                )
             }
             LuttyDisclosure("Folder Settings", id: "media.library.settings",
                             detail: folderSettingsDetail,
@@ -205,7 +210,9 @@ struct MediaPanel: View {
                 .disabled(workspace.selection == nil)
                 .optionTooltip(
                     "Find Similar",
-                    detail: "Show photos and clips visually similar to the selected item.",
+                    detail: workspace.selection == nil
+                        ? "Select a photo or video first."
+                        : "Show photos and clips visually similar to the selected item.",
                     action: .findSimilar
                 )
                 .accessibilityLabel("Find similar media")
@@ -796,7 +803,7 @@ private struct MediaTile: View {
                             .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                     } else {
                         Image(systemName: GradeEngine.isVideo(url) ? "film" : "photo")
-                            .font(.system(size: 14))
+                            .font(LuttyTheme.secondaryFont)
                             .foregroundStyle(LuttyTheme.secondary)
                     }
                 }
@@ -940,7 +947,7 @@ private struct MediaTile: View {
             workspace.toggleSelection(url, extends: MediaTileClick.modifiers().contains(.shift), shown: shown)
         } label: {
             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 13, weight: .semibold))
+                .font(LuttyTheme.secondaryFont.weight(.semibold))
                 .foregroundStyle(selected ? Color.accentColor : .white)
                 .background(Color.black.opacity(0.65), in: Circle())
                 .padding(3)
@@ -948,6 +955,10 @@ private struct MediaTile: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(selected ? "Deselect" : "Select"): \(workspace.mediaTitle(url))")
+        .optionTooltip(
+            selected ? "Deselect Item" : "Select Item",
+            detail: "Toggle this file in the selection without changing the preview. Shift-click selects a range."
+        )
     }
 }
 

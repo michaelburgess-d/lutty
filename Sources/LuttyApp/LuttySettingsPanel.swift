@@ -1029,6 +1029,7 @@ struct LuttySettingsPanel: View {
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: LuttyTheme.rowSpacing) {
                         LuttyIconButton(title: "Replace Binding", systemImage: "checkmark",
+                                        detail: "Assign this shortcut here and clear the conflicting binding.",
                                         prominent: true, showsTitle: true) {
                             var profile = settings.shortcuts
                             for conflict in assignment.conflicts { profile.set(nil, for: conflict) }
@@ -1037,7 +1038,9 @@ struct LuttySettingsPanel: View {
                             settings.shortcuts = profile
                             model.pendingConflict = nil
                         }
-                        LuttyIconButton(title: "Cancel", systemImage: "xmark", showsTitle: true) {
+                        LuttyIconButton(title: "Cancel", systemImage: "xmark",
+                                        detail: "Keep the existing shortcut bindings unchanged.",
+                                        showsTitle: true) {
                             model.pendingConflict = nil
                         }
                     }
@@ -1251,6 +1254,7 @@ struct LuttySettingsPanel: View {
                 .buttonStyle(.plain)
                 .fixedSize()
                 .accessibilityLabel("More global cue options for \(action.title)")
+                .optionTooltip("More Global Cue Options", detail: "Record, disable, or reset this global cue key.")
             }
         }
         .frame(minHeight: 30)

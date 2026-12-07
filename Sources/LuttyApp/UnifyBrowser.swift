@@ -199,6 +199,7 @@ struct UnifyBrowser: View {
                     LuttyIconButton(
                         title: "Open Folder…",
                         systemImage: "folder",
+                        detail: "Choose another folder of photos and videos to open in Lutty.",
                         shortcut: .openFolder,
                         showsTitle: true,
                         action: workspace.openFolder
@@ -262,6 +263,7 @@ struct UnifyBrowser: View {
                     LuttyIconButton(
                         title: "Open Folder…",
                         systemImage: "folder",
+                        detail: "Choose a folder of photos and videos to build a Unify reel.",
                         shortcut: .openFolder,
                         prominent: true,
                         showsTitle: true,
@@ -280,6 +282,7 @@ struct UnifyBrowser: View {
                     LuttyIconButton(
                         title: "Go to Media",
                         systemImage: Page.media.icon,
+                        detail: "Switch to the Media tab to browse and select files.",
                         shortcut: .mediaTab,
                         showsTitle: true
                     ) {
@@ -540,7 +543,12 @@ private struct UnifyPreview: View {
                     unify.retry()
                 }
                 if unify.soundtrackIssue != nil {
-                    LuttyIconButton(title: "Remove Soundtrack", systemImage: "xmark", showsTitle: true) {
+                    LuttyIconButton(
+                        title: "Remove Soundtrack",
+                        systemImage: "xmark",
+                        detail: "Clear the soundtrack from this Unify reel.",
+                        showsTitle: true
+                    ) {
                         unify.options.audio.soundtrack = nil
                     }
                 }
@@ -595,7 +603,12 @@ private struct UnifyPreview: View {
                     unify.retry()
                 }
                 if unify.soundtrackIssue != nil {
-                    LuttyIconButton(title: "Remove Soundtrack", systemImage: "xmark", showsTitle: true) {
+                    LuttyIconButton(
+                        title: "Remove Soundtrack",
+                        systemImage: "xmark",
+                        detail: "Clear the soundtrack from this Unify reel.",
+                        showsTitle: true
+                    ) {
                         unify.options.audio.soundtrack = nil
                     }
                 }

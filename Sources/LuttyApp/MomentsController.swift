@@ -477,7 +477,7 @@ final class MomentsController: ObservableObject {
                 summary = "Cancelled"
                 job?.finish(state: .cancelled)
             } else if failedCount == specs.count {
-                summary = "Could not analyze moments for \(specs.count == 1 ? specs[0].url.lastPathComponent : "these clips")."
+                summary = "Could not analyse moments for \(specs.count == 1 ? specs[0].url.lastPathComponent : "these clips")."
                 job?.finish(state: .failed, detail: summary)
                 self.workspace?.status = summary
             } else {
@@ -487,7 +487,7 @@ final class MomentsController: ObservableObject {
                         ? "No automatic moments found in \(specs[0].url.lastPathComponent)."
                         : (count == 1 ? "Found 1 moment." : "Found \(count) moments.")
                 } else {
-                    summary = "Analyzed \(specs.count - failedCount) of \(specs.count) clips (\(totalFound) suggested moments)."
+                    summary = "Analysed \(specs.count - failedCount) of \(specs.count) clips (\(totalFound) suggested moments)."
                 }
                 job?.finish(state: .completed, detail: summary)
                 self.workspace?.status = summary

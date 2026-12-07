@@ -272,7 +272,7 @@ struct RecordLayoutEditorCanvas: View {
                     .offset(x: hoveredLayer.rect.minX, y: hoveredLayer.rect.minY)
                     .allowsHitTesting(false)
                 } else {
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
                         .strokeBorder(LuttyTheme.accent, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
                         .background(LuttyTheme.accent.opacity(0.08))
                         .allowsHitTesting(false)
@@ -419,7 +419,7 @@ struct RecordLayoutEditorCanvas: View {
                 .padding(.vertical, 2)
                 .background(
                     (layer.isLocked ? Color.gray : LuttyTheme.accent).opacity(0.92),
-                    in: RoundedRectangle(cornerRadius: 4)
+                    in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                 )
                 .offset(x: 4, y: 4)
                 .allowsHitTesting(false)
@@ -427,6 +427,12 @@ struct RecordLayoutEditorCanvas: View {
         }
         .frame(width: max(1, layer.rect.width), height: max(1, layer.rect.height))
         .onTapGesture {
+            guard studio.isEditable else { return }
+            studio.onSelectPart(layer.id)
+        }
+        .accessibilityLabel(layer.name)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction {
             guard studio.isEditable else { return }
             studio.onSelectPart(layer.id)
         }

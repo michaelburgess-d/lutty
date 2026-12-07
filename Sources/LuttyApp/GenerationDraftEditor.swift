@@ -241,7 +241,8 @@ struct GenerationReferences: View {
             }
             .accessory {
                 if details.maximumReferences > 0 {
-                    LuttyIconButton(title: "Choose Reference Files", systemImage: "paperclip") {
+                    LuttyIconButton(title: "Choose Reference Files", systemImage: "paperclip",
+                                    detail: "Attach reference images from disk for this generation.") {
                         model.activate(draft)
                         draft.choosingReferences = true
                     }
@@ -273,7 +274,8 @@ struct GenerationReferences: View {
                             choices: details.referenceRoles.map { .init($0, $0.title) }, showsTitle: false)
                     .fixedSize()
             }
-            LuttyIconButton(title: "Remove \(file.lastPathComponent)", systemImage: "xmark.circle") {
+            LuttyIconButton(title: "Remove \(file.lastPathComponent)", systemImage: "xmark.circle",
+                            detail: "Detach this reference file from the generation draft.") {
                 draft.references.removeAll { $0.file == file }
             }
         }

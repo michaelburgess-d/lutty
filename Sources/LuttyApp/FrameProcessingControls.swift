@@ -696,24 +696,18 @@ struct MotionFrameFXControls: View {
 
             LuttyRowNote(captionText)
 
-            HStack(spacing: 6) {
+            LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                 previewLoopButton
-                Spacer(minLength: 4)
                 liveModeMenu
             }
 
             if case let .failed(reason) = preview.loopState {
-                HStack(spacing: 6) {
-                    Label(reason, systemImage: "exclamationmark.triangle")
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.warning)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Button("Retry") {
-                        preview.startLoopRender(workspace: workspace)
-                    }
-                    .buttonStyle(LuttyLinkButtonStyle())
-                }
+                LuttyBanner(
+                    severity: .warning,
+                    message: reason,
+                    actionTitle: "Retry",
+                    action: { preview.startLoopRender(workspace: workspace) }
+                )
             }
         }
         .resetAction(
@@ -772,7 +766,12 @@ struct MotionFrameFXControls: View {
     }
 
     private var liveModeMenu: some View {
-        Menu {
+        LuttyTitleMenu(
+            "Live FX: \(preview.mode.title)",
+            isActive: preview.mode != .off,
+            detail: "Controls when frame effects render in the viewer. Paused frame updates after you stop scrubbing.",
+            accessibilityLabel: "Frame effects preview mode"
+        ) {
             ForEach(FrameFXPreviewMode.availableCases) { option in
                 Button {
                     preview.mode = option
@@ -785,18 +784,9 @@ struct MotionFrameFXControls: View {
                     }
                 }
             }
-        } label: {
-            Text("Live FX: \(preview.mode.title)")
-                .font(LuttyTheme.captionFont)
-                .lineLimit(1)
         }
-        .menuStyle(.borderlessButton)
         .fixedSize()
-        .accessibilityLabel("Frame effects preview mode")
-        .optionTooltip(
-            "Live Frame FX",
-            detail: "Controls when frame effects render in the viewer. Paused frame updates after you stop scrubbing."
-        )
+        .accessibilityValue(preview.mode.title)
     }
 
     private var captionText: String {
@@ -920,7 +910,7 @@ struct FrameProcessingEstimateReadout: View {
                         message: "Estimated render exceeds 5 minutes on this Mac.",
                         systemImage: "clock.badge.exclamationmark"
                     )
-                    HStack(spacing: 6) {
+                    LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                         if quality == .highQuality, let onSwitchToBalanced {
                             LuttyIconButton(
                                 title: "Switch to Balanced",
@@ -1055,6 +1045,11 @@ struct ExportFrameProcessingControls: View {
         return [.init(nil, "Source (\(ExportFrameProcessing.formatFPS(sourceFPS)) fps)")] + mapped
     }
 
+    private var isAtDefault: Bool {
+        workspace.exportFrameProcessing == ExportFrameProcessing()
+            && (!baseTarget.isCustomPreset || workspace.customExport.targetFps == "source")
+    }
+
     var body: some View {
         LuttyDisclosure(
             "Frame Processing",
@@ -1085,11 +1080,33 @@ struct ExportFrameProcessingControls: View {
                     enhanceResolutionControls
                 }
 
-                if !showsFrameRateMode && !showsEnhanceResolution {
+                if showsFrameRateMode || showsEnhanceResolution {
+                    LuttyPicker(
+                        "Quality",
+                        selection: $workspace.exportFrameProcessing.quality,
+                        choices: [
+                            .init(.balanced, "Balanced"),
+                            .init(.highQuality, "High Quality"),
+                        ],
+                        accessibilityTitle: "Frame processing quality"
+                    )
+                    .optionTooltip(
+                        "Processing Quality",
+                        detail: "High Quality improves edge coherence on complex motion at roughly 1.6× render time."
+                    )
+                } else {
                     LuttyRowNote("Choose a different target frame rate or an upscaling preset (e.g. YouTube 4K) to unlock optical-flow conversion and super resolution. On-device.")
                 }
-
-                advancedDisclosure
+            }
+        }
+        .resetAction(
+            title: "Reset Frame Processing",
+            detail: "Restore default frame rate conversion, resolution enhancement and quality settings.",
+            disabled: isAtDefault
+        ) {
+            workspace.exportFrameProcessing = ExportFrameProcessing()
+            if baseTarget.isCustomPreset {
+                workspace.customExport.targetFps = "source"
             }
         }
         .accessibilityIdentifier("lutty.export.frameProcessing")
@@ -1104,22 +1121,30 @@ struct ExportFrameProcessingControls: View {
         let headerLabel = fpsDiffers
             ? "Frame rate (\(ExportFrameProcessing.formatFPS(sourceFPS)) → \(targetText) fps)"
             : "Frame rate"
-        let smoothTitle = caps.frameRateConversion.available ? "Smooth (Optical Flow)" : "Frame Blend"
+        let smoothTitle = caps.frameRateConversion.available ? "Optical Flow" : "Frame Blend"
+        let smoothDetail = caps.frameRateConversion.available
+            ? "Synthesises intermediate frames using optical flow for smoother motion. On-device."
+            : "Blends adjacent frames to smooth frame-rate conversion on this Mac. On-device."
         VStack(alignment: .leading, spacing: 4) {
             Text(headerLabel)
                 .font(LuttyTheme.secondaryFont.weight(.medium))
                 .foregroundStyle(LuttyTheme.primary)
-            Picker("Export frame rate conversion mode", selection: $workspace.exportFrameProcessing.frameRateMode) {
-                Text("Preserve Cadence").tag(FrameRateConversionMode.cadence)
-                Text(smoothTitle).tag(FrameRateConversionMode.opticalFlow)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            .accessibilityLabel("Export frame rate conversion mode")
-            .optionTooltip(
-                "Frame Rate Conversion",
-                detail: "Preserve Cadence keeps native timing with drop/repeat. Smooth synthesizes intermediate frames using optical flow. On-device."
+            LuttySegments(
+                title: "Export frame rate conversion mode",
+                selection: $workspace.exportFrameProcessing.frameRateMode,
+                choices: [
+                    .init(.cadence, "Cadence"),
+                    .init(.opticalFlow, smoothTitle),
+                ],
+                showsTitle: true,
+                detail: { mode in
+                    switch mode {
+                    case .cadence:
+                        "Preserves native cadence by dropping or repeating whole frames without synthesis. On-device."
+                    case .opticalFlow:
+                        smoothDetail
+                    }
+                }
             )
             if !caps.frameRateConversion.available && workspace.exportFrameProcessing.frameRateMode == .opticalFlow {
                 LuttyRowNote("Optical flow requires macOS 15.4 on Apple silicon. Using Frame Blend fallback.")
@@ -1131,31 +1156,24 @@ struct ExportFrameProcessingControls: View {
     private var enhanceResolutionControls: some View {
         let label = resolutionUpgradeLabel
         VStack(alignment: .leading, spacing: 5) {
-            Toggle(label, isOn: $workspace.exportFrameProcessing.enhanceResolution)
-                .accessibilityLabel("Enhance resolution")
-                .optionTooltip(
-                    "Enhance Resolution",
-                    detail: "Uses on-device super resolution before final scaling instead of standard upscaling."
-                )
-                .tutorialTarget(.enhanceResolution)
+            LuttyToggleRow(
+                title: label,
+                isOn: $workspace.exportFrameProcessing.enhanceResolution,
+                tooltipTitle: "Enhance Resolution",
+                detail: "Uses on-device super resolution before final scaling instead of standard upscaling."
+            )
+            .accessibilityLabel("Enhance resolution")
+            .tutorialTarget(.enhanceResolution)
             if workspace.exportFrameProcessing.enhanceResolution {
                 if !isUpscaling {
                     LuttyRowNote("Already at or above output size — Super Resolution skips automatically.")
                 } else if !caps.superResolution.available {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Label("Super Resolution requires macOS 26 on Apple silicon.", systemImage: "exclamationmark.triangle")
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.warning)
-                            .fixedSize(horizontal: false, vertical: true)
-                        LuttyIconButton(
-                            title: "Use Standard Scaling",
-                            systemImage: "arrow.up.left.and.arrow.down.right",
-                            detail: "Switch back to standard Lanczos scaling so this export can run.",
-                            showsTitle: true
-                        ) {
-                            workspace.exportFrameProcessing.enhanceResolution = false
-                        }
-                    }
+                    LuttyBanner(
+                        severity: .warning,
+                        message: "Super Resolution requires macOS 26 on Apple silicon.",
+                        actionTitle: "Use Standard Scaling",
+                        action: { workspace.exportFrameProcessing.enhanceResolution = false }
+                    )
                 } else if workspace.superResolutionAssetStatus != "ready" {
                     SuperResolutionAssetBanner(
                         workspace: workspace,
@@ -1178,30 +1196,6 @@ struct ExportFrameProcessingControls: View {
             return "Enhance Resolution (\(srcTag) → \(dstTag))"
         }
         return "Enhance Resolution"
-    }
-
-    private var advancedDisclosure: some View {
-        let qualityTitle = workspace.exportFrameProcessing.quality == .highQuality ? "High Quality" : "Balanced"
-        return LuttyDisclosure(
-            "Advanced",
-            id: "export.settings.frameProcessing.advanced",
-            detail: "Quality: \(qualityTitle)",
-            level: .group
-        ) {
-            LuttyPicker(
-                "Quality",
-                selection: $workspace.exportFrameProcessing.quality,
-                choices: [
-                    .init(.balanced, "Balanced"),
-                    .init(.highQuality, "High Quality"),
-                ],
-                accessibilityTitle: "Frame processing quality"
-            )
-            .optionTooltip(
-                "Processing Quality",
-                detail: "High Quality improves edge coherence on complex motion at roughly 1.6× render time."
-            )
-        }
     }
 
     private static func resolutionTag(height: Int) -> String {
@@ -1243,48 +1237,52 @@ struct BatchFrameProcessingControls: View {
             revealed: !workspace.batchFrameProcessing.isDefault
         ) {
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                let smoothTitle = caps.frameRateConversion.available ? "Smooth (Optical Flow)" : "Frame Blend"
+                let smoothTitle = caps.frameRateConversion.available ? "Optical Flow" : "Frame Blend"
+                let smoothDetail = caps.frameRateConversion.available
+                    ? "Synthesises intermediate frames using optical flow for video clips whose source rate differs from the export target rate. On-device."
+                    : "Blends adjacent frames for video clips whose source rate differs from the export target rate. On-device."
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Frame rate conversion")
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                         .foregroundStyle(LuttyTheme.primary)
-                    Picker("Export frame rate conversion mode", selection: $workspace.batchFrameProcessing.frameRateMode) {
-                        Text("Preserve Cadence").tag(FrameRateConversionMode.cadence)
-                        Text(smoothTitle).tag(FrameRateConversionMode.opticalFlow)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .accessibilityLabel("Export frame rate conversion mode")
-                    .optionTooltip(
-                        "Frame Rate Conversion",
-                        detail: "Applies to video clips whose source rate differs from the export target rate. Clips already at the target rate pass through untouched. On-device."
+                    LuttySegments(
+                        title: "Export frame rate conversion mode",
+                        selection: $workspace.batchFrameProcessing.frameRateMode,
+                        choices: [
+                            .init(.cadence, "Cadence"),
+                            .init(.opticalFlow, smoothTitle),
+                        ],
+                        showsTitle: true,
+                        detail: { mode in
+                            switch mode {
+                            case .cadence:
+                                "Preserves native cadence for video clips whose source rate differs from the export target rate. Clips already at the target rate pass through untouched. On-device."
+                            case .opticalFlow:
+                                smoothDetail
+                            }
+                        }
                     )
+                    if !caps.frameRateConversion.available && workspace.batchFrameProcessing.frameRateMode == .opticalFlow {
+                        LuttyRowNote("Optical flow requires macOS 15.4 on Apple silicon. Using Frame Blend fallback.")
+                    }
                 }
 
-                Toggle("Enhance Resolution (upscales only)", isOn: $workspace.batchFrameProcessing.enhanceResolution)
-                    .accessibilityLabel("Enhance resolution")
-                    .optionTooltip(
-                        "Enhance Resolution",
-                        detail: "Uses on-device super resolution on video clips smaller than the target preset size. Larger clips skip it automatically."
-                    )
+                LuttyToggleRow(
+                    title: "Enhance Resolution (upscales only)",
+                    isOn: $workspace.batchFrameProcessing.enhanceResolution,
+                    tooltipTitle: "Enhance Resolution",
+                    detail: "Uses on-device super resolution on video clips smaller than the target preset size. Larger clips skip it automatically."
+                )
+                .accessibilityLabel("Enhance resolution")
 
                 if workspace.batchFrameProcessing.enhanceResolution {
                     if !caps.superResolution.available {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Label("Super Resolution requires macOS 26 on Apple silicon.", systemImage: "exclamationmark.triangle")
-                                .font(LuttyTheme.secondaryFont)
-                                .foregroundStyle(LuttyTheme.warning)
-                                .fixedSize(horizontal: false, vertical: true)
-                            LuttyIconButton(
-                                title: "Use Standard Scaling",
-                                systemImage: "arrow.up.left.and.arrow.down.right",
-                                detail: "Use standard Lanczos scaling for batch upscales.",
-                                showsTitle: true
-                            ) {
-                                workspace.batchFrameProcessing.enhanceResolution = false
-                            }
-                        }
+                        LuttyBanner(
+                            severity: .warning,
+                            message: "Super Resolution requires macOS 26 on Apple silicon.",
+                            actionTitle: "Use Standard Scaling",
+                            action: { workspace.batchFrameProcessing.enhanceResolution = false }
+                        )
                     } else if workspace.superResolutionAssetStatus != "ready" {
                         SuperResolutionAssetBanner(
                             workspace: workspace,
@@ -1293,30 +1291,29 @@ struct BatchFrameProcessingControls: View {
                     }
                 }
 
-                let qualityTitle = workspace.batchFrameProcessing.quality == .highQuality ? "High Quality" : "Balanced"
-                LuttyDisclosure(
-                    "Advanced",
-                    id: "batch.export.frameProcessing.advanced",
-                    detail: "Quality: \(qualityTitle)",
-                    level: .group
-                ) {
-                    LuttyPicker(
-                        "Quality",
-                        selection: $workspace.batchFrameProcessing.quality,
-                        choices: [
-                            .init(.balanced, "Balanced"),
-                            .init(.highQuality, "High Quality"),
-                        ],
-                        accessibilityTitle: "Frame processing quality"
-                    )
-                    .optionTooltip(
-                        "Processing Quality",
-                        detail: "High Quality improves edge coherence on complex motion at roughly 1.6× render time."
-                    )
-                }
+                LuttyPicker(
+                    "Quality",
+                    selection: $workspace.batchFrameProcessing.quality,
+                    choices: [
+                        .init(.balanced, "Balanced"),
+                        .init(.highQuality, "High Quality"),
+                    ],
+                    accessibilityTitle: "Frame processing quality"
+                )
+                .optionTooltip(
+                    "Processing Quality",
+                    detail: "High Quality improves edge coherence on complex motion at roughly 1.6× render time."
+                )
 
                 LuttyRowNote("Applies only to video clips where upscaling or frame-rate conversion is needed. On-device.")
             }
+        }
+        .resetAction(
+            title: "Reset Frame Processing",
+            detail: "Restore default batch frame rate conversion, resolution enhancement and quality settings.",
+            disabled: workspace.batchFrameProcessing == ExportFrameProcessing()
+        ) {
+            workspace.batchFrameProcessing = ExportFrameProcessing()
         }
         .accessibilityIdentifier("lutty.batch.frameProcessing")
         .onAppear {
@@ -1342,9 +1339,7 @@ private struct SuperResolutionAssetBanner: View {
                         .foregroundStyle(LuttyTheme.secondary)
                 }
                 HStack(spacing: 6) {
-                    Text("Downloading Apple Super Resolution asset…")
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
+                    LuttyRowNote("Downloading Apple Super Resolution asset…", font: LuttyTheme.captionFont)
                     Spacer(minLength: 4)
                     LuttyIconButton(
                         title: "Cancel",
@@ -1357,18 +1352,12 @@ private struct SuperResolutionAssetBanner: View {
                 }
             } else {
                 if let error = workspace.superResolutionDownloadError {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.warning)
-                        .fixedSize(horizontal: false, vertical: true)
+                    LuttyBanner(severity: .warning, message: error)
                 } else {
                     Text("Super Resolution model needed")
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                         .foregroundStyle(LuttyTheme.primary)
-                    Text("Apple manages this on-device asset automatically. Download size is not published.")
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    LuttyRowNote("Apple manages this on-device asset automatically. Download size is not published.", font: LuttyTheme.captionFont)
                 }
                 LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                     LuttyIconButton(

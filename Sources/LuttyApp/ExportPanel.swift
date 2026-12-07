@@ -904,15 +904,20 @@ struct ExportPanel: View {
                     .optionTooltip("Fill Colour", detail: "The colour around the picture when its shape differs from the output frame.")
                 }
                 if workspace.exportFill == .matte {
-                    VStack(alignment: .leading, spacing: 2) {
-                        LuttySliderHeader(title: "Matte border",
-                                          value: workspace.exportMatteWidth.formatted(.percent.precision(.fractionLength(0))))
-                        Slider(value: matteWidth, in: 0...0.2) { Text("Matte border") }
-                            .labelsHidden()
-                            .accessibilityValue(workspace.exportMatteWidth.formatted(.percent.precision(.fractionLength(0))))
-                            .sliderReset("Matte border", value: $workspace.exportMatteWidth,
-                                         to: ProductionExport.defaultMatteWidth)
-                    }
+                    LuttySlider(
+                        title: "Matte border",
+                        value: matteWidth,
+                        range: 0...0.2,
+                        step: 0.01,
+                        readout: workspace.exportMatteWidth.formatted(.percent.precision(.fractionLength(0))),
+                        resetTo: ProductionExport.defaultMatteWidth,
+                        accessibilityTitle: "Matte border",
+                        defaultLabel: ProductionExport.defaultMatteWidth.formatted(.percent.precision(.fractionLength(0)))
+                    )
+                    .optionTooltip(
+                        "Matte Border",
+                        detail: "Width of the matte border around the picture as a percentage of the frame."
+                    )
                     LuttyFormRow("Matte colour") {
                         ColorPicker("Matte colour", selection: matteColor, supportsOpacity: false).labelsHidden()
                     }
@@ -926,12 +931,24 @@ struct ExportPanel: View {
     private var privacyControls: some View {
         if workspace.outputsStillInExportInspector {
             Toggle("Include EXIF / Camera Info", isOn: $workspace.exportIncludeMetadata)
+                .optionTooltip(
+                    "Include EXIF / Camera Info",
+                    detail: "Preserve camera model, lens, shutter speed, ISO and capture date metadata in the exported photo."
+                )
             Toggle("Strip Location (GPS)", isOn: Binding(
                 get: { !workspace.exportLocation },
                 set: { workspace.exportLocation = !$0 }
             ))
+            .optionTooltip(
+                "Strip Location (GPS)",
+                detail: "Remove GPS coordinates from exported photo metadata for privacy."
+            )
         } else {
             Toggle("Include Location", isOn: $workspace.exportLocation)
+                .optionTooltip(
+                    "Include Location",
+                    detail: "Keep GPS location metadata in the exported video file."
+                )
         }
     }
 

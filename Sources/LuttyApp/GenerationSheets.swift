@@ -88,7 +88,12 @@ struct GenerationReviewSheet: View {
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Spacer()
-                LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel) { dismiss() }
+                LuttyIconButton(
+                    title: "Cancel",
+                    systemImage: "xmark",
+                    detail: "Close without submitting this generation request.",
+                    role: .cancel
+                ) { dismiss() }
                 Button("Approve and Generate") {
                     submit(quote)
                     dismiss()
@@ -132,7 +137,12 @@ struct GenerationKeySheet: View {
                 HStack {
                     Button("From gopass", systemImage: "lock") { connectFromGopass() }.disabled(busy)
                     if let lookup = draft.lookup {
-                        LuttyIconButton(title: "Cancel Lookup", systemImage: "xmark", role: .cancel) { lookup.cancel() }
+                        LuttyIconButton(
+                            title: "Cancel Lookup",
+                            systemImage: "xmark",
+                            detail: "Stop reading the OpenRouter API key from gopass.",
+                            role: .cancel
+                        ) { lookup.cancel() }
                     }
                 }
                 Text("Lutty looks for `lutty/openrouter-api-key` first, then `openrouter/api-key`. Each authenticated request reads directly from gopass. Lutty only remembers your source choice.")
@@ -150,19 +160,39 @@ struct GenerationKeySheet: View {
             if let message = model.message { Text(message).font(.callout).foregroundStyle(.secondary) }
             HStack {
                 if model.credentialSource != .disconnected {
-                    LuttyIconButton(title: model.credentialSource == .gopass ? "Disconnect gopass" : "Forget Key",
-                                    systemImage: "trash", role: .destructive) { updateKey(nil) }
+                    LuttyIconButton(
+                        title: model.credentialSource == .gopass ? "Disconnect gopass" : "Forget Key",
+                        systemImage: "trash",
+                        detail: model.credentialSource == .gopass
+                            ? "Stop using gopass for OpenRouter API requests."
+                            : "Remove the saved OpenRouter API key from macOS Keychain.",
+                        role: .destructive
+                    ) { updateKey(nil) }
                         .disabled(busy)
                 }
                 if model.hasCredential {
-                    LuttyIconButton(title: "Check Remote Cap", systemImage: "gauge.medium") {
+                    LuttyIconButton(
+                        title: "Check Remote Cap",
+                        systemImage: "gauge.medium",
+                        detail: "Fetch the current spending limit and remaining balance for this API key."
+                    ) {
                         Task { await model.refreshKeyUsage() }
                     }
                     .disabled(busy)
                 }
                 Spacer()
-                LuttyIconButton(title: "Done", systemImage: "xmark", role: .cancel) { dismiss() }
-                LuttyIconButton(title: "Save Key", systemImage: "checkmark", prominent: true) {
+                LuttyIconButton(
+                    title: "Done",
+                    systemImage: "xmark",
+                    detail: "Close this OpenRouter key sheet.",
+                    role: .cancel
+                ) { dismiss() }
+                LuttyIconButton(
+                    title: "Save Key",
+                    systemImage: "checkmark",
+                    detail: "Save this OpenRouter API key in macOS Keychain.",
+                    prominent: true
+                ) {
                     updateKey(draft.key.trimmingCharacters(in: .whitespacesAndNewlines))
                 }
                     .disabled(draft.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
@@ -229,8 +259,18 @@ struct GenerationBudgetSheet: View {
             if let message = model.message { Text(message).font(.callout).foregroundStyle(.secondary) }
             HStack {
                 Spacer()
-                LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel) { dismiss() }
-                LuttyIconButton(title: "Save Budget", systemImage: "checkmark", prominent: true) {
+                LuttyIconButton(
+                    title: "Cancel",
+                    systemImage: "xmark",
+                    detail: "Close without changing local generation spending limits.",
+                    role: .cancel
+                ) { dismiss() }
+                LuttyIconButton(
+                    title: "Save Budget",
+                    systemImage: "checkmark",
+                    detail: "Save these local per-job and rolling-period spending limits.",
+                    prominent: true
+                ) {
                     let budget = GenerationBudget(perJobUSD: amount(draft.perJob), periodUSD: amount(draft.period), periodDays: draft.days)
                     Task { if await model.updateBudget(budget) { dismiss() } }
                 }

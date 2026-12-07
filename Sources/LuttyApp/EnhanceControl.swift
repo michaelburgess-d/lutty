@@ -193,8 +193,18 @@ private struct EnhancePopover: View {
                 }
                 .buttonStyle(LuttyLinkButtonStyle())
                 Spacer()
-                LuttyIconButton(title: chips.isEmpty ? "Enhance" : "Enhance Again", systemImage: "wand.and.rays",
-                                shortcut: .enhance, prominent: true, showsTitle: true) {
+                LuttyIconButton(
+                    title: chips.isEmpty ? "Enhance" : "Enhance Again",
+                    systemImage: "wand.and.rays",
+                    detail: model.effectiveUnavailableReason ?? (
+                        chips.isEmpty
+                            ? "Run your chosen automatic corrections on this file in one undoable step."
+                            : "Re-run your chosen automatic corrections on this file in one undoable step."
+                    ),
+                    shortcut: .enhance,
+                    prominent: true,
+                    showsTitle: true
+                ) {
                     onRunFromPopover()
                 }
                 .disabled(!model.canRun)
@@ -334,7 +344,6 @@ struct EnhanceSettings: View {
                 }
             }
         ))
-        .toggleStyle(.checkbox)
         .accessibilityHint(Self.detail(step, video: video))
     }
 }

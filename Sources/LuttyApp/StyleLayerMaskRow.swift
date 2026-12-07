@@ -175,7 +175,6 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                 .optionTooltip("Mask", detail: "Choose what this style layer affects. Smart masks run on this Mac.")
 
             actionRow
-                .disabled(layer.mask == .whole)
                 .opacity(layer.mask == .whole ? LuttyTheme.disabledOpacity : 1)
 
             if showsClickDownloadPrompt {
@@ -207,6 +206,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             }
 
             if hasTaskSpecificControls {
+                let isDepthRangeDefault = (layer.smartMask?.depthRange ?? DepthMaskRange()) == DepthMaskRange()
                 LuttyDisclosure(taskControlsTitle, id: "styles.mask.controls", level: .group, revealed: isObjectPicking || isCorrectingObject) {
                     if isDepthLayer {
                         depthRangeControls
@@ -218,10 +218,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
 
                     if isClickLayer, samReady, (layer.smartMask?.prompts.isEmpty ?? true),
                        session.trackingProgress[layer.id] == nil {
-                        Text("Click an object in the preview to mask it. ⌥-click to exclude, or drag a box.")
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        LuttyRowNote("Click an object in the preview to mask it. ⌥-click to exclude, or drag a box.")
                             .accessibilityLabel("Click mask instructions")
                     }
 
@@ -251,6 +248,14 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                             LuttyRowNote("People count changes in this shot — chips use the first frame.")
                         }
                     }
+                }
+                .resetAction(
+                    title: "Reset Depth Range",
+                    detail: "Reset Near, Far and Falloff to default depth bounds. ⌘Z restores them.",
+                    target: "default depth bounds",
+                    disabled: !isDepthLayer || isDepthRangeDefault
+                ) {
+                    context.setDepthRange(layer.id, DepthMaskRange())
                 }
             }
 
@@ -326,7 +331,10 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
 
     private var clickDownloadCard: some View {
         let state = models.availability(CoreMLSAM2Backend.manifestModelID)
-        let isDownloading: Bool = if case .active = state { true } else { false }
+        let hidesExternalFallback: Bool = switch state {
+        case .active, .unsupported: true
+        default: false
+        }
         return VStack(alignment: .leading, spacing: 6) {
             InlineModelDownloadPrompt(
                 modelID: CoreMLSAM2Backend.manifestModelID,
@@ -342,7 +350,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                     context.choose(layerID, .subject)
                 }
             )
-            if !isDownloading {
+            if !hidesExternalFallback {
                 Button {
                     context.dismissClickDownload(layer.id)
                     context.choose(layer.id, .subject)
@@ -359,7 +367,10 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
 
     private var depthDownloadCard: some View {
         let state = models.availability(CoreMLDepthBackend.manifestModelID)
-        let isDownloading: Bool = if case .active = state { true } else { false }
+        let hidesExternalFallback: Bool = switch state {
+        case .active, .unsupported: true
+        default: false
+        }
         return VStack(alignment: .leading, spacing: 6) {
             InlineModelDownloadPrompt(
                 modelID: CoreMLDepthBackend.manifestModelID,
@@ -375,7 +386,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                     context.choose(layerID, .subject)
                 }
             )
-            if !isDownloading {
+            if !hidesExternalFallback {
                 Button {
                     context.dismissDepthDownload(layer.id)
                     context.choose(layer.id, .subject)
@@ -400,18 +411,21 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             LuttyFlowLayout(spacing: 5, rowSpacing: 5) {
                 LuttyChip(
                     "Near",
+                    detail: "Mask foreground subjects closest to the camera (0%–45% depth).",
                     isSelected: abs(current.near - 0.0) < 0.02 && abs(current.far - 0.45) < 0.02
                 ) {
                     context.setDepthRange(layer.id, DepthMaskRange(near: 0.0, far: 0.45, falloff: current.falloff))
                 }
                 LuttyChip(
                     "Mid",
+                    detail: "Mask mid-ground subjects between near and far planes (30%–70% depth).",
                     isSelected: abs(current.near - 0.30) < 0.02 && abs(current.far - 0.70) < 0.02
                 ) {
                     context.setDepthRange(layer.id, DepthMaskRange(near: 0.30, far: 0.70, falloff: current.falloff))
                 }
                 LuttyChip(
                     "Far",
+                    detail: "Mask distant background areas farthest from the camera (55%–100% depth).",
                     isSelected: abs(current.near - 0.55) < 0.02 && abs(current.far - 1.0) < 0.02
                 ) {
                     context.setDepthRange(layer.id, DepthMaskRange(near: 0.55, far: 1.0, falloff: current.falloff))
@@ -468,7 +482,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
     private var videoDepthAnalysisRow: some View {
         let summary = context.depthTrackSummary()
         let fullyStabilized = context.depthTrackFullyStabilized()
-        return HStack(spacing: 6) {
+        return LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
             if summary == nil {
                 Button {
                     context.analyzeDepth(.shot, false)
@@ -497,7 +511,6 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                 .buttonStyle(LuttyButtonStyle())
                 .optionTooltip("Analyse Whole Clip Depth", detail: "Stabilises shared depth across the whole clip.")
             }
-            Spacer(minLength: 0)
         }
     }
 
@@ -581,32 +594,35 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             status.message
         }
         return LuttyEmptyState(message) {
-            HStack(spacing: 6) {
-                if !isClickLayer {
+            VStack(alignment: .leading, spacing: 6) {
+                LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+                    if !isClickLayer {
+                        Button {
+                            context.choose(layer.id, .click)
+                        } label: {
+                            Text("Try Click Selection")
+                                .font(LuttyTheme.secondaryFont.weight(.medium))
+                        }
+                        .buttonStyle(LuttyButtonStyle())
+                        .optionTooltip("Try Click Selection", detail: "Click the object directly in the preview.")
+                    }
                     Button {
-                        context.choose(layer.id, .click)
+                        context.choose(layer.id, .brush)
                     } label: {
-                        Text("Try Click Selection")
+                        Text("Switch to Brush")
                             .font(LuttyTheme.secondaryFont.weight(.medium))
                     }
                     .buttonStyle(LuttyButtonStyle())
-                    .optionTooltip("Try Click Selection", detail: "Click the object directly in the preview.")
+                    .optionTooltip("Switch to Brush", detail: "Paint the mask by hand instead.")
+                    .accessibilityLabel("Switch to Brush")
                 }
-                Button {
-                    context.choose(layer.id, .brush)
-                } label: {
-                    Text("Switch to Brush")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                }
-                .buttonStyle(LuttyButtonStyle())
-                .optionTooltip("Switch to Brush", detail: "Paint the mask by hand instead.")
-                .accessibilityLabel("Switch to Brush")
 
-                Spacer(minLength: 4)
-                if context.isCameraOrigin(layer.id) {
-                    FromCameraBadge(detail: cameraMatteDetail)
+                LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+                    if context.isCameraOrigin(layer.id) {
+                        FromCameraBadge(detail: cameraMatteDetail)
+                    }
+                    OnDeviceBadge(detail: maskBadgeDetail)
                 }
-                OnDeviceBadge(detail: maskBadgeDetail)
             }
         }
     }
@@ -756,7 +772,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             }
 
             let findButtonTarget: TutorialTarget? = showsFindObjectsButton ? .maskObjects : nil
-            HStack(spacing: 6) {
+            LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                 Button {
                     context.findObjects(layer.id)
                 } label: {
@@ -781,7 +797,6 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                     .optionTooltip("Clear Object", detail: "Detach this layer from its object. The style stays; the mask returns to Whole Frame.")
                     .accessibilityLabel("Clear object mask")
                 }
-                Spacer(minLength: 0)
             }
         }
         .accessibilityElement(children: .contain)
@@ -847,6 +862,10 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                 .accessibilityLabel("Track object across whole clip")
             }
 
+            let correctAvailability = ActionAvailability.firstBlocker([
+                .when(!busy, item: "Correct Here…", requirement: "wait for object detection to finish"),
+                .when(tracked, item: "Correct Here…", requirement: "track this object first"),
+            ])
             Button {
                 context.correctObjectHere(layer.id)
             } label: {
@@ -854,8 +873,11 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                     .font(LuttyTheme.secondaryFont.weight(.medium))
             }
             .buttonStyle(LuttyButtonStyle(prominent: tracked && (lostAtPlayhead || isCorrectingObject)))
-            .disabled(!tracked || busy)
-            .optionTooltip("Correct Here…", detail: "Click the object on this frame to fix the track from here.")
+            .disabled(correctAvailability.isDisabled)
+            .optionTooltip(
+                "Correct Here…",
+                detail: correctAvailability.tooltip(whenEnabled: "Click the object on this frame to fix the track from here.")
+            )
             .accessibilityLabel("Correct object track at playhead")
 
             if tracked {
@@ -877,7 +899,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
     private var videoTrackingActionRow: some View {
         let tracked = context.isTracked(layer.id)
         let fullyTracked = context.isFullyTracked(layer.id)
-        return HStack(spacing: 6) {
+        return LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
             if !tracked {
                 Button {
                     context.track(layer.id, .segment, false)
@@ -918,7 +940,6 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                 .optionTooltip("Re-track", detail: "Re-track this mask starting from the current frame.")
                 .accessibilityLabel("Re-track mask across video")
             }
-            Spacer(minLength: 0)
         }
     }
 
@@ -930,11 +951,25 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             set: { context.setInverted(layer.id, $0) }
         )
         let currentOverlay = context.overlay.wrappedValue
+        let invertAvailability = ActionAvailability.when(
+            layer.mask != .whole,
+            item: "Invert Mask",
+            requirement: "choose a mask first"
+        )
+        let overlayAvailability = ActionAvailability.when(
+            layer.mask != .whole,
+            item: "Mask Overlay",
+            requirement: "choose a mask first"
+        )
         return HStack(spacing: 8) {
             Toggle("Invert", isOn: invertBinding)
+                .disabled(invertAvailability.isDisabled)
                 .accessibilityLabel("Invert mask")
                 .accessibilityValue(layer.maskInverted ? "On" : "Off")
-                .optionTooltip("Invert Mask", detail: "Apply this layer outside the selected area.")
+                .optionTooltip(
+                    "Invert Mask",
+                    detail: invertAvailability.tooltip(whenEnabled: "Apply this layer outside the selected area.")
+                )
 
             Spacer(minLength: 4)
 
@@ -942,7 +977,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                 currentOverlay == .off ? "Overlay" : "Overlay: \(currentOverlay.title)",
                 systemImage: currentOverlay == .off ? "square.dashed" : "square.on.square.dashed",
                 isActive: currentOverlay != .off,
-                detail: "Show the mask area over the preview.",
+                detail: overlayAvailability.tooltip(whenEnabled: "Show the mask area over the preview."),
                 accessibilityLabel: "Mask overlay mode"
             ) {
                 ForEach(MaskOverlayMode.allCases) { mode in
@@ -957,6 +992,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                     }
                 }
             }
+            .disabled(overlayAvailability.isDisabled)
             .fixedSize()
             .accessibilityValue(currentOverlay.title)
         }
@@ -1003,7 +1039,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                         .foregroundStyle(tokens >= SmartMaskPrompt.maximumTokens ? LuttyTheme.warning : LuttyTheme.secondary)
                 }
             }
-            HStack(spacing: 6) {
+            LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                 Button {
                     context.undoPrompt(layer.id)
                 } label: {
@@ -1032,10 +1068,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
 
     private var crowdFallbackRow: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("More than 4 people — masking everyone. Use Click to pick one person.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            LuttyRowNote("More than 4 people — masking everyone. Use Click to pick one person.")
             Button {
                 context.choose(layer.id, .click)
             } label: {
@@ -1157,10 +1190,18 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                 .optionTooltip("Fine Edges", detail: "Refine hair, fur, and foliage edges against the image.")
                 .accessibilityLabel("Refine fine mask edges")
 
+            let refineBrushAvailability = ActionAvailability.when(
+                layer.enabled && layer.hasActiveContent,
+                item: "Refine with Brush",
+                requirement: !layer.enabled ? "show this layer first" : "choose a style or move an adjustment slider first"
+            )
             let refineBrushTarget: TutorialTarget? = brushBinding.wrappedValue ? nil : .maskSticky
             Toggle("Refine with Brush", isOn: brushBinding)
-                .disabled(!layer.enabled || !layer.hasActiveContent)
-                .optionTooltip("Refine with Brush", detail: "Paint to add or erase areas on top of the smart mask.")
+                .disabled(refineBrushAvailability.isDisabled)
+                .optionTooltip(
+                    "Refine with Brush",
+                    detail: refineBrushAvailability.tooltip(whenEnabled: "Paint to add or erase areas on top of the smart mask.")
+                )
                 .accessibilityLabel("Refine smart mask with brush")
                 .tutorialTarget(refineBrushTarget)
 

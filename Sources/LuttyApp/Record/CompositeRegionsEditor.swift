@@ -135,11 +135,11 @@ struct CompositeRegionsCanvasOverlay: View {
         PreviewTopStripBar {
             HStack(spacing: 6) {
                 Image(systemName: "viewfinder.rectangular")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.accent)
                     .accessibilityHidden(true)
                 Text("Regions")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
                     .fixedSize()
                 if let url = composite.regionDraftRecordingURL {
@@ -152,7 +152,7 @@ struct CompositeRegionsCanvasOverlay: View {
                 }
                 if composite.regionDraftNaturalSize.width > 0 && composite.regionDraftNaturalSize.height > 0 {
                     Text("\(Int(composite.regionDraftNaturalSize.width.rounded()))×\(Int(composite.regionDraftNaturalSize.height.rounded()))")
-                        .font(.system(size: 10).monospacedDigit())
+                        .font(LuttyTheme.microFont.monospacedDigit())
                         .foregroundStyle(LuttyTheme.secondary)
                         .fixedSize()
                         .padding(.horizontal, 5)
@@ -171,7 +171,7 @@ struct CompositeRegionsCanvasOverlay: View {
                     ProgressView(value: composite.regionDetectionProgress)
                         .frame(width: 72)
                     Text("Detecting… \(Int((composite.regionDetectionProgress * 100).rounded()))%")
-                        .font(.system(size: 11).monospacedDigit())
+                        .font(LuttyTheme.captionFont.monospacedDigit())
                         .foregroundStyle(LuttyTheme.secondary)
                         .fixedSize()
                     PreviewTopStripButton("Stop", isDestructive: true) {
@@ -372,7 +372,7 @@ struct CompositeRegionsCanvasOverlay: View {
             .foregroundStyle(.white)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(color.opacity(0.90), in: RoundedRectangle(cornerRadius: 4))
+            .background(color.opacity(0.90), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
             .padding(4)
             .allowsHitTesting(false)
 
@@ -384,7 +384,7 @@ struct CompositeRegionsCanvasOverlay: View {
                         composite.removeDraftRegion(id: region.id)
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 14))
+                            .font(LuttyTheme.secondaryFont)
                             .foregroundStyle(.white, Color.black.opacity(0.75))
                     }
                     .buttonStyle(.plain)
@@ -524,15 +524,14 @@ struct CompositeRegionsCanvasOverlay: View {
             }
 
             if let selectedID = composite.selectedRegionID {
-                Button(role: .destructive) {
+                LuttyIconButton(
+                    title: "Delete Selected Region",
+                    systemImage: "trash",
+                    detail: "Delete the selected region (⌫).",
+                    role: .destructive
+                ) {
                     composite.removeDraftRegion(id: selectedID)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(LuttyTheme.secondaryFont)
                 }
-                .buttonStyle(LuttyButtonStyle())
-                .help("Delete selected region (⌫)")
-                .accessibilityLabel("Delete selected region")
             }
 
             if let error = composite.regionDetectionError {
@@ -1014,7 +1013,7 @@ struct CompositeRegionsSectionContent: View {
                     )
                 } label: {
                     Label("Add", systemImage: "plus")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(LuttyTheme.captionFont.weight(.medium))
                 }
                 .buttonStyle(LuttyButtonStyle())
             }

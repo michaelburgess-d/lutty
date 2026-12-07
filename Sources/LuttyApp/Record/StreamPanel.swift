@@ -264,7 +264,7 @@ private struct StreamSafeAreaOverlay: View {
                     .foregroundStyle(Color.white.opacity(0.85))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
-                    .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                    .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                     .padding(max(8, min(w, h) * 0.06))
             }
         }
@@ -569,6 +569,12 @@ struct StreamPanel: View {
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: isPlaying || isSelected, compact: true))
                 .accessibilityLabel(isPlaying ? "Stop \(title)" : "Play \(title)")
+                .optionTooltip(
+                    isPlaying ? "Stop \(title)" : "Play \(title)",
+                    detail: isPlaying
+                        ? "Stop playing this content slot on the stream."
+                        : "Show or play this content slot on the stream."
+                )
             } else {
                 Image(systemName: "circle.dashed")
                     .font(LuttyTheme.captionFont)

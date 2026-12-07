@@ -134,7 +134,13 @@ struct MoveAdjustmentsToBrushSheet: View {
             }
 
             HStack {
-                LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel, showsTitle: true) {
+                LuttyIconButton(
+                    title: "Cancel",
+                    systemImage: "xmark",
+                    detail: "Close without moving adjustments to a brush layer.",
+                    role: .cancel,
+                    showsTitle: true
+                ) {
                     onDismiss()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -142,6 +148,7 @@ struct MoveAdjustmentsToBrushSheet: View {
                 LuttyIconButton(
                     title: "Move to Brush",
                     systemImage: "paintbrush.pointed.fill",
+                    detail: "Move the selected whole-image adjustments onto a new brush layer.",
                     prominent: true,
                     showsTitle: true
                 ) {
@@ -258,7 +265,13 @@ struct SaveCustomStyleSheet: View {
             }
 
             HStack {
-                LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel, showsTitle: true) {
+                LuttyIconButton(
+                    title: "Cancel",
+                    systemImage: "xmark",
+                    detail: "Close without saving a custom style.",
+                    role: .cancel,
+                    showsTitle: true
+                ) {
                     onDismiss()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -266,6 +279,7 @@ struct SaveCustomStyleSheet: View {
                 LuttyIconButton(
                     title: "Save Custom Style",
                     systemImage: "square.and.arrow.down.on.square",
+                    detail: "Save these adjustments into Style Library under this name.",
                     prominent: true,
                     showsTitle: true
                 ) {
@@ -335,7 +349,13 @@ struct RenameCustomStyleSheet: View {
             }
 
             HStack {
-                LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel, showsTitle: true) {
+                LuttyIconButton(
+                    title: "Cancel",
+                    systemImage: "xmark",
+                    detail: "Close without renaming this custom style.",
+                    role: .cancel,
+                    showsTitle: true
+                ) {
                     onDismiss()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -343,6 +363,7 @@ struct RenameCustomStyleSheet: View {
                 LuttyIconButton(
                     title: "Rename",
                     systemImage: "checkmark",
+                    detail: "Update the name of this Style Library entry.",
                     prominent: true,
                     showsTitle: true
                 ) {
