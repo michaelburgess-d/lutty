@@ -16,19 +16,38 @@ enum PreviewTopStripMetrics {
 
 @MainActor
 struct PreviewTopStripBar<Leading: View, Trailing: View>: View {
+    @EnvironmentObject private var workspace: Workspace
+    private let showsProjectChrome: Bool
+    private let showsProjectDivider: Bool
+    private let compactProjectPill: Bool
     private let leading: Leading
     private let trailing: Trailing
 
     init(
+        showsProjectChrome: Bool = true,
+        showsProjectDivider: Bool = true,
+        compactProjectPill: Bool = false,
         @ViewBuilder leading: () -> Leading,
         @ViewBuilder trailing: () -> Trailing
     ) {
+        self.showsProjectChrome = showsProjectChrome
+        self.showsProjectDivider = showsProjectDivider
+        self.compactProjectPill = compactProjectPill
         self.leading = leading()
         self.trailing = trailing()
     }
 
     var body: some View {
         HStack(spacing: PreviewTopStripMetrics.itemSpacing) {
+            if showsProjectChrome && workspace.projectSession.hasActiveProject {
+                ProjectTopStripPill(workspace: workspace, compact: compactProjectPill)
+                if ProjectReturnBreadcrumbPill.isVisible(for: workspace) {
+                    ProjectReturnBreadcrumbPill(workspace: workspace)
+                }
+                if showsProjectDivider {
+                    PreviewTopStripDivider()
+                }
+            }
             leading
             Spacer(minLength: 6)
             trailing
@@ -328,7 +347,7 @@ struct StagePreviewTopStrip: View {
 
         let expanded = !regions.showsInspector
 
-        PreviewTopStripBar {
+        PreviewTopStripBar(showsProjectDivider: showsAddMedia, compactProjectPill: compactStrip) {
             if showsAddMedia {
                 StageTopStripAddMediaMenu(workspace: workspace, settings: settings, compact: compactStrip)
             }

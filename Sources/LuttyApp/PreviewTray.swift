@@ -59,6 +59,11 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
     var foldedInfo: InfoAreaModel.FoldedSummary? = nil
     /// Exact width allocated by the parent shell, avoiding a first-frame overflow before `GeometryReader` fires.
     var availableWidth: CGFloat? = nil
+    /// When true (on the opening Project Hub with no active project), hides Timeline, Media, Inspector,
+    /// Undo/Redo, Reset UI, and History, keeping only `Jobs` when `hasActiveJobs` is true (Plan 102 §2.2).
+    var isProjectHub: Bool = false
+    /// Whether background jobs or downloads are active/paused/failed, keeping `Jobs` visible on the Project Hub.
+    var hasActiveJobs: Bool = false
     var onToggleTimeline: () -> Void = {}
     var onToggleMedia: () -> Void = {}
     var onShowInspector: () -> Void = {}
@@ -85,6 +90,8 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
         model: PreviewTrayModel,
         foldedInfo: InfoAreaModel.FoldedSummary? = nil,
         availableWidth: CGFloat? = nil,
+        isProjectHub: Bool = false,
+        hasActiveJobs: Bool = false,
         onToggleTimeline: @escaping () -> Void = {},
         onToggleMedia: @escaping () -> Void = {},
         onShowInspector: @escaping () -> Void = {},
@@ -101,6 +108,8 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
         self.model = model
         self.foldedInfo = foldedInfo
         self.availableWidth = availableWidth
+        self.isProjectHub = isProjectHub
+        self.hasActiveJobs = hasActiveJobs
         self.onToggleTimeline = onToggleTimeline
         self.onToggleMedia = onToggleMedia
         self.onShowInspector = onShowInspector
@@ -117,16 +126,28 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
 
     var body: some View {
         let spacing = widthTier.itemSpacing
-        HStack(alignment: .center, spacing: spacing) {
-            leftZone(spacing: spacing)
-                .fixedSize(horizontal: true, vertical: false)
+        Group {
+            if isProjectHub {
+                HStack(alignment: .center, spacing: spacing) {
+                    Spacer(minLength: 0)
+                    if hasActiveJobs {
+                        jobsItem(widthTier)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+            } else {
+                HStack(alignment: .center, spacing: spacing) {
+                    leftZone(spacing: spacing)
+                        .fixedSize(horizontal: true, vertical: false)
 
-            middleZone
-                .frame(maxWidth: .infinity, alignment: .center)
-                .layoutPriority(-1)
+                    middleZone
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .layoutPriority(-1)
 
-            rightZone(spacing: spacing)
-                .fixedSize(horizontal: true, vertical: false)
+                    rightZone(spacing: spacing)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
         }
         .font(LuttyTheme.secondaryFont)
         .foregroundStyle(LuttyTheme.secondary)
@@ -408,6 +429,8 @@ extension PreviewTray {
         model: PreviewTrayModel,
         foldedInfo: InfoAreaModel.FoldedSummary? = nil,
         availableWidth: CGFloat? = nil,
+        isProjectHub: Bool = false,
+        hasActiveJobs: Bool = false,
         onToggleTimeline: @escaping () -> Void = {},
         onToggleMedia: @escaping () -> Void = {},
         onShowInspector: @escaping () -> Void = {},
@@ -425,6 +448,8 @@ extension PreviewTray {
             model: model,
             foldedInfo: foldedInfo,
             availableWidth: availableWidth,
+            isProjectHub: isProjectHub,
+            hasActiveJobs: hasActiveJobs,
             onToggleTimeline: onToggleTimeline,
             onToggleMedia: onToggleMedia,
             onShowInspector: onShowInspector,

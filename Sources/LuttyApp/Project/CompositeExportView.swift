@@ -1,0 +1,544 @@
+import AppKit
+import LuttyCore
+import SwiftUI
+
+/// Dedicated Export inspector view for `.composite` (Talk & Composite) projects (Plan 103 §3.3).
+///
+/// Edits `composite.project.output` and `activeProject.exportConfiguration.composite` as one source of truth,
+/// synchronised with `CompositePanel` and the unified `Export Queue`.
+struct CompositeExportView: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var record: RecordWorkspace
+    @ObservedObject var composite: CompositeWorkspace
+    @ObservedObject private var models: ModelStoreController
+    @StateObject private var feedback = CopyFeedback()
+
+    init(workspace: Workspace, record: RecordWorkspace, composite: CompositeWorkspace) {
+        self.workspace = workspace
+        self.record = record
+        self.composite = composite
+        _models = ObservedObject(wrappedValue: workspace.models)
+    }
+
+    @MainActor
+    private final class CopyFeedback: ObservableObject {
+        @Published var copiedDescription = false
+        private var task: Task<Void, Never>?
+
+        func flashDescription() {
+            task?.cancel()
+            copiedDescription = true
+            task = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard !Task.isCancelled else { return }
+                self?.copiedDescription = false
+            }
+        }
+    }
+
+    private var compositeSettings: CompositeExportSettings {
+        workspace.activeProject?.exportConfiguration.composite ?? CompositeExportSettings()
+    }
+
+    private enum DestinationChoice: String, CaseIterable, Hashable {
+        case projectFolder = "Project Exports Folder"
+        case customFolder = "Custom Folder"
+    }
+
+    private var destinationChoice: DestinationChoice {
+        switch workspace.activeProject?.exportConfiguration.destination ?? .projectExportsFolder {
+        case .projectExportsFolder, .besideSource: .projectFolder
+        case .customFolder: .customFolder
+        }
+    }
+
+    private var sourceURLs: [URL] {
+        composite.project.sources.map { composite.resolvedURL(for: $0) }
+    }
+
+    private var missingSources: [CompositeSource] {
+        composite.project.sources.filter { source in
+            !FileManager.default.fileExists(atPath: composite.resolvedURL(for: source).path)
+        }
+    }
+
+    private var lastShareableOutput: [URL] {
+        guard let url = composite.lastExportURL else { return [] }
+        return ShareButton.shareableOutputs(finished: true, outputs: [url])
+    }
+
+    var body: some View {
+        let plan = workspace.compositeExportPlan()
+
+        // section-inventory: header
+        compositeHeader(plan: plan)
+            .task {
+                await models.refreshIfNeeded()
+            }
+
+        LuttyDisclosure(
+            "Video & Audio Output",
+            id: "export.composite.output",
+            systemImage: "slider.horizontal.3",
+            detail: outputDetail
+        ) {
+            outputSection
+        }
+        .resetAction(
+            title: "Reset Composite Output",
+            detail: "Restore default canvas size, frame rate, container, codec, and dynamic range.",
+            disabled: composite.isExporting || composite.project.output == CompositeOutputSettings()
+        ) {
+            composite.resetOutputSettings()
+        }
+
+        LuttyDisclosure(
+            "Output & Destination",
+            id: "export.composite.destination",
+            systemImage: "folder",
+            detail: plan.destinationLabel
+        ) {
+            destinationSection(plan: plan)
+        }
+
+        LuttyDisclosure(
+            "Preflight & Summary",
+            id: "export.composite.preflight",
+            systemImage: "checkmark.shield",
+            detail: preflightDetail
+        ) {
+            preflightSection
+        }
+
+        LuttyDisclosure(
+            "Post Notes",
+            id: "export.notes",
+            systemImage: "text.quote",
+            detail: notesDetail
+        ) {
+            postNotesSection
+        }
+        .resetAction(
+            title: "Clear Post Notes",
+            detail: "Clear the Composite video description.",
+            disabled: compositeSettings.postDescription.isEmpty
+        ) {
+            workspace.updateActiveProjectExportConfiguration { config in
+                config.composite.postDescription = ""
+            }
+        }
+
+        LuttyDisclosure(
+            "Export Queue",
+            id: "export.queue",
+            systemImage: "tray.full",
+            detail: queueDetail,
+            revealed: composite.isExporting
+        ) {
+            UnifiedExportQueueView(workspace: workspace)
+        }
+        .paletteTarget(.exportQueue)
+    }
+
+    // MARK: - Pinned Header
+
+    @ViewBuilder
+    private func compositeHeader(plan: ProjectExportPlan) -> some View {
+        if composite.isExporting {
+            PrimaryActionHeader(
+                title: "Cancel Export",
+                systemImage: "xmark.circle",
+                consequence: "Exporting \(composite.project.name)… \(Int((composite.exportProgress * 100).rounded()))%",
+                identifier: "lutty.export.primaryAction",
+                prominentTint: LuttyTheme.error,
+                isBusy: true,
+                action: composite.cancelExport
+            )
+            .banner {
+                ProgressView(value: composite.exportProgress)
+                    .accessibilityLabel("Composite export progress")
+            }
+            .padding(.bottom, 4)
+        } else {
+            let blocked: PrimaryActionHeader.BlockedReason? = {
+                if let reason = plan.blockedReason {
+                    return PrimaryActionHeader.BlockedReason(
+                        message: reason,
+                        detail: "Open Sources in Compose to add or relink source media."
+                    ) {
+                        workspace.openCompositeTab()
+                        LuttySectionRegistry.open("record.composite.sources")
+                    }
+                }
+                if composite.plan == nil || composite.duration <= 0 {
+                    return PrimaryActionHeader.BlockedReason(
+                        message: "Add sources to export — Open Sources",
+                        detail: "Open Sources in Compose to add camera, screen, or media files."
+                    ) {
+                        workspace.openCompositeTab()
+                        LuttySectionRegistry.open("record.composite.sources")
+                    }
+                }
+                return nil
+            }()
+
+            let buttonTitle = compositeSettings.askDestinationEachTime ? "\(plan.actionTitle)…" : plan.actionTitle
+            let shareable = lastShareableOutput
+
+            PrimaryActionHeader(
+                title: buttonTitle,
+                systemImage: "square.and.arrow.up",
+                consequence: plan.consequenceLine,
+                blockedReason: blocked,
+                identifier: "lutty.export.primaryAction"
+            ) {
+                workspace.exportCurrentProject()
+            }
+            .trailingActions {
+                if !shareable.isEmpty {
+                    ShareButton(urls: shareable, showsTitle: false)
+                        .accessibilityIdentifier("lutty.export.composite.shareLast")
+                }
+            }
+            .padding(.bottom, 4)
+        }
+    }
+
+    // MARK: - Video & Audio Output
+
+    private var outputDetail: String {
+        let out = composite.project.output
+        let format = CompositeFormatPreset.matching(container: out.container, codec: out.codec).rawValue
+        return "\(out.width)×\(out.height) · \(out.frameRate.title) · \(format)"
+    }
+
+    private var audioMixSummary: String {
+        let duck = Int(composite.project.audio.musicDuckDB.rounded())
+        let audioCodec = composite.project.output.audioCodec == .pcm24 ? "PCM 24-bit" : "AAC \(composite.project.output.audioBitrate / 1000) kbps"
+        return "\(audioCodec) · Music duck \(duck) dB"
+    }
+
+    @ViewBuilder
+    private var outputSection: some View {
+        LuttyPicker(
+            "Canvas",
+            selection: Binding(
+                get: { CompositeCanvasPreset.matching(width: composite.project.output.width, height: composite.project.output.height) },
+                set: { composite.setCanvasPreset($0) }
+            ),
+            choices: CompositeCanvasPreset.allCases.map { LuttyChoice($0, $0.rawValue) }
+        )
+        .optionTooltip("Canvas", detail: "Output resolution and aspect ratio for the exported Composite programme.")
+        .accessibilityIdentifier("lutty.export.composite.canvas")
+
+        LuttyPicker(
+            "Frame rate",
+            selection: Binding(
+                get: { composite.project.output.frameRate },
+                set: { composite.setFrameRate($0) }
+            ),
+            choices: [
+                LuttyChoice(FrameRate.rate24, "24 fps"),
+                LuttyChoice(FrameRate.rate30, "30 fps"),
+                LuttyChoice(FrameRate.rate60, "60 fps"),
+            ]
+        )
+        .optionTooltip("Frame Rate", detail: "Frames per second for the exported Composite movie.")
+        .accessibilityIdentifier("lutty.export.composite.fps")
+
+        LuttyPicker(
+            "Container & Codec",
+            selection: Binding(
+                get: { CompositeFormatPreset.matching(container: composite.project.output.container, codec: composite.project.output.codec) },
+                set: { composite.setFormatPreset($0) }
+            ),
+            choices: CompositeFormatPreset.allCases.map { LuttyChoice($0, $0.rawValue) }
+        )
+        .optionTooltip("Container & Codec", detail: "Choose MP4 (H.264/HEVC) for web delivery or MOV (ProRes 422) for editing masters.")
+        .accessibilityIdentifier("lutty.export.composite.format")
+
+        LuttyPicker(
+            "Dynamic range",
+            selection: Binding(
+                get: { composite.project.output.dynamicRange },
+                set: { composite.setDynamicRange($0) }
+            ),
+            choices: DynamicRange.allCases.map { LuttyChoice($0, $0.title) }
+        )
+        .optionTooltip("Dynamic Range", detail: "Export standard SDR (Rec. 709) or 10-bit HLG HDR.")
+        .accessibilityIdentifier("lutty.export.composite.dynamicRange")
+
+        LuttyPicker(
+            "End of source",
+            selection: Binding(
+                get: { composite.project.output.endPolicy },
+                set: { composite.setEndPolicy($0) }
+            ),
+            choices: [
+                LuttyChoice(SourceEndPolicy.holdLastFrame, "Hold Last Frame"),
+                LuttyChoice(SourceEndPolicy.showBackground, "Show Background"),
+            ]
+        )
+        .optionTooltip("End of Source", detail: "What appears in a slot once its source clip finishes before the programme ends.")
+        .accessibilityIdentifier("lutty.export.composite.endPolicy")
+
+        LuttyValueRow("Audio mix", value: audioMixSummary)
+            .optionTooltip("Audio Mix", detail: "Audio encoding format and music ducking level configured in Compose › Audio.")
+    }
+
+    // MARK: - Output & Destination
+
+    @ViewBuilder
+    private func destinationSection(plan: ProjectExportPlan) -> some View {
+        let projectName = workspace.activeProject?.displayName ?? composite.project.name
+        let folderURL = workspace.projectExportDestinationURL()
+
+        LuttyFormRow("Filename", field: true) {
+            TextField(
+                "Filename stem",
+                text: Binding(
+                    get: { compositeSettings.filenameStem ?? "" },
+                    set: { value in
+                        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                        workspace.updateActiveProjectExportConfiguration { config in
+                            config.composite.filenameStem = trimmed.isEmpty ? nil : value
+                        }
+                    }
+                ),
+                prompt: Text(projectName)
+            )
+            .labelsHidden()
+            .accessibilityLabel("Composite filename")
+            .accessibilityIdentifier("lutty.export.composite.filenameStem")
+            .optionTooltip("Composite Filename", detail: "Base name for the exported video file. Leave blank to use the project name.")
+        }
+
+        LuttyPicker(
+            "Destination",
+            selection: Binding(
+                get: { destinationChoice },
+                set: { choice in
+                    switch choice {
+                    case .projectFolder:
+                        workspace.setProjectExportDestination(.projectExportsFolder)
+                    case .customFolder:
+                        workspace.chooseExportFolder()
+                    }
+                }
+            ),
+            choices: [
+                .init(.projectFolder, "Project Exports Folder"),
+                .init(.customFolder, "Choose Folder…"),
+            ]
+        )
+        .optionTooltip("Destination", detail: "Choose whether the Composite video writes to this project’s Exports folder or a custom folder.")
+        .accessibilityIdentifier("lutty.export.composite.destinationPicker")
+
+        Text(plan.destinationLabel)
+            .font(LuttyTheme.secondaryFont.weight(.medium))
+            .foregroundStyle(LuttyTheme.primary)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .help(folderURL.path)
+            .accessibilityIdentifier("lutty.export.composite.destinationLabel")
+
+        if let example = plan.exampleFilename {
+            Text("e.g. \(example)")
+                .font(LuttyTheme.secondaryFont.monospacedDigit())
+                .foregroundStyle(LuttyTheme.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .accessibilityIdentifier("lutty.export.composite.exampleFilename")
+        }
+
+        Toggle("Ask where to save each time", isOn: Binding(
+            get: { compositeSettings.askDestinationEachTime },
+            set: { value in
+                workspace.updateActiveProjectExportConfiguration { $0.composite.askDestinationEachTime = value }
+            }
+        ))
+        .optionTooltip(
+            "Ask Where to Save Each Time",
+            detail: "Open a Save dialog before every Composite export instead of writing straight to the configured destination folder."
+        )
+        .accessibilityIdentifier("lutty.export.composite.askDestination")
+
+        Text(Workspace.exportCollisionRuleDescription)
+            .font(LuttyTheme.captionFont)
+            .foregroundStyle(LuttyTheme.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+        HStack(spacing: 8) {
+            LuttyIconButton(
+                title: "Choose Folder…",
+                systemImage: "folder",
+                detail: "Pick a custom destination folder for this Composite project.",
+                showsTitle: true,
+                action: workspace.chooseExportFolder
+            )
+            .accessibilityIdentifier("lutty.export.composite.chooseFolder")
+
+            if destinationChoice == .customFolder {
+                LuttyIconButton(
+                    title: "Use Project Default",
+                    systemImage: "arrow.counterclockwise",
+                    detail: "Return to the project’s default Exports folder.",
+                    showsTitle: true
+                ) {
+                    workspace.setProjectExportDestination(.projectExportsFolder)
+                }
+                .accessibilityIdentifier("lutty.export.composite.resetDestination")
+            }
+        }
+    }
+
+    // MARK: - Preflight & Summary
+
+    private var preflightDetail: String {
+        let missingCount = missingSources.count
+        if missingCount > 0 {
+            return "\(missingCount) missing"
+        }
+        let scenes = composite.project.scenes.count
+        return "\(scenes) \(scenes == 1 ? "scene" : "scenes") · \(CompositeWorkspace.shortTime(composite.duration))"
+    }
+
+    @ViewBuilder
+    private var preflightSection: some View {
+        let missing = missingSources
+        let syncedCount = composite.audioSyncOutcomes.values.count { outcome in
+            if case .synced = outcome { return true }
+            return false
+        }
+        let syncStatus: String = {
+            if !missing.isEmpty { return "\(missing.count) missing" }
+            if syncedCount > 0 { return "\(syncedCount) synced by sound" }
+            return composite.project.sources.isEmpty ? "No sources" : "Ready"
+        }()
+        let modelReport = workspace.modelPreflightReport(for: sourceURLs)
+
+        VStack(alignment: .leading, spacing: 4) {
+            LuttyValueRow("Scenes", value: "\(composite.project.scenes.count)").monospacedDigit()
+            LuttyValueRow("Sources", value: "\(composite.project.sources.count)").monospacedDigit()
+            LuttyValueRow("Sync & media", value: syncStatus)
+            LuttyValueRow("Duration", value: CompositeWorkspace.shortTime(composite.duration)).monospacedDigit()
+        }
+        .font(LuttyTheme.secondaryFont)
+
+        if !missing.isEmpty {
+            LuttyBanner(
+                severity: .warning,
+                message: missing.count == 1
+                    ? "1 source file is missing on disk. Relink or remove it in Compose › Sources."
+                    : "\(missing.count) source files are missing on disk. Relink or remove them in Compose › Sources.",
+                actionTitle: "Open Sources",
+                action: {
+                    workspace.openCompositeTab()
+                    LuttySectionRegistry.open("record.composite.sources")
+                }
+            )
+            .accessibilityIdentifier("lutty.export.composite.preflight.missingSources")
+        }
+
+        if let planError = composite.planError {
+            LuttyBanner(severity: .warning, message: planError)
+                .accessibilityIdentifier("lutty.export.composite.preflight.planError")
+        }
+
+        if !modelReport.isReady {
+            ModelPreflightHeaderBanner(report: modelReport) {
+                workspace.downloadRequiredModels(from: modelReport)
+            }
+        }
+    }
+
+    // MARK: - Post Notes
+
+    private var notesDetail: String? {
+        let hasDesc = !compositeSettings.postDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        switch (hasDesc, compositeSettings.includeChapterMarkers) {
+        case (true, true): return "Description · Chapters"
+        case (true, false): return "Description"
+        case (false, true): return "Chapters"
+        case (false, false): return nil
+        }
+    }
+
+    @ViewBuilder
+    private var postNotesSection: some View {
+        let chaptersText = workspace.compositeChapterTimestampsText(for: composite.project)
+        let combinedText = workspace.compositePostNotesExportText(for: composite.project, settings: compositeSettings)
+
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Video description")
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                TextEditor(text: Binding(
+                    get: { compositeSettings.postDescription },
+                    set: { value in
+                        workspace.updateActiveProjectExportConfiguration { $0.composite.postDescription = value }
+                    }
+                ))
+                .font(LuttyTheme.bodyFont)
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .frame(minHeight: 74, maxHeight: 140)
+                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+                .accessibilityLabel("Video description")
+                .accessibilityIdentifier("lutty.export.composite.description")
+            }
+
+            Toggle("Include chapter timestamps from scene titles", isOn: Binding(
+                get: { compositeSettings.includeChapterMarkers },
+                set: { value in
+                    workspace.updateActiveProjectExportConfiguration { $0.composite.includeChapterMarkers = value }
+                }
+            ))
+            .optionTooltip(
+                "Include Chapter Timestamps",
+                detail: "Append scene start times and titles (for example 0:00 Presenter) when copying or writing the caption sidecar."
+            )
+            .accessibilityIdentifier("lutty.export.composite.includeChapters")
+
+            if compositeSettings.includeChapterMarkers && !chaptersText.isEmpty {
+                Text(chaptersText)
+                    .font(LuttyTheme.captionFont.monospacedDigit())
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+                    .accessibilityIdentifier("lutty.export.composite.chaptersPreview")
+            }
+
+            LuttyIconButton(
+                title: feedback.copiedDescription ? "Copied" : "Copy Description",
+                systemImage: feedback.copiedDescription ? "checkmark" : "doc.on.doc",
+                detail: "Copy the video description and chapter timestamps to the clipboard.",
+                showsTitle: true
+            ) {
+                if workspace.copyProjectPostNotesToPasteboard(for: .composite) {
+                    feedback.flashDescription()
+                }
+            }
+            .disabled(combinedText.isEmpty)
+            .accessibilityIdentifier("lutty.export.composite.copyDescription")
+
+            Toggle("Write caption .txt sidecar", isOn: Binding(
+                get: { compositeSettings.writeCaptionSidecar },
+                set: { value in
+                    workspace.updateActiveProjectExportConfiguration { $0.composite.writeCaptionSidecar = value }
+                }
+            ))
+            .optionTooltip(
+                "Write Caption Sidecar",
+                detail: "Writes a UTF-8 <stem>.txt sidecar file beside the exported video when description or chapters are non-empty."
+            )
+            .accessibilityIdentifier("lutty.export.composite.writeCaptionSidecar")
+        }
+    }
+
+    private var queueDetail: String? {
+        let count = workspace.unifiedExportQueueCount
+        return count > 0 ? "\(count)" : nil
+    }
+}

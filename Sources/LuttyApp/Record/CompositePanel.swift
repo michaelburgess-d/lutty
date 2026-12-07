@@ -110,12 +110,12 @@ struct CompositePanel: View {
         }
         .accessory {
             LuttyIconMenu(
-                title: "Project JSON",
+                title: "Export / Import Legacy JSON",
                 systemImage: "ellipsis.circle",
-                detail: "Save or load this Composite project as JSON."
+                detail: "Export or import a legacy standalone Composite JSON file."
             ) {
-                Button("Save JSON…") { composite.presentSaveProjectJSON() }
-                Button("Load JSON…") { composite.presentLoadProjectJSON() }
+                Button("Export Legacy JSON…") { composite.presentSaveProjectJSON() }
+                Button("Import Legacy JSON…") { composite.presentLoadProjectJSON() }
             }
         }
         .resetAction(title: "Reset Composite Output",
@@ -167,30 +167,48 @@ struct CompositePanel: View {
                         .accessibilityLabel("Export progress")
                 }
             } else {
-                let canExport = composite.plan != nil && composite.duration > 0
+                let plan = workspace.compositeExportPlan()
+                let askEachTime = workspace.activeProject?.exportConfiguration.composite.askDestinationEachTime ?? false
+                let buttonTitle = askEachTime ? "\(plan.actionTitle)…" : plan.actionTitle
+                let canExport = composite.plan != nil && composite.duration > 0 && !plan.isBlocked
                 let blocked: PrimaryActionHeader.BlockedReason? = canExport ? nil : PrimaryActionHeader.BlockedReason(
-                    message: "Add sources to export",
-                    detail: "Open Sources to add video, camera, screen, or audio files."
+                    message: plan.blockedReason ?? "Add sources to export",
+                    detail: "Open Sources to add or relink video, camera, screen, or audio files."
                 ) {
                     LuttySectionRegistry.open("record.composite.sources")
                 }
                 PrimaryActionHeader(
-                    title: "Export Video…",
+                    title: buttonTitle,
                     systemImage: "square.and.arrow.up",
-                    consequence: compositeReadinessSummary,
+                    consequence: plan.consequenceLine,
                     blockedReason: blocked,
                     identifier: "lutty.composite.export"
                 ) {
-                    composite.presentExportVideoPanel()
+                    workspace.exportCurrentProject()
                 }
                 .trailingActions {
-                    if composite.lastExportURL != nil {
+                    HStack(spacing: 4) {
                         LuttyIconButton(
-                            title: "Reveal",
-                            systemImage: "folder",
-                            detail: "Show the last exported video in Finder."
+                            title: "Configure…",
+                            systemImage: "slider.horizontal.3",
+                            detail: "Open Export to configure Composite resolution, codec, destination, and post notes.",
+                            showsTitle: true
                         ) {
-                            composite.revealLastExport()
+                            workspace.page = .export
+                            LuttySectionRegistry.open("export.composite.output")
+                        }
+                        .accessibilityIdentifier("lutty.composite.configureExport")
+
+                        if composite.lastExportURL != nil {
+                            LuttyIconButton(
+                                title: "Reveal",
+                                systemImage: "folder",
+                                detail: "Show the last exported video in Finder.",
+                                showsTitle: true
+                            ) {
+                                composite.revealLastExport()
+                            }
+                            .accessibilityIdentifier("lutty.composite.revealLast")
                         }
                     }
                 }
@@ -1000,48 +1018,49 @@ struct CompositePanel: View {
         }
     }
 
-    // MARK: - 6. Output
+    // MARK: - 6. Output (Plan 103 Decision D-10: concise canvas + synced Export link)
 
     private var outputContent: some View {
-        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+        let out = composite.project.output
+        let plan = workspace.compositeExportPlan()
+        let formatLabel = CompositeFormatPreset.matching(container: out.container, codec: out.codec).rawValue
+
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             LuttyPicker("Canvas", selection: Binding(
-                get: { CompositeCanvasPreset.matching(width: composite.project.output.width, height: composite.project.output.height) },
+                get: { CompositeCanvasPreset.matching(width: out.width, height: out.height) },
                 set: { composite.setCanvasPreset($0) }
             ), choices: CompositeCanvasPreset.allCases.map { LuttyChoice($0, $0.rawValue) })
+            .optionTooltip("Canvas", detail: "Switch canvas aspect ratio and resolution while composing scenes.")
+            .accessibilityIdentifier("lutty.composite.output.canvas")
 
-            LuttyPicker("Frame rate", selection: Binding(
-                get: { composite.project.output.frameRate },
-                set: { composite.setFrameRate($0) }
-            ), choices: [
-                LuttyChoice(FrameRate.rate24, "24 fps"),
-                LuttyChoice(FrameRate.rate30, "30 fps"),
-                LuttyChoice(FrameRate.rate60, "60 fps"),
-            ])
+            VStack(alignment: .leading, spacing: 4) {
+                LuttyValueRow("Format", value: "\(out.width)×\(out.height) · \(out.frameRate.title) · \(formatLabel) · \(out.dynamicRange.title)")
+                LuttyValueRow("Destination", value: plan.destinationLabel)
+            }
+            .padding(LuttyTheme.rowSpacing)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("lutty.composite.output.summary")
 
-            LuttyPicker("Format", selection: Binding(
-                get: { CompositeFormatPreset.matching(container: composite.project.output.container, codec: composite.project.output.codec) },
-                set: { composite.setFormatPreset($0) }
-            ), choices: CompositeFormatPreset.allCases.map { LuttyChoice($0, $0.rawValue) })
-
-            LuttyPicker("Dynamic range", selection: Binding(
-                get: { composite.project.output.dynamicRange },
-                set: { composite.setDynamicRange($0) }
-            ), choices: DynamicRange.allCases.map { LuttyChoice($0, $0.title) })
-
-            LuttyPicker("End of source", selection: Binding(
-                get: { composite.project.output.endPolicy },
-                set: { composite.setEndPolicy($0) }
-            ), choices: [
-                LuttyChoice(SourceEndPolicy.holdLastFrame, "Hold Last Frame"),
-                LuttyChoice(SourceEndPolicy.showBackground, "Show Background"),
-            ])
+            LuttyIconButton(
+                title: "Full Export Settings →",
+                systemImage: "square.and.arrow.up",
+                detail: "Open the Export tab to configure frame rate, codec, HDR, destination, and chapters.",
+                showsTitle: true
+            ) {
+                workspace.page = .export
+                LuttySectionRegistry.open("export.composite.output")
+            }
+            .accessibilityIdentifier("lutty.composite.output.fullExportSettings")
 
             Toggle("Half-scale live preview", isOn: Binding(
-                get: { composite.project.output.halfScalePreview },
+                get: { out.halfScalePreview },
                 set: { composite.setHalfScalePreview($0) }
             ))
             .optionTooltip("Half-Scale Preview",
                            detail: "Preview at half resolution while playing to keep frame rate smooth on 8 GB Macs. Paused frames and exports remain full resolution.")
+            .accessibilityIdentifier("lutty.composite.output.halfScalePreview")
 
             if let error = composite.exportError {
                 LuttyBanner(severity: .error, message: error)

@@ -521,22 +521,50 @@ private struct FileMenuCommands: View {
         Divider()
 
         Group {
-            let quickExportPresetName: String = if let last = workspace.workflow.lastExport {
-                last.isExportSet ? last.displayTitle : workspace.exportPresetTitle(for: last.preset)
-            } else {
-                workspace.exportPresetTitle(for: workspace.activeExportPresetID)
+            let projectKind = session.activeProject?.kind ?? .mediaEdit
+            let quickExportTitle: String = switch projectKind {
+            case .mediaEdit:
+                workspace.quickExportPayloadTitle ?? "Quick Export: \(workspace.exportPresetTitle(for: workspace.activeExportPresetID))"
+            case .reel:
+                "Quick Export: Reel (\(session.activeProject?.displayName ?? "Reel"))"
+            case .composite:
+                "Quick Export: Composite (\(session.activeProject?.displayName ?? "Composite"))"
+            case .stream:
+                "Quick Export"
+            }
+            let quickExportKindBlocker: ActionAvailability = switch projectKind {
+            case .mediaEdit:
+                .when(workspace.selection != nil, item: "Quick Export", requirement: "select media first")
+            case .reel:
+                .when(workspace.unifyLoaded && workspace.unify.canRender,
+                      disabledReason: "Add photos or clips in Reel before exporting.")
+            case .composite:
+                .when(workspace.loadedRecord?.composite.plan != nil
+                      && (workspace.loadedRecord?.composite.duration ?? 0) > 0,
+                      disabledReason: "Add sources in Composite before exporting.")
+            case .stream:
+                .when(false, disabledReason: "Live Stream projects present On Air; use Record too to capture a take.")
             }
             let quickExportAvailability = ActionAvailability.firstBlocker([
                 loaded,
                 projectOpen,
-                .when(workspace.selection != nil, item: "Quick Export", requirement: "select media first"),
+                quickExportKindBlocker,
             ])
-            let quickExportEnabledDetail: String = if workspace.workflow.lastExport != nil {
-                "Export using \(quickExportPresetName) · \(workspace.quickExportDestinationLabel)."
-            } else {
-                "Open Export to confirm \(quickExportPresetName) and destination before exporting."
+            let quickExportEnabledDetail: String = switch projectKind {
+            case .mediaEdit:
+                if workspace.workflow.lastExport != nil {
+                    "Export using \(quickExportTitle) · \(workspace.quickExportDestinationLabel)."
+                } else {
+                    "Open Export to confirm preset and destination before exporting."
+                }
+            case .reel:
+                "Export the active Unify reel using this project’s saved Export settings."
+            case .composite:
+                "Export the active Composite video using this project’s saved Export settings."
+            case .stream:
+                "Live Stream projects present On Air."
             }
-            Button("Quick Export: \(quickExportPresetName)", action: workspace.quickExport)
+            Button(quickExportTitle, action: workspace.quickExport)
                 .menuShortcut(.quickExport, in: settings.shortcuts)
                 .disabled(quickExportAvailability.isDisabled)
                 .help(quickExportAvailability.tooltip(whenEnabled: quickExportEnabledDetail))
@@ -694,20 +722,44 @@ private struct GoMenuCommands: View {
 
         Divider()
 
+        let policy = workspace.activeTabPolicy
+        let hasProject = workspace.projectSession.hasActiveProject
         ForEach(Array(Page.goMenuGroups.enumerated()), id: \.offset) { index, group in
-            if index > 0 {
-                Divider()
+            let visibleGroup = group.filter { destination in
+                if destination == .settings || destination == .help || destination == .updates { return true }
+                guard hasProject else { return false }
+                return policy.isPageAllowed(destination.automationName)
             }
-            ForEach(group, id: \.self) { destination in
-                Button(destination.rawValue) {
-                    workspace.page = destination
+            if !visibleGroup.isEmpty {
+                if index > 0 {
+                    Divider()
                 }
-                .menuShortcut(
-                    (destination == .settings || destination == .help) ? nil : destination.shortcut,
-                    in: settings.shortcuts
-                )
-                .disabled(loaded.isDisabled)
-                .help(loaded.tooltip(whenEnabled: destination.detail))
+                ForEach(visibleGroup, id: \.self) { destination in
+                    let title = destination == .unify ? policy.composeRailLabel : destination.rawValue
+                    Button(title) {
+                        if destination == .unify {
+                            if policy.isVisible(.composite) && !policy.isVisible(.unify) {
+                                workspace.openCompositeTab()
+                            } else {
+                                workspace.openUnifyTab()
+                            }
+                        } else if destination == .record, let section = policy.recordSectionForKind {
+                            workspace.record.section = section
+                            workspace.page = .record
+                        } else {
+                            workspace.page = destination
+                            if !hasProject && (destination == .settings || destination == .help || destination == .updates) {
+                                workspace.showLayoutRegion(.inspector)
+                            }
+                        }
+                    }
+                    .menuShortcut(
+                        (destination == .settings || destination == .help) ? nil : destination.shortcut,
+                        in: settings.shortcuts
+                    )
+                    .disabled(loaded.isDisabled)
+                    .help(loaded.tooltip(whenEnabled: destination.railDetail(for: policy)))
+                }
             }
         }
     }

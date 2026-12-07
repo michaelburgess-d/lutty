@@ -103,6 +103,10 @@ struct AutomationPanel: View {
                     ws?.lastCommandNotice = nil
                 }
             }
+            automation.clampRunScope(for: workspace.activeTabPolicy)
+        }
+        .onChange(of: workspace.activeTabPolicy) { _, policy in
+            automation.clampRunScope(for: policy)
         }
         .task {
             await models.refreshIfNeeded()
@@ -183,7 +187,8 @@ struct AutomationPanel: View {
     }
 
     private var pinnedRunHeader: some View {
-        let scopeChoices = workspace.availableWorkflowRunScopes.map { scope in
+        let allowedScopes = automation.allowedRunScopes(for: workspace.activeTabPolicy)
+        let scopeChoices = allowedScopes.map { scope in
             LuttyChoice(scope, workspace.workflowScopeLabel(scope))
         }
         let blocker = currentRunBlocker
@@ -237,7 +242,7 @@ struct AutomationPanel: View {
                         choices: scopeChoices,
                         showsTitle: true
                     )
-                    .disabled(automation.running)
+                    .disabled(automation.running || scopeChoices.isEmpty)
                     .accessibilityIdentifier("lutty.workflows.runScope")
                 }
                 .trailingActions {
@@ -365,12 +370,13 @@ struct AutomationPanel: View {
     }
 
     private var fileScopeOnlySetStepsBlocker: RunBlocker {
-        if automation.draft.hasUnifySteps {
+        let allowedScopes = automation.allowedRunScopes(for: workspace.activeTabPolicy)
+        if automation.draft.hasUnifySteps, allowedScopes.contains(.unifyReel) {
             return RunBlocker(label: "Only Unify steps — switch to Unify reel") {
                 automation.runScope = .unifyReel
             }
         }
-        if automation.draft.hasCompositeSteps {
+        if automation.draft.hasCompositeSteps, allowedScopes.contains(.compositeProject) {
             return RunBlocker(label: "Only Composite steps — switch to Composite project") {
                 automation.runScope = .compositeProject
             }
@@ -638,7 +644,7 @@ struct AutomationPanel: View {
                             title: step.title,
                             index: index,
                             count: steps.count,
-                            canRecordAfter: !automation.running,
+                            canRecordAfter: !automation.running && workspace.activeTabPolicy.isVisible(.unify),
                             onRecordAfter: { beginUnifyRecording(at: index + 1) },
                             onMoveUp: { automation.move(step.id, by: -1) },
                             onMoveDown: { automation.move(step.id, by: 1) },
@@ -661,7 +667,7 @@ struct AutomationPanel: View {
                             title: step.title,
                             index: index,
                             count: steps.count,
-                            canRecordAfter: !automation.running,
+                            canRecordAfter: !automation.running && workspace.activeTabPolicy.isVisible(.composite),
                             onRecordAfter: { beginCompositeRecording(at: index + 1) },
                             onMoveUp: { automation.move(step.id, by: -1) },
                             onMoveDown: { automation.move(step.id, by: 1) },
@@ -1011,26 +1017,32 @@ struct AutomationPanel: View {
             }
             if let reason { LuttyRowNote(reason) }
 
-            VStack(alignment: .leading, spacing: 4) {
-                LuttyIconButton(title: "Record Unify Steps", systemImage: Page.unify.icon,
-                                detail: busyReason ?? "Open Unify and record changes to the reel’s media, order, style "
-                                    + "and options as steps.",
-                                showsTitle: true) {
-                    beginUnifyRecording()
+            if workspace.activeTabPolicy.isVisible(.unify) {
+                VStack(alignment: .leading, spacing: 4) {
+                    LuttyIconButton(title: "Record Unify Steps", systemImage: Page.unify.icon,
+                                    detail: busyReason ?? "Open Unify and record changes to the reel’s media, order, style "
+                                        + "and options as steps.",
+                                    showsTitle: true) {
+                        beginUnifyRecording()
+                    }
+                    .disabled(!automation.canEdit || automation.running)
+                    .accessibilityIdentifier("lutty.workflows.recordUnifySteps")
+                    Text("For reel order and style changes in Unify")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .disabled(!automation.canEdit || automation.running)
-                Text("For reel order and style changes in Unify")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            LuttyIconButton(title: "Record Composite Steps", systemImage: Page.record.icon,
-                            detail: busyReason ?? "Open Record › Composite and record layout, audio and title changes as steps.",
-                            showsTitle: true) {
-                beginCompositeRecording()
+            if workspace.activeTabPolicy.isVisible(.composite) {
+                LuttyIconButton(title: "Record Composite Steps", systemImage: Page.record.icon,
+                                detail: busyReason ?? "Open Record › Composite and record layout, audio and title changes as steps.",
+                                showsTitle: true) {
+                    beginCompositeRecording()
+                }
+                .disabled(!automation.canEdit || automation.running)
+                .accessibilityIdentifier("lutty.workflows.recordCompositeSteps")
             }
-            .disabled(!automation.canEdit || automation.running)
         }
     }
 

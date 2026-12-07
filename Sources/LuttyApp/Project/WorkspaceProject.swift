@@ -1520,31 +1520,21 @@ extension Workspace {
         projectSession.activeProject = project
     }
 
-    /// Primary Export action for the active project's kind: MediaEdit uses the shared Export queue,
-    /// Reel and Composite use their pinned export flows, and Stream goes On Air.
+    /// Primary Export action for the active project's kind, delegating to the unified project export pipeline.
     func exportProject() {
         guard let project = projectSession.activeProject else {
             status = "Open or create a project before exporting."
             return
         }
-        syncProjectExportConfigurationFromWorkspace()
-        scheduleProjectSidecarSave()
-        switch project.kind {
-        case .mediaEdit:
-            _ = export(scope: exportScope)
-        case .reel:
-            page = .unify
-            unify.chooseExportDestination(defaultFolder: exportDirectory)
-        case .composite:
-            openCompositeTab()
-            status = "Use Export Video in Composite to export this project."
-        case .stream:
+        if project.kind == .stream {
             page = .record
             record.section = .stream
             if !record.stream.isOnAir {
                 record.stream.goOnAir()
             }
+            return
         }
+        exportCurrentProject()
     }
 
     // MARK: - Hub actions

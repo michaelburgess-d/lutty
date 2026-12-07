@@ -8,7 +8,13 @@ private enum HistoryScopeSelection: Hashable {
     case currentFile, allEdits, scope(EditScope)
 }
 
-/// Edit History status-bar item (plan 58): opens the Edit History popover anchored above the lower-right status bar.
+/// Which history stack the History popover shows inside a composition project (`.reel` or `.composite`; Plan 103.4).
+private enum HistoryPopoverDomain: Hashable {
+    case project
+    case currentClip
+}
+
+/// Edit History status-bar item (plan 58, plan 103.4): opens the Edit History popover anchored above the lower-right status bar.
 struct HistoryStatusItem: View {
     let history: EditHistory
     let scope: EditScope?
@@ -26,27 +32,49 @@ struct HistoryStatusItem: View {
     @Binding var showHistory: Bool
     let apply: (EditDirection, EditScope?, UUID?) -> Void
 
+    @EnvironmentObject private var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var navigation = Navigation()
 
     @MainActor private final class Navigation: ObservableObject {
         @Published var direction = EditDirection.undo
+        /// Active domain inside `.reel` and `.composite` projects (`Project (Reel|Composite)` vs `Current Clip`).
+        @Published var domain = HistoryPopoverDomain.currentClip
         /// Defaults to Current File (UX-009) and is not reset on open, so the scope picked last time is the scope
         /// seen next time, for as long as this session's status item lives.
         @Published var scopeSelection = HistoryScopeSelection.currentFile
         @Published var target: UUID?
     }
 
+    private var activeProjectKind: ProjectKind? {
+        workspace.activeProject?.kind
+    }
+
+    private var showsCompositionDomainSwitcher: Bool {
+        activeProjectKind == .reel || activeProjectKind == .composite
+    }
+
+    private var defaultDomainForActiveTab: HistoryPopoverDomain {
+        switch activeProjectKind {
+        case .reel:
+            return (reel != nil || workspace.historyDocument == .reel) ? .project : .currentClip
+        case .composite:
+            return (composite != nil || workspace.historyDocument == .composite) ? .project : .currentClip
+        case .mediaEdit, .stream, nil:
+            return .currentClip
+        }
+    }
+
     var body: some View {
         Group {
             if let reel {
-                ReelHistoryTrigger(unify: reel, showHistory: showHistory, toggle: toggle)
+                ReelHistoryTrigger(unify: reel, workspace: workspace, showHistory: showHistory, toggle: toggle)
             } else if let composite {
-                CompositeHistoryTrigger(composite: composite, showHistory: showHistory, toggle: toggle)
+                CompositeHistoryTrigger(composite: composite, workspace: workspace, showHistory: showHistory, toggle: toggle)
             } else if let recordCapture {
-                RecordCaptureHistoryTrigger(record: recordCapture, showHistory: showHistory, toggle: toggle)
+                RecordCaptureHistoryTrigger(record: recordCapture, workspace: workspace, showHistory: showHistory, toggle: toggle)
             } else if let workflowGraph {
-                WorkflowGraphHistoryTrigger(automation: workflowGraph, showHistory: showHistory, toggle: toggle)
+                WorkflowGraphHistoryTrigger(automation: workflowGraph, workspace: workspace, showHistory: showHistory, toggle: toggle)
             } else {
                 StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
                            active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
@@ -67,6 +95,12 @@ struct HistoryStatusItem: View {
             if current == nil, navigation.scopeSelection == .currentFile {
                 navigation.scopeSelection = .allEdits
             }
+        }
+        .onChange(of: workspace.historyDocument) { _, _ in
+            navigation.domain = defaultDomainForActiveTab
+        }
+        .onChange(of: activeProjectKind) { _, _ in
+            navigation.domain = defaultDomainForActiveTab
         }
     }
 
@@ -90,12 +124,12 @@ struct HistoryStatusItem: View {
         let redoKey = Self.shortcutHint(for: .redo, shortcuts: settings.shortcuts)
         var parts: [String] = []
         if let entry = undo.entry {
-            parts.append("\(EditHistoryLabelFormatter.title(for: .undo, entry: entry))\(undoKey)")
+            parts.append("\(workspace.formattedEditHistoryTitle(for: .undo, entry: entry))\(undoKey)")
         } else {
             parts.append("Undo\(undoKey)")
         }
         if let entry = redo.entry {
-            parts.append("\(EditHistoryLabelFormatter.title(for: .redo, entry: entry))\(redoKey)")
+            parts.append("\(workspace.formattedEditHistoryTitle(for: .redo, entry: entry))\(redoKey)")
         } else {
             parts.append("Redo\(redoKey)")
         }
@@ -121,10 +155,69 @@ struct HistoryStatusItem: View {
     }
 
     private var historyPanel: some View {
-        var choices = history.choices(navigation.direction, scope: pickedEditScope)
-        if navigation.scopeSelection == .currentFile, let currentMedia {
-            choices = choices.filter { $0.media.contains(currentMedia) }
+        VStack(alignment: .leading, spacing: 10) {
+            if showsCompositionDomainSwitcher {
+                compositionDomainSwitcher
+            }
+
+            if showsCompositionDomainSwitcher, navigation.domain == .project {
+                if activeProjectKind == .reel {
+                    ReelDomainHistoryView(unify: workspace.unify, workspace: workspace)
+                } else {
+                    CompositeDomainHistoryView(composite: workspace.record.composite, workspace: workspace)
+                }
+            } else {
+                clipEditHistoryContent
+            }
         }
+        .padding(12)
+        .frame(width: 315)
+        .background(LuttyTheme.inspector)
+        .onChange(of: navigation.direction) { _, _ in navigation.target = nil }
+        .onChange(of: navigation.scopeSelection) { _, _ in navigation.target = nil }
+        // The popover can also be presented without `open(_:)` (the Edit menu's Edit History), so the active
+        // domain and impossible scope are synced here too, not only in `open(_:)`.
+        .onAppear {
+            navigation.domain = defaultDomainForActiveTab
+            if navigation.scopeSelection == .currentFile, currentMedia == nil {
+                navigation.scopeSelection = .allEdits
+            }
+        }
+    }
+
+    @ViewBuilder private var compositionDomainSwitcher: some View {
+        let projectLabel = activeProjectKind == .reel ? "Project (Reel)" : "Project (Composite)"
+        let isReel = activeProjectKind == .reel
+        LuttySegments(
+            title: "History Domain",
+            selection: $navigation.domain,
+            choices: [
+                .init(.project, projectLabel),
+                .init(.currentClip, "Current Clip"),
+            ],
+            showsTitle: true,
+            detail: { choice in
+                switch choice {
+                case .project:
+                    isReel
+                        ? "View and undo or redo Reel order, style and option changes."
+                        : "View and undo or redo Composite scene, layout, audio and output changes."
+                case .currentClip:
+                    "View and undo or redo colour, picture, audio, text and timeline edits on source clips."
+                }
+            }
+        )
+        .accessibilityIdentifier("lutty.history.domainSwitcher")
+    }
+
+    @ViewBuilder private var clipEditHistoryContent: some View {
+        let choices: [EditHistoryEntry] = {
+            let base = history.choices(navigation.direction, scope: pickedEditScope)
+            if navigation.scopeSelection == .currentFile, let currentMedia {
+                return base.filter { $0.media.contains(currentMedia) }
+            }
+            return base
+        }()
         let targetEntry = choices.first { $0.id == navigation.target }
         let targetIndex = choices.firstIndex { $0.id == navigation.target }
         let count = targetIndex.map { navigation.scopeSelection == .allEdits ? $0 + 1 : 1 } ?? 0
@@ -133,116 +226,119 @@ struct HistoryStatusItem: View {
             stepScope.flatMap { history.availability(navigation.direction, scope: $0, target: target).reason }
         }
         let oppositeDirection: EditDirection = navigation.direction == .undo ? .redo : .undo
-        var oppositeChoices = history.choices(oppositeDirection, scope: pickedEditScope)
-        if navigation.scopeSelection == .currentFile, let currentMedia {
-            oppositeChoices = oppositeChoices.filter { $0.media.contains(currentMedia) }
-        }
+        let oppositeChoices: [EditHistoryEntry] = {
+            let base = history.choices(oppositeDirection, scope: pickedEditScope)
+            if navigation.scopeSelection == .currentFile, let currentMedia {
+                return base.filter { $0.media.contains(currentMedia) }
+            }
+            return base
+        }()
         let hasOpposite = !oppositeChoices.isEmpty
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                if let reel {
-                    ReelHistoryQuickButtons(unify: reel) { apply($0, nil, nil) }
-                } else if let composite {
-                    CompositeHistoryQuickButtons(composite: composite) { apply($0, nil, nil) }
-                } else if let recordCapture {
-                    RecordCaptureHistoryQuickButtons(record: recordCapture) { apply($0, nil, nil) }
-                } else if let workflowGraph {
-                    WorkflowGraphHistoryQuickButtons(automation: workflowGraph) { apply($0, nil, nil) }
-                } else {
-                    Text(navigation.direction.title)
-                        .font(LuttyTheme.sectionFont)
-                        .foregroundStyle(LuttyTheme.primary)
-                        .accessibilityAddTraits(.isHeader)
-                }
-                if hasOpposite {
-                    Button(oppositeDirection.title) {
-                        navigation.direction = oppositeDirection
-                    }
-                    .buttonStyle(LuttyLinkButtonStyle(quiet: true))
-                    .fixedSize()
-                    .optionTooltip("Switch to \(oppositeDirection.title)", detail: "Browse edits available to \(oppositeDirection.title.lowercased()).")
-                }
-                Spacer(minLength: 4)
-                LuttyPicker("History scope", selection: $navigation.scopeSelection, choices: scopes, showsTitle: false)
-            }
 
-            // Name the file and tab the next step acts on (UX-009) — under All Edits it is often a file that is
-            // not on screen. On tabs whose ⌘Z acts on another document (reel, Composite, graph), those quick
-            // buttons above already name their own next step, so this media-edits header stays out of their way.
-            if reel == nil, composite == nil, recordCapture == nil, workflowGraph == nil,
-               let next = history.availability(navigation.direction).entry {
-                Text(EditHistoryLabelFormatter.nextHeader(for: navigation.direction, entry: next))
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(2)
-            }
-
-            if choices.isEmpty {
-                Text("No edits to \(navigation.direction.title.lowercased()).")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 102)
+        HStack(spacing: 6) {
+            if !showsCompositionDomainSwitcher, let reel {
+                ReelHistoryQuickButtons(unify: reel, workspace: workspace) { apply($0, nil, nil) }
+            } else if !showsCompositionDomainSwitcher, let composite {
+                CompositeHistoryQuickButtons(composite: composite, workspace: workspace) { apply($0, nil, nil) }
+            } else if let recordCapture {
+                RecordCaptureHistoryQuickButtons(record: recordCapture, workspace: workspace) { apply($0, nil, nil) }
+            } else if let workflowGraph {
+                WorkflowGraphHistoryQuickButtons(automation: workflowGraph, workspace: workspace) { apply($0, nil, nil) }
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(choices) { entry in
-                            Button {
-                                navigation.target = entry.id
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(entry.label)
-                                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                                            .lineLimit(1)
-                                        Text(entrySubtitle(entry))
-                                            .font(LuttyTheme.captionFont)
-                                            .foregroundStyle(LuttyTheme.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    if navigation.target == entry.id {
-                                        Image(systemName: "checkmark").foregroundStyle(LuttyTheme.accent)
-                                    }
+                Text(navigation.direction.title)
+                    .font(LuttyTheme.sectionFont)
+                    .foregroundStyle(LuttyTheme.primary)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            if hasOpposite {
+                Button(oppositeDirection.title) {
+                    navigation.direction = oppositeDirection
+                }
+                .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                .fixedSize()
+                .accessibilityLabel("Switch to \(oppositeDirection.title)")
+                .accessibilityIdentifier("lutty.history.switchDirection")
+                .optionTooltip("Switch to \(oppositeDirection.title)", detail: "Browse edits available to \(oppositeDirection.title.lowercased()).")
+            }
+            Spacer(minLength: 4)
+            LuttyPicker("History scope", selection: $navigation.scopeSelection, choices: scopes, showsTitle: false)
+                .accessibilityIdentifier("lutty.history.scopePicker")
+        }
+
+        // Name the file and tab the next step acts on (UX-009) — under All Edits it is often a file that is
+        // not on screen. When another single-domain quick header is active (Record Capture or Workflow Graph),
+        // those buttons already name their own next step, so this media-edits header stays out of their way.
+        let showsQuickButtonsHeader = (!showsCompositionDomainSwitcher && (reel != nil || composite != nil))
+            || recordCapture != nil
+            || workflowGraph != nil
+        if !showsQuickButtonsHeader,
+           let next = history.availability(navigation.direction).entry {
+            Text(workspace.formattedEditHistoryNextHeader(for: navigation.direction, entry: next))
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .lineLimit(2)
+        }
+
+        if choices.isEmpty {
+            Text("No edits to \(navigation.direction.title.lowercased()).")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .frame(maxWidth: .infinity, minHeight: 102)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    ForEach(choices) { entry in
+                        Button {
+                            navigation.target = entry.id
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(entry.label)
+                                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                                        .lineLimit(1)
+                                    Text(entrySubtitle(entry))
+                                        .font(LuttyTheme.captionFont)
+                                        .foregroundStyle(LuttyTheme.secondary)
+                                        .lineLimit(1)
                                 }
-                                .padding(5)
-                                .contentShape(Rectangle())
+                                Spacer()
+                                if navigation.target == entry.id {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(LuttyTheme.accent)
+                                        .accessibilityHidden(true)
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(navigation.target == entry.id ? .isSelected : [])
+                            .padding(5)
+                            .frame(minHeight: 24)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(entry.label), \(entrySubtitle(entry))")
+                        .accessibilityIdentifier("lutty.history.entry.\(entry.id.uuidString)")
+                        .accessibilityAddTraits(navigation.target == entry.id ? .isSelected : [])
+                        .optionTooltip(entry.label, detail: "Select to \(navigation.direction.title.lowercased()) \(entrySubtitle(entry)).")
                     }
                 }
-                .frame(maxHeight: 245)
+            }
+            .frame(maxHeight: 245)
 
-                if let detail {
-                    Text(detail).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
-                }
-                LuttyIconButton(title: count == 0 ? navigation.direction.title :
-                                    "\(navigation.direction.title) \(count) \(count == 1 ? "Edit" : "Edits")",
-                                systemImage: navigation.direction == .undo ? "arrow.uturn.backward" : "arrow.uturn.forward",
-                                detail: detail ?? (navigation.direction == .undo
-                                    ? "Undo edits back to the selected point in history."
-                                    : "Redo edits forward to the selected point in history."),
-                                prominent: true,
-                                showsTitle: true) {
-                    guard let target = navigation.target else { return }
-                    apply(navigation.direction, stepScope, target)
-                    showHistory = false
-                }
-                .disabled(count == 0 || detail != nil)
+            if let detail {
+                Text(detail).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
             }
-        }
-        .padding(12)
-        .frame(width: 315)
-        .background(LuttyTheme.inspector)
-        .onChange(of: navigation.direction) { _, _ in navigation.target = nil }
-        .onChange(of: navigation.scopeSelection) { _, _ in navigation.target = nil }
-        // The popover can also be presented without `open(_:)` (the Edit menu's Edit History), so the impossible
-        // scope is corrected here too, not only in `open(_:)`.
-        .onAppear {
-            if navigation.scopeSelection == .currentFile, currentMedia == nil {
-                navigation.scopeSelection = .allEdits
+            LuttyIconButton(title: count == 0 ? navigation.direction.title :
+                                "\(navigation.direction.title) \(count) \(count == 1 ? "Edit" : "Edits")",
+                            systemImage: navigation.direction == .undo ? "arrow.uturn.backward" : "arrow.uturn.forward",
+                            detail: detail ?? (navigation.direction == .undo
+                                ? "Undo edits back to the selected point in history."
+                                : "Redo edits forward to the selected point in history."),
+                            prominent: true,
+                            showsTitle: true) {
+                guard let target = navigation.target else { return }
+                apply(navigation.direction, stepScope, target)
+                showHistory = false
             }
+            .disabled(count == 0 || detail != nil)
+            .accessibilityIdentifier("lutty.history.applyEdits")
         }
     }
 
@@ -268,6 +364,7 @@ struct HistoryStatusItem: View {
 
     private func open(_ direction: EditDirection) {
         navigation.direction = direction
+        navigation.domain = defaultDomainForActiveTab
         // The scope is remembered (UX-009); only an impossible one falls back: Current File with no file open.
         if navigation.scopeSelection == .currentFile, currentMedia == nil {
             navigation.scopeSelection = .allEdits
@@ -277,9 +374,196 @@ struct HistoryStatusItem: View {
     }
 }
 
+/// Composition-domain history view inside the History popover for `.reel` projects (Plan 103.4).
+private struct ReelDomainHistoryView: View {
+    @ObservedObject var unify: UnifyWorkspace
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        let undoTitle = workspace.formattedDomainHistoryTitle(for: .undo, document: .reel, rawTitle: unify.undoTitle)
+        let redoTitle = workspace.formattedDomainHistoryTitle(for: .redo, document: .reel, rawTitle: unify.redoTitle)
+        let labels = unify.undoLabels
+
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            HStack(spacing: 6) {
+                Text("Reel History")
+                    .font(LuttyTheme.sectionFont)
+                    .foregroundStyle(LuttyTheme.primary)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                LuttyIconButton(
+                    title: "Undo",
+                    systemImage: "arrow.uturn.backward",
+                    detail: unify.canUndo ? "\(undoTitle)." : "No Reel change to undo.",
+                    shortcut: .undo,
+                    prominent: unify.canUndo,
+                    showsTitle: true
+                ) {
+                    workspace.performHistory(.undo, document: .reel)
+                }
+                .disabled(!unify.canUndo)
+                .accessibilityIdentifier("lutty.history.reel.undo")
+
+                LuttyIconButton(
+                    title: "Redo",
+                    systemImage: "arrow.uturn.forward",
+                    detail: unify.canRedo ? "\(redoTitle)." : "No Reel change to redo.",
+                    shortcut: .redo,
+                    showsTitle: true
+                ) {
+                    workspace.performHistory(.redo, document: .reel)
+                }
+                .disabled(!unify.canRedo)
+                .accessibilityIdentifier("lutty.history.reel.redo")
+            }
+
+            if unify.canUndo {
+                Text("Next: \(undoTitle)")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(2)
+            }
+            if unify.canRedo {
+                Text("Next: \(redoTitle)")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(2)
+            }
+
+            if labels.isEmpty {
+                Text("No Reel changes to undo.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 102)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(labels.enumerated()), id: \.offset) { index, label in
+                            HStack(spacing: 6) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(label)
+                                        .font(LuttyTheme.secondaryFont.weight(index == 0 ? .semibold : .regular))
+                                        .foregroundStyle(LuttyTheme.primary)
+                                        .lineLimit(1)
+                                    Text(index == 0 ? "Reel · Next Undo" : "Reel")
+                                        .font(LuttyTheme.captionFont)
+                                        .foregroundStyle(LuttyTheme.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                            }
+                            .padding(LuttyTheme.rowSpacing)
+                            .background {
+                                LuttyTheme.optionSurface(selected: index == 0, cornerRadius: LuttyTheme.fieldCornerRadius)
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 220)
+            }
+
+            Text("Source clip edits are listed under Current Clip.")
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.secondary)
+        }
+    }
+}
+
+/// Composition-domain history view inside the History popover for `.composite` projects (Plan 103.4).
+private struct CompositeDomainHistoryView: View {
+    @ObservedObject var composite: CompositeWorkspace
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        let undoTitle = workspace.formattedDomainHistoryTitle(for: .undo, document: .composite, rawTitle: composite.undoTitle)
+        let redoTitle = workspace.formattedDomainHistoryTitle(for: .redo, document: .composite, rawTitle: composite.redoTitle)
+
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            HStack(spacing: 6) {
+                Text("Composite History")
+                    .font(LuttyTheme.sectionFont)
+                    .foregroundStyle(LuttyTheme.primary)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                LuttyIconButton(
+                    title: "Undo",
+                    systemImage: "arrow.uturn.backward",
+                    detail: composite.canUndo ? "\(undoTitle)." : "No Composite change to undo.",
+                    shortcut: .undo,
+                    prominent: composite.canUndo,
+                    showsTitle: true
+                ) {
+                    workspace.performHistory(.undo, document: .composite)
+                }
+                .disabled(!composite.canUndo)
+                .accessibilityIdentifier("lutty.history.composite.undo")
+
+                LuttyIconButton(
+                    title: "Redo",
+                    systemImage: "arrow.uturn.forward",
+                    detail: composite.canRedo ? "\(redoTitle)." : "No Composite change to redo.",
+                    shortcut: .redo,
+                    showsTitle: true
+                ) {
+                    workspace.performHistory(.redo, document: .composite)
+                }
+                .disabled(!composite.canRedo)
+                .accessibilityIdentifier("lutty.history.composite.redo")
+            }
+
+            if !composite.canUndo && !composite.canRedo {
+                Text("No Composite changes yet.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 102)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    if composite.canUndo {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(undoTitle)
+                                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                                .foregroundStyle(LuttyTheme.primary)
+                                .lineLimit(2)
+                            Text("Composite · Next Undo")
+                                .font(LuttyTheme.captionFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(LuttyTheme.rowSpacing)
+                        .background {
+                            LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius)
+                        }
+                    }
+                    if composite.canRedo {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(redoTitle)
+                                .font(LuttyTheme.secondaryFont.weight(.medium))
+                                .foregroundStyle(LuttyTheme.primary)
+                                .lineLimit(2)
+                            Text("Composite · Next Redo")
+                                .font(LuttyTheme.captionFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(LuttyTheme.rowSpacing)
+                        .background {
+                            LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius)
+                        }
+                    }
+                }
+            }
+
+            Text("Source clip edits are listed under Current Clip.")
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.secondary)
+        }
+    }
+}
+
 /// Observes `UnifyWorkspace` when the active tab uses reel history so the status bar's History tooltip stays live.
 private struct ReelHistoryTrigger: View {
     @ObservedObject var unify: UnifyWorkspace
+    @ObservedObject var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
     let showHistory: Bool
     let toggle: () -> Void
@@ -293,15 +577,20 @@ private struct ReelHistoryTrigger: View {
     private var detail: String {
         let undoKey = HistoryStatusItem.shortcutHint(for: .undo, shortcuts: settings.shortcuts)
         let redoKey = HistoryStatusItem.shortcutHint(for: .redo, shortcuts: settings.shortcuts)
-        let undo = unify.canUndo ? "\(unify.undoTitle ?? "Undo Unify Change")\(undoKey)" : "Undo\(undoKey)"
-        let redo = unify.canRedo ? "\(unify.redoTitle ?? "Redo Unify Change")\(redoKey)" : "Redo\(redoKey)"
-        return "\(undo) · \(redo). Click to browse media edit history."
+        let undo = unify.canUndo
+            ? "\(workspace.formattedDomainHistoryTitle(for: .undo, document: .reel, rawTitle: unify.undoTitle))\(undoKey)"
+            : "Undo\(undoKey)"
+        let redo = unify.canRedo
+            ? "\(workspace.formattedDomainHistoryTitle(for: .redo, document: .reel, rawTitle: unify.redoTitle))\(redoKey)"
+            : "Redo\(redoKey)"
+        return "\(undo) · \(redo). Click to browse Reel and clip history."
     }
 }
 
 /// Quick Undo/Redo buttons inside the History popover while on Unify, following the reel's own history.
 private struct ReelHistoryQuickButtons: View {
     @ObservedObject var unify: UnifyWorkspace
+    @ObservedObject var workspace: Workspace
     let apply: (EditDirection) -> Void
 
     var body: some View {
@@ -310,14 +599,16 @@ private struct ReelHistoryQuickButtons: View {
     }
 
     private func button(_ direction: EditDirection, icon: String, canApply: Bool, title: String?) -> some View {
+        let formatted = workspace.formattedDomainHistoryTitle(for: direction, document: .reel, rawTitle: title)
         let detail = canApply
-            ? "\(title ?? "\(direction.title) Unify Change"). Grade edits are undone on their own tabs."
-            : "No Unify change to \(direction.title.lowercased())."
+            ? "\(formatted). Grade edits are undone on their own tabs."
+            : "No Reel change to \(direction.title.lowercased())."
         return LuttyIconButton(title: direction.title, systemImage: icon, detail: detail,
                                shortcut: direction == .undo ? .undo : .redo) {
             apply(direction)
         }
         .disabled(!canApply)
+        .accessibilityIdentifier("lutty.history.quickReel.\(direction.title.lowercased())")
     }
 }
 
@@ -325,6 +616,7 @@ private struct ReelHistoryQuickButtons: View {
 /// tooltip stays live.
 private struct CompositeHistoryTrigger: View {
     @ObservedObject var composite: CompositeWorkspace
+    @ObservedObject var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
     let showHistory: Bool
     let toggle: () -> Void
@@ -338,9 +630,13 @@ private struct CompositeHistoryTrigger: View {
     private var detail: String {
         let undoKey = HistoryStatusItem.shortcutHint(for: .undo, shortcuts: settings.shortcuts)
         let redoKey = HistoryStatusItem.shortcutHint(for: .redo, shortcuts: settings.shortcuts)
-        let undo = composite.canUndo ? "\(composite.undoTitle ?? "Undo Composite Change")\(undoKey)" : "Undo\(undoKey)"
-        let redo = composite.canRedo ? "\(composite.redoTitle ?? "Redo Composite Change")\(redoKey)" : "Redo\(redoKey)"
-        return "\(undo) · \(redo). Click to browse media edit history."
+        let undo = composite.canUndo
+            ? "\(workspace.formattedDomainHistoryTitle(for: .undo, document: .composite, rawTitle: composite.undoTitle))\(undoKey)"
+            : "Undo\(undoKey)"
+        let redo = composite.canRedo
+            ? "\(workspace.formattedDomainHistoryTitle(for: .redo, document: .composite, rawTitle: composite.redoTitle))\(redoKey)"
+            : "Redo\(redoKey)"
+        return "\(undo) · \(redo). Click to browse Composite and clip history."
     }
 }
 
@@ -348,6 +644,7 @@ private struct CompositeHistoryTrigger: View {
 /// own history.
 private struct CompositeHistoryQuickButtons: View {
     @ObservedObject var composite: CompositeWorkspace
+    @ObservedObject var workspace: Workspace
     let apply: (EditDirection) -> Void
 
     var body: some View {
@@ -356,21 +653,24 @@ private struct CompositeHistoryQuickButtons: View {
     }
 
     private func button(_ direction: EditDirection, icon: String, canApply: Bool, title: String?) -> some View {
+        let formatted = workspace.formattedDomainHistoryTitle(for: direction, document: .composite, rawTitle: title)
         let detail = canApply
-            ? "\(title ?? "\(direction.title) Composite Change")."
+            ? "\(formatted)."
             : "No Composite change to \(direction.title.lowercased())."
         return LuttyIconButton(title: direction.title, systemImage: icon, detail: detail,
                                shortcut: direction == .undo ? .undo : .redo) {
             apply(direction)
         }
         .disabled(!canApply)
+        .accessibilityIdentifier("lutty.history.quickComposite.\(direction.title.lowercased())")
     }
 }
 
-/// Observes `RecordWorkspace` when Record › Capture (while idle) uses Capture Layout Studio history so
+/// Observes `RecordWorkspace` when Record › Capture (or Live Stream) uses Layout Studio history so
 /// the status bar's History tooltip stays live.
 private struct RecordCaptureHistoryTrigger: View {
     @ObservedObject var record: RecordWorkspace
+    @ObservedObject var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
     let showHistory: Bool
     let toggle: () -> Void
@@ -384,16 +684,24 @@ private struct RecordCaptureHistoryTrigger: View {
     private var detail: String {
         let undoKey = HistoryStatusItem.shortcutHint(for: .undo, shortcuts: settings.shortcuts)
         let redoKey = HistoryStatusItem.shortcutHint(for: .redo, shortcuts: settings.shortcuts)
-        let undo = record.canUndoLayout ? "\(record.undoLayoutTitle ?? "Undo Layout Change")\(undoKey)" : "Undo\(undoKey)"
-        let redo = record.canRedoLayout ? "\(record.redoLayoutTitle ?? "Redo Layout Change")\(redoKey)" : "Redo\(redoKey)"
-        return "\(undo) · \(redo). Click to browse media edit history."
+        let undo = record.canUndoLayout
+            ? "\(workspace.formattedDomainHistoryTitle(for: .undo, document: .recordCapture, rawTitle: record.undoLayoutTitle))\(undoKey)"
+            : "Undo\(undoKey)"
+        let redo = record.canRedoLayout
+            ? "\(workspace.formattedDomainHistoryTitle(for: .redo, document: .recordCapture, rawTitle: record.redoLayoutTitle))\(redoKey)"
+            : "Redo\(redoKey)"
+        let browseSuffix = workspace.activeProject?.kind == .stream
+            ? "Click to browse layout history."
+            : "Click to browse media edit history."
+        return "\(undo) · \(redo). \(browseSuffix)"
     }
 }
 
-/// Quick Undo/Redo buttons inside the History popover in Record › Capture (while idle), following the Capture
-/// Layout Studio's own history.
+/// Quick Undo/Redo buttons inside the History popover in Record › Capture / Live Stream, following the Layout
+/// Studio's own history.
 private struct RecordCaptureHistoryQuickButtons: View {
     @ObservedObject var record: RecordWorkspace
+    @ObservedObject var workspace: Workspace
     let apply: (EditDirection) -> Void
 
     var body: some View {
@@ -402,14 +710,17 @@ private struct RecordCaptureHistoryQuickButtons: View {
     }
 
     private func button(_ direction: EditDirection, icon: String, canApply: Bool, title: String?) -> some View {
+        let formatted = workspace.formattedDomainHistoryTitle(for: direction, document: .recordCapture, rawTitle: title)
+        let domainName = workspace.activeProject?.kind == .stream ? "Stream Layout" : "Capture Layout"
         let detail = canApply
-            ? "\(title ?? "\(direction.title) Layout Change")."
-            : "No Layout change to \(direction.title.lowercased())."
+            ? "\(formatted)."
+            : "No \(domainName) change to \(direction.title.lowercased())."
         return LuttyIconButton(title: direction.title, systemImage: icon, detail: detail,
                                shortcut: direction == .undo ? .undo : .redo) {
             apply(direction)
         }
         .disabled(!canApply)
+        .accessibilityIdentifier("lutty.history.quickRecord.\(direction.title.lowercased())")
     }
 }
 
@@ -417,6 +728,7 @@ private struct RecordCaptureHistoryQuickButtons: View {
 /// tooltip stays live.
 private struct WorkflowGraphHistoryTrigger: View {
     @ObservedObject var automation: AutomationWorkspace
+    @ObservedObject var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
     let showHistory: Bool
     let toggle: () -> Void
@@ -430,8 +742,12 @@ private struct WorkflowGraphHistoryTrigger: View {
     private var detail: String {
         let undoKey = HistoryStatusItem.shortcutHint(for: .undo, shortcuts: settings.shortcuts)
         let redoKey = HistoryStatusItem.shortcutHint(for: .redo, shortcuts: settings.shortcuts)
-        let undo = automation.canUndoGraph ? "\(automation.undoGraphTitle ?? "Undo Graph Change")\(undoKey)" : "Undo\(undoKey)"
-        let redo = automation.canRedoGraph ? "\(automation.redoGraphTitle ?? "Redo Graph Change")\(redoKey)" : "Redo\(redoKey)"
+        let undo = automation.canUndoGraph
+            ? "\(workspace.formattedDomainHistoryTitle(for: .undo, document: .workflowGraph, rawTitle: automation.undoGraphTitle))\(undoKey)"
+            : "Undo\(undoKey)"
+        let redo = automation.canRedoGraph
+            ? "\(workspace.formattedDomainHistoryTitle(for: .redo, document: .workflowGraph, rawTitle: automation.redoGraphTitle))\(redoKey)"
+            : "Redo\(redoKey)"
         return "\(undo) · \(redo). Click to browse media edit history."
     }
 }
@@ -439,6 +755,7 @@ private struct WorkflowGraphHistoryTrigger: View {
 /// Quick Undo/Redo buttons inside the History popover in Workflows › Graph, following the graph's own undo stack.
 private struct WorkflowGraphHistoryQuickButtons: View {
     @ObservedObject var automation: AutomationWorkspace
+    @ObservedObject var workspace: Workspace
     let apply: (EditDirection) -> Void
 
     var body: some View {
@@ -447,13 +764,15 @@ private struct WorkflowGraphHistoryQuickButtons: View {
     }
 
     private func button(_ direction: EditDirection, icon: String, canApply: Bool, title: String?) -> some View {
+        let formatted = workspace.formattedDomainHistoryTitle(for: direction, document: .workflowGraph, rawTitle: title)
         let detail = canApply
-            ? "\(title ?? "\(direction.title) Graph Change")."
+            ? "\(formatted)."
             : "No graph change to \(direction.title.lowercased())."
         return LuttyIconButton(title: direction.title, systemImage: icon, detail: detail,
                                shortcut: direction == .undo ? .undo : .redo) {
             apply(direction)
         }
         .disabled(!canApply)
+        .accessibilityIdentifier("lutty.history.quickGraph.\(direction.title.lowercased())")
     }
 }

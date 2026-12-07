@@ -148,6 +148,9 @@ struct UnifyPanel: View {
     // MARK: Pinned Export Header & Reel Status (Plan 100 / UX-045)
 
     private var exportHeader: some View {
+        let plan = workspace.reelExportPlan()
+        let askEachTime = workspace.activeProject?.exportConfiguration.reel.askDestinationEachTime ?? false
+        let buttonTitle = askEachTime ? "\(plan.actionTitle)…" : plan.actionTitle
         let blocked: PrimaryActionHeader.BlockedReason? = unify.canRender ? nil : PrimaryActionHeader.BlockedReason(
             message: exportBlockedReason,
             detail: failed
@@ -164,19 +167,36 @@ struct UnifyPanel: View {
         }
 
         return PrimaryActionHeader(
-            title: "Export Reel…",
+            title: buttonTitle,
             systemImage: "square.and.arrow.up",
-            consequence: consequenceSummary,
+            consequence: plan.consequenceLine,
             blockedReason: blocked,
             identifier: "lutty.unify.primaryAction",
             isBusy: unify.hasActiveExport || unify.isUpdating
         ) {
-            unify.chooseExportDestination(defaultFolder: workspace.currentFolder) { [weak tutorials = workspace.tutorials] export in
-                if let tutorials { Self.report(export, to: tutorials) }
+            if tutorials.expected == .reelExport {
+                unify.chooseExportDestination(defaultFolder: workspace.projectExportDestinationURL()) { [weak tutorials = workspace.tutorials] export in
+                    if let tutorials { Self.report(export, to: tutorials) }
+                }
+            } else {
+                workspace.exportCurrentProject()
             }
         }
         .trailingActions {
-            UnifyWorkflowControls(workspace: workspace, unify: unify, automation: automation, status: workflowNotice)
+            HStack(spacing: 4) {
+                LuttyIconButton(
+                    title: "Configure…",
+                    systemImage: "slider.horizontal.3",
+                    detail: "Open Export to configure Reel codec, frame rate, destination, and post notes.",
+                    showsTitle: true
+                ) {
+                    workspace.page = .export
+                    LuttySectionRegistry.open("export.reel.format")
+                }
+                .accessibilityIdentifier("lutty.unify.configureExport")
+
+                UnifyWorkflowControls(workspace: workspace, unify: unify, automation: automation, status: workflowNotice)
+            }
         }
         .banner {
             if automation.recordingUnify {
@@ -782,18 +802,40 @@ struct UnifyPanel: View {
 
     @ViewBuilder
     private var format: some View {
+        let plan = workspace.reelExportPlan()
+        let codec = unify.options.codec == .hevc ? "HEVC" : "H.264"
+        let framing: String = switch unify.options.framing {
+        case .blurFill: "Blurred backdrop"
+        case .fill: "Fill and crop"
+        case .fit: "Black bars"
+        }
+
         LuttyPicker("Canvas", selection: $unify.options.canvas,
                     choices: UnifyOptions.Canvas.allCases.map { .init($0, $0.destinationTitle) })
-            .optionTooltip("Canvas", detail: "Choose the output aspect ratio and resolution for the exported reel.")
-        LuttyPicker("Framing", selection: $unify.options.framing, choices: [
-            .init(.blurFill, "Blurred backdrop"), .init(.fill, "Fill and crop"), .init(.fit, "Black bars"),
-        ])
-            .optionTooltip("Framing", detail: "How photos and videos with a different aspect ratio fit the canvas: over a blurred backdrop, cropped to fill, or letterboxed.")
-        LuttyPicker("Frame rate", selection: $unify.options.fps,
-                    choices: UnifyOptions.frameRates.map { .init($0, "\($0) fps") })
-            .optionTooltip("Frame Rate", detail: "Frames per second for motion, transitions and export (24, 25, 30 or 60 fps).")
-        LuttyPicker("Codec", selection: $unify.options.codec, choices: [.init(.h264, "H.264"), .init(.hevc, "HEVC")])
-            .optionTooltip("Codec", detail: "H.264 plays on virtually every device; HEVC produces smaller files with comparable quality.")
+            .optionTooltip("Canvas", detail: "Switch the output aspect ratio and resolution while composing the Reel.")
+            .accessibilityIdentifier("lutty.unify.format.canvas")
+
+        VStack(alignment: .leading, spacing: 4) {
+            LuttyValueRow("Output", value: "\(unify.options.fps) fps · \(codec) · \(framing)")
+            LuttyValueRow("Destination", value: plan.destinationLabel)
+        }
+        .padding(LuttyTheme.rowSpacing)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.unify.format.summary")
+
+        LuttyIconButton(
+            title: "Full Export Settings →",
+            systemImage: "square.and.arrow.up",
+            detail: "Open the Export tab to configure Reel framing, frame rate, codec, destination, and preflight.",
+            showsTitle: true
+        ) {
+            workspace.page = .export
+            LuttySectionRegistry.open("export.reel.format")
+        }
+        .accessibilityIdentifier("lutty.unify.format.fullExportSettings")
+
         if recipe.letterbox { LuttyRowNote("Cinematic adds 2.39:1 widescreen bars on landscape canvases.") }
     }
 

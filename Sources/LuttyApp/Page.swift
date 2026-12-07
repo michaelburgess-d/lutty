@@ -54,6 +54,20 @@ enum Page: String, CaseIterable {
         }
     }
 
+    /// Adaptive rail caption for the active project's `ProjectTabPolicy` (Plan 102 decision D-7).
+    /// Returns `"Reel"` in `.reel` projects and `"Composite"` in `.composite` projects for `.unify`,
+    /// and `"Workflows"` when `.batch` is hidden while `.workflows` is enabled; otherwise `railLabel`.
+    func railLabel(for policy: ProjectTabPolicy) -> String {
+        switch self {
+        case .unify:
+            policy.composeRailLabel
+        case .batch where !policy.isVisible(.batch) && policy.isVisible(.workflows):
+            Page.automation.rawValue
+        default:
+            railLabel
+        }
+    }
+
     var sectionTitle: String {
         switch self {
         case .generation: "AI"
@@ -128,6 +142,43 @@ enum Page: String, CaseIterable {
         }
     }
 
+    /// Adaptive line 1 of the rail tooltip reflecting only the subtabs visible under `policy` (Plan 102 §3).
+    func railTooltipTitle(for policy: ProjectTabPolicy) -> String {
+        switch self {
+        case .media:
+            let names = policy.visibleSubtabs(forRailPage: "media").map(\.displayTitle)
+            switch names.count {
+            case 0: return "Media"
+            case 1: return names[0]
+            case 2: return "\(names[0]) & \(names[1])"
+            default: return names.dropLast().joined(separator: ", ") + " & " + names[names.count - 1]
+            }
+        case .record:
+            let hasCapture = policy.isVisible(.recordCapture)
+            let hasStream = policy.isVisible(.recordStream)
+            if hasCapture && hasStream { return "Record (Capture & Stream)" }
+            if hasCapture { return "Record (Capture)" }
+            if hasStream { return "Stream" }
+            return railTooltipTitle
+        case .unify:
+            let hasUnify = policy.isVisible(.unify)
+            let hasComposite = policy.isVisible(.composite)
+            if hasUnify && hasComposite { return "Compose (Unify & Composite)" }
+            if hasUnify { return "Reel (Unify)" }
+            if hasComposite { return "Composite" }
+            return railTooltipTitle
+        case .batch:
+            let hasBatch = policy.isVisible(.batch)
+            let hasWorkflows = policy.isVisible(.workflows)
+            if hasBatch && hasWorkflows { return "Batch & Workflows" }
+            if hasBatch { return "Batch" }
+            if hasWorkflows { return "Workflows" }
+            return railTooltipTitle
+        default:
+            return railTooltipTitle
+        }
+    }
+
     /// Sentence-case body of the rail tooltip (`UX-017`, O-18): states job and scope, including header-switch pages.
     var railDetail: String {
         switch self {
@@ -142,6 +193,53 @@ enum Page: String, CaseIterable {
         case .help:
             "Learn Lutty with step-by-step tutorials, or switch to Updates to see what is new in each release."
         default: detail
+        }
+    }
+
+    /// Adaptive sentence-case body of the rail tooltip reflecting only the subtabs visible under `policy`.
+    func railDetail(for policy: ProjectTabPolicy) -> String {
+        switch self {
+        case .media:
+            let hasCull = policy.isVisible(.cull)
+            let hasAI = policy.isVisible(.generation)
+            if hasCull && hasAI {
+                return "Browse, filter, and cull photos and videos in this project, or switch to AI to generate media."
+            }
+            if hasCull {
+                return "Browse, filter, and cull photos and videos in this project."
+            }
+            if hasAI {
+                return "Browse and filter photos and videos in this project, or switch to AI to generate media."
+            }
+            return "Browse and organise backgrounds, slides, overlays, and takes in this project."
+        case .record:
+            let hasCapture = policy.isVisible(.recordCapture)
+            let hasStream = policy.isVisible(.recordStream)
+            if hasCapture && !hasStream {
+                return "Capture camera, microphone, and screen recordings for this project."
+            }
+            if hasStream && !hasCapture {
+                return "Present a live programme feed to a virtual display (On Air)."
+            }
+            return railDetail
+        case .unify:
+            let hasUnify = policy.isVisible(.unify)
+            let hasComposite = policy.isVisible(.composite)
+            if hasUnify && !hasComposite {
+                return "Combine photos and videos into one finished Unify reel."
+            }
+            if hasComposite && !hasUnify {
+                return "Arrange camera, screen, and media sources into multi-scene Composite programmes."
+            }
+            return railDetail
+        case .batch:
+            let hasBatch = policy.isVisible(.batch)
+            let hasWorkflows = policy.isVisible(.workflows)
+            if hasBatch && !hasWorkflows { return Page.batch.detail }
+            if hasWorkflows && !hasBatch { return Page.automation.detail }
+            return railDetail
+        default:
+            return railDetail
         }
     }
 

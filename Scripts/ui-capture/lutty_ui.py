@@ -10,12 +10,13 @@ Needs: Accessibility permission for the app that runs this script (Terminal, T3 
 Needs: a Lutty.app without the hardened runtime (ad-hoc release or dev builds), so DYLD_INSERT_LIBRARIES works.
 
   Scripts/ui-capture/lutty_ui.py build
-  Scripts/ui-capture/lutty_ui.py launch [--app PATH] [--out DIR]
+  Scripts/ui-capture/lutty_ui.py launch [--app PATH] [--out DIR] [--project PATH] [--project-kind edit|reel|composite|stream] [--capture-hub] [--examples]
   Scripts/ui-capture/lutty_ui.py snap NAME [--tall]       # OUT/shots/NAME.png (+ OUT/ax/NAME.txt)
   Scripts/ui-capture/lutty_ui.py press REGEX [--index N]  # AXPress, regex over the AX label (see `list`)
   Scripts/ui-capture/lutty_ui.py menu REGEX [--index N]   # record that element's menu to OUT/menus/
   Scripts/ui-capture/lutty_ui.py list REGEX | dump
-  Scripts/ui-capture/lutty_ui.py tour [--app PATH] [--out DIR] [--passes video,photo,tray,complex]
+  Scripts/ui-capture/lutty_ui.py tour [--app PATH] [--out DIR] [--passes video,photo,tray,complex] [--project PATH] [--project-kind KIND] [--capture-hub] [--examples]
+  Scripts/ui-capture/lutty_ui.py project-tour [--app PATH] [--out DIR] [--keep]
   Scripts/ui-capture/lutty_ui.py stop
 
 AX labels look like: role|title|description|identifier|h=help|v=value|@x,y wxh
@@ -272,7 +273,42 @@ class Session:
         return dest
 
 
-def launch(app: Path, out: Path, fresh: bool = True, append: bool = False) -> Session:
+PROJECT_KINDS = ("edit", "reel", "composite", "stream")
+
+
+def build_app_args(
+    project: Path | None = None,
+    project_kind: str | None = None,
+    capture_hub: bool = False,
+    examples: bool = False,
+    extra_args: list[str] | None = None,
+) -> list[str]:
+    args: list[str] = []
+    if project is not None:
+        args += ["--project", str(project.expanduser().resolve())]
+    if project_kind:
+        args += ["--project-kind", project_kind]
+    if capture_hub:
+        args.append("--capture-hub")
+    if examples:
+        args.append("--examples")
+    if extra_args:
+        args.extend(extra_args)
+    return args
+
+
+def launch(
+    app: Path,
+    out: Path,
+    fresh: bool = True,
+    append: bool = False,
+    project: Path | None = None,
+    project_kind: str | None = None,
+    capture_hub: bool = False,
+    examples: bool = False,
+    settings_overrides: dict[str, object] | None = None,
+    extra_args: list[str] | None = None,
+) -> Session:
     build()
     stop(quiet=True)
     if out.exists() and not append:
@@ -286,13 +322,31 @@ def launch(app: Path, out: Path, fresh: bool = True, append: bool = False) -> Se
         shutil.rmtree(home)  # same starting state every run: first-launch defaults with the bundled examples
     for d in ("Library/Preferences", "Library/Application Support", "Library/Caches"):
         (home / d).mkdir(parents=True, exist_ok=True)
+    settings_dir = home / "Library/Application Support/Lutty/Settings"
+    if settings_overrides:
+        settings_dir.mkdir(parents=True, exist_ok=True)
+        (settings_dir / "overrides.json").write_text(
+            json.dumps({"version": 2, "overrides": settings_overrides}, indent=2) + "\n"
+        )
     before = set(sh(["pgrep", "-f", str(app / "Contents/MacOS")], check=False).split())
-    sh(["open", "-n", "-g", "-j",
+    app_args = build_app_args(
+        project=project,
+        project_kind=project_kind,
+        capture_hub=capture_hub,
+        examples=examples,
+        extra_args=extra_args,
+    )
+    open_cmd = [
+        "open", "-n", "-g", "-j",
         "--env", f"DYLD_INSERT_LIBRARIES={DYLIB}",
         "--env", f"LUTTY_SNAP_DIR={raw}",
         "--env", f"CFFIXED_USER_HOME={home}",
-        "--env", f"LUTTY_SETTINGS_DIR={home}/Library/Application Support/Lutty/Settings",
-        str(app)])
+        "--env", f"LUTTY_SETTINGS_DIR={settings_dir}",
+        str(app),
+    ]
+    if app_args:
+        open_cmd += ["--args", *app_args]
+    sh(open_cmd)
     t0 = time.time()
     pid = None
     while time.time() - t0 < 30:
@@ -716,17 +770,113 @@ class Tour:
         print(f"wrote {out / 'MANIFEST.md'}")
 
 
+def run_project_tour(app: Path, out: Path, keep: bool = False, keep_home: bool = False) -> None:
+    """Capture the Project Hub (right and left layouts) and all four ProjectKind shells + Export tabs."""
+    manifest: list[dict] = []
+    out = out.resolve()
+
+    def record(name: str, note: str, shot: Path) -> None:
+        manifest.append({"state": name, "note": note, "shot": shot.name, "ax": f"ax/{name}.txt", "menus": []})
+        print(f"  {name}: {note}", flush=True)
+
+    runs: list[dict] = [
+        {
+            "label": "Project Hub (right)",
+            "kwargs": {"capture_hub": True, "settings_overrides": {"appearance.layout.side": "right"}},
+            "steps": [("hub-right", None, "Project Hub in right-bias layout")],
+        },
+        {
+            "label": "Project Hub (left)",
+            "kwargs": {"capture_hub": True, "settings_overrides": {"appearance.layout.side": "left"}},
+            "steps": [("hub-left", None, "Project Hub in left-bias layout")],
+        },
+        {
+            "label": "Photo & Video project",
+            "kwargs": {"project_kind": "edit", "examples": True},
+            "steps": [
+                ("project-edit-media", r"\|lutty\.rail\.media\|", "Photo & Video project on Media tab"),
+                ("project-edit-export", r"\|lutty\.rail\.export\|", "Photo & Video project on Export tab"),
+            ],
+        },
+        {
+            "label": "Reel project",
+            "kwargs": {"project_kind": "reel", "examples": True},
+            "steps": [
+                ("project-reel-compose", r"\|lutty\.rail\.unify\|", "Reel project on Reel (Compose) tab"),
+                ("project-reel-export", r"\|lutty\.rail\.export\|", "Reel project on Export tab"),
+            ],
+        },
+        {
+            "label": "Talk & Composite project",
+            "kwargs": {"project_kind": "composite"},
+            "steps": [
+                ("project-composite-compose", r"\|lutty\.rail\.unify\|", "Talk & Composite project on Composite tab"),
+                ("project-composite-export", r"\|lutty\.rail\.export\|", "Talk & Composite project on Export tab"),
+            ],
+        },
+        {
+            "label": "Live Stream project",
+            "kwargs": {"project_kind": "stream"},
+            "steps": [
+                ("project-stream", None, "Live Stream project on Stream tab"),
+            ],
+        },
+    ]
+
+    last_session: Session | None = None
+    try:
+        for index, spec in enumerate(runs):
+            print(f"project-tour: {spec['label']}", flush=True)
+            s = launch(
+                app,
+                out,
+                fresh=not keep_home,
+                append=(index > 0),
+                **spec["kwargs"],
+            )
+            last_session = s
+            for shot_name, rail_pattern, note in spec["steps"]:
+                if rail_pattern:
+                    s.press(rail_pattern, settle=1.2)
+                shot = s.snap(shot_name)
+                record(shot_name, note, shot)
+            if index < len(runs) - 1:
+                stop(quiet=True)
+    finally:
+        if last_session is not None:
+            lines = [
+                "# Lutty Project Tour UI capture",
+                "",
+                "| State | What | Screenshot |",
+                "|---|---|---|",
+            ]
+            for entry in manifest:
+                lines.append(f"| {entry['state']} | {entry['note']} | [{entry['shot']}](shots/{entry['shot']}) |")
+            (out / "MANIFEST.md").write_text("\n".join(lines) + "\n")
+            (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
+            print(f"wrote {out / 'MANIFEST.md'}")
+        if not keep:
+            stop(quiet=True)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("build")
-    for name in ("launch", "tour"):
+    for name in ("launch", "tour", "project-tour"):
         p = sub.add_parser(name)
         p.add_argument("--app", type=Path, default=Path(os.environ.get("LUTTY_APP", DEFAULT_APP)))
         p.add_argument("--out", type=Path, default=DEFAULT_OUT)
         p.add_argument("--keep-home", action="store_true", help="reuse the previous run's settings and library")
-        if name == "tour":
+        if name in ("launch", "tour"):
+            p.add_argument("--project", type=Path, default=None, help="open a .luttyproj package on launch")
+            p.add_argument("--project-kind", choices=PROJECT_KINDS, default=None,
+                           help="launch a scratch project of this kind (edit, reel, composite, stream)")
+            p.add_argument("--capture-hub", action="store_true", help="keep the app on the Project Hub on launch")
+            p.add_argument("--examples", action="store_true", help="load bundled example media into the launched project")
+        if name in ("tour", "project-tour"):
             p.add_argument("--keep", action="store_true", help="leave the capture instance running afterwards")
+        if name == "tour":
             p.add_argument("--passes", default="video,photo,tray,complex", help="comma list of video, photo, tray, complex (real edits applied through the UI)")
             p.add_argument("--photo-tabs", default="", help="limit the photo pass to these rail tabs, e.g. media,looks")
             p.add_argument("--append", action="store_true", help="add to an existing capture in --out")
@@ -740,15 +890,34 @@ def main() -> None:
     if a.cmd == "build":
         build(force=True)
     elif a.cmd == "launch":
-        s = launch(a.app, a.out.resolve(), fresh=not a.keep_home)
+        s = launch(
+            a.app,
+            a.out.resolve(),
+            fresh=not a.keep_home,
+            project=a.project,
+            project_kind=a.project_kind,
+            capture_hub=a.capture_hub,
+            examples=a.examples,
+        )
         print(f"pid {s.pid}; output {s.out}")
     elif a.cmd == "tour":
-        s = launch(a.app, a.out.resolve(), fresh=not a.keep_home, append=a.append)
+        s = launch(
+            a.app,
+            a.out.resolve(),
+            fresh=not a.keep_home,
+            append=a.append,
+            project=a.project,
+            project_kind=a.project_kind,
+            capture_hub=a.capture_hub,
+            examples=a.examples,
+        )
         try:
             Tour(s).run([p for p in a.passes.split(",") if p], set(filter(None, a.photo_tabs.split(","))) or None)
         finally:
             if not a.keep:
                 stop(quiet=True)
+    elif a.cmd == "project-tour":
+        run_project_tour(a.app, a.out.resolve(), keep=a.keep, keep_home=a.keep_home)
     elif a.cmd == "stop":
         stop()
     else:

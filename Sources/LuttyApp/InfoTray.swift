@@ -90,6 +90,13 @@ private final class InfoTrayPopoverState: ObservableObject {
     @Published var isShowingDetails = false
 }
 
+/// Project identity attached to `InfoTray` while editing a source clip inside a Reel or
+/// Talk & Composite project (Plan 102 §3.3).
+struct InfoTrayProjectContext: Equatable, Sendable {
+    let projectName: String
+    let kindDisplayName: String
+}
+
 /// The state tray under the inspector + rail column (`UX-132`, `UX-209`, `A1-06`, `A1-12`).
 ///
 /// Shows at most **Identity + one highest-precedence status slot** inline, keeping the rest accessible through
@@ -97,6 +104,8 @@ private final class InfoTrayPopoverState: ObservableObject {
 /// `CanvasModeBar`; the `mode` slot here is recording-only.
 struct InfoTray: View {
     let model: InfoAreaModel
+    var isProjectHub: Bool = false
+    var projectContext: InfoTrayProjectContext? = nil
     var onTapIdentity: (() -> Void)? = nil
     var onClearFilters: (() -> Void)? = nil
     var onOpenSection: ((String) -> Void)? = nil
@@ -110,23 +119,57 @@ struct InfoTray: View {
 
     @StateObject private var popoverState = InfoTrayPopoverState()
 
+    /// Model projected for the Project Hub (`"No project open"` + version only) or enriched with the active
+    /// composition project identity when editing a source clip in a Reel or Talk & Composite project.
+    private var effectiveModel: InfoAreaModel {
+        if isProjectHub {
+            var hub = InfoAreaModel()
+            hub.identity = InfoIdentity(
+                fileName: "No project open",
+                detail: nil,
+                isEdited: false,
+                muted: true
+            )
+            hub.recordingMode = model.effectiveRecordingMode
+            hub.progress = model.progress
+            hub.versionLabel = model.versionLabel ?? AppVersion.current.displayLabel
+            hub.versionTooltip = model.versionTooltip ?? AppVersion.current.detailTooltip
+            return hub
+        }
+        guard let projectContext else { return model }
+        var adjusted = model
+        if let identity = adjusted.identity {
+            let sourceLine = "\(projectContext.projectName) (\(projectContext.kindDisplayName)) · Editing source clip: \(identity.fileName)"
+            adjusted.identity = InfoIdentity(
+                fileName: sourceLine,
+                detail: identity.detail,
+                isEdited: identity.isEdited,
+                muted: identity.muted
+            )
+        }
+        return adjusted
+    }
+
     /// Highest-precedence non-identity status slot to display alongside Identity (mode is recording-only here).
     private var primaryStatusSlot: InfoSlotKind? {
-        if model.effectiveRecordingMode != nil { return .mode }
-        if !model.recoveryMessages.isEmpty { return .recovery }
-        if model.progress != nil { return .progress }
-        if let scope = model.scope, !scope.isEmpty { return .scope }
-        if !model.applied.isEmpty, !model.isRecoveryOverridingApplied { return .applied }
-        if model.hasContent(.tip) { return .tip }
-        if model.hasContent(.version) { return .version }
+        let active = effectiveModel
+        if active.effectiveRecordingMode != nil { return .mode }
+        if !active.recoveryMessages.isEmpty { return .recovery }
+        if active.progress != nil { return .progress }
+        if let scope = active.scope, !scope.isEmpty { return .scope }
+        if !active.applied.isEmpty, !active.isRecoveryOverridingApplied { return .applied }
+        if active.hasContent(.tip) { return .tip }
+        if active.hasContent(.version) { return .version }
         return nil
     }
 
     private var hasExtraDetails: Bool {
-        let lines = model.fullTooltipLines
+        if isProjectHub { return false }
+        let active = effectiveModel
+        let lines = active.fullTooltipLines
         if lines.count > 2 { return true }
-        if model.identity?.detail != nil { return true }
-        if primaryStatusSlot != .version && model.hasContent(.version) { return true }
+        if active.identity?.detail != nil { return true }
+        if primaryStatusSlot != .version && active.hasContent(.version) { return true }
         return false
     }
 
@@ -165,7 +208,7 @@ struct InfoTray: View {
         .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
         .padding(.horizontal, LuttyTheme.controlSpacing)
         .padding(.vertical, 5)
-        .help(model.fullTooltip)
+        .help(effectiveModel.fullTooltip)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Workspace Info")
         .accessibilityIdentifier("lutty.status.info-area")
@@ -177,7 +220,7 @@ struct InfoTray: View {
         fixedWidth: Bool
     ) -> some View {
         let status = primaryStatusSlot
-        let showIdentity = model.identity != nil
+        let showIdentity = effectiveModel.identity != nil
         return HStack(alignment: .center, spacing: 6) {
             if showIdentity {
                 slotView(
@@ -225,13 +268,13 @@ struct InfoTray: View {
         .accessibilityIdentifier("lutty.status.info-details")
         .popover(isPresented: $popoverState.isShowingDetails, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                ForEach(Array(model.fullTooltipLines.enumerated()), id: \.offset) { _, line in
+                ForEach(Array(effectiveModel.fullTooltipLines.enumerated()), id: \.offset) { _, line in
                     Text(line)
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.primary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if model.versionLabel != nil, let onTapVersion {
+                if effectiveModel.versionLabel != nil, let onTapVersion {
                     LuttyDivider()
                     Button("What’s New & About…") {
                         popoverState.isShowingDetails = false
@@ -253,38 +296,39 @@ struct InfoTray: View {
         compactTip: Bool,
         fixedWidth: Bool
     ) -> some View {
+        let active = effectiveModel
         switch kind {
         case .identity:
-            if let identity = model.identity {
+            if let identity = active.identity {
                 identitySlot(identity, compact: compactIdentity,
                              truncateName: truncateIdentity, fixedWidth: fixedWidth)
                     .accessibilitySortPriority(InfoSlotKind.identity.accessibilitySortPriority)
             }
         case .scope:
-            if let scope = model.scope, !scope.isEmpty {
+            if let scope = active.scope, !scope.isEmpty {
                 scopeSlot(scope, fixedWidth: fixedWidth)
                     .accessibilitySortPriority(InfoSlotKind.scope.accessibilitySortPriority)
             }
         case .applied:
-            if !model.applied.isEmpty, !model.isRecoveryOverridingApplied {
-                appliedSlot(model.applied, fixedWidth: fixedWidth)
+            if !active.applied.isEmpty, !active.isRecoveryOverridingApplied {
+                appliedSlot(active.applied, fixedWidth: fixedWidth)
                     .accessibilitySortPriority(InfoSlotKind.applied.accessibilitySortPriority)
             }
         case .recovery:
-            if !model.recoveryMessages.isEmpty {
-                recoverySlot(model.recoveryMessages, fixedWidth: fixedWidth)
+            if !active.recoveryMessages.isEmpty {
+                recoverySlot(active.recoveryMessages, fixedWidth: fixedWidth)
                     .accessibilitySortPriority(InfoSlotKind.recovery.accessibilitySortPriority)
             }
         case .mode:
             modeSlot(fixedWidth: fixedWidth)
                 .accessibilitySortPriority(InfoSlotKind.mode.accessibilitySortPriority)
         case .progress:
-            if let progress = model.progress {
+            if let progress = active.progress {
                 progressSlot(progress, fixedWidth: fixedWidth)
                     .accessibilitySortPriority(InfoSlotKind.progress.accessibilitySortPriority)
             }
         case .tip:
-            if model.hasContent(.tip) {
+            if active.hasContent(.tip) {
                 tipSlot(fixedWidth: fixedWidth && !compactTip, compact: compactTip)
                     .accessibilitySortPriority(InfoSlotKind.tip.accessibilitySortPriority)
             }
@@ -301,21 +345,33 @@ struct InfoTray: View {
         truncateName: Bool,
         fixedWidth: Bool
     ) -> some View {
+        let tooltipTitle = isProjectHub ? "Project Hub" : identity.fileName
         let tooltipDetail: String = {
+            if isProjectHub {
+                return "No project open. Choose a project type or open a saved project to begin."
+            }
             var parts: [String] = []
             if let detail = identity.detail, !detail.isEmpty { parts.append(detail) }
             if identity.isEdited { parts.append("Edited") }
+            if let projectContext {
+                parts.append("Edits to this clip update \(projectContext.projectName) automatically.")
+            }
             if onTapIdentity != nil { parts.append("Click to inspect in Media.") }
             return parts.isEmpty ? "Current open file." : parts.joined(separator: " · ")
         }()
 
+        let truncateWidth: CGFloat? = if truncateName {
+            projectContext == nil ? 104 : 220
+        } else {
+            nil
+        }
         let label = HStack(spacing: 5) {
             Text(identity.fileName)
                 .font(LuttyTheme.secondaryFont.weight(identity.muted ? .regular : .medium))
                 .foregroundStyle(identity.muted ? LuttyTheme.secondary : LuttyTheme.primary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(maxWidth: truncateName ? 104 : nil, alignment: .leading)
+                .frame(maxWidth: truncateWidth, alignment: .leading)
             if identity.isEdited, !identity.muted {
                 Circle()
                     .fill(LuttyTheme.accent)
@@ -335,7 +391,7 @@ struct InfoTray: View {
 
         let axLabel = identity.isEdited ? "\(identity.fileName), edited" : identity.fileName
         return Group {
-            if let onTapIdentity {
+            if !isProjectHub, let onTapIdentity {
                 Button(action: onTapIdentity) { label }
                     .buttonStyle(.plain)
                     .accessibilityLabel(axLabel)
@@ -345,7 +401,7 @@ struct InfoTray: View {
             }
         }
         .fixedSize(horizontal: fixedWidth, vertical: false)
-        .optionTooltip(identity.fileName, detail: tooltipDetail)
+        .optionTooltip(tooltipTitle, detail: tooltipDetail)
         .accessibilityValue(identity.detail ?? "")
         .accessibilityIdentifier("lutty.status.identity")
     }
@@ -419,7 +475,7 @@ struct InfoTray: View {
         }
         .fixedSize(horizontal: fixedWidth, vertical: false)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Applied edits: \(model.appliedText)")
+        .accessibilityLabel("Applied edits: \(effectiveModel.appliedText)")
         .accessibilityIdentifier("lutty.status.applied")
     }
 
@@ -465,7 +521,7 @@ struct InfoTray: View {
     /// Recording-only mode slot (`A1-06`): canvas tool modes live exclusively in `CanvasModeBar`.
     private func modeSlot(fixedWidth: Bool) -> some View {
         Group {
-            if let recording = model.effectiveRecordingMode {
+            if let recording = effectiveModel.effectiveRecordingMode {
                 let recordAction = onTapRecording ?? onTapMode
                 let pill = LuttyStatusPill(
                     recording.displayLabel,
@@ -552,8 +608,9 @@ struct InfoTray: View {
     }
 
     private func tipSlot(fixedWidth: Bool, compact: Bool = false) -> some View {
-        let tipModel = model.activeTip
-        let text = model.effectiveTipText ?? ""
+        let active = effectiveModel
+        let tipModel = active.activeTip
+        let text = active.effectiveTipText ?? ""
         return HStack(spacing: 4) {
             if let tipModel, let onTapTip {
                 Button {
@@ -611,8 +668,9 @@ struct InfoTray: View {
 
     @ViewBuilder
     private func versionSlot(fixedWidth: Bool) -> some View {
-        if let label = model.versionLabel, !label.isEmpty {
-            let tooltipDetail = model.versionTooltip ?? "Click for What’s New & About."
+        let active = effectiveModel
+        if let label = active.versionLabel, !label.isEmpty {
+            let tooltipDetail = active.versionTooltip ?? "Click for What’s New & About."
             let text = Text(label)
                 .font(LuttyTheme.secondaryFont.monospacedDigit())
                 .foregroundStyle(LuttyTheme.secondary.opacity(0.85))

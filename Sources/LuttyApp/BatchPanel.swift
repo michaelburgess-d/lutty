@@ -86,6 +86,7 @@ struct BatchPrimaryActionHeader: View {
                 blocked: (summary, "Download the required ML model in Settings › Plugins before exporting.", "settings.models.available")
             )
         }
+        let plan = workspace.mediaEditExportPlan(scopeOverride: .selected)
         switch workspace.batchExportMode {
         case .files:
             let mixed = workspace.batchMixedSummary(for: targets)
@@ -94,21 +95,21 @@ struct BatchPrimaryActionHeader: View {
                 return (
                     title: "Export \(count)",
                     consequence: "",
-                    blocked: (blocker, "Adjust the Photo or Video preset in Batch › Export.", "batch.export")
+                    blocked: (blocker, "Adjust the Photo or Video preset in Export.", "batch.export")
                 )
             }
             var presetParts: [String] = []
             if mixed.photoCount > 0 { presetParts.append("Photos (\(mixed.photoCount)) → \(mixed.photoPresetTitle)") }
             if mixed.videoCount > 0 { presetParts.append("Videos (\(mixed.videoCount)) → \(mixed.videoPresetTitle)") }
             let baseTitle = modelReport.partialActionTitle(verb: "Export") ?? "Export \(count)"
-            let consequence = "Export \(count): \(presetParts.joined(separator: " · ")) · export-batch/ beside each source"
+            let consequence = "Export \(count): \(presetParts.joined(separator: " · ")) · → \(plan.destinationLabel)"
             return (title: baseTitle, consequence: consequence, blocked: nil)
         case .exportSet:
-            guard let set = workspace.selectedBatchExportSet else {
+            guard let set = workspace.selectedExportSet ?? workspace.selectedBatchExportSet else {
                 return (
                     title: "Export Set",
                     consequence: "",
-                    blocked: ("Choose an export set — Export", "Pick an export set in Batch › Export.", "batch.export")
+                    blocked: ("Choose an export set — Export", "Pick an export set in Export.", "batch.export")
                 )
             }
             let compatible = workspace.exportSetCompatibleOutputCount(set, in: targets)
@@ -116,28 +117,28 @@ struct BatchPrimaryActionHeader: View {
                 return (
                     title: "Export Set",
                     consequence: "",
-                    blocked: ("None of the \(count) selected files fit \(set.name) — Export", "Choose another Export Set in Batch › Export.", "batch.export")
+                    blocked: ("None of the \(count) selected files fit \(set.name) — Export", "Choose another Export Set in Export.", "batch.export")
                 )
             }
             let baseTitle = modelReport.partialActionTitle(verb: "Export") ?? "Export \(count)"
             return (
                 title: baseTitle,
-                consequence: "Export Set: \(set.name) (\(compatible) \(compatible == 1 ? "output" : "outputs")) · export-batch/ beside each source",
+                consequence: "Export Set: \(set.name) (\(compatible) \(compatible == 1 ? "output" : "outputs")) · → \(plan.destinationLabel)",
                 blocked: nil
             )
         case .carousel:
             let ordered = workspace.orderedBatchCarouselTargets(from: targets)
-            let plan = CarouselBatchPlan.resolve(
+            let carouselPlan = CarouselBatchPlan.resolve(
                 sources: ordered,
                 directory: URL(fileURLWithPath: "/carousel-preview", isDirectory: true),
                 options: workspace.batchCarouselOptions
             )
-            let eligible = plan.slides.count
+            let eligible = carouselPlan.slides.count
             if eligible == 0 {
                 return (
                     title: "Export Carousel",
                     consequence: "",
-                    blocked: ("No selected files fit \(workspace.batchCarouselOptions.frame.title) — Export", "Choose a compatible Carousel frame.", "batch.export")
+                    blocked: ("No selected files fit \(workspace.batchCarouselOptions.frame.title) — Export", "Choose a compatible Carousel frame in Export.", "batch.export")
                 )
             }
             let orderLabel = workspace.effectiveBatchCarouselOrderMode.rawValue
@@ -145,7 +146,7 @@ struct BatchPrimaryActionHeader: View {
             let lastPrefix = ExportNames.numberedPrefix(index: eligible, total: eligible)
             let rangeNote = eligible > 1 ? " · \(firstPrefix)… to \(lastPrefix)…" : " · \(firstPrefix)…"
             let baseTitle = modelReport.partialActionTitle(verb: "Export") ?? "Export \(eligible)"
-            let consequence = "Carousel of \(eligible) · \(workspace.batchCarouselOptions.frame.rawValue) · \(orderLabel)\(rangeNote)"
+            let consequence = "Carousel of \(eligible) · \(workspace.batchCarouselOptions.frame.rawValue) · \(orderLabel)\(rangeNote) · → \(plan.destinationLabel)"
             return (title: baseTitle, consequence: consequence, blocked: nil)
         }
     }
@@ -217,7 +218,7 @@ struct BatchPrimaryActionHeader: View {
                 consequence: exportInfo.consequence,
                 blockedReason: exportBlockedReason,
                 identifier: "lutty.batch.primaryExport",
-                action: workspace.exportBatch
+                action: workspace.exportSelectedFromBatch
             )
             .trailingActions {
                 if !workspace.exportJobs.isEmpty {
@@ -1143,36 +1144,14 @@ struct BatchPanel: View {
         }
     }
 
-    // MARK: Export (`UX-098`, `UX-100`, `UX-102`, `UX-250`, `UX-251`)
+    // MARK: Export (Plan 103 Decision D-9: synced summary card backed by `ProjectExportConfiguration`)
 
     @ViewBuilder private var exportSection: some View {
         let guidedBatchExport = expects { step in
             if case .batchPreset = step { return true }
             return step == .batchExport
         }
-        if !guidedBatchExport {
-            LuttyPicker("Mode", selection: $workspace.batchExportMode,
-                        choices: [.init(.files, "Files"), .init(.exportSet, "Export Set"), .init(.carousel, "Carousel")])
-        }
-        if !guidedBatchExport && workspace.batchExportMode == .carousel {
-            let carouselTargets = workspace.orderedBatchCarouselTargets(from: targets)
-            let previewPlan = CarouselBatchPlan.resolve(
-                sources: carouselTargets,
-                directory: URL(fileURLWithPath: "/carousel-preview", isDirectory: true),
-                options: workspace.batchCarouselOptions
-            )
-            BatchCarouselExportControls(workspace: workspace, targets: carouselTargets, plan: previewPlan)
-            if count == 0 {
-                Button("Select files to export — Selection") {
-                    workspace.openInspectorSection("batch.selection")
-                }
-                .buttonStyle(LuttyLinkButtonStyle())
-            }
-        } else if !guidedBatchExport && workspace.batchExportMode == .exportSet {
-            BatchExportSetControls(workspace: workspace, targets: targets)
-        } else if !guidedBatchExport {
-            BatchFilesExportControls(workspace: workspace, targets: targets)
-        } else {
+        if guidedBatchExport {
             // Every choice reports its preset to the tutorial, so choosing the preset already shown still counts.
             LuttyPicker("Preset", selection: Binding(get: { workspace.batchTarget }, set: { target in
                             workspace.batchTarget = target
@@ -1209,6 +1188,103 @@ struct BatchPanel: View {
                     workspace.openInspectorSection("batch.selection")
                 }
                 .buttonStyle(LuttyLinkButtonStyle())
+            }
+        } else {
+            syncedExportSelectedCard
+        }
+    }
+
+    private var syncedExportSelectedCard: some View {
+        let plan = workspace.mediaEditExportPlan(scopeOverride: .selected)
+        let mixed = workspace.batchMixedSummary(for: targets)
+        let exportButtonTitle: String = {
+            if count == 0 { return "Export Selected" }
+            if workspace.batchExportMode == .carousel { return "Export Carousel (\(count))" }
+            if workspace.batchExportMode == .exportSet { return "Export Set (\(count))" }
+            return count == 1 ? "Export 1 File" : "Export \(count) Files"
+        }()
+
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(count == 0
+                     ? "No files selected yet."
+                     : "Ready to export \(count) selected \(count == 1 ? "file" : "files")")
+                    .font(LuttyTheme.bodyFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+
+                switch workspace.batchExportMode {
+                case .files:
+                    if mixed.photoCount > 0 || count == 0 {
+                        LuttyValueRow("Photos\(mixed.photoCount > 0 ? " (\(mixed.photoCount))" : "")", value: mixed.photoPresetTitle)
+                    }
+                    if mixed.videoCount > 0 || count == 0 {
+                        LuttyValueRow("Videos\(mixed.videoCount > 0 ? " (\(mixed.videoCount))" : "")", value: mixed.videoPresetTitle)
+                    }
+                case .carousel:
+                    let ordered = workspace.orderedBatchCarouselTargets(from: targets)
+                    let slideCount = CarouselBatchPlan.resolve(
+                        sources: ordered,
+                        directory: URL(fileURLWithPath: "/carousel-preview", isDirectory: true),
+                        options: workspace.batchCarouselOptions
+                    ).slides.count
+                    LuttyValueRow("Carousel", value: "\(workspace.batchCarouselOptions.frame.title) · \(slideCount) \(slideCount == 1 ? "slide" : "slides")")
+                case .exportSet:
+                    let set = workspace.selectedExportSet ?? workspace.selectedBatchExportSet
+                    let setName = set?.name ?? "None chosen"
+                    let outputs = set.map { workspace.exportSetCompatibleOutputCount($0, in: targets) } ?? 0
+                    LuttyValueRow("Export Set", value: outputs > 0 ? "\(setName) (\(outputs) outputs)" : setName)
+                }
+
+                LuttyValueRow("Destination", value: plan.destinationLabel)
+
+                if let example = plan.exampleFilename, count > 0 {
+                    Text("e.g. \(example)")
+                        .font(LuttyTheme.captionFont.monospacedDigit())
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .padding(LuttyTheme.rowSpacing)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.controlCornerRadius) }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("lutty.batch.export.summaryCard")
+
+            HStack(spacing: 8) {
+                LuttyIconButton(
+                    title: exportButtonTitle,
+                    systemImage: "square.and.arrow.up",
+                    detail: count == 0
+                        ? "Select one or more files first to export them using this project’s Export settings."
+                        : "Export the \(count) selected \(count == 1 ? "file" : "files") using this project’s unified Export configuration.",
+                    prominent: true,
+                    showsTitle: true,
+                    action: workspace.exportSelectedFromBatch
+                )
+                .disabled(count == 0 || plan.isBlocked)
+                .accessibilityIdentifier("lutty.batch.export.run")
+
+                LuttyIconButton(
+                    title: "Configure in Export →",
+                    systemImage: "slider.horizontal.3",
+                    detail: "Open the Export tab with Selected files active to change presets, framing, or destination.",
+                    showsTitle: true
+                ) {
+                    workspace.exportScope = .selected
+                    workspace.persistExportConfigurationChange()
+                    workspace.page = .export
+                }
+                .accessibilityIdentifier("lutty.batch.export.configureInExport")
+            }
+
+            if count == 0 {
+                Button("Select files to export — Selection") {
+                    workspace.openInspectorSection("batch.selection")
+                }
+                .buttonStyle(LuttyLinkButtonStyle())
+                .optionTooltip("Select Files to Export", detail: "Open Batch › Selection to pick files to export.")
+                .accessibilityIdentifier("lutty.batch.export.openSelection")
             }
         }
     }
