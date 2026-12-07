@@ -2394,4 +2394,26 @@ struct FrameProcessingTests {
         #expect(textDiff < 2.0)
         #expect(barDiff > textDiff)
     }
+
+    // MARK: - Stage 3 Slice 3: Shared Model Catalogue
+
+    @Test(.fastTest) func videoToolboxRegisteredInSharedModelManifest() throws {
+        let matches = ModelManifest.models.filter { $0.id == "apple-videotoolbox" }
+        #expect(matches.count == 1)
+
+        let entry = try #require(matches.first)
+        #expect(entry.displayName == "Apple VideoToolbox Frame Processing")
+        #expect(entry.features == ["frame-processing"])
+        #expect(entry.delivery.name == "system")
+        guard case .system(.videoToolbox) = entry.delivery else {
+            Issue.record("Expected .system(.videoToolbox) delivery, got \(entry.delivery)")
+            return
+        }
+        #expect(!entry.isBundleEligible)
+        #expect(ModelInventory.noticeText(for: entry) == nil)
+        #expect(
+            ModelInventory.isAvailable(entry)
+                == FrameProcessingCapabilities.probe().frameRateConversion.available
+        )
+    }
 }

@@ -41,6 +41,7 @@ package struct ModelDescriptor: Sendable {
     package enum SystemEngine: Sendable {
         case vision
         case soundIsolation
+        case videoToolbox
     }
 
     package typealias WeightClass = ModelWeightClass
@@ -215,6 +216,8 @@ package enum ModelManifest {
               delivery: .system(.vision)),
         .init(id: "apple-sound", displayName: "Apple Sound Isolation", features: ["voice-isolation"],
               delivery: .system(.soundIsolation)),
+        .init(id: "apple-videotoolbox", displayName: "Apple VideoToolbox Frame Processing",
+              features: ["frame-processing"], delivery: .system(.videoToolbox)),
         .init(
             id: "sam2.1-small",
             displayName: "Subject Masks (SAM 2.1 Small)",

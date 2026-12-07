@@ -7,7 +7,7 @@ struct ModelManifestTests {
     @Test func manifestIdentifiesShippedAndDownloadableEngines() throws {
         let models = ModelManifest.models
         #expect(Set(models.map(\.id)) == [
-            "rnnoise", "apple-vision", "apple-sound",
+            "rnnoise", "apple-vision", "apple-sound", "apple-videotoolbox",
             "sam2.1-small", "depth-anything-v2-small",
         ])
         #expect(Set(models.map(\.id)).count == models.count)
