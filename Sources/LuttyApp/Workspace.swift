@@ -1169,6 +1169,7 @@ final class Workspace: ObservableObject {
         let settings: [String: String]
         let includeMetadata: Bool
         let location: Bool
+        let superResolutionAssetStatus: String
     }
 
     /// Nil away from the Export tab or without a selection.
@@ -1182,7 +1183,8 @@ final class Workspace: ObservableObject {
                                 stabilisationRevision: stabilisationSession.solutionRevision,
                                 settings: exportSettings(for: selection),
                                 includeMetadata: exportIncludeMetadata,
-                                location: exportLocation)
+                                location: exportLocation,
+                                superResolutionAssetStatus: superResolutionAssetStatus)
     }
 
     @Published var status = "Open a folder or drop files to start."
@@ -1261,6 +1263,17 @@ final class Workspace: ObservableObject {
     @Published var deliveryBudget = DeliveryBudget() {
         didSet { if !isApplyingSavedExportPreset && oldValue != deliveryBudget { detachUserExportPresetIfNeeded() } }
     }
+    @Published var exportFrameProcessing = ExportFrameProcessing() {
+        didSet { if !isApplyingSavedExportPreset && oldValue != exportFrameProcessing { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var batchFrameProcessing = ExportFrameProcessing()
+    @Published var superResolutionAssetStatus: String = SuperResolutionAsset.status()
+    @Published var superResolutionDownloadProgress: Double? = nil
+    @Published var superResolutionDownloadError: String? = nil
+    var superResolutionDownloadTask: Task<Void, Never>? {
+        didSet { teardownBag.track("superResolutionDownloadTask", task: superResolutionDownloadTask) }
+    }
+    var superResolutionDownloadJobID: UUID? = nil
     /// The one multi-selection. Media, the tray on every tab but Unify, Batch, Copy and Paste Edits, recipes, styles
     /// and workflows all use it; the UI calls it "the selection". A plain click on a tile never changes it.
     @Published var batchSelection: Set<URL> = [] {

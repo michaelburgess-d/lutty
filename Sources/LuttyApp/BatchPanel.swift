@@ -1081,6 +1081,7 @@ struct BatchPanel: View {
                     selection: $workspace.batchConformHighFPS,
                     choices: HighFPSConform.BatchOption.allCases.map { .init($0, $0.title) }
                 )
+                BatchFrameProcessingControls(workspace: workspace)
             }
             let incompatible = workspace.exportMediaIncompatibleCount(for: workspace.batchTarget, in: targets)
             if count > 0, incompatible > 0 {

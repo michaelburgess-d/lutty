@@ -224,6 +224,8 @@ enum LuttySectionRegistry {
         .group("export.settings.framing", .page(.export)),
         .group("export.settings.carousel", .page(.export)),
         .group("export.settings.reelCover", .page(.export)),
+        .group("export.settings.frameProcessing", .page(.export)),
+        .group("export.settings.frameProcessing.advanced", .page(.export)),
         .group("export.settings.format", .page(.export)),
         .section("export.sets", .page(.export)),
         .section("export.notes", .page(.export)),
@@ -315,6 +317,8 @@ enum LuttySectionRegistry {
         .section("batch.audio", .page(.batch)),
         .section("batch.match", .page(.batch)),
         .section("batch.export", .page(.batch)),
+        .group("batch.export.frameProcessing", .page(.batch)),
+        .group("batch.export.frameProcessing.advanced", .page(.batch)),
     ]
 
     private static let generation: [LuttySectionEntry] = [
