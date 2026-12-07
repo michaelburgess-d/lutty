@@ -1,9 +1,9 @@
-# Plan 118 · Core Contracts: Cloud AI Gate, Activity Attachments, Tab Policy & Settings Registry
+# Plan 125 · Core Contracts: Cloud AI Gate, Activity Attachments, Tab Policy & Settings Registry
 
 > **Status:** Approved by owner (7 Dec 2026 — Decisions **1B, 2A, 3A**) — Ready for Wave 1 implementation.
 > **Scope:** `LuttyCore`, `LuttyGeneration`, and shared `LuttyApp` state/navigation seams (`Page`, `LuttySettings`, `BackgroundJobs`, `Workspace`, `WorkspaceLayout`, `TabArtwork` masthead basics) so Waves 2 & 3 compile cleanly in parallel with disjoint file ownership.
 > **Depends on:** Plans 101–108.
-> **Followed by:** Plans 119 & 120 (Wave 2 in parallel) and Plan 121 (Wave 3A & 3B in parallel).
+> **Followed by:** Plans 126 & 127 (Wave 2 in parallel) and Plan 128 (Wave 3A & 3B in parallel).
 
 ---
 

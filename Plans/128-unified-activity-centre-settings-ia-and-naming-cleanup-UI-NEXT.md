@@ -1,8 +1,8 @@
-# Plan 121 · Unified `Activity` Centre, Settings IA Overhaul & App-Wide Naming Collision Cleanup
+# Plan 128 · Unified `Activity` Centre, Settings IA Overhaul & App-Wide Naming Collision Cleanup
 
 > **Status:** Approved by owner (7 Dec 2026 — Decision **3A**) — Wave 3 (3A + 3B parallel worktrees + Coordinator final integration).
 > **Scope:** Unified `Activity` popover & Export slim-link plumbing (3A), Settings 2-row tab bar / consolidated Cloud AI & Privacy / Project Settings / Record & app-wide naming collisions (3B), and shell/registry/palette/test integration (Coordinator).
-> **Depends on:** Plans 118, 119, 120.
+> **Depends on:** Plans 125, 126, 127.
 
 ---
 
@@ -30,7 +30,7 @@ This plan implements **Decision 3A**:
 
 ### Wave 3B — Settings IA Overhaul, Project Settings & App-Wide Naming Collision Cleanup
 1. **2-Row Non-Clipped Settings Switcher (`LuttySettingsPanel.swift`, `LuttySettingsRows.swift`, `SettingsSearchView.swift`):**
-   - Enable `wraps: true` on Settings' `LuttyWordSwitcher` (fulfilling Plan 96 `UX-120`) with full clear labels:
+   - Enable `wraps: true` on Settings' `LuttyWordSwitcher` (fulfilling Plan 96 `UX-127`) with full clear labels:
      > **`Interface` · `Editing` · `Models` · `Cloud AI` · `Privacy` · `Shortcuts`**
    - Retire `"Plugins"` everywhere — including fixing the 5 error blockers in `WorkspaceExport.swift` (Wave 3A or Coordinator), `BatchPanel.swift`, `AutomationPanel.swift`, and `ModelDownloadViews.swift` (`"on-device model in Settings › On-Device Models"`).
 2. **Single Source of Truth in `Settings › Cloud AI` & Canonical `Settings › Privacy` (`SettingsEditingAndAISections.swift`, `PrivacySettingsView.swift`, `SettingsInterfaceSection.swift`, `ML/ModelsSettingsView.swift`):**
