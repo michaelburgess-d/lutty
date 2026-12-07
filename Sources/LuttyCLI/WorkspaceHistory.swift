@@ -159,7 +159,7 @@ struct WorkspaceHistory: Codable {
     }
 
     fileprivate enum DecisionDomain: String, CaseIterable, Hashable, Codable {
-        case input, auto, autoBias, styles, picture, shotGrades, shotMatch, retouch, crop, stabilisation, text, timeline, audio, reelCover
+        case input, auto, autoBias, styles, picture, shotGrades, shotMatch, retouch, crop, stabilisation, clipMotion, videoFX, text, timeline, audio, reelCover
 
         static func normalizedTimeline(_ timeline: TimelineEdits?) -> TimelineEdits {
             var value = timeline ?? TimelineEdits()
@@ -190,6 +190,10 @@ struct WorkspaceHistory: Codable {
                 CropState(lhs).normalizedEquals(CropState(rhs))
             case .stabilisation:
                 (lhs.stabilisation ?? StabilisationSettings()) == (rhs.stabilisation ?? StabilisationSettings())
+            case .clipMotion:
+                (lhs.clipMotion ?? ClipMotion()) == (rhs.clipMotion ?? ClipMotion())
+            case .videoFX:
+                (lhs.videoFX ?? []) == (rhs.videoFX ?? [])
             case .text:
                 (lhs.textOverlays ?? []) == (rhs.textOverlays ?? [])
             case .timeline:
@@ -214,6 +218,8 @@ struct WorkspaceHistory: Codable {
             case .retouch: .retouch(before: RetouchState(before), after: RetouchState(after))
             case .crop: .crop(before: CropState(before), after: CropState(after))
             case .stabilisation: .stabilisation(before: before.stabilisation, after: after.stabilisation)
+            case .clipMotion: .clipMotion(before: before.clipMotion, after: after.clipMotion)
+            case .videoFX: .videoFX(before: before.videoFX, after: after.videoFX)
             case .text: .text(before: before.textOverlays, after: after.textOverlays)
             case .timeline: .timeline(before: before.timeline, after: after.timeline)
             case .audio: .audio(before: before.audio, after: after.audio)
@@ -233,6 +239,8 @@ struct WorkspaceHistory: Codable {
         case retouch(before: RetouchState, after: RetouchState)
         case crop(before: CropState, after: CropState)
         case stabilisation(before: StabilisationSettings?, after: StabilisationSettings?)
+        case clipMotion(before: ClipMotion?, after: ClipMotion?)
+        case videoFX(before: [VideoFXSpan]?, after: [VideoFXSpan]?)
         case text(before: [TextOverlay]?, after: [TextOverlay]?)
         case timeline(before: TimelineEdits?, after: TimelineEdits?)
         case audio(before: AudioEdits?, after: AudioEdits?)
@@ -254,6 +262,8 @@ struct WorkspaceHistory: Codable {
             case .retouch: .retouch
             case .crop: .crop
             case .stabilisation: .stabilisation
+            case .clipMotion: .clipMotion
+            case .videoFX: .videoFX
             case .text: .text
             case .timeline: .timeline
             case .audio: .audio
@@ -268,6 +278,16 @@ struct WorkspaceHistory: Codable {
         var changesTimedText: Bool {
             guard case .text(let before, let after) = self else { return false }
             return WorkspaceHistory.timedOverlaysChanged(before, after)
+        }
+
+        var changesTimedVideoFX: Bool {
+            guard case .videoFX(let before, let after) = self else { return false }
+            return WorkspaceHistory.timedVideoFXChanged(before, after)
+        }
+
+        var changesMotionKeyframes: Bool {
+            guard case .clipMotion(let before, let after) = self else { return false }
+            return (before?.hasKeyframes == true) || (after?.hasKeyframes == true)
         }
 
         var beforeLookPaths: Set<String> {
@@ -305,6 +325,10 @@ struct WorkspaceHistory: Codable {
                 CropState(decision).normalizedEquals(direction == .undo ? after : before)
             case .stabilisation(let before, let after):
                 (decision.stabilisation ?? StabilisationSettings()) == ((direction == .undo ? after : before) ?? StabilisationSettings())
+            case .clipMotion(let before, let after):
+                (decision.clipMotion ?? ClipMotion()) == ((direction == .undo ? after : before) ?? ClipMotion())
+            case .videoFX(let before, let after):
+                (decision.videoFX ?? []) == ((direction == .undo ? after : before) ?? [])
             case .text(let before, let after):
                 (decision.textOverlays ?? []) == ((direction == .undo ? after : before) ?? [])
             case .timeline(let before, let after):
@@ -329,6 +353,8 @@ struct WorkspaceHistory: Codable {
             case .retouch(let before, let after): (direction == .undo ? before : after).apply(to: &decision)
             case .crop(let before, let after): (direction == .undo ? before : after).apply(to: &decision)
             case .stabilisation(let before, let after): decision.stabilisation = direction == .undo ? before : after
+            case .clipMotion(let before, let after): decision.clipMotion = direction == .undo ? before : after
+            case .videoFX(let before, let after): decision.videoFX = direction == .undo ? before : after
             case .text(let before, let after): decision.textOverlays = direction == .undo ? before : after
             case .timeline(let before, let after): decision.timeline = direction == .undo ? before : after
             case .audio(let before, let after): decision.audio = direction == .undo ? before : after
@@ -370,6 +396,12 @@ struct WorkspaceHistory: Codable {
             case .stabilisation:
                 self = .stabilisation(before: try container.decodeIfPresent(StabilisationSettings.self, forKey: .before),
                                       after: try container.decodeIfPresent(StabilisationSettings.self, forKey: .after))
+            case .clipMotion:
+                self = .clipMotion(before: try container.decodeIfPresent(ClipMotion.self, forKey: .before),
+                                   after: try container.decodeIfPresent(ClipMotion.self, forKey: .after))
+            case .videoFX:
+                self = .videoFX(before: try container.decodeIfPresent([VideoFXSpan].self, forKey: .before),
+                                after: try container.decodeIfPresent([VideoFXSpan].self, forKey: .after))
             case .text:
                 self = .text(before: try container.decodeIfPresent([TextOverlay].self, forKey: .before),
                              after: try container.decodeIfPresent([TextOverlay].self, forKey: .after))
@@ -419,6 +451,12 @@ struct WorkspaceHistory: Codable {
             case .stabilisation(let before, let after):
                 try container.encodeIfPresent(before, forKey: .before)
                 try container.encodeIfPresent(after, forKey: .after)
+            case .clipMotion(let before, let after):
+                try container.encodeIfPresent(before, forKey: .before)
+                try container.encodeIfPresent(after, forKey: .after)
+            case .videoFX(let before, let after):
+                try container.encodeIfPresent(before, forKey: .before)
+                try container.encodeIfPresent(after, forKey: .after)
             case .text(let before, let after):
                 try container.encodeIfPresent(before, forKey: .before)
                 try container.encodeIfPresent(after, forKey: .after)
@@ -450,6 +488,8 @@ struct WorkspaceHistory: Codable {
         let touchesMarks: Bool
         let touchesNotes: Bool
         let changesTimedText: Bool
+        let changesTimedVideoFX: Bool
+        let changesMotionKeyframes: Bool
         let isFullReset: Bool
 
         func conflicts(with other: Self) -> Bool {
@@ -459,10 +499,10 @@ struct WorkspaceHistory: Codable {
             if isFullReset && (!other.domains.isEmpty || other.isFullReset) { return true }
             if other.isFullReset && (!domains.isEmpty || isFullReset) { return true }
             if !domains.isDisjoint(with: other.domains) { return true }
-            if domains.contains(.timeline) && (other.domains.contains(.shotGrades) || other.changesTimedText) {
+            if domains.contains(.timeline) && (other.domains.contains(.shotGrades) || other.changesTimedText || other.changesTimedVideoFX || other.changesMotionKeyframes) {
                 return true
             }
-            if other.domains.contains(.timeline) && (domains.contains(.shotGrades) || changesTimedText) {
+            if other.domains.contains(.timeline) && (domains.contains(.shotGrades) || changesTimedText || changesTimedVideoFX || changesMotionKeyframes) {
                 return true
             }
             return false
@@ -470,7 +510,7 @@ struct WorkspaceHistory: Codable {
     }
 
     enum Field: String, Codable {
-        case picture, retouch, crop, stabilisation, text, styles, audio, timeline, shotGrades, shotMatch, moments, mark, reelCover, notes
+        case picture, retouch, crop, stabilisation, clipMotion, videoFX, text, styles, audio, timeline, shotGrades, shotMatch, moments, mark, reelCover, notes
 
         var scope: EditScope {
             switch self {
@@ -478,7 +518,7 @@ struct WorkspaceHistory: Codable {
             case .retouch, .crop, .stabilisation: .picture
             case .text: .text
             case .audio: .audio
-            case .timeline, .moments, .reelCover: .timeline
+            case .clipMotion, .videoFX, .timeline, .moments, .reelCover: .timeline
             case .mark, .notes: .media
             }
         }
@@ -489,6 +529,8 @@ struct WorkspaceHistory: Codable {
             case .retouch: .retouch
             case .crop: .crop
             case .stabilisation: .stabilisation
+            case .clipMotion: .clipMotion
+            case .videoFX: .videoFX
             case .text: .text
             case .styles: .styles
             case .audio: .audio
@@ -512,6 +554,10 @@ struct WorkspaceHistory: Codable {
                  "picture lens", "picture swap-orientation", "picture variant", "picture geometry":
                 self = .crop
             case "picture stabilize": self = .stabilisation
+            case "motion preset", "motion keyframe set", "motion keyframe clear", "motion edge-clamp", "motion clear":
+                self = .clipMotion
+            case "fx add", "fx set", "fx remove", "fx clear":
+                self = .videoFX
             case "text add", "text set", "text remove": self = .text
             case "style layers add", "style layers add-adjustment", "style layers set",
                  "style layers move", "style layers remove",
@@ -519,6 +565,7 @@ struct WorkspaceHistory: Codable {
             case "audio set", "audio preset", "audio match": self = .audio
             case "timeline split", "timeline speed", "timeline ramp", "timeline conform", "timeline freeze",
                  "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset",
+                 "timeline transition set", "timeline transition clear", "timeline audio-split set",
                  "shots split", "media moments keep-only":
                 self = .timeline
             case "shots grade set", "shots grade reset": self = .shotGrades
@@ -541,6 +588,8 @@ struct WorkspaceHistory: Codable {
             }()
             case .crop: .crop(CropState(decision))
             case .stabilisation: .stabilisation(decision.stabilisation)
+            case .clipMotion: .clipMotion(decision.clipMotion)
+            case .videoFX: .videoFX(decision.videoFX)
             case .text: .text(decision.textOverlays)
             case .styles: .styles(decision.styleLayers)
             case .audio: .audio(decision.audio)
@@ -560,6 +609,8 @@ struct WorkspaceHistory: Codable {
         case retouch(RetouchState?)
         case crop(CropState)
         case stabilisation(StabilisationSettings?)
+        case clipMotion(ClipMotion?)
+        case videoFX([VideoFXSpan]?)
         case text([TextOverlay]?)
         case styles([StyleLayerDecision]?)
         case audio(AudioEdits?)
@@ -586,6 +637,12 @@ struct WorkspaceHistory: Codable {
                 return false
             case .stabilisation(let a):
                 if case .stabilisation(let b) = rhs { return a == b }
+                return false
+            case .clipMotion(let a):
+                if case .clipMotion(let b) = rhs { return (a ?? ClipMotion()) == (b ?? ClipMotion()) }
+                return false
+            case .videoFX(let a):
+                if case .videoFX(let b) = rhs { return (a ?? []) == (b ?? []) }
                 return false
             case .text(let a):
                 if case .text(let b) = rhs { return a == b }
@@ -628,6 +685,8 @@ struct WorkspaceHistory: Codable {
             case .retouch(let retouch): (retouch ?? RetouchState(spots: nil, operations: nil)).apply(to: &decision)
             case .crop(let crop): crop.apply(to: &decision)
             case .stabilisation(let stabilisation): decision.stabilisation = stabilisation
+            case .clipMotion(let clipMotion): decision.clipMotion = clipMotion
+            case .videoFX(let videoFX): decision.videoFX = videoFX
             case .text(let overlays): decision.textOverlays = overlays
             case .styles(let layers): decision.styleLayers = layers
             case .audio(let audio): decision.audio = audio
@@ -1004,21 +1063,41 @@ struct WorkspaceHistory: Codable {
                 if let domain = field.domain { domains.insert(domain) }
                 if patch.companionShotGrades != nil { domains.insert(.shotGrades) }
                 let changesTimedText: Bool
+                let changesTimedVideoFX: Bool
+                let changesMotionKeyframes: Bool
                 if case .text(let before) = patch.before, case .text(let after) = patch.after {
                     changesTimedText = WorkspaceHistory.timedOverlaysChanged(before, after)
                 } else {
                     changesTimedText = false
                 }
+                if case .videoFX(let before) = patch.before, case .videoFX(let after) = patch.after {
+                    changesTimedVideoFX = WorkspaceHistory.timedVideoFXChanged(before, after)
+                } else {
+                    changesTimedVideoFX = false
+                }
+                if case .clipMotion(let before) = patch.before, case .clipMotion(let after) = patch.after {
+                    changesMotionKeyframes = (before?.hasKeyframes == true) || (after?.hasKeyframes == true)
+                } else {
+                    changesMotionKeyframes = false
+                }
                 return FileFootprint(domains: domains, touchesMoments: field == .moments,
                                      touchesMarks: field == .mark, touchesNotes: field == .notes,
-                                     changesTimedText: changesTimedText, isFullReset: false)
+                                     changesTimedText: changesTimedText,
+                                     changesTimedVideoFX: changesTimedVideoFX,
+                                     changesMotionKeyframes: changesMotionKeyframes,
+                                     isFullReset: false)
             case .compound(_, _, let patches, let isFullReset, _):
                 guard let patch = patches.first(where: { $0.file == file }) else { return nil }
                 let domains = isFullReset ? Set(DecisionDomain.allCases) : Set(patch.changedDomains)
                 let changesTimedText = patch.deltas.contains(where: \.changesTimedText)
+                let changesTimedVideoFX = patch.deltas.contains(where: \.changesTimedVideoFX)
+                let changesMotionKeyframes = patch.deltas.contains(where: \.changesMotionKeyframes)
                 return FileFootprint(domains: domains, touchesMoments: patch.changesMoments,
                                      touchesMarks: false, touchesNotes: false,
-                                     changesTimedText: changesTimedText, isFullReset: isFullReset)
+                                     changesTimedText: changesTimedText,
+                                     changesTimedVideoFX: changesTimedVideoFX,
+                                     changesMotionKeyframes: changesMotionKeyframes,
+                                     isFullReset: isFullReset)
             case .compositeProject, .recordAttachments:
                 return nil
             }
@@ -1075,6 +1154,12 @@ struct WorkspaceHistory: Codable {
     private static func timedOverlaysChanged(_ before: [TextOverlay]?, _ after: [TextOverlay]?) -> Bool {
         let beforeTimed = (before ?? []).filter { $0.start != nil || $0.end != nil }
         let afterTimed = (after ?? []).filter { $0.start != nil || $0.end != nil }
+        return beforeTimed != afterTimed
+    }
+
+    private static func timedVideoFXChanged(_ before: [VideoFXSpan]?, _ after: [VideoFXSpan]?) -> Bool {
+        let beforeTimed = (before ?? []).filter { $0.startTime != nil || $0.endTime != nil }
+        let afterTimed = (after ?? []).filter { $0.startTime != nil || $0.endTime != nil }
         return beforeTimed != afterTimed
     }
 
@@ -1140,6 +1225,10 @@ struct WorkspaceHistory: Codable {
     }
 
     private static func editRecipeLabel(for command: Invocation) -> String {
+        if let saved = command["saved"]?.trimmingCharacters(in: .whitespacesAndNewlines), !saved.isEmpty {
+            let name = RecipeLibraryStore.shared.find(nameOrID: saved)?.name ?? saved
+            return "Apply \(name)"
+        }
         if let encoded = try? command.arguments.first ?? BatchInput.jsonOption(command, name: "recipe"),
            let object = try? JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any],
            object["version"] != nil,

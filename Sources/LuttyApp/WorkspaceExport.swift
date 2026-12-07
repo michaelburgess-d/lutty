@@ -21,8 +21,41 @@ extension Workspace {
             exportPreviewPlan = nil
             exportPreviewSource = nil
         }
-        let settings = exportSettings(for: selection)
-        let presetID = activeExportPresetID
+        let presetID: String
+        let aspectRaw: String
+        let settings: [String: String]
+        if batchExportMode == .carousel {
+            if isCarouselSplitActive {
+                let splitPreset = carouselSplitPresetTarget
+                let slideCount = CarouselSplitPlan.slideRange.contains(carouselSplitSlides)
+                    ? carouselSplitSlides
+                    : recommendedCarouselSplitSlides
+                var splitSettings: [String: String] = [
+                    "carouselSlides": String(slideCount),
+                    "stripGPS": exportLocation ? "false" : "true",
+                ]
+                if carouselSplitAlignment != 0 {
+                    splitSettings["carouselAlign"] = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), carouselSplitAlignment)
+                }
+                if !exportIncludeMetadata { splitSettings["includeMetadata"] = "false" }
+                if batchCarouselOptions.autoFit8MB { splitSettings["autoFit8MB"] = "on" }
+                presetID = splitPreset.rawValue
+                aspectRaw = ExportAspect.set.rawValue
+                settings = splitSettings
+            } else {
+                var options = batchCarouselOptions
+                options.includeLocation = exportLocation
+                let extra: [String: String] = ["stripGPS": exportLocation ? "false" : "true"]
+                let resolved = options.presetAndSettings(for: selection, extraSettings: extra)
+                presetID = resolved.preset
+                aspectRaw = options.aspect == "set" ? "set" : "keep"
+                settings = resolved.settings
+            }
+        } else {
+            presetID = activeExportPresetID
+            aspectRaw = exportAspect.rawValue
+            settings = exportSettings(for: selection, includeCarouselSplit: false)
+        }
         do {
             let options = try ProductionExport.outputExtensions(source: selection, preset: presetID, settings: settings)
             guard let ext = options.first else {
@@ -32,8 +65,8 @@ extension Workspace {
             }
             let plan = try await ProductionExport.plan(source: selection, grade: grade,
                 destination: URL(fileURLWithPath: "/preview").appendingPathExtension(ext),
-                preset: presetID, aspect: exportAspect.rawValue, settings: settings)
-            if !Task.isCancelled, exportPreviewKey == key {
+                preset: presetID, aspect: aspectRaw, settings: settings)
+            if !Task.isCancelled, self.selection == selection, self.page == .export {
                 exportPreviewPlan = plan
                 exportPreviewSource = key.source
             }
@@ -148,6 +181,7 @@ extension Workspace {
         configuration.mediaEdit.dpi = exportDPI
         configuration.mediaEdit.carouselFrame = batchCarouselOptions.frame.rawValue
         configuration.mediaEdit.carouselUseGridOrder = batchCarouselUseGridOrder
+        configuration.mediaEdit.carouselSplitEnabled = isCarouselSplitActive
         configuration.mediaEdit.writeCaptionSidecar = exportWriteCaptionSidecar
         configuration.mediaEdit.exportReelCover = exportReelCover
         if let directory = exportDirectory {
@@ -218,7 +252,7 @@ extension Workspace {
         let set = selectedExportSet
         let setOutputs = set.map { exportSetCompatibleOutputCount($0, in: scoped) } ?? 0
         let targetURL = scope == .current ? (selection ?? media.first) : (scoped.first ?? selection ?? media.first)
-        return ProjectExportPlan.resolveMediaEdit(
+        var plan = ProjectExportPlan.resolveMediaEdit(
             projectName: projectName,
             packageURL: packageURL,
             isScratch: isScratch,
@@ -232,6 +266,19 @@ extension Workspace {
             activePresetTitle: activeExportPresetTitle,
             isBundledExample: isBundledExampleMedia(targetURL)
         )
+        if batchExportMode == .carousel && effectiveCarouselDeliveryMode == .splitPanorama {
+            let slideCount = CarouselSplitPlan.slideRange.contains(carouselSplitSlides)
+                ? carouselSplitSlides
+                : recommendedCarouselSplitSlides
+            let frameTitle = carouselSplitPresetTarget == .instagramPortrait ? "3:4 Portrait" : "4:5 Feed"
+            plan.actionTitle = "Export \(slideCount)-Slide Split"
+            if let fileName = selection?.lastPathComponent, carouselSplitUnavailableReason == nil {
+                plan.consequenceLine = "\(fileName) · \(frameTitle) · \(slideCount) slides · → \(plan.destinationLabel)"
+            } else if let reason = carouselSplitUnavailableReason {
+                plan.consequenceLine = "\(reason) · → \(plan.destinationLabel)"
+            }
+        }
+        return plan
     }
 
     /// Export plan projection for a `.reel` (Unify) project.
@@ -339,18 +386,22 @@ extension Workspace {
         exportMediaEditProject(scope: .selected)
     }
 
-    /// Exports the active project's primary deliverable on Quick Export (`⇧⌘E`, Plan 103 §4.2).
+    /// Exports the active project's primary deliverable on Quick Export (`⇧⌘E`, Plan 117 §2.4).
+    /// Consistently runs the active project's live saved `ProjectExportConfiguration` across
+    /// `.mediaEdit`, `.reel`, and `.composite`.
     func quickExportActiveProject() {
         switch activeProject?.kind ?? .mediaEdit {
         case .mediaEdit:
-            guard let selection else {
+            if batchExportMode == .files {
+                syncExportMediaModeToScope()
+            }
+            if let blocked = exportHeaderBlockedReason {
                 page = .export
+                status = blocked.detail
                 return
             }
-            guard let configuration = workflow.lastExport, enqueueQuickExport(source: selection, configuration: configuration) else {
-                page = .export
-                return
-            }
+            persistExportConfigurationChange()
+            exportMediaEditProject()
         case .reel, .composite:
             exportCurrentProject()
         case .stream:
@@ -362,6 +413,7 @@ extension Workspace {
         let scope = overrideScope ?? exportScope
         switch batchExportMode {
         case .files:
+            syncExportMediaModeToScope(scope: scope)
             let scoped = exportScopedURLs(for: scope)
             let hasPhotos = scoped.contains(where: GradeEngine.isStill)
             let hasVideos = scoped.contains(where: GradeEngine.isVideo)
@@ -371,14 +423,28 @@ extension Workspace {
                 _ = export(scope: scope)
             }
         case .carousel:
-            let scoped = exportScopedURLs(for: scope)
-            guard !scoped.isEmpty else {
-                status = "Select files to export."
-                return
-            }
-            if scope == .current && isCarouselSplitActive, let selection {
-                _ = enqueueCarouselSplit(for: selection, preset: exportTarget, location: exportLocation, directory: exportDirectory)
+            if effectiveCarouselDeliveryMode == .splitPanorama {
+                if let reason = carouselSplitUnavailableReason {
+                    status = reason
+                    return
+                }
+                guard let selection else {
+                    status = "Select a photo to export."
+                    return
+                }
+                ensureValidCarouselSplitSlideCount()
+                _ = enqueueCarouselSplit(
+                    for: selection,
+                    preset: carouselSplitPresetTarget,
+                    location: exportLocation,
+                    directory: exportDirectory
+                )
             } else {
+                let scoped = exportScopedURLs(for: scope)
+                guard !scoped.isEmpty else {
+                    status = "Select files to export."
+                    return
+                }
                 let ordered = orderedBatchCarouselTargets(from: scoped)
                 _ = enqueueBatchCarousel(ordered)
             }
@@ -457,6 +523,7 @@ extension Workspace {
                 }
                 let slug = ProductionExport.presetFilenameSlug(presetID)
                 let includeCover = target == .instagramReel && isVideo && exportReelCover
+                let conformRate = isVideo ? batchConformHighFPS.frameRate : nil
                 for ext in formats {
                     let stem = source.deletingPathExtension().lastPathComponent + "__" + slug
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
@@ -468,6 +535,7 @@ extension Workspace {
                         aspect: aspect,
                         location: exportLocation,
                         settings: settings,
+                        conformHighFPS: conformRate,
                         exportCover: includeCover,
                         writeCaptionSidecar: exportWriteCaptionSidecar,
                         userPresetID: userPreset?.id,
@@ -521,10 +589,6 @@ extension Workspace {
         var names = ExportNames(reserving: reservedExportDestinations + activeUnifyTargets)
         let destination = names.allocate(folder.appending(path: filename))
         unify.export(to: destination)
-        if reelSettings.writeCaptionSidecar {
-            let notes = PostNotes(caption: reelSettings.postCaption, altText: reelSettings.postAltText)
-            _ = try? PostNotes.writeSidecar(notes, beside: destination)
-        }
         status = "Exporting reel to \(destination.lastPathComponent)…"
     }
 
@@ -566,12 +630,6 @@ extension Workspace {
             destination = names.allocate(folder.appending(path: defaultFilename))
         }
         comp.exportVideo(to: destination)
-        if compSettings.writeCaptionSidecar {
-            let text = compositePostNotesExportText(for: comp.project, settings: compSettings)
-            if !text.isEmpty {
-                _ = try? PostNotes.writeSidecar(text: text, beside: destination)
-            }
-        }
         status = "Exporting composite to \(destination.lastPathComponent)…"
     }
 
@@ -692,16 +750,6 @@ extension Workspace {
                 isVideo: GradeEngine.isVideo(scoped[0])
             ) {
                 return reason
-            }
-        }
-        if !ignoreSelectedUserPreset, preset == exportTarget, !scoped.isEmpty {
-            let hasVideo = scoped.contains { GradeEngine.isVideo($0) }
-            let hasStill = scoped.contains { !GradeEngine.isVideo($0) }
-            if exportMediaMode == .video && !hasVideo {
-                return "Switch to Photo or select a video clip to export."
-            }
-            if exportMediaMode == .photo && !hasStill && effectiveTarget != .posterFrame {
-                return "Switch to Video or select a photo to export."
             }
         }
         guard !outputsStillInExportInspector, deliveryBudget.enabled else { return nil }
@@ -944,10 +992,11 @@ extension Workspace {
                     decision.textTokenContext = textTokenContext(for: source)
                 }
                 let includeCover = !batch && preset == .instagramReel && GradeEngine.isVideo(source) && exportReelCover
+                let applyHighFPSConform = GradeEngine.isVideo(source) && (batch || sources.count > 1)
                 for ext in formats {
                     let stem = source.deletingPathExtension().lastPathComponent + "__" + filenameSlug
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
-                    let batchConform = (batch && GradeEngine.isVideo(source)) ? batchConformHighFPS.frameRate : nil
+                    let batchConform = applyHighFPSConform ? batchConformHighFPS.frameRate : nil
                     pending.append(AppExportJob(source: source, destination: destination, grade: decision, preset: preset,
                                                 aspect: aspect, location: location, settings: settings,
                                                 conformHighFPS: batchConform,
@@ -990,7 +1039,13 @@ extension Workspace {
         let isVideo = GradeEngine.isVideo(source)
         var settings = exportSettings(video: isVideo, includeCarouselSplit: includeCarouselSplit)
         if activeExportBaseTarget == .posterFrame && isVideo && source == selection {
-            let time = playhead.isFinite ? max(0, playhead) : 0
+            let time: Double
+            if posterFrameSource == .reelCover, grade.reelCover != nil,
+               let coverSeconds = currentReelCoverResolved?.editedSeconds {
+                time = coverSeconds
+            } else {
+                time = playhead.isFinite ? max(0, playhead) : 0
+            }
             settings["time"] = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), time)
         }
         return settings
@@ -1627,89 +1682,176 @@ extension Workspace {
         )
     }
 
+    /// Unified post-export handoff helper shared by `.mediaEdit`, `.carousel`, `.exportSet`,
+    /// `.reel`, `.composite`, `.reelCover`, and `.frameCapture` (Plan 117 §2.5).
+    @discardableResult
+    func didCompleteExportHandoff(
+        outputs: [URL],
+        captionText: String? = nil,
+        sidecarText: String? = nil,
+        sidecarDestination: URL? = nil,
+        copyCaption: Bool = true
+    ) -> URL? {
+        if !outputs.isEmpty {
+            lastCompletedExportOutputs = outputs
+        }
+        var writtenSidecar: URL? = nil
+        if let sidecarText, let sidecarDestination,
+           !sidecarText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            writtenSidecar = try? PostNotes.writeSidecar(text: sidecarText, beside: sidecarDestination)
+        }
+        if copyCaption, LuttySettings.shared.copyCaptionAfterExport, let captionText {
+            let trimmed = captionText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(trimmed, forType: .string)
+            }
+        }
+        return writtenSidecar
+    }
+
+    /// Unified post-export handoff triggered when a `.reel` (Unify) export completes.
+    func handleCompletedReelExport(output: URL) {
+        let reelSettings = activeProject?.exportConfiguration.reel ?? ReelExportSettings()
+        let notes = PostNotes(caption: reelSettings.postCaption, altText: reelSettings.postAltText)
+        let sidecarText = reelSettings.writeCaptionSidecar ? notes.sidecarText() : nil
+        _ = didCompleteExportHandoff(
+            outputs: [output],
+            captionText: reelSettings.postCaption,
+            sidecarText: sidecarText,
+            sidecarDestination: output
+        )
+        if reelSettings.exportReelCover, unifyLoaded, let prepared = unify.prepared {
+            exportUnifyReelCover(
+                beside: output,
+                prepared: prepared,
+                reelSettings: reelSettings,
+                logStandaloneDelivery: false
+            )
+        }
+    }
+
+    /// Unified post-export handoff triggered when a `.composite` video export completes.
+    func handleCompletedCompositeExport(output: URL) {
+        let compSettings = activeProject?.exportConfiguration.composite ?? CompositeExportSettings()
+        let text: String
+        if let project = loadedRecord?.composite.project {
+            text = compositePostNotesExportText(for: project, settings: compSettings)
+        } else {
+            text = compSettings.postDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        _ = didCompleteExportHandoff(
+            outputs: [output],
+            captionText: text,
+            sidecarText: compSettings.writeCaptionSidecar ? text : nil,
+            sidecarDestination: output
+        )
+    }
+
     private func handleCompletedExportHandoff(at index: Int) {
         let job = exportJobs[index]
         if let groupID = job.groupID, job.isExportSetGroup {
-            let groupJobs = exportJobs.filter { $0.groupID == groupID }
-            let finishedOutputs = groupJobs.filter { $0.status == .done }.map(\.destination)
-            if !finishedOutputs.isEmpty { lastCompletedExportOutputs = finishedOutputs }
-            if groupJobs.allSatisfy({ $0.status != .waiting && $0.status != .rendering }),
-               LuttySettings.shared.copyCaptionAfterExport,
-               let first = groupJobs.first(where: { $0.status == .done }) {
-                let caption = postNotes(for: first.source).caption.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !caption.isEmpty {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(caption, forType: .string)
+            if job.writeCaptionSidecar {
+                let sourceKey = job.source.standardizedFileURL
+                let dir = job.destination.deletingLastPathComponent().standardizedFileURL
+                let alreadyWroteForSource = exportJobs.contains { other in
+                    other.id != job.id
+                        && other.groupID == groupID
+                        && other.status == .done
+                        && other.captionSidecarOutput != nil
+                        && other.source.standardizedFileURL == sourceKey
+                        && other.destination.deletingLastPathComponent().standardizedFileURL == dir
+                }
+                if !alreadyWroteForSource,
+                   let written = try? PostNotes.writeSidecar(postNotes(for: job.source), beside: job.destination) {
+                    exportJobs[index].captionSidecarOutput = written
                 }
             }
+            let groupJobs = exportJobs.filter { $0.groupID == groupID }
+            let finishedOutputs: [URL] = groupJobs.filter { $0.status == .done }.flatMap { item -> [URL] in
+                var urls = [item.destination]
+                if let cover = item.coverOutput { urls.append(cover) }
+                return urls
+            }
+            let groupFinished = groupJobs.allSatisfy { $0.status != .waiting && $0.status != .rendering }
+            let firstDone = groupJobs.first(where: { $0.status == .done })
+            _ = didCompleteExportHandoff(
+                outputs: finishedOutputs,
+                captionText: firstDone.map { postNotes(for: $0.source).caption },
+                copyCaption: groupFinished
+            )
             return
         }
         if let groupID = job.groupID, job.carouselSplitOutputs.isEmpty {
             let groupJobs = exportJobs.filter { $0.groupID == groupID }
             guard !groupJobs.isEmpty, groupJobs.allSatisfy({ $0.status == .done }) else { return }
-            lastCompletedExportOutputs = groupJobs.map(\.destination)
-            if groupJobs.contains(where: \.writeCaptionSidecar),
-               let first = groupJobs.first {
+            let first = groupJobs.first
+            var sidecarText: String? = nil
+            var sidecarTarget: URL? = nil
+            if groupJobs.contains(where: \.writeCaptionSidecar), let first {
                 let firstCaption = postNotes(for: first.source).caption
                 let slideAlts = groupJobs.enumerated().map { (offset, item) in
                     (index: offset + 1, altText: postNotes(for: item.source).altText)
                 }
                 if let text = PostNotes.carouselSidecarText(caption: firstCaption, slideAltTexts: slideAlts) {
                     let dir = job.groupDirectory ?? job.destination.deletingLastPathComponent()
-                    let target = dir.appending(path: "caption.txt")
-                    if let written = try? PostNotes.writeSidecar(text: text, beside: target) {
-                        exportJobs[index].captionSidecarOutput = written
-                    }
+                    sidecarText = text
+                    sidecarTarget = dir.appending(path: "caption.txt")
                 }
             }
-            if LuttySettings.shared.copyCaptionAfterExport, let first = groupJobs.first {
-                let caption = postNotes(for: first.source).caption.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !caption.isEmpty {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(caption, forType: .string)
-                }
+            if let written = didCompleteExportHandoff(
+                outputs: groupJobs.map(\.destination),
+                captionText: first.map { postNotes(for: $0.source).caption },
+                sidecarText: sidecarText,
+                sidecarDestination: sidecarTarget
+            ) {
+                exportJobs[index].captionSidecarOutput = written
             }
             return
         }
 
         if !job.carouselSplitOutputs.isEmpty {
-            lastCompletedExportOutputs = job.carouselSplitOutputs
-            if job.writeCaptionSidecar {
-                let dir = job.groupDirectory ?? job.destination.deletingLastPathComponent()
-                let target = dir.appending(path: "caption.txt")
-                if let written = try? PostNotes.writeSidecar(postNotes(for: job.source), beside: target) {
-                    exportJobs[index].captionSidecarOutput = written
-                }
+            let notes = postNotes(for: job.source)
+            let dir = job.groupDirectory ?? job.destination.deletingLastPathComponent()
+            let written = didCompleteExportHandoff(
+                outputs: job.carouselSplitOutputs,
+                captionText: notes.caption,
+                sidecarText: job.writeCaptionSidecar ? notes.sidecarText() : nil,
+                sidecarDestination: dir.appending(path: "caption.txt")
+            )
+            if let written {
+                exportJobs[index].captionSidecarOutput = written
             }
-        } else {
-            var outputs = [job.destination]
-            if let cover = job.coverOutput { outputs.append(cover) }
-            lastCompletedExportOutputs = outputs
-            if job.writeCaptionSidecar {
-                let sourceKey = job.source.standardizedFileURL
-                let dir = job.destination.deletingLastPathComponent().standardizedFileURL
-                let stem = job.destination.deletingPathExtension().lastPathComponent
-                let alreadyWroteSidecar = exportJobs.contains { other in
-                    other.id != job.id
-                        && other.status == .done
-                        && other.captionSidecarOutput != nil
-                        && other.source.standardizedFileURL == sourceKey
-                        && other.destination.deletingLastPathComponent().standardizedFileURL == dir
-                        && other.destination.deletingPathExtension().lastPathComponent == stem
-                }
-                if !alreadyWroteSidecar,
-                   let written = try? PostNotes.writeSidecar(postNotes(for: job.source), beside: job.destination) {
-                    exportJobs[index].captionSidecarOutput = written
-                }
-            }
+            return
         }
 
-        if LuttySettings.shared.copyCaptionAfterExport {
-            let caption = postNotes(for: job.source).caption.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !caption.isEmpty {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(caption, forType: .string)
+        var outputs = [job.destination]
+        if let cover = job.coverOutput { outputs.append(cover) }
+        let notes = postNotes(for: job.source)
+        var sidecarText: String? = nil
+        if job.writeCaptionSidecar {
+            let sourceKey = job.source.standardizedFileURL
+            let dir = job.destination.deletingLastPathComponent().standardizedFileURL
+            let stem = job.destination.deletingPathExtension().lastPathComponent
+            let alreadyWroteSidecar = exportJobs.contains { other in
+                other.id != job.id
+                    && other.status == .done
+                    && other.captionSidecarOutput != nil
+                    && other.source.standardizedFileURL == sourceKey
+                    && other.destination.deletingLastPathComponent().standardizedFileURL == dir
+                    && other.destination.deletingPathExtension().lastPathComponent == stem
             }
+            if !alreadyWroteSidecar {
+                sidecarText = notes.sidecarText()
+            }
+        }
+        if let written = didCompleteExportHandoff(
+            outputs: outputs,
+            captionText: notes.caption,
+            sidecarText: sidecarText,
+            sidecarDestination: job.destination
+        ) {
+            exportJobs[index].captionSidecarOutput = written
         }
     }
 
@@ -1918,6 +2060,18 @@ extension Workspace {
             return nil
         }
         if batchExportMode == .carousel {
+            if effectiveCarouselDeliveryMode == .splitPanorama {
+                if let reason = carouselSplitUnavailableReason {
+                    let section = selection == nil ? "media.library" : "export.carousel"
+                    let shortMsg = selection == nil ? "Select a photo first — Media" : "\(reason)"
+                    return (shortMsg, reason, section)
+                }
+                let modelReport = exportModelPreflightReport
+                if modelReport.isFullyBlocked, let summary = modelReport.headerSummary {
+                    return (summary, "Download the required ML model in Settings › Plugins before exporting.", "settings.models.available")
+                }
+                return nil
+            }
             let scoped = exportScopedURLs(for: exportScope)
             if scoped.isEmpty {
                 return ("Select files first — Media", "Select at least one photo or clip for the carousel.", "media.library")
@@ -1929,7 +2083,7 @@ extension Workspace {
                 options: batchCarouselOptions
             )
             if plan.slides.isEmpty {
-                return ("No files fit \(batchCarouselOptions.frame.title) — Export Presets", "Choose a compatible Carousel frame.", "export.presets")
+                return ("No files fit \(batchCarouselOptions.frame.title) — Carousel", "Choose a compatible Carousel frame.", "export.carousel")
             }
             let modelReport = exportModelPreflightReport
             if modelReport.isFullyBlocked, let summary = modelReport.headerSummary {
@@ -1969,13 +2123,30 @@ extension Workspace {
         return nil
     }
 
-    /// Payload-labelled Quick Export title (`UX-105`, Plan 103 §4.2), matching the active project's primary deliverable.
+    /// Payload-labelled Quick Export title (`UX-105`, Plan 117 §2.4), always reflecting the active project's
+    /// live saved `ProjectExportConfiguration` across `.mediaEdit`, `.reel`, and `.composite`.
     var quickExportPayloadTitle: String? {
         switch activeProject?.kind ?? .mediaEdit {
         case .mediaEdit:
-            guard let last = workflow.lastExport else { return nil }
-            let name = last.isExportSet ? last.displayTitle : exportPresetTitle(for: last.preset)
-            return "Quick Export: \(name)"
+            switch batchExportMode {
+            case .files:
+                let plan = mediaEditExportPlan()
+                if plan.targetCount > 1 {
+                    return "Quick Export: \(plan.actionTitle)"
+                }
+                return "Quick Export: \(activeExportPresetTitle)"
+            case .carousel:
+                if effectiveCarouselDeliveryMode == .splitPanorama {
+                    let count = CarouselSplitPlan.slideRange.contains(carouselSplitSlides)
+                        ? carouselSplitSlides
+                        : recommendedCarouselSplitSlides
+                    return "Quick Export: \(count)-Slide Split"
+                }
+                let count = exportScopedURLs(for: exportScope).count
+                return count > 0 ? "Quick Export: Carousel (\(count) Slides)" : "Quick Export: Carousel"
+            case .exportSet:
+                return "Quick Export: \(selectedExportSet?.name ?? "Export Set")"
+            }
         case .reel:
             let name = activeProject?.displayName ?? "Reel"
             let size = unifyLoaded ? unify.options.canvas.size : UnifyOptions.Canvas.landscape1080.size
@@ -1989,107 +2160,121 @@ extension Workspace {
         }
     }
 
-    /// Standardised destination caption for Quick Export (`UX-102`, `UX-105`, Plan 103 §4.2).
+    /// Standardised destination caption for Quick Export (`UX-102`, Plan 117 §2.4).
     var quickExportDestinationLabel: String {
         switch activeProject?.kind ?? .mediaEdit {
-        case .mediaEdit:
-            guard let last = workflow.lastExport else { return "" }
-            return exportDestinationPhrase(directory: last.destination, scope: .current, batch: false).label
-        case .reel, .composite:
+        case .mediaEdit, .reel, .composite:
             return currentProjectExportPlan().destinationLabel
         case .stream:
             return "Virtual display (On Air)"
         }
     }
 
-    /// Concise warning shown when the visible Export settings diverge from `lastExport` (`UX-105`).
-    var quickExportDivergenceWarning: String? {
-        guard let last = workflow.lastExport else { return nil }
-        let lastTitle = last.isExportSet ? last.displayTitle : exportPresetTitle(for: last.preset)
-        let samePreset = !last.isExportSet && last.preset == activeExportPresetID
-        let sameScope = exportScope == .current
-        let sameDest = last.destination?.standardizedFileURL == exportDirectory?.standardizedFileURL
-        guard !(samePreset && sameScope && sameDest) else { return nil }
+    /// Quick Export always executes the live saved `ProjectExportConfiguration` (Plan 117 §2.4),
+    /// so it never diverges from the visible Export inspector.
+    var quickExportDivergenceWarning: String? { nil }
 
-        let currentScopeLabel = FileScopeLabel.label(for: exportScope.fileScope, counts: fileScopeCounts)
-        var visibleParts = [activeExportPresetTitle]
-        if !sameScope { visibleParts.append(currentScopeLabel) }
-        if !sameDest {
-            visibleParts.append(exportDestinationPhrase(directory: exportDirectory, scope: exportScope, batch: false).label)
-        }
-        return "Quick Export repeats \(lastTitle) · \(FileScopeLabel.currentFile). Export uses the settings above (\(visibleParts.joined(separator: " · ")))."
-    }
+    // MARK: - Recent Deliveries Projection (Sibling B Boundary, Plan 117 §2.5)
 
-    // MARK: - Batch 2 Hooks for Viewer & Stage Labels (`UX-101`, `UX-107`)
+    /// Clean read-only projection of media export deliveries consumed by `UnifiedExportQueueView`,
+    /// isolating Export handoff UI from the underlying job ledger.
+    enum ExportDeliveryEntry: Identifiable {
+        case single(AppExportJob)
+        case carouselGroup(id: UUID, title: String, directory: URL?, jobs: [AppExportJob])
+        case exportSetGroup(id: UUID, jobs: [AppExportJob])
 
-    /// True when `Batch › Export` is expanded and the stage should render the current file's `exportPreviewPlan` (`UX-101`).
-    var batchExportPreviewActive: Bool {
-        page == .batch
-            && selection != nil
-            && LuttySettings.shared.isSectionExpanded("batch.export", default: LuttySectionRegistry.defaultExpanded)
-    }
-
-    /// Passive stage label for Export preview (`UX-101`, `UXP-4`).
-    var exportPreviewStageLabel: String? {
-        guard page == .export, let plan = exportPreviewPlan else { return nil }
-        let framingWord: String
-        if isCarouselSplitActive {
-            framingWord = "\(carouselSplitSlides)-slide split"
-        } else if exportAspect == .set {
-            framingWord = "cropped"
-        } else if let contentRect = exportPreviewContentRect,
-                  contentRect.minX > 1 || contentRect.minY > 1
-                  || (CGFloat(plan.width) - contentRect.maxX) > 1
-                  || (CGFloat(plan.height) - contentRect.maxY) > 1 {
-            framingWord = "padded"
-        } else {
-            framingWord = "fit"
-        }
-        return "Export preview · \(activeExportPresetTitle) · \(plan.width) × \(plan.height) · \(framingWord)"
-    }
-
-    /// Passive stage label for Batch export preview when `Batch › Export` is open (`UX-101`, `UXP-4`).
-    var batchExportPreviewStageLabel: String? {
-        guard batchExportPreviewActive, let current = selection else { return nil }
-        let ordered = LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
-        if let idx = ordered.firstIndex(of: current) {
-            return "Export preview · current file, \(idx + 1) of \(ordered.count) selected"
-        }
-        return "Export preview · current file"
-    }
-
-    /// Refreshes `exportPreviewPlan` for Batch › Export using the exact same `ProductionExport.plan` path (`UX-101`).
-    /// Exposed for Batch 2 `Viewer.swift` / `Workspace.swift` wiring.
-    func refreshBatchExportPreview() async {
-        guard batchExportPreviewActive, let selection else { return }
-        let isVideo = GradeEngine.isVideo(selection)
-        let presetID = isVideo ? effectiveBatchVideoPresetID : effectiveBatchPhotoPresetID
-        let userPreset = presetID.hasPrefix(UserExportPreset.idPrefix)
-            ? userExportPresets.first(where: { $0.id == presetID })
-            : nil
-        let aspect = userPreset.flatMap { ExportAspect(rawValue: $0.aspect) } ?? exportAspect
-        var settings = exportSettings(for: selection, includeCarouselSplit: false)
-        if isVideo && presetID != ExportTarget.posterFrame.rawValue {
-            settings["autoTrackMasks"] = exportAutoTrackMasks ? "true" : "false"
-        }
-        settings.removeValue(forKey: "carouselSlides")
-        settings.removeValue(forKey: "carouselAlign")
-        do {
-            let options = try ProductionExport.outputExtensions(source: selection, preset: presetID, settings: settings)
-            guard let ext = options.first else { return }
-            let plan = try await ProductionExport.plan(
-                source: selection,
-                grade: grade,
-                destination: URL(fileURLWithPath: "/batch-preview").appendingPathExtension(ext),
-                preset: presetID,
-                aspect: aspect.rawValue,
-                settings: settings
-            )
-            if !Task.isCancelled, batchExportPreviewActive, self.selection == selection {
-                exportPreviewPlan = plan
-                exportPreviewSource = selection
+        var id: UUID {
+            switch self {
+            case .single(let job): job.id
+            case let .carouselGroup(id, _, _, _): id
+            case let .exportSetGroup(id, _): id
             }
-        } catch {}
+        }
+    }
+
+    var recentExportDeliveries: [ExportDeliveryEntry] {
+        var entries: [ExportDeliveryEntry] = []
+        var groupedIndices: [UUID: Int] = [:]
+        for job in exportJobs {
+            guard let groupID = job.groupID else {
+                entries.append(.single(job))
+                continue
+            }
+            if let existing = groupedIndices[groupID] {
+                switch entries[existing] {
+                case let .carouselGroup(id, title, directory, jobs):
+                    entries[existing] = .carouselGroup(
+                        id: id,
+                        title: title,
+                        directory: directory ?? job.groupDirectory,
+                        jobs: jobs + [job]
+                    )
+                case let .exportSetGroup(id, jobs):
+                    entries[existing] = .exportSetGroup(id: id, jobs: jobs + [job])
+                case .single:
+                    break
+                }
+            } else {
+                groupedIndices[groupID] = entries.count
+                if job.isExportSetGroup {
+                    entries.append(.exportSetGroup(id: groupID, jobs: [job]))
+                } else {
+                    entries.append(.carouselGroup(
+                        id: groupID,
+                        title: job.groupTitle ?? job.destination.lastPathComponent,
+                        directory: job.groupDirectory,
+                        jobs: [job]
+                    ))
+                }
+            }
+        }
+        return entries
+    }
+
+    // MARK: - Single Authoritative Stage Label (`Plan 117 §2.3`)
+
+    /// Single authoritative passive stage label for Export preview, rendered exclusively via
+    /// `PreviewOverlays.resolvedStagePill()` (Plan 117 §2.3).
+    var exportPreviewStageLabel: String? {
+        guard page == .export,
+              (activeProject?.kind ?? .mediaEdit) == .mediaEdit,
+              selection != nil else { return nil }
+        if batchExportMode == .carousel {
+            if isCarouselSplitActive, let split = currentCarouselSplitPlan {
+                return "Export preview · Split Panorama · \(split.slideCount) slides (\(split.slideWidth) × \(split.slideHeight))"
+            }
+            let frameTitle = batchCarouselOptions.frame.rawValue
+            if exportPreviewSource == selection, let plan = exportPreviewPlan {
+                let framingWord = exportPreviewFramingWord(for: plan, aspect: ExportAspect(rawValue: batchCarouselOptions.aspect) ?? .keep)
+                return "Export preview · Carousel \(frameTitle) · \(plan.width) × \(plan.height) · \(framingWord)"
+            }
+            return "Export preview · Carousel \(frameTitle)"
+        }
+        if batchExportMode == .exportSet {
+            let setName = selectedExportSet?.name ?? "Export Set"
+            if exportPreviewSource == selection, let plan = exportPreviewPlan {
+                return "Export preview · \(setName) · \(plan.width) × \(plan.height)"
+            }
+            return "Export preview · \(setName)"
+        }
+        if exportPreviewSource == selection, let plan = exportPreviewPlan {
+            let framingWord = exportPreviewFramingWord(for: plan, aspect: exportAspect)
+            return "Export preview · \(activeExportPresetTitle) · \(plan.width) × \(plan.height) · \(framingWord)"
+        }
+        return "Export preview · \(activeExportPresetTitle)"
+    }
+
+    private func exportPreviewFramingWord(for plan: ProductionExport.Plan, aspect: ExportAspect) -> String {
+        if aspect == .set {
+            return "cropped"
+        }
+        if let contentRect = exportPreviewContentRect,
+           contentRect.minX > 1 || contentRect.minY > 1
+            || (CGFloat(plan.width) - contentRect.maxX) > 1
+            || (CGFloat(plan.height) - contentRect.maxY) > 1 {
+            return "padded"
+        }
+        return "fit"
     }
 
     // MARK: - Crop vs Preset Reconciliation & Text-in-Matte (`UX-107`)
@@ -2272,14 +2457,8 @@ extension Workspace {
                 statusForModel: statusLookup,
                 isOffline: models.isOffline
             )
-        case .workflow:
-            guard let wf = automation.batchWorkflow else { return .ready }
-            return ModelPreflight.evaluateWorkflow(
-                wf,
-                fileCount: targets.count,
-                statusForModel: statusLookup,
-                isOffline: models.isOffline
-            )
+        case .match:
+            return .ready
         }
     }
 

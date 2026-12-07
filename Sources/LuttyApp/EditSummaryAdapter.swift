@@ -105,15 +105,14 @@ extension Workspace {
 
 extension Page {
     /// The rail tab that owns an `EditScope`'s committed edits, for rail edited dots (`UX-004`).
-    /// Timeline and Moments edits have no rail tab of their own; they surface on Media, which
-    /// owns the library and clip-level Moments discovery the timeline belongs to.
+    /// Timeline, Moments, Stabilisation, Clip Motion, Video FX and Audio edits all surface on the
+    /// unified `Video` rail tab (`Edit | Effects | Audio`, Plan 109 Option A).
     /// `media` and `batch` scopes carry no per-file edit state and never light a dot.
     static func railPage(for scope: EditScope) -> Page? {
         switch scope {
         case .styles, .picture: .looks
-        case .audio: .audio
+        case .timeline, .audio: .video
         case .text: .text
-        case .timeline: .media
         case .media, .batch: nil
         }
     }
@@ -143,8 +142,7 @@ struct EditsSummaryLine: View {
                         LuttyMiddleDot(font: LuttyTheme.secondaryFont)
                     }
                     Button(segment.title) {
-                        let targetSection = segment.sectionID == "media.moments" ? "timeline" : segment.sectionID
-                        workspace.openInspectorSection(targetSection)
+                        workspace.openInspectorSection(segment.sectionID)
                     }
                     .buttonStyle(LuttyLinkButtonStyle())
                     .lineLimit(1)

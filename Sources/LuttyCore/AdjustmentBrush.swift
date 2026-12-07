@@ -8,23 +8,42 @@ public struct CustomAdjustmentStyle: Codable, Equatable, Identifiable, Sendable 
     public var adjustments: PictureAdjustments
     public var createdAt: Date
     public var updatedAt: Date
+    /// Optional primary creative LUT key carried by hybrid or style-backed custom styles.
+    public var styleKey: String?
+    /// Optional bloom/halation/grain texture carried by hybrid or style-backed custom styles.
+    public var texture: StyleTexture?
+    /// Optional whole-frame multi-LUT base stack (`mask == .whole`, without strokes or smart masks).
+    public var baseLayers: [StyleLayerDecision]?
+
+    public var hasStyleOrTexture: Bool {
+        if styleKey != nil || texture?.isActive == true { return true }
+        return baseLayers?.contains(where: { $0.styleKey != nil || $0.texture?.isActive == true }) == true
+    }
+
+    public var isAdjustmentsOnly: Bool { !hasStyleOrTexture }
 
     public init(
         id: UUID = UUID(),
         name: String,
-        adjustments: PictureAdjustments,
+        adjustments: PictureAdjustments = PictureAdjustments(),
         createdAt: Date = Date(),
-        updatedAt: Date = Date()
+        updatedAt: Date = Date(),
+        styleKey: String? = nil,
+        texture: StyleTexture? = nil,
+        baseLayers: [StyleLayerDecision]? = nil
     ) {
         self.id = id
         self.name = name
         self.adjustments = adjustments.withoutVignette
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.styleKey = styleKey?.isEmpty == true ? nil : styleKey
+        self.texture = texture?.isActive == true ? texture : nil
+        self.baseLayers = Self.sanitizedBaseLayers(baseLayers)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, adjustments, createdAt, updatedAt
+        case id, name, adjustments, createdAt, updatedAt, styleKey, texture, baseLayers
     }
 
     public init(from decoder: Decoder) throws {
@@ -34,6 +53,49 @@ public struct CustomAdjustmentStyle: Codable, Equatable, Identifiable, Sendable 
         adjustments = (try values.decode(PictureAdjustments.self, forKey: .adjustments)).withoutVignette
         createdAt = try values.decode(Date.self, forKey: .createdAt)
         updatedAt = try values.decode(Date.self, forKey: .updatedAt)
+        let decodedKey = try values.decodeIfPresent(String.self, forKey: .styleKey)
+        styleKey = decodedKey?.isEmpty == true ? nil : decodedKey
+        let decodedTexture = try values.decodeIfPresent(StyleTexture.self, forKey: .texture)
+        texture = decodedTexture?.isActive == true ? decodedTexture : nil
+        baseLayers = Self.sanitizedBaseLayers(try values.decodeIfPresent([StyleLayerDecision].self, forKey: .baseLayers))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(name, forKey: .name)
+        try values.encode(adjustments.withoutVignette, forKey: .adjustments)
+        try values.encode(createdAt, forKey: .createdAt)
+        try values.encode(updatedAt, forKey: .updatedAt)
+        if let styleKey, !styleKey.isEmpty {
+            try values.encode(styleKey, forKey: .styleKey)
+        }
+        if let texture, texture.isActive {
+            try values.encode(texture, forKey: .texture)
+        }
+        if let sanitized = Self.sanitizedBaseLayers(baseLayers) {
+            try values.encode(sanitized, forKey: .baseLayers)
+        }
+    }
+
+    private static func sanitizedBaseLayers(_ layers: [StyleLayerDecision]?) -> [StyleLayerDecision]? {
+        guard let layers else { return nil }
+        let wholeOnly: [StyleLayerDecision] = layers.compactMap { layer in
+            guard layer.mask == .whole else { return nil }
+            var clean = layer
+            clean.mask = .whole
+            clean.strokes = []
+            clean.smartMask = nil
+            clean.brushTrack = nil
+            if let adj = clean.adjustments {
+                clean.adjustments = adj.withoutVignette
+            }
+            if let tex = clean.texture, !tex.isActive {
+                clean.texture = nil
+            }
+            return clean
+        }
+        return wholeOnly.isEmpty ? nil : wholeOnly
     }
 
     public static func validatedName(_ raw: String) throws -> String {
@@ -44,16 +106,54 @@ public struct CustomAdjustmentStyle: Codable, Equatable, Identifiable, Sendable 
         return trimmed
     }
 
-    /// Creates an independent adjustment layer carrying a copy of this style's values and no brush strokes,
+    /// Creates an independent layer carrying a copy of this style's values and no brush strokes,
     /// so later edits or deletion of the library entry never affect existing applications.
+    /// Custom styles carrying a `styleKey` and/or active `texture` produce a hybrid `StyleLayerDecision`.
     public func makeLayer(id: UUID = UUID(), mask: StyleMaskMode = .whole, strength: Double = 1) -> StyleLayerDecision {
-        StyleLayerDecision.adjustmentBrush(
+        let clampedStrength = PictureAdjustments.clamp(strength, to: 0...1)
+        let stripped = adjustments.withoutVignette
+        let activeTexture = texture?.isActive == true ? texture : nil
+        let activeKey = styleKey?.isEmpty == true ? nil : styleKey
+        if activeKey != nil || activeTexture != nil {
+            return StyleLayerDecision(
+                id: id,
+                name: name,
+                styleKey: activeKey,
+                strength: clampedStrength,
+                enabled: true,
+                mask: mask,
+                strokes: [],
+                texture: activeTexture,
+                smartMask: nil,
+                adjustments: stripped == PictureAdjustments() ? nil : stripped
+            )
+        }
+        return StyleLayerDecision.adjustmentBrush(
             id: id,
             name: name,
-            adjustments: adjustments.withoutVignette,
+            adjustments: stripped,
             mask: mask,
-            strength: strength
+            strength: clampedStrength
         )
+    }
+
+    /// Returns whole-frame base layers for applying this custom style to the base look band (below Local Masks).
+    /// Multi-LUT custom styles expand into their sanitised whole-frame layers with fresh IDs; single styles return `[makeLayer(mask: .whole, strength: strength)]`.
+    public func makeBaseLayers(strength: Double = 1) -> [StyleLayerDecision] {
+        let clampedStrength = PictureAdjustments.clamp(strength, to: 0...1)
+        if let sanitized = Self.sanitizedBaseLayers(baseLayers) {
+            return sanitized.map { layer in
+                var copy = layer
+                copy.id = UUID()
+                copy.mask = .whole
+                copy.strokes = []
+                copy.smartMask = nil
+                copy.brushTrack = nil
+                copy.strength = PictureAdjustments.clamp(layer.strength * clampedStrength, to: 0...1)
+                return copy
+            }
+        }
+        return [makeLayer(mask: .whole, strength: clampedStrength)]
     }
 }
 

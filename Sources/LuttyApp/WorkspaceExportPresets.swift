@@ -34,8 +34,41 @@ extension Workspace {
         exportMediaMode == .photo
     }
 
-    /// Resolves the displayed top-level `Photo | Video` mode, temporarily keeping any tutorial-targeted
-    /// preset mounted so `.tutorialTarget(.preset(...))` always resolves.
+    /// Media composition of an Export scope (`Files` sub-page auto-adaptation, Plan 117 §2.1).
+    enum ExportScopeMediaComposition: Equatable {
+        case empty
+        case photosOnly(Int)
+        case videosOnly(Int)
+        case mixed(photos: Int, videos: Int)
+
+        var hasVideos: Bool {
+            switch self {
+            case .videosOnly, .mixed: true
+            case .empty, .photosOnly: false
+            }
+        }
+
+        var hasPhotos: Bool {
+            switch self {
+            case .photosOnly, .mixed: true
+            case .empty, .videosOnly: false
+            }
+        }
+    }
+
+    func exportScopeMediaComposition(for scope: AppExportScope? = nil) -> ExportScopeMediaComposition {
+        let scoped = exportScopedURLs(for: scope ?? exportScope)
+        guard !scoped.isEmpty else { return .empty }
+        let photos = scoped.count(where: GradeEngine.isStill)
+        let videos = scoped.count(where: GradeEngine.isVideo)
+        if photos > 0 && videos > 0 { return .mixed(photos: photos, videos: videos) }
+        if videos > 0 { return .videosOnly(videos) }
+        if photos > 0 { return .photosOnly(photos) }
+        return .empty
+    }
+
+    /// Resolves the displayed `Photo | Video` preset grid mode for `Export › Files`, auto-adapting to
+    /// single-kind scopes so users never hit a `"Switch to Photo/Video"` dead-end blocker (Plan 117 §2.1).
     func displayedExportMediaMode(tutorials: GuidedTutorials) -> ExportMediaKind {
         if case let .preset(expectedTarget) = tutorials.expected {
             if !ExportTarget.presets(for: exportMediaMode).contains(expectedTarget) {
@@ -43,7 +76,32 @@ extension Workspace {
                 if ExportTarget.presets(for: .photo).contains(expectedTarget) { return .photo }
             }
         }
-        return exportMediaMode
+        switch exportScopeMediaComposition() {
+        case .photosOnly:
+            return .photo
+        case .videosOnly:
+            return .video
+        case .mixed, .empty:
+            return exportMediaMode
+        }
+    }
+
+    /// Keeps `exportMediaMode` and active preset synced to single-kind scopes automatically (Plan 117 §2.1).
+    func syncExportMediaModeToScope(scope: AppExportScope? = nil) {
+        if case .preset = tutorials.expected { return }
+        let desiredKind: ExportMediaKind? = switch exportScopeMediaComposition(for: scope) {
+        case .photosOnly: .photo
+        case .videosOnly: .video
+        case .mixed, .empty: nil
+        }
+        guard let desiredKind else { return }
+        if exportMediaMode != desiredKind {
+            rememberCurrentExportTarget(for: exportMediaMode)
+            exportMediaMode = desiredKind
+        }
+        exportMediaModeManuallyPinned = false
+        lastAutoFollowedMediaKind = desiredKind
+        ensureActiveExportPresetSupports(desiredKind)
     }
 
     func detachUserExportPresetIfNeeded() {

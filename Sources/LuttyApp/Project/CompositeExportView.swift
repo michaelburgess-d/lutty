@@ -62,6 +62,7 @@ struct CompositeExportPinnedHeader: View {
 
             let buttonTitle = compositeSettings.askDestinationEachTime ? "\(plan.actionTitle)…" : plan.actionTitle
             let shareable = lastShareableOutput
+            let hasNotes = !workspace.compositePostNotesExportText(for: composite.project, settings: compositeSettings).isEmpty
 
             PrimaryActionHeader(
                 title: buttonTitle,
@@ -74,8 +75,14 @@ struct CompositeExportPinnedHeader: View {
             }
             .trailingActions {
                 if !shareable.isEmpty {
-                    ShareButton(urls: shareable, showsTitle: false)
-                        .accessibilityIdentifier("lutty.export.composite.shareLast")
+                    ExportLastDeliveryMenu(
+                        workspace: workspace,
+                        urls: shareable,
+                        captionTitle: "Copy Description",
+                        hasCaption: hasNotes,
+                        onCopyCaption: { _ = workspace.copyProjectPostNotesToPasteboard(for: .composite) },
+                        identifier: "lutty.export.composite.shareLast"
+                    )
                 }
             }
         }
@@ -202,7 +209,7 @@ struct CompositeExportView: View {
 
         if workspace.hasUnifiedExportQueueItems || composite.isExporting {
             LuttyDisclosure(
-                "Export Queue",
+                "Recent Deliveries",
                 id: "export.composite.queue",
                 systemImage: "tray.full",
                 detail: queueDetail,
@@ -300,6 +307,10 @@ struct CompositeExportView: View {
 
         LuttyValueRow("Audio mix", value: audioMixSummary)
             .optionTooltip("Audio Mix", detail: "Audio encoding format and music ducking level configured in Compose › Audio.")
+
+        LuttyDivider()
+
+        ExportSafeZoneGuideControls(workspace: workspace)
     }
 
     // MARK: - Output & Destination
@@ -550,6 +561,10 @@ struct CompositeExportView: View {
                 detail: "Writes a UTF-8 <stem>.txt sidecar file beside the exported video when description or chapters are non-empty."
             )
             .accessibilityIdentifier("lutty.export.composite.writeCaptionSidecar")
+
+            LuttyDivider()
+
+            ExportPhoneAndPhotosHandoffStrip()
         }
     }
 

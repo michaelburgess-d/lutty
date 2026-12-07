@@ -537,6 +537,7 @@ struct ProjectSettingsSheet: View {
 
     private func optionalTabTooltipDetail(for tab: ProjectTab) -> String {
         switch tab {
+        case .video: "Show Video tab (Edit, Effects & Audio) for video clips."
         case .audio: "Show the Audio tab for stereo equaliser, loudness normalisation, and voice clean-up."
         case .text: "Show the Text tab for per-file titles, captions, and watermarks."
         case .cull: "Show the Cull subtab under Media for rating, burst grouping, and picking shots."

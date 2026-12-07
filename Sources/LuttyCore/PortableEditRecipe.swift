@@ -2,18 +2,33 @@ import CryptoKit
 import Foundation
 
 public enum RecipeGroup: String, CaseIterable, Codable, Hashable, Sendable {
-    case styles, picture, crop, auto, audio, text, match, retouch
+    case styles, picture, crop, auto, audio, text, match, retouch, source
 
     public var title: String {
         switch self {
         case .styles: "Style Layers"
         case .picture: "Picture Adjustments"
         case .crop: "Crop"
-        case .auto: "Auto"
+        case .auto: "Normalise Source"
         case .audio: "Audio"
         case .text: "Text and Watermarks"
         case .match: "Shot Match"
         case .retouch: "Retouch Spots & Strokes"
+        case .source: "Source Profile"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .styles: "Creative look and style layers"
+        case .picture: "Picture adjustments and video stabilisation"
+        case .crop: "Aspect ratio, crop framing, and geometry"
+        case .auto: "Normalise Source mode and remembered tweaks"
+        case .audio: "Audio gain, EQ, noise reduction, and loudness"
+        case .text: "Text overlays and watermarks"
+        case .match: "Shot Match colour and tone layer"
+        case .retouch: "Retouch spots and brush/patch strokes"
+        case .source: "Input Profile, Rendering, and Technical Look LUT"
         }
     }
 }
@@ -24,25 +39,52 @@ public enum MediaMark: String, CaseIterable, Codable, Sendable {
     public var title: String { rawValue.capitalized }
 }
 
-public struct PortableEditRecipe: Codable, Identifiable, Sendable {
+public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
+    /// Source profile payload for version 10 `.source` recipes (Input Profile, Log Rendering, Technical Look LUT).
+    public struct SourcePayload: Codable, Equatable, Sendable {
+        public var input: InputProfile
+        public var rendering: LogRendering
+        public var technicalLook: String?
+        public var technicalLookHash: String?
+
+        public init(
+            input: InputProfile,
+            rendering: LogRendering = .standard,
+            technicalLook: String? = nil,
+            technicalLookHash: String? = nil
+        ) {
+            self.input = input
+            self.rendering = rendering
+            self.technicalLook = technicalLook
+            self.technicalLookHash = technicalLookHash
+        }
+    }
+
     /// Version 2 adds the creative slot and preset LUT dependencies. Version 3 adds text and the copy-and-paste
     /// behavior for Crop and Auto. Version 4 adds a saved Personal Auto offset. Version 5 adds smart masks on
     /// style layers and Shot Match. Version 6 adds adjustment brush layers and tonal-range RGB controls.
     /// Version 7 adds optional video stabilisation settings under Picture.
     /// Version 8 adds Depth Effects (Lens Blur & Atmospheric Haze) and Depth Masks.
     /// Version 9 adds optional Retouch spots and brush/patch operations under the `.retouch` group.
+    /// Version 10 adds optional Clip Motion keyframes, creative Video FX spans, time-ranged Style Layers,
+    /// styled/animated Text overlay properties, and optional Source Profile settings (Input Profile, Log Rendering,
+    /// Technical Look LUT) under `.source`.
     /// New recipes use the oldest format that can represent their edits.
-    public static let currentVersion = 9
+    public static let currentVersion = 10
     package static let defaultCopyGroups: Set<RecipeGroup> = [.styles, .picture, .auto, .match]
 
     public let id: UUID
-    public let name: String
+    public var name: String
     public private(set) var version: Int
 
     private var styleLayers: [StyleLayerDecision]?
     private var picture: PictureAdjustments?
     /// Video stabilisation settings (version 7, Picture group). Raw motion tracks are never persisted.
     private var stabilisation: StabilisationSettings?
+    /// Keyframed clip motion (version 10, Picture group). Omitted when neutral.
+    private var clipMotion: ClipMotion?
+    /// Creative video FX spans (version 10, Styles group). Omitted when empty.
+    private var videoFX: [VideoFXSpan]?
     private var crop: Crop?
     private var auto: AutoMode?
     private var autoBias: AutoBiasChange?
@@ -53,6 +95,8 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     /// Legacy retouch spots and Plan 14 retouch brush/patch operations (version 9, `.retouch` group).
     private var retouch: [RetouchSpot]?
     private var retouchOperations: [RetouchOperation]?
+    /// Source Profile settings (version 10, `.source` group). Omitted when nil so v1–v9 recipes keep their exact shape.
+    public private(set) var source: SourcePayload?
     /// Captures strict decode validation errors for `shotMatch` so `prepared(...)` rejects out-of-range values.
     private var shotMatchValidationError: String? = nil
     /// Copy uses the aspect choice alone and invalidates any measured Auto adjustment on the target.
@@ -66,8 +110,8 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     private var lutDependencies: [String: [String: String]]?
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, version, styleLayers, picture, stabilisation, crop, auto, autoBias, audio, text, shotMatch
-        case retouch, retouchOperations
+        case id, name, version, styleLayers, picture, stabilisation, clipMotion, videoFX, crop, auto, autoBias, audio, text, shotMatch
+        case retouch, retouchOperations, source
         case copiedEdits, references, look, lutDependencies
     }
 
@@ -79,6 +123,8 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         styleLayers = try fields.decodeIfPresent([StyleLayerDecision].self, forKey: .styleLayers)
         picture = try fields.decodeIfPresent(PictureAdjustments.self, forKey: .picture)
         stabilisation = try fields.decodeIfPresent(StabilisationSettings.self, forKey: .stabilisation)
+        clipMotion = try fields.decodeIfPresent(ClipMotion.self, forKey: .clipMotion)
+        videoFX = try fields.decodeIfPresent([VideoFXSpan].self, forKey: .videoFX)
         crop = try fields.decodeIfPresent(Crop.self, forKey: .crop)
         auto = try fields.decodeIfPresent(AutoMode.self, forKey: .auto)
         autoBias = try AutoBiasChange(from: fields, forKey: .autoBias)
@@ -93,11 +139,15 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         }
         retouch = try fields.decodeIfPresent([RetouchSpot].self, forKey: .retouch)
         retouchOperations = try fields.decodeIfPresent([RetouchOperation].self, forKey: .retouchOperations)
+        source = try fields.decodeIfPresent(SourcePayload.self, forKey: .source)
         copiedEdits = try fields.decodeIfPresent(Bool.self, forKey: .copiedEdits)
         references = try fields.decodeIfPresent([String: String].self, forKey: .references)
         look = try fields.decodeIfPresent(CreativeSlot.self, forKey: .look)
         lutDependencies = try fields.decodeIfPresent([String: [String: String]].self, forKey: .lutDependencies)
         // A newer envelope without its newer features can still be written in an older format.
+        if version == 10 && source == nil && !usesV10VideoFXOrMotion {
+            version = 9
+        }
         if version == 9 && retouch == nil && retouchOperations == nil {
             version = 8
         }
@@ -173,6 +223,13 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             styleLayers?.contains(where: { $0.smartMask?.kind == .depth }) == true
     }
 
+    private var usesV10VideoFXOrMotion: Bool {
+        (clipMotion?.isNeutral == false)
+            || (videoFX?.isEmpty == false)
+            || (styleLayers?.contains(where: { $0.isTimeRanged || $0.blendMode != .normal }) == true)
+            || (text?.contains(where: { $0.hasAnimation || $0.backingStyle != .none || $0.strokeWidth > 0 || $0.shadowOpacity > 0 }) == true)
+    }
+
     public var hasPointFocusDepth: Bool {
         guard let blur = picture?.depth?.blur, !blur.isIdentity else { return false }
         return blur.focusMode == .point
@@ -194,13 +251,13 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         styleLayers?.contains(where: { $0.mask == .smart && $0.smartMask?.kind == .object }) == true
     }
 
-    private struct CreativeSlot: Codable, Sendable {
+    private struct CreativeSlot: Codable, Equatable, Sendable {
         let name: String
         var styleKey: String
         let strength: Double
     }
 
-    private struct Crop: Codable, Sendable {
+    private struct Crop: Codable, Equatable, Sendable {
         let aspect: String
         let rectangle: CGRect?
         var customRatio: Double?
@@ -228,6 +285,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         if text != nil { groups.insert(.text) }
         if shotMatch != nil { groups.insert(.match) }
         if retouch != nil || retouchOperations != nil { groups.insert(.retouch) }
+        if source != nil { groups.insert(.source) }
         return groups
     }
 
@@ -272,6 +330,9 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         if groups.contains(.text) {
             try Self.validateText(grade.textOverlays)
             text = grade.textOverlays
+            if grade.textOverlays.contains(where: { $0.hasAnimation || $0.backingStyle != .none || $0.strokeWidth > 0 || $0.shadowOpacity > 0 }) {
+                version = max(version, 10)
+            }
         }
         if text != nil || copiedEdits != nil { version = max(version, 3) }
         if groups.contains(.picture) {
@@ -286,6 +347,10 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
                 }
                 stabilisation = grade.stabilisation
                 version = max(version, 7)
+            }
+            if !grade.clipMotion.isNeutral {
+                clipMotion = grade.clipMotion
+                version = max(version, 10)
             }
             if grade.picture.hasDepthEffects { version = max(version, 8) }
         }
@@ -318,6 +383,26 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
                 retouchOperations = grade.retouchOperations
                 version = max(version, 9)
             }
+        }
+        if groups.contains(.source) {
+            var techTitle: String? = nil
+            var techHash: String? = nil
+            if let tech = grade.technicalLook {
+                techTitle = tech.title
+                if let path = grade.layerStyles.first(where: { $0.value.id == tech.id })?.key {
+                    let url = URL(fileURLWithPath: path)
+                    techHash = try? Self.styleFingerprint(of: url)
+                }
+            } else if let unresolved = grade.unresolvedTechnicalStyle, !unresolved.isEmpty {
+                techTitle = unresolved
+            }
+            source = SourcePayload(
+                input: grade.input,
+                rendering: grade.rendering,
+                technicalLook: techTitle,
+                technicalLookHash: techHash
+            )
+            version = max(version, 10)
         }
         guard groups.contains(.styles) else {
             if groups == [.match], shotMatch == nil {
@@ -368,12 +453,17 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         if let key = slot?.styleKey { slot?.styleKey = try portable(key) }
         styleLayers = layers
         look = slot
+        if !grade.videoFX.isEmpty {
+            videoFX = grade.videoFX
+            version = max(version, 10)
+        }
         if !titles.isEmpty { references = titles }
         if !dependencies.isEmpty { lutDependencies = dependencies }
         if version == 1 && (look != nil || lutDependencies != nil) { version = 2 }
         if layers.contains(where: { $0.mask == .smart }) { version = max(version, 5) }
         if usesAdjustmentLayers || usesTonalRGB { version = max(version, 6) }
         if usesDepth { version = max(version, 8) }
+        if layers.contains(where: { $0.isTimeRanged || $0.blendMode != .normal }) { version = max(version, 10) }
     }
 
     public func prepared(groups requestedGroups: Set<RecipeGroup>, availableStyles: [String: Cube]) throws -> Prepared {
@@ -425,6 +515,12 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         }
         guard version >= 9 || (retouch == nil && retouchOperations == nil) else {
             throw LuttyError.message("Retouch spots and strokes need a version 9 recipe.")
+        }
+        guard version >= 10 || source == nil else {
+            throw LuttyError.message("Source profile settings need a version 10 recipe.")
+        }
+        guard version >= 10 || !usesV10VideoFXOrMotion else {
+            throw LuttyError.message("Clip motion, video FX, time-ranged layers, and animated text need a version 10 recipe.")
         }
         let groups = groups.intersection(requestedGroups)
         guard !groups.isEmpty else { throw LuttyError.message("This recipe has none of the selected edit groups.") }
@@ -529,13 +625,61 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         if let resolvedRetouch { try Self.validateRetouchSpots(resolvedRetouch) }
         let resolvedRetouchOperations = hasRetouchPayload ? (retouchOperations ?? []) : nil
         if let resolvedRetouchOperations { try RetouchOperation.validateList(resolvedRetouchOperations) }
+        var resolvedSource: Prepared.Source?
+        if groups.contains(.source), let source {
+            var resolvedTechnical: Cube? = nil
+            var unresolvedTechnical: String? = nil
+            if source.technicalLook != nil || source.technicalLookHash != nil {
+                var matchedPath: String?
+                if let hash = source.technicalLookHash {
+                    for path in stylePaths.sorted() {
+                        try Task.checkCancellation()
+                        guard let fingerprint = try? Self.styleFingerprint(of: URL(fileURLWithPath: path)),
+                              fingerprint == hash,
+                              let style = try loadStyle(path),
+                              style.canBeTechnical else { continue }
+                        matchedPath = path
+                        resolvedTechnical = style
+                        resolvedStyles[path] = style
+                        break
+                    }
+                }
+                if resolvedTechnical == nil, let wanted = source.technicalLook {
+                    for path in stylePaths.sorted() {
+                        try Task.checkCancellation()
+                        let url = URL(fileURLWithPath: path)
+                        let fileName = url.lastPathComponent
+                        let stem = url.deletingPathExtension().lastPathComponent
+                        if let style = try? loadStyle(path), style.canBeTechnical,
+                           style.title == wanted || fileName == wanted || stem == wanted || path == wanted {
+                            matchedPath = path
+                            resolvedTechnical = style
+                            resolvedStyles[path] = style
+                            break
+                        }
+                    }
+                }
+                if matchedPath == nil {
+                    unresolvedTechnical = source.technicalLook ?? source.technicalLookHash
+                }
+            }
+            resolvedSource = Prepared.Source(
+                input: source.input,
+                rendering: source.rendering,
+                technicalLook: resolvedTechnical,
+                unresolvedTechnicalStyle: unresolvedTechnical
+            )
+        }
         return Prepared(layers: layers, creative: creative, styles: resolvedStyles,
                         picture: groups.contains(.picture) ? picture : nil,
                         stabilisation: resolvedStabilisation,
+                        clipMotion: groups.contains(.picture) ? clipMotion : nil,
+                        videoFX: groups.contains(.styles) ? videoFX : nil,
                         framing: framing, auto: groups.contains(.auto) ? auto : nil,
                         autoBias: groups.contains(.auto) ? autoBias : nil, audio: sound,
                         text: overlays, shotMatch: resolvedMatch,
                         retouch: resolvedRetouch, retouchOperations: resolvedRetouchOperations,
+                        source: resolvedSource,
                         resetsAutoAdjustment: copiedEdits == true)
     }
 
@@ -559,11 +703,31 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             let strength: Double
         }
 
+        fileprivate struct Source: Sendable {
+            let input: InputProfile
+            let rendering: LogRendering
+            let technicalLook: Cube?
+            let unresolvedTechnicalStyle: String?
+
+            func applies(mediaIsVideo: Bool?, sourceURL: URL?) -> Bool {
+                if let sourceURL {
+                    return input.supported(for: sourceURL) == input
+                }
+                guard let mediaIsVideo else { return true }
+                if mediaIsVideo {
+                    return input != .cameraRaw
+                }
+                return !input.requiresVideo
+            }
+        }
+
         fileprivate let layers: [StyleLayerDecision]?
         fileprivate let creative: Creative?
         fileprivate let styles: [String: Cube]
         fileprivate let picture: PictureAdjustments?
         fileprivate let stabilisation: StabilisationSettings?
+        fileprivate let clipMotion: ClipMotion?
+        fileprivate let videoFX: [VideoFXSpan]?
         fileprivate let framing: Framing?
         fileprivate let auto: AutoMode?
         fileprivate let autoBias: AutoBiasChange?
@@ -572,37 +736,66 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         fileprivate let shotMatch: ShotMatchLayer?
         fileprivate let retouch: [RetouchSpot]?
         fileprivate let retouchOperations: [RetouchOperation]?
+        fileprivate let source: Source?
         fileprivate let resetsAutoAdjustment: Bool
 
         public var runsAutoFrame: Bool { framing?.autoFrame == true }
         package var refitsCrop: Bool { framing?.aspectOnly == true }
 
         package func applicableGroups(isVideo: Bool) -> Set<RecipeGroup> {
+            applicableGroups(isVideo: isVideo, sourceURL: nil)
+        }
+
+        package func applicableGroups(isVideo: Bool, sourceURL: URL?) -> Set<RecipeGroup> {
             var groups: Set<RecipeGroup> = []
-            if layers != nil { groups.insert(.styles) }
-            if picture != nil || (stabilisation != nil && isVideo) { groups.insert(.picture) }
+            if layers != nil || (videoFX != nil && isVideo) { groups.insert(.styles) }
+            if picture != nil || ((stabilisation != nil || clipMotion != nil) && isVideo) { groups.insert(.picture) }
             if framing != nil { groups.insert(.crop) }
             if auto != nil { groups.insert(.auto) }
             if audio != nil && isVideo { groups.insert(.audio) }
             if text != nil { groups.insert(.text) }
             if shotMatch != nil { groups.insert(.match) }
             if retouch != nil || retouchOperations != nil { groups.insert(.retouch) }
+            if let source, source.applies(mediaIsVideo: isVideo, sourceURL: sourceURL) {
+                groups.insert(.source)
+            }
             return groups
         }
 
         /// The target's own settings outside the recipe's groups are kept, including saved per-aspect crops when
         /// the recipe's crop has none.
         public func applying(to existing: Grade) -> Grade {
-            applying(to: existing, mediaIsVideo: nil)
+            applying(to: existing, mediaIsVideo: nil, sourceURL: nil)
         }
 
         public func applying(to existing: Grade, isVideo: Bool) -> Grade {
-            applying(to: existing, mediaIsVideo: isVideo)
+            applying(to: existing, mediaIsVideo: isVideo, sourceURL: nil)
         }
 
-        private func applying(to existing: Grade, mediaIsVideo: Bool?) -> Grade {
+        public func applying(to existing: Grade, sourceURL: URL) -> Grade {
+            applying(to: existing, mediaIsVideo: GradeEngine.isVideo(sourceURL), sourceURL: sourceURL)
+        }
+
+        private func applying(to existing: Grade, mediaIsVideo: Bool?, sourceURL: URL?) -> Grade {
             let includeVideoOnly = mediaIsVideo ?? true
             var grade = existing
+            if let source, source.applies(mediaIsVideo: mediaIsVideo, sourceURL: sourceURL) {
+                grade.input = source.input
+                grade.rendering = source.rendering
+                if source.input.isLog {
+                    if let technicalLook = source.technicalLook {
+                        grade.technicalLook = technicalLook
+                        grade.layerStyles.merge(styles) { _, resolved in resolved }
+                    } else if let unresolved = source.unresolvedTechnicalStyle {
+                        grade.technicalLook = nil
+                        grade.unresolvedTechnicalStyle = unresolved
+                    } else {
+                        grade.technicalLook = nil
+                    }
+                } else {
+                    grade.technicalLook = nil
+                }
+            }
             if let layers {
                 grade.look = creative?.style
                 grade.strength = creative?.strength ?? 1
@@ -613,6 +806,12 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             if let stabilisation, includeVideoOnly {
                 grade.stabilisation = stabilisation
                 grade.stabilisationSolution = nil
+            }
+            if let clipMotion, includeVideoOnly {
+                grade.clipMotion = clipMotion
+            }
+            if let videoFX, includeVideoOnly {
+                grade.videoFX = videoFX
             }
             if let audio, includeVideoOnly { grade.audio = audio }
             if let text { grade.textOverlays = text }

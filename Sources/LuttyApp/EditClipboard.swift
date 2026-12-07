@@ -137,11 +137,12 @@ final class EditClipboard: ObservableObject {
         case .styles: "Styles"
         case .picture: "Picture"
         case .crop: "Crop"
-        case .auto: "Auto"
+        case .auto: "Normalise Source"
         case .audio: "Audio"
         case .text: "Text"
         case .match: "Shot Match"
         case .retouch: "Retouch"
+        case .source: "Source Profile"
         }
     }
 
@@ -151,7 +152,7 @@ final class EditClipboard: ObservableObject {
         switch group {
         case .styles: return "Replaces the style layers and creative style on \(items). Brush masks are left out."
         case .picture: return "Replaces the picture adjustments on \(items)."
-        case .auto: return "Sets the Auto mode on \(items). Each item is analysed itself, so results differ by design."
+        case .auto: return "Sets Normalise Source on \(items). Each item is analysed itself, so results differ by design."
         case .crop: return "Sets the aspect choice on \(items) and re-fits it to each picture."
         case .audio:
             let skipped = request.stills == 0 ? "" : request.stills == count ? " Skipped: every item is a still." :
@@ -160,6 +161,7 @@ final class EditClipboard: ObservableObject {
         case .text: return "Replaces every text overlay and watermark on \(items)."
         case .match: return "Replaces the Shot Match layer on \(items)."
         case .retouch: return "Replaces the retouch spots and strokes on \(items)."
+        case .source: return "Replaces the Input Profile, Base Contrast and Conversion LUT on \(items)."
         }
     }
 }
@@ -343,7 +345,7 @@ extension Workspace {
             }
             message += skippedAudio
             if unchanged > 0 { message += " \(unchanged) already matched." }
-            if applied.contains(.auto) { message += " Auto analyses each item itself." }
+            if applied.contains(.auto) { message += " Normalise Source analyses each item itself." }
             reportWorkflowStatus(message)
         } catch is CancellationError {
             reportWorkflowStatus("Paste cancelled.")
@@ -402,7 +404,7 @@ extension Page {
     /// Tabs where copy and paste act on media edits. Unify edits a reel and the utility tabs edit no media.
     var hasEditTargets: Bool {
         switch self {
-        case .media, .looks, .touchUp, .picture, .audio, .text, .export, .batch: true
+        case .media, .looks, .touchUp, .picture, .video, .videoEffects, .audio, .text, .export, .batch: true
         default: false
         }
     }

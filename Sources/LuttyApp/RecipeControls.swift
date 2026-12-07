@@ -29,6 +29,10 @@ struct RecipeControls: View {
         )
         let currentAvailability = FileScopeLabel.availability(for: .current, counts: counts)
         let selectedAvailability = FileScopeLabel.availability(for: .selected, counts: counts)
+        let shownAvailability = FileScopeLabel.availability(for: .shown, counts: counts)
+        let pickedAvailability = FileScopeLabel.availability(for: .picked, counts: counts)
+        let folderAvailability = FileScopeLabel.availability(for: .wholeFolder, counts: counts)
+        let folderTitle = "\(FileScopeLabel.wholeFolder) (\(counts.total))"
 
         VStack(alignment: .leading, spacing: 8) {
             if library.isEmpty && !batch {
@@ -87,6 +91,25 @@ struct RecipeControls: View {
                             }
                             .disabled(selectedAvailability.isDisabled)
                             .help(selectedAvailability.menuHelpTag ?? "Apply this recipe to the selected files.")
+
+                            Button(shownAvailability.inlineLabel(FileScopeLabel.shownFiles(counts.shown, of: counts.total))) {
+                                apply(current, to: Set(workspace.visibleMedia))
+                            }
+                            .disabled(shownAvailability.isDisabled)
+                            .help(shownAvailability.menuHelpTag ?? "Apply this recipe to every shown file.")
+
+                            Button(pickedAvailability.inlineLabel(FileScopeLabel.pickedFiles(counts.picked))) {
+                                let picked = Set(workspace.media.filter { workspace.workflow.mark(for: $0) == .pick })
+                                apply(current, to: picked)
+                            }
+                            .disabled(pickedAvailability.isDisabled)
+                            .help(pickedAvailability.menuHelpTag ?? "Apply this recipe to every file marked Pick.")
+
+                            Button(folderAvailability.inlineLabel(folderTitle)) {
+                                apply(current, to: Set(workspace.media))
+                            }
+                            .disabled(folderAvailability.isDisabled)
+                            .help(folderAvailability.menuHelpTag ?? "Apply this recipe to every file in the folder.")
                         }
                         .fixedSize()
                         .disabled(applyAvailability.isDisabled)
@@ -120,13 +143,24 @@ struct RecipeControls: View {
                 if let current {
                     let supported = current.groups
                     let selectedCount = groups.wrappedValue.intersection(supported).count
-                    LuttyDisclosure("Groups to Apply", id: "styles.recipes.groups",
-                                    detail: "\(selectedCount) of \(supported.count)",
-                                    level: .group) {
-                        groupChoices(supported, selected: groups)
+                    if batch {
+                        LuttyDisclosure("Groups to Apply", id: "batch.recipes.groups",
+                                        detail: "\(selectedCount) of \(supported.count)",
+                                        level: .group) {
+                            groupChoices(supported, selected: groups)
+                        }
+                    } else {
+                        LuttyDisclosure("Groups to Apply", id: "styles.recipes.groups",
+                                        detail: "\(selectedCount) of \(supported.count)",
+                                        level: .group) {
+                            groupChoices(supported, selected: groups)
+                        }
                     }
                 }
             }
+        }
+        .onAppear {
+            workspace.workflow.reloadRecipes()
         }
     }
 
@@ -280,7 +314,7 @@ struct PasteSpecialSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Paste Edits Special").font(LuttyTheme.sectionFont)
             Text("Paste \(request.sourceTitle.map { "the edits of " + $0 } ?? "the copied edits") onto \(count) " +
-                 "item\(count == 1 ? "" : "s"). Cuts, moments and retouch spots are never pasted.")
+                 "item\(count == 1 ? "" : "s"). Cuts and moments are never pasted; retouch spots and strokes are optional below.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(request.offered, id: \.self) { group in

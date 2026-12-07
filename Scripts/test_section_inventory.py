@@ -26,6 +26,7 @@ APP = "Sources/LuttyApp"
 # The id prefixes each scope owns. A new tab or Settings subsection fails the check until it is added here.
 PREFIXES = {
     "page.media": ("media.",), "page.looks": ("styles.", "styleLayers."), "page.touchUp": ("picture.", "touchup."), "page.picture": ("picture.",),
+    "page.video": ("video.", "media.moments"), "page.videoEffects": ("video.", "picture.stabilisation", "styles.controls.motion"),
     "page.audio": ("audio.",), "page.text": ("text.",), "page.export": ("export.",), "page.unify": ("unify.",),
     "page.batch": ("batch.",), "page.generation": ("generation.",), "page.automation": ("workflows.",),
     "page.help": ("help.",), "page.updates": ("updates.",), "page.record": ("record.",), "settings.shortcuts": ("settings.keys.", "settings.shortcuts."),

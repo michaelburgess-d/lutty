@@ -58,6 +58,40 @@ public struct AutoBias: Codable, Equatable, Sendable {
         return result
     }
 
+    /// Applies only the offsets belonging to `controls` (used by Auto Adjust and Enhance picture steps),
+    /// clamping each shifted value to its legal slider range and rounding to `control.step` so sliders remain clean.
+    public func applying(
+        to picture: PictureAdjustments,
+        onlyControls controls: Set<StyleAutoControl>
+    ) -> PictureAdjustments {
+        guard !offsets.isEmpty, !controls.isEmpty else { return picture }
+        var result = picture
+        for styleControl in StyleAutoControl.allCases where controls.contains(styleControl) {
+            let biasControl = Self.control(for: styleControl)
+            guard let offset = offsets[biasControl], offset != 0 else { continue }
+            let keyPath = styleControl.keyPath
+            let base = PictureAdjustments.clamp(result[keyPath: keyPath], to: biasControl.range)
+            let shifted = PictureAdjustments.clamp(base + offset, to: biasControl.range)
+            let rounded = StyleControlScale.multiple((shifted / styleControl.step).rounded(), of: styleControl.step)
+            result[keyPath: keyPath] = PictureAdjustments.clamp(rounded, to: biasControl.range)
+        }
+        return result
+    }
+
+    private static func control(for styleControl: StyleAutoControl) -> Control {
+        switch styleControl {
+        case .exposure: .exposure
+        case .brilliance: .brilliance
+        case .contrast: .contrast
+        case .highlights: .highlights
+        case .shadows: .shadows
+        case .blackPoint: .blackPoint
+        case .vibrance: .vibrance
+        case .warmth: .warmth
+        case .tint: .tint
+        }
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let values = try container.decode([String: Double].self)

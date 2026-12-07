@@ -364,6 +364,25 @@ public struct CarouselBatchPlan: Equatable, Sendable {
     public let warnings: [String]
     public let preflight: [PreflightNotice]
 
+    /// Resolves the carousel output directory from `ProjectExportConfiguration` (Plan 114 §2.5).
+    public static func destinationDirectory(
+        configuration: ProjectExportConfiguration,
+        projectName: String,
+        packageURL: URL?,
+        isScratch: Bool,
+        firstSourceURL: URL?,
+        isBundledExample: Bool = false
+    ) -> URL {
+        ProjectExportPlan.resolveCarouselDestinationURL(
+            configuration: configuration,
+            projectName: projectName,
+            packageURL: packageURL,
+            isScratch: isScratch,
+            firstSourceURL: firstSourceURL,
+            isBundledExample: isBundledExample
+        )
+    }
+
     public static func resolve(
         sources: [URL],
         directory: URL,

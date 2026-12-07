@@ -291,18 +291,16 @@ struct ExternalDisplayTransportMenu: View {
 /// Standard editing-stage top strip populated with **Add Media** on the leading side (file identity lives in
 /// `InfoTray`, avoiding duplicate filename chrome) and direct local-only icon groups on the trailing side:
 /// - **Edit / Auto:** `Enhance`, `Revert Edits`
-/// - **Video Analysis & Frame:** `Detect Shots`, `Find Moments`, `Save Frame`
+/// - **Frame:** `Save Frame`
 /// - **Display / View:** `Expand Preview`, `Full Screen Preview`, `External Display` (`Show Viewer On…`)
 @MainActor
 struct StagePreviewTopStrip: View {
     @ObservedObject var workspace: Workspace
-    @ObservedObject private var moments: MomentsController
     @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var widthBox = ValueBox<CGFloat>(666)
 
     init(workspace: Workspace) {
         self.workspace = workspace
-        _moments = ObservedObject(wrappedValue: workspace.moments)
     }
 
     var body: some View {
@@ -330,27 +328,6 @@ struct StagePreviewTopStrip: View {
         } else {
             "No edits to reset."
         }
-
-        let detectingShots = workspace.shots.phase == .detecting
-        let hasShotSuggestions = !workspace.visibleShotSuggestions.isEmpty
-        let detectShotsTitle = detectingShots ? "Cancel Shot Detection" : "Detect Shots"
-        let detectShotsDetail = lockReason
-            ?? (detectingShots
-                ? "Detecting shot changes… Click to cancel."
-                : (workspace.shotDetectionUnavailableReason
-                   ?? "Find shot changes in this video and suggest cuts. Nothing changes until you accept."))
-
-        let selectedVideoCount = workspace.batchSelection.count { GradeEngine.isVideo($0) }
-        let useMultiMomentsScope = selectedVideoCount > 1
-        let findMomentsAvailability = useMultiMomentsScope
-            ? workspace.findMomentsInFolderAvailability
-            : workspace.findMomentsAvailability
-        let findMomentsTitle = useMultiMomentsScope
-            ? "Find Moments in \(selectedVideoCount) Selected Videos"
-            : "Find Moments"
-        let findMomentsDetail = lockReason
-            ?? findMomentsAvailability.menuHelpTag
-            ?? "Analyse sound and motion to suggest standout moments. Right-click for Moments options."
 
         let expanded = !regions.showsInspector
 
@@ -383,44 +360,11 @@ struct StagePreviewTopStrip: View {
                     .optionTooltip("Revert Edits", detail: resetDetail, action: .resetEdits)
                 }
 
-                // Group B: Video Analysis & Frame
+                // Group B: Frame Capture
                 if showsVideoActions {
                     if hasGroupA {
                         PreviewTopStripDivider()
                     }
-
-                    PreviewTopStripButton(
-                        systemImage: "scissors.badge.ellipsis",
-                        isSelected: detectingShots || hasShotSuggestions,
-                        accessibilityLabel: detectShotsTitle
-                    ) {
-                        if detectingShots {
-                            workspace.cancelShotDetection()
-                        } else {
-                            workspace.detectShots()
-                        }
-                    }
-                    .disabled(lockReason != nil || (!detectingShots && !workspace.canDetectShots))
-                    .accessibilityIdentifier("lutty.stage.topStrip.detectShots")
-                    .optionTooltip(detectShotsTitle, detail: detectShotsDetail, action: .detectShots)
-
-                    PreviewTopStripButton(
-                        systemImage: moments.playMomentsOnly ? "sparkles.rectangle.stack.fill" : "sparkles.rectangle.stack",
-                        isSelected: moments.running || moments.playMomentsOnly,
-                        accessibilityLabel: findMomentsTitle
-                    ) {
-                        if useMultiMomentsScope {
-                            workspace.findMomentsInFolder()
-                        } else {
-                            workspace.findMomentsForCurrent()
-                        }
-                    }
-                    .disabled(lockReason != nil || findMomentsAvailability.isDisabled)
-                    .contextMenu {
-                        TransportMomentsMenuItems(workspace: workspace, moments: moments)
-                    }
-                    .accessibilityIdentifier("lutty.stage.topStrip.findMoments")
-                    .optionTooltip(findMomentsTitle, detail: findMomentsDetail, action: .findMoments)
 
                     StageTopStripSaveFrameMenu(workspace: workspace, modeLockReason: lockReason)
                 }
@@ -529,47 +473,36 @@ private struct StageTopStripAddMediaMenu: View {
     }
 }
 
-/// Direct icon-only **Save Frame** menu (`camera`) on `StagePreviewTopStrip` for video clips.
+/// Labelled **Frame ▾** capture & Reel Cover menu on `StagePreviewTopStrip` for video clips (`UXP-11`, Plan 117 §2.3).
 @MainActor
 private struct StageTopStripSaveFrameMenu: View {
     @ObservedObject var workspace: Workspace
     let modeLockReason: String?
-    @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
         let disabled = modeLockReason != nil || workspace.duration <= 0
         Menu {
             SaveFrameMenuItems(workspace: workspace)
         } label: {
-            Image(systemName: "camera")
-                .font(LuttyTheme.captionFont.weight(.medium))
-                .foregroundStyle(
-                    hover.isHovered && !disabled ? LuttyTheme.primary : LuttyTheme.primary.opacity(0.88)
-                )
-                .padding(.horizontal, 6)
-                .frame(minWidth: 24, minHeight: 24)
-                .background {
-                    if hover.isHovered && !disabled {
-                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                            .fill(LuttyTheme.raised.opacity(0.85))
-                    }
-                }
-                .contentShape(Rectangle())
+            PreviewTopStripMenuLabel(
+                title: "Frame",
+                systemImage: "camera",
+                showsChevron: true
+            )
         }
         .menuIndicator(.hidden)
         .menuStyle(.button)
         .buttonStyle(.plain)
         .fixedSize()
-        .onHover { hover.isHovered = $0 }
         .disabled(disabled)
         .opacity(disabled ? LuttyTheme.disabledOpacity : 1)
-        .accessibilityLabel("Save Frame")
+        .accessibilityLabel("Frame")
         .accessibilityIdentifier("lutty.stage.topStrip.saveFrame")
         .optionTooltip(
-            "Save Frame",
+            "Frame",
             detail: modeLockReason
                 ?? (workspace.duration > 0
-                    ? "Save or copy the current frame at full resolution, or set it as the reel cover."
+                    ? "Save or copy the graded video frame at full resolution, or set the playhead as the Reel Cover."
                     : "Select a video first."),
             action: .grabFrame
         )

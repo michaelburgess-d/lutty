@@ -139,6 +139,64 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
         }
     }
 
+    /// Carousel folder destination matching `configuration.destination` (Plan 114 §2.5).
+    /// Saved projects use `Exports/<Project>/<Project>-carousel/`; scratch uses `export-carousel/`.
+    public static func resolveCarouselDestinationURL(
+        configuration: ProjectExportConfiguration,
+        projectName: String,
+        packageURL: URL?,
+        isScratch: Bool,
+        firstSourceURL: URL?,
+        isBundledExample: Bool
+    ) -> URL {
+        let stem = sanitisedStem(projectName)
+        switch configuration.destination {
+        case .customFolder(let folder):
+            return URL(fileURLWithPath: folder.absolutePath, isDirectory: true)
+        case .besideSource:
+            if let firstSourceURL {
+                return firstSourceURL.deletingLastPathComponent().appending(path: "export-carousel", directoryHint: .isDirectory)
+            }
+            return projectExportsFolderURL(projectName: projectName, packageURL: packageURL)
+                .appending(path: "\(stem)-carousel", directoryHint: .isDirectory)
+        case .projectExportsFolder:
+            if isScratch {
+                if isBundledExample {
+                    return documentsURL.appending(path: "export-carousel", directoryHint: .isDirectory)
+                }
+                if let firstSourceURL {
+                    return firstSourceURL.deletingLastPathComponent().appending(path: "export-carousel", directoryHint: .isDirectory)
+                }
+                return documentsURL.appending(path: "export-carousel", directoryHint: .isDirectory)
+            }
+            return projectExportsFolderURL(projectName: projectName, packageURL: packageURL)
+                .appending(path: "\(stem)-carousel", directoryHint: .isDirectory)
+        }
+    }
+
+    /// Short user-facing carousel destination label matching `resolveCarouselDestinationURL`.
+    public static func resolveCarouselDestinationLabel(
+        configuration: ProjectExportConfiguration,
+        projectName: String,
+        packageURL: URL?,
+        isScratch: Bool,
+        isBundledExample: Bool
+    ) -> String {
+        let stem = sanitisedStem(projectName)
+        switch configuration.destination {
+        case .customFolder(let folder):
+            let name = URL(fileURLWithPath: folder.absolutePath).lastPathComponent
+            return name.isEmpty ? folder.absolutePath : "\(name)/"
+        case .besideSource:
+            return "export-carousel/ beside source"
+        case .projectExportsFolder:
+            if isScratch {
+                return isBundledExample ? "Documents/export-carousel/" : "export-carousel/"
+            }
+            return "Exports/\(stem)/\(stem)-carousel/"
+        }
+    }
+
     // MARK: - Per-kind plans
 
     /// Formats whole seconds as `m:ss` (or `h:mm:ss` past an hour) for consequence lines.
@@ -173,7 +231,10 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
     ) -> ProjectExportPlan {
         let destination: String
         if config.mediaEdit.mode == .carousel {
-            destination = isBundledExample ? "Documents/export-carousel/" : "export-carousel/ beside source"
+            destination = resolveCarouselDestinationLabel(
+                configuration: config, projectName: projectName, packageURL: packageURL,
+                isScratch: isScratch, isBundledExample: isBundledExample
+            )
         } else {
             destination = resolveDestinationLabel(
                 configuration: config, projectName: projectName, packageURL: packageURL,

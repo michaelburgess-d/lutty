@@ -127,11 +127,20 @@ final class VTFrameProcessorPipeline {
         }
     }
 
+    private struct CachedFlowKey: Equatable {
+        let previousTime: CMTime
+        let nextTime: CMTime
+        let width: Int
+        let height: Int
+        let quality: FrameProcessingQuality
+    }
+
     private var flowSlot = SessionSlot<FlowSessionKey>()
     private var frcSlot = SessionSlot<FRCSessionKey>()
     private var blurSlot = SessionSlot<MotionBlurSessionKey>()
     private var temporalDenoiseSlot = SessionSlot<TemporalDenoiseSessionKey>()
     private var superResolutionSlot = SessionSlot<SuperResolutionSessionKey>()
+    private var cachedFlowEntry: (key: CachedFlowKey, flow: VTPrecomputedFlow)?
     private var superResolutionPreviousInputFrameStorage: AnyObject?  // VTFrameProcessorFrame when available
     private var superResolutionPreviousOutputFrameStorage: AnyObject? // VTFrameProcessorFrame when available
     private var pixelTransferSession: VTPixelTransferSession?
@@ -149,6 +158,7 @@ final class VTFrameProcessorPipeline {
         blurSlot.end()
         temporalDenoiseSlot.end()
         superResolutionSlot.end()
+        cachedFlowEntry = nil
         clearSuperResolutionHistory()
         if let pixelTransferSession {
             VTPixelTransferSessionInvalidate(pixelTransferSession)
@@ -1412,6 +1422,8 @@ final class VTFrameProcessorPipeline {
         picture: PictureAdjustments,
         isDiscontinuity: Bool,
         quality: FrameProcessingQuality,
+        nextFlow: VTPrecomputedFlow? = nil,
+        previousFlow: VTPrecomputedFlow? = nil,
         context: CIContext
     ) -> CIImage {
         let strength = PictureAdjustments.clamp(picture.motionBlur, to: 0...1)
@@ -1428,10 +1440,167 @@ final class VTFrameProcessorPipeline {
             strength: strength,
             isDiscontinuity: isDiscontinuity,
             quality: quality,
+            nextFlow: nextFlow,
+            previousFlow: previousFlow,
             context: context
         ) {
             return blurred
         }
         return current
+    }
+
+    /// Computes or reuses the cached bidirectional `VTOpticalFlow` for `(previous, next)` so repeated
+    /// sub-frame phases (e.g. 24 -> 60 fps FRC) and combined FRC + Motion Blur passes never compute
+    /// optical flow twice for the same source frame pair.
+    func sharedOpticalFlow(
+        previous: CIImage,
+        previousTime: CMTime,
+        next: CIImage,
+        nextTime: CMTime,
+        isDiscontinuity: Bool,
+        quality: FrameProcessingQuality,
+        context: CIContext
+    ) -> (flow: VTPrecomputedFlow, reused: Bool)? {
+        guard let (_, width, height) = validatedIntegralExtent(previous),
+              let (_, nextWidth, nextHeight) = validatedIntegralExtent(next),
+              nextWidth == width, nextHeight == height else {
+            return nil
+        }
+        let key = CachedFlowKey(
+            previousTime: previousTime,
+            nextTime: nextTime,
+            width: width,
+            height: height,
+            quality: quality
+        )
+        if !isDiscontinuity, let cached = cachedFlowEntry, cached.key == key {
+            return (cached.flow, true)
+        }
+        guard let computed = opticalFlow(
+            previous: previous,
+            previousTime: previousTime,
+            next: next,
+            nextTime: nextTime,
+            isDiscontinuity: isDiscontinuity,
+            quality: quality,
+            context: context
+        ) else {
+            cachedFlowEntry = nil
+            return nil
+        }
+        cachedFlowEntry = (key, computed)
+        return (computed, false)
+    }
+
+    /// Runs optical-flow Frame Rate Conversion and/or synthetic Motion Blur while sharing precomputed
+    /// `VTOpticalFlow` buffers across stages and repeated sub-frame phases.
+    /// Safe on macOS 14+: gracefully degrades to linear frame blending / unblurred current when
+    /// `VTFrameProcessor` is unavailable or unsupported on the host.
+    func processFrameRateAndMotionBlur(
+        current: CIImage,
+        currentTime: CMTime,
+        previous: (image: CIImage, time: CMTime)?,
+        next: (image: CIImage, time: CMTime)?,
+        interpolationPhase: Double?,
+        frameRateMode: FrameRateConversionMode,
+        motionBlurStrength: Double,
+        isDiscontinuity: Bool,
+        quality: FrameProcessingQuality,
+        context: CIContext
+    ) -> (image: CIImage, interpolated: Bool, motionBlurred: Bool, reusedOpticalFlow: Bool) {
+        let validPhase: Double? = interpolationPhase.flatMap { p in
+            (p.isFinite && p > 1e-4 && p < 1.0 - 1e-4) ? p : nil
+        }
+        let wantsFRC = (frameRateMode == .opticalFlow) && (next != nil) && (validPhase != nil)
+        let clampedBlur = motionBlurStrength.isFinite ? PictureAdjustments.clamp(motionBlurStrength, to: 0...1) : 0.0
+        let wantsBlur = clampedBlur > 0.0
+
+        var sharedNextFlow: VTPrecomputedFlow?
+        var reusedFlow = false
+
+        // Precompute/reuse bidirectional optical flow once per `(current, next)` pair whenever
+        // optical-flow FRC is active (covering multi-phase FRC and combined FRC + Motion Blur).
+        if let next, wantsFRC {
+            if let entry = sharedOpticalFlow(
+                previous: current,
+                previousTime: currentTime,
+                next: next.image,
+                nextTime: next.time,
+                isDiscontinuity: isDiscontinuity,
+                quality: quality,
+                context: context
+            ) {
+                sharedNextFlow = entry.flow
+                reusedFlow = entry.reused
+            }
+        } else if let next, wantsBlur, let cached = cachedFlowEntry,
+                  !isDiscontinuity,
+                  let (_, w, h) = validatedIntegralExtent(current),
+                  cached.key == CachedFlowKey(
+                    previousTime: currentTime,
+                    nextTime: next.time,
+                    width: w,
+                    height: h,
+                    quality: quality
+                  ) {
+            sharedNextFlow = cached.flow
+            reusedFlow = true
+        }
+
+        var working = current
+        var workingTime = currentTime
+        var didInterpolate = false
+
+        if wantsFRC, let next, let phase = validPhase {
+            if let synthesized = interpolate(
+                previous: current,
+                previousTime: currentTime,
+                next: next.image,
+                nextTime: next.time,
+                phase: phase,
+                isDiscontinuity: isDiscontinuity,
+                quality: quality,
+                precomputedFlow: sharedNextFlow,
+                context: context
+            ) {
+                working = synthesized
+                didInterpolate = true
+                let interpSeconds = currentTime.seconds + (next.time.seconds - currentTime.seconds) * phase
+                if interpSeconds.isFinite {
+                    workingTime = CMTime(seconds: interpSeconds, preferredTimescale: max(600, currentTime.timescale))
+                }
+            } else {
+                working = SlowMotionSynthesizer.blendLinear(previous: current, next: next.image, phase: phase)
+                didInterpolate = true
+            }
+        }
+
+        var didBlur = false
+        if wantsBlur {
+            // When `working` is the un-interpolated `current` frame, `sharedNextFlow` is its exact forward/backward
+            // flow to `next`. When `working` is an interpolated mid-frame, pass `current` as its previous neighbor
+            // so motion blur aligns to the synthesized timestamp.
+            let blurPrev = didInterpolate ? (image: current, time: currentTime) : previous
+            let blurNextFlow = didInterpolate ? nil : sharedNextFlow
+            if let blurred = motionBlur(
+                current: working,
+                currentTime: workingTime,
+                previous: blurPrev?.image,
+                previousTime: blurPrev?.time,
+                next: next?.image,
+                nextTime: next?.time,
+                strength: clampedBlur,
+                isDiscontinuity: isDiscontinuity,
+                quality: quality,
+                nextFlow: blurNextFlow,
+                previousFlow: nil,
+                context: context
+            ) {
+                working = blurred
+                didBlur = true
+            }
+        }
+
+        return (working, didInterpolate, didBlur, reusedFlow)
     }
 }

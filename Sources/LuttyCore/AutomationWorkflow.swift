@@ -25,8 +25,10 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// Version 16 adds Depth Effects (Lens Blur & Atmospheric Haze) and Depth Masks.
     /// Version 17 adds retouch brush, patch, and timed video retouch operations.
     /// Version 18 adds visual workflow DAG graphs (`WorkflowGraph`), conditional branching, and export routing.
+    /// Version 19 adds cut-boundary transitions, Clip Motion keyframes, creative Video FX spans, time-ranged
+    /// style layers, and styled/animated text overlays.
     public static let graphVersion = 18
-    public static let currentVersion = 18
+    public static let currentVersion = 19
 
     public enum MomentsAction: Codable, Equatable, Sendable {
         case findMoments(force: Bool = false)
@@ -78,6 +80,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if allSteps.contains(where: \.usesVideoFXOrTransitions) { return 19 }
         if graph != nil { return Self.graphVersion }
         if steps.contains(where: \.changesRetouchOperations) { return 17 }
         if steps.contains(where: \.usesDepth) { return 16 }
@@ -120,6 +123,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledDepthSteps: Bool
     private let mislabelledRetouchOperations: Bool
     private let mislabelledGraph: Bool
+    private let mislabelledVideoFXOrTransitions: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
@@ -157,6 +161,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledDepthSteps = false
         self.mislabelledRetouchOperations = false
         self.mislabelledGraph = false
+        self.mislabelledVideoFXOrTransitions = false
         self.name = name
         self.steps = steps
         self.unify = unify
@@ -201,6 +206,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledDepthSteps = false
             mislabelledRetouchOperations = false
             mislabelledGraph = false
+            mislabelledVideoFXOrTransitions = false
             return
         }
         if declaredVersion >= 6 {
@@ -249,6 +255,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledDepthSteps = declaredVersion < 16 && steps.contains(where: \.usesDepth)
         mislabelledRetouchOperations = declaredVersion < 17 && steps.contains(where: \.changesRetouchOperations)
         mislabelledGraph = declaredVersion < Self.graphVersion && graph != nil
+        let decodedAllSteps = graph?.allSteps ?? steps
+        mislabelledVideoFXOrTransitions = declaredVersion < 19 && decodedAllSteps.contains(where: \.usesVideoFXOrTransitions)
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -453,6 +461,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         guard !mislabelledRetouchOperations else {
             throw LuttyError.message("Retouch brush and patch steps need a version 17 workflow.")
+        }
+        guard !mislabelledVideoFXOrTransitions else {
+            throw LuttyError.message("Transitions, clip motion, video FX, time-ranged layers, and animated text need a version 19 workflow.")
         }
         guard !mislabelledGraph else {
             throw LuttyError.message("Workflow graphs need a version \(Self.graphVersion) workflow.")
@@ -948,7 +959,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                         throw LuttyError.message("Auto Frame requires source media.")
                     }
                     guard step.styleAutoRequest == nil else {
-                        throw LuttyError.message("Auto Style Controls requires source media.")
+                        throw LuttyError.message("Auto Adjust requires source media.")
                     }
                     try step.apply(to: &result.grade, styles: styles, isVideo: isVideo, sourceDuration: sourceDuration)
                     let skipped = try step.moments?.apply(to: &result.moments, timeline: result.grade.timeline,
@@ -989,6 +1000,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     private let retouchOperations: RetouchOperationsChange?
     private let crop: CropChange?
     private let stabilisation: StabilisationSettings?
+    private let clipMotion: ClipMotion?
+    private let videoFX: [VideoFXSpan]?
     private let auto: AutoMode?
     private let autoBias: AutoBiasChange?
     private let input: String?
@@ -1017,7 +1030,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     let lutDependencies: [String: [String: String]]?
 
     fileprivate enum CodingKeys: String, CodingKey, CaseIterable {
-        case id, title, picture, depth, temporalNoiseReduction, crop, stabilisation, auto, autoBias, input, rendering, technical, look, strength
+        case id, title, picture, depth, temporalNoiseReduction, crop, stabilisation, clipMotion, videoFX, auto, autoBias, input, rendering, technical, look, strength
         case styles, text, timeline, shotGrades, shotMatch, audio, reelCover, moments, momentsAction, styleAuto, enhance, retouch, retouchOperations, dependencyNames, lutDependencies
     }
 
@@ -1047,6 +1060,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         retouchOperations = fields.contains(.retouchOperations) ? try fields.decode(RetouchOperationsChange.self, forKey: .retouchOperations) : nil
         crop = try fields.decodeIfPresent(CropChange.self, forKey: .crop)
         stabilisation = try fields.decodeIfPresent(StabilisationSettings.self, forKey: .stabilisation)
+        clipMotion = try fields.decodeIfPresent(ClipMotion.self, forKey: .clipMotion)
+        videoFX = try fields.decodeIfPresent([VideoFXSpan].self, forKey: .videoFX)
         auto = try fields.decodeIfPresent(AutoMode.self, forKey: .auto)
         autoBias = try AutoBiasChange(from: fields, forKey: .autoBias)
         input = try fields.decodeIfPresent(String.self, forKey: .input)
@@ -1104,6 +1119,13 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         styles?.upserts.contains(where: { $0.enabled && $0.mask == .smart && $0.smartMask?.kind == .object }) == true
     }
     fileprivate var changesStabilisation: Bool { stabilisation != nil }
+    fileprivate var usesVideoFXOrTransitions: Bool {
+        if clipMotion != nil || videoFX != nil { return true }
+        if timeline?.usesTransitions == true { return true }
+        if styles?.upserts.contains(where: { $0.isTimeRanged || $0.blendMode != .normal }) == true { return true }
+        if text?.upserts.contains(where: { $0.hasAnimation || $0.backingStyle != .none || $0.strokeWidth > 0 || $0.shadowOpacity > 0 }) == true { return true }
+        return false
+    }
     fileprivate var usesDepth: Bool {
         if depth != nil { return true }
         if styles?.upserts.contains(where: { $0.smartMask?.kind == .depth }) == true { return true }
@@ -1329,8 +1351,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         styleAuto.map { (method: $0.method, controls: Set($0.controls)) }
     }
 
-    /// A step that runs Auto Style Controls on each target with the given method and controls.
-    public static func autoStyleControlsStep(id: UUID = UUID(), title: String = "Auto Style Controls",
+    /// A step that runs Auto Adjust on each target with the given method and controls.
+    public static func autoStyleControlsStep(id: UUID = UUID(), title: String = "Auto Adjust",
                                              method: StyleAutoMethod = .standard,
                                              controls: Set<StyleAutoControl> = StyleAutoControl.all) throws -> Self {
         let request = StyleAutoRequest(method: method,
@@ -1485,6 +1507,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         }
         auto = before.autoMode == after.autoMode ? nil : after.autoMode
         stabilisation = before.stabilisation == after.stabilisation ? nil : after.stabilisation
+        clipMotion = before.clipMotion == after.clipMotion ? nil : after.clipMotion
+        videoFX = before.videoFX == after.videoFX ? nil : after.videoFX
         autoBias = before.autoBias == after.autoBias ? nil : AutoBiasChange(value: after.autoBias)
         input = before.input == after.input ? nil : after.input.rawValue
         rendering = before.rendering == after.rendering ? nil : after.rendering
@@ -1675,6 +1699,12 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         if stabilisation != nil {
             parts.append("Stabilisation")
         }
+        if clipMotion != nil {
+            parts.append("Clip Motion")
+        }
+        if videoFX != nil {
+            parts.append("Video FX")
+        }
         if audio != nil {
             parts.append("Audio")
         }
@@ -1752,6 +1782,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             retouchOperations: retouchOperations,
             crop: crop,
             stabilisation: stabilisation,
+            clipMotion: clipMotion,
+            videoFX: videoFX,
             auto: auto,
             autoBias: autoBias,
             input: input,
@@ -1785,6 +1817,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         retouchOperations: RetouchOperationsChange?,
         crop: CropChange?,
         stabilisation: StabilisationSettings?,
+        clipMotion: ClipMotion? = nil,
+        videoFX: [VideoFXSpan]? = nil,
         auto: AutoMode?,
         autoBias: AutoBiasChange?,
         input: String?,
@@ -1815,6 +1849,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         self.retouchOperations = retouchOperations
         self.crop = crop
         self.stabilisation = stabilisation
+        self.clipMotion = clipMotion
+        self.videoFX = videoFX
         self.auto = auto
         self.autoBias = autoBias
         self.input = input
@@ -1838,7 +1874,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     fileprivate var hasGradeOperations: Bool {
-        picture != nil || depth != nil || temporalNoiseReduction != nil || crop != nil || stabilisation != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
+        picture != nil || depth != nil || temporalNoiseReduction != nil || crop != nil || stabilisation != nil || clipMotion != nil || videoFX != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
             technical != nil || look != nil || strength != nil || styles != nil || text != nil ||
             timeline != nil || shotGrades != nil || shotMatch != nil || audio != nil || reelCover != nil || styleAuto != nil || enhance != nil || changesRetouch || changesRetouchOperations
     }
@@ -1867,7 +1903,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             throw LuttyError.message("The workflow contains an invalid crop.")
         }
         if let styleAuto, styleAuto.controls.isEmpty || Set(styleAuto.controls).count != styleAuto.controls.count {
-            throw LuttyError.message("The workflow contains an invalid Auto Style Controls step.")
+            throw LuttyError.message("The workflow contains an invalid Auto Adjust step.")
         }
         if let enhance, enhance.steps.isEmpty || Set(enhance.steps).count != enhance.steps.count {
             throw LuttyError.message("An Enhance step needs at least one distinct analysis.")
@@ -1988,6 +2024,12 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             grade.stabilisation = stabilisation
             grade.stabilisationSolution = nil
         }
+        if let clipMotion, isVideo {
+            grade.clipMotion = clipMotion
+        }
+        if let videoFX, isVideo {
+            grade.videoFX = videoFX
+        }
         if let picture {
             for field in Self.pictureFields {
                 if let value = picture[field.name] { grade.picture[keyPath: field.keyPath] = value }
@@ -2078,6 +2120,9 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             .init("smartMask", \.smartMask), .init("adjustments", \.adjustments),
             .init("glow", \.automationGlow), .init("grain", \.automationGrain),
             .init("halation", \.automationHalation),
+            .init("startTime", \.startTime), .init("endTime", \.endTime),
+            .init("fadeIn", \.fadeIn), .init("fadeOut", \.fadeOut),
+            .init("blendMode", \.blendMode),
         ]
     }
 
@@ -2088,13 +2133,19 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             .init("scaleX", \.scaleX), .init("scaleY", \.scaleY), .init("presetID", \.presetID), .init("color", \.color),
             .init("background", \.background), .init("position", \.position), .init("alignment", \.alignment),
             .init("opacity", \.opacity), .init("start", \.start), .init("end", \.end),
+            .init("backingStyle", \.backingStyle), .init("backingColor", \.backingColor),
+            .init("backingOpacity", \.backingOpacity), .init("accentColor", \.accentColor),
+            .init("strokeColor", \.strokeColor), .init("strokeWidth", \.strokeWidth),
+            .init("shadowOpacity", \.shadowOpacity),
+            .init("enterAnimation", \.enterAnimation), .init("exitAnimation", \.exitAnimation),
+            .init("enterDuration", \.enterDuration), .init("exitDuration", \.exitDuration),
         ]
     }
 }
 
 /// Shared by workflows and recipes. An omitted field keeps the target offset, null clears it,
 /// and a sparse slider object replaces it.
-struct AutoBiasChange: Encodable, Sendable {
+struct AutoBiasChange: Encodable, Equatable, Sendable {
     let value: AutoBias?
 
     init(value: AutoBias?) {
@@ -2184,6 +2235,8 @@ extension AutomationStep: Equatable {
               lhs.rendering == rhs.rendering,
               lhs.strength == rhs.strength,
               lhs.stabilisation == rhs.stabilisation,
+              lhs.clipMotion == rhs.clipMotion,
+              lhs.videoFX == rhs.videoFX,
               lhs.auto == rhs.auto,
               lhs.shotMatch == rhs.shotMatch,
               lhs.momentsAction == rhs.momentsAction,

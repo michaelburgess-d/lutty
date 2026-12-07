@@ -245,6 +245,8 @@ extension Workspace {
                         settings["stripGPS"] = includeLocation ? "false" : "true"
                     }
                     let slug = Self.exportPresetFilenameSlug(member.preset)
+                    let includeCover = !batch && target == .instagramReel && GradeEngine.isVideo(source) && exportReelCover
+                    let writeSidecar = !batch && exportWriteCaptionSidecar
                     for ext in formats {
                         let stem = source.deletingPathExtension().lastPathComponent + "__" + slug
                         let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
@@ -259,6 +261,8 @@ extension Workspace {
                             groupID: groupID,
                             groupKind: .exportSet,
                             groupName: groupName,
+                            exportCover: includeCover,
+                            writeCaptionSidecar: writeSidecar,
                             userPresetID: savedUserPreset?.id,
                             userPresetTitle: savedUserPreset?.name
                         ))

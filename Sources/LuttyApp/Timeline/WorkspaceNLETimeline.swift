@@ -74,6 +74,8 @@ extension Workspace {
             playheadTime: playheadTime,
             segments: timelineSegments,
             selectedSegmentID: selectedTimelineSegment,
+            selectedTransitionSectionID: selectedTransitionSectionID,
+            selectedVideoFXID: selectedVideoFXID,
             moments: resolved,
             selectedMomentID: selectedMomentID,
             selectedTextOverlayID: selectedTextOverlay,
@@ -106,7 +108,7 @@ extension Workspace {
             },
             onSelectTransition: { [weak self] id in
                 Self.runOnMain {
-                    self?.nleTimelineState.selectedTransitionID = id
+                    self?.handleNLESelectTransition(joinID: id)
                 }
             },
             onSelectEffectBadge: { [weak self] itemID, badge, toggleBypass in
@@ -132,6 +134,11 @@ extension Workspace {
             onTrimEdge: { [weak self] id, edge, delta in
                 Self.runOnMain {
                     self?.trimSingleClipTimelineEdge(itemID: id, edge: edge, delta: delta)
+                }
+            },
+            onResizeTransition: { [weak self] joinID, duration in
+                Self.runOnMain {
+                    self?.handleNLEResizeTransition(joinID: joinID, duration: duration)
                 }
             },
             onSplitAtPlayhead: { [weak self] in
@@ -277,15 +284,119 @@ extension Workspace {
 
     // MARK: - Private Routing Helpers
 
+    private func handleNLESelectTransition(joinID: String?) {
+        nleTimelineState.selectedTransitionID = joinID
+        guard let joinID else {
+            selectedTransitionSectionID = nil
+            if case .transition = videoEditDrillTarget {
+                videoEditDrillTarget = .clip
+            }
+            return
+        }
+        let incomingSectionID: UUID? = {
+            if let parsed = SingleClipTimelineOperations.parseJoinID(joinID),
+               let segment = timelineSegments.first(where: { $0.id == parsed.beforeID }) {
+                return segment.sectionID
+            }
+            return nleTimelineSnapshot.transitions.first(where: { $0.id == joinID })?.incomingSectionID
+        }()
+        guard let incomingSectionID else { return }
+        selectedTransitionSectionID = incomingSectionID
+        videoEditDrillTarget = .transition(incomingSectionID)
+        if page == .videoEffects || page == .audio {
+            page = .video
+        }
+        if page == .video {
+            LuttySectionRegistry.open("video.transitions")
+        }
+    }
+
+    /// Routes a click on an Audio lane J-Cut / L-Cut split badge.
+    /// Keeps `Video › Audio` active when already on Audio so `AudioShotAndJoinCard` shows the join immediately;
+    /// otherwise switches to `Video › Edit` (`video.transitions`).
+    func handleNLESelectAudioSplit(join: NLETransitionItem) {
+        nleTimelineState.selectedTransitionID = join.id
+        let incomingSectionID: UUID? = {
+            if let direct = join.incomingSectionID { return direct }
+            if let parsed = SingleClipTimelineOperations.parseJoinID(join.id),
+               let segment = timelineSegments.first(where: { $0.id == parsed.beforeID }) {
+                return segment.sectionID
+            }
+            return nil
+        }()
+        guard let incomingSectionID else { return }
+        selectedTransitionSectionID = incomingSectionID
+        videoEditDrillTarget = .transition(incomingSectionID)
+        if page != .audio {
+            page = .video
+            LuttySectionRegistry.open("video.transitions")
+        }
+    }
+
+    private func handleNLEResizeTransition(joinID: String, duration: Double) {
+        let incomingSectionID: UUID? = {
+            if let parsed = SingleClipTimelineOperations.parseJoinID(joinID),
+               let segment = timelineSegments.first(where: { $0.id == parsed.beforeID }) {
+                return segment.sectionID
+            }
+            return nleTimelineSnapshot.transitions.first(where: { $0.id == joinID })?.incomingSectionID
+        }()
+        guard let incomingSectionID else { return }
+        var transition = grade.timeline.transition(forIncomingSectionID: incomingSectionID)
+            ?? TimelineTransition(incomingSectionID: incomingSectionID, kind: .dissolve)
+        transition.duration = duration
+        setTimelineTransition(transition)
+    }
+
     private func handleNLESelectItem(id: String?) {
         nleTimelineState.selectedTransitionID = nil
+        selectedTransitionSectionID = nil
         guard let id else {
             selectedTimelineSegment = nil
+            videoEditDrillTarget = .clip
             return
         }
         if let uuid = UUID(uuidString: id),
            let segment = timelineSegments.first(where: { $0.id == uuid }) {
             selectTimelineSegment(segment)
+            if page == .video {
+                videoEditDrillTarget = .shot(segment.id)
+            }
+            return
+        }
+        if id.hasPrefix("vfx:"),
+           let uuid = UUID(uuidString: String(id.dropFirst("vfx:".count))),
+           grade.videoFX.contains(where: { $0.id == uuid }) {
+            selectedVideoFXID = uuid
+            if page != .videoEffects {
+                page = .videoEffects
+            }
+            LuttySectionRegistry.open("video.fx")
+            return
+        }
+        if id.hasPrefix("vfxkf:") {
+            let parts = id.split(separator: ":")
+            if parts.count >= 3,
+               let uuid = UUID(uuidString: String(parts[1])),
+               let ms = Double(parts[2]) {
+                selectedVideoFXID = uuid
+                scrub(to: ms / 1000.0, precise: true)
+            }
+            if page != .videoEffects {
+                page = .videoEffects
+            }
+            LuttySectionRegistry.open("video.fx")
+            return
+        }
+        if id.hasPrefix("mkf:") {
+            let parts = id.split(separator: ":")
+            if parts.count >= 3, let ms = Double(parts[2]) {
+                scrub(to: ms / 1000.0, precise: true)
+            }
+            if page != .videoEffects {
+                page = .videoEffects
+            }
+            LuttySectionRegistry.open("video.motion")
             return
         }
         if id.hasPrefix("overlay:"),
@@ -293,6 +404,9 @@ extension Workspace {
            grade.textOverlays.contains(where: { $0.id == uuid }) {
             // UX-091: selecting a text bar selects that overlay in place without forcing a tab switch.
             selectedTextOverlay = uuid
+            if page == .video {
+                videoEditDrillTarget = .textOverlay(uuid)
+            }
             return
         }
         if id.hasPrefix("moment:"),
@@ -471,6 +585,10 @@ extension Workspace {
     // MARK: - Text Overlay Direct Manipulation on Timeline (UX-091)
 
     func moveTextOverlayOnTimeline(itemID: String, deltaSeconds: Double) {
+        if itemID.hasPrefix("vfx:") {
+            moveVideoFXSpanOnTimeline(itemID: itemID, deltaSeconds: deltaSeconds)
+            return
+        }
         guard let uuid = parseOverlayUUID(itemID),
               let idx = grade.textOverlays.firstIndex(where: { $0.id == uuid }),
               duration > 0, deltaSeconds.isFinite, abs(deltaSeconds) > 1e-4 else { return }
@@ -492,6 +610,10 @@ extension Workspace {
     }
 
     func trimTextOverlayOnTimeline(itemID: String, edge: NLETrimEdge, deltaSeconds: Double) {
+        if itemID.hasPrefix("vfx:") {
+            trimVideoFXSpanOnTimeline(itemID: itemID, edge: edge, deltaSeconds: deltaSeconds)
+            return
+        }
         guard let uuid = parseOverlayUUID(itemID),
               let idx = grade.textOverlays.firstIndex(where: { $0.id == uuid }),
               duration > 0, deltaSeconds.isFinite, abs(deltaSeconds) > 1e-4 else { return }
@@ -514,6 +636,200 @@ extension Workspace {
         let notice = "Retimed '\(title)' to \(MomentsLaneFormat.timecode(start))–\(MomentsLaneFormat.timecode(end)) — ⌘Z restores it."
         lastCommandNotice = notice
         status = notice
+    }
+
+    func moveVideoFXSpanOnTimeline(itemID: String, deltaSeconds: Double) {
+        let raw = itemID.hasPrefix("vfx:") ? String(itemID.dropFirst("vfx:".count)) : itemID
+        guard let uuid = UUID(uuidString: raw),
+              let idx = grade.videoFX.firstIndex(where: { $0.id == uuid }),
+              duration > 0, deltaSeconds.isFinite, abs(deltaSeconds) > 1e-4 else { return }
+        var span = grade.videoFX[idx]
+        let currentStart = span.startTime ?? 0
+        let currentEnd = span.endTime ?? duration
+        let length = max(0.2, currentEnd - currentStart)
+        let clampedStart = min(max(0, duration - length), max(0, currentStart + deltaSeconds))
+        let clampedEnd = min(duration, clampedStart + length)
+        span.startTime = clampedStart
+        span.endTime = clampedEnd
+        selectedVideoFXID = uuid
+        updateVideoFXSpan(span, label: "Move \(span.kind.displayName)")
+        let notice = "Moved '\(span.kind.displayName)' to \(MomentsLaneFormat.timecode(clampedStart))–\(MomentsLaneFormat.timecode(clampedEnd)) — ⌘Z restores it."
+        lastCommandNotice = notice
+        status = notice
+    }
+
+    func trimVideoFXSpanOnTimeline(itemID: String, edge: NLETrimEdge, deltaSeconds: Double) {
+        let raw = itemID.hasPrefix("vfx:") ? String(itemID.dropFirst("vfx:".count)) : itemID
+        guard let uuid = UUID(uuidString: raw),
+              let idx = grade.videoFX.firstIndex(where: { $0.id == uuid }),
+              duration > 0, deltaSeconds.isFinite, abs(deltaSeconds) > 1e-4 else { return }
+        var span = grade.videoFX[idx]
+        var start = span.startTime ?? 0
+        var end = span.endTime ?? duration
+        let minSpan = 0.2
+        switch edge {
+        case .leading:
+            start = min(end - minSpan, max(0, start + deltaSeconds))
+        case .trailing:
+            end = max(start + minSpan, min(duration, end + deltaSeconds))
+        }
+        span.startTime = start
+        span.endTime = end
+        selectedVideoFXID = uuid
+        updateVideoFXSpan(span, label: "Retime \(span.kind.displayName)")
+        let notice = "Retimed '\(span.kind.displayName)' to \(MomentsLaneFormat.timecode(start))–\(MomentsLaneFormat.timecode(end)) — ⌘Z restores it."
+        lastCommandNotice = notice
+        status = notice
+    }
+
+    // MARK: - Timeline Keyframe Direct Manipulation (Plan 111)
+
+    private static let timelineKeyframeTolerance: Double = 0.02
+
+    func moveTimelineKeyframe(item: NLEOverlayItem, to newTime: Double) {
+        guard isVideo, duration > 0, newTime.isFinite else { return }
+        let clampedNew = min(max(0, newTime), duration)
+        let oldTime = item.anchorTime ?? item.timeRange.start
+        guard abs(clampedNew - oldTime) > 1e-4 else { return }
+
+        if item.id.hasPrefix("vfxkf:"),
+           let spanID = parseFXKeyframeSpanID(item.id),
+           var span = grade.videoFX.first(where: { $0.id == spanID }) {
+            let updatedTrack = Self.movingKeyframes(in: span.intensityTrack, near: oldTime, to: clampedNew, tolerance: Self.timelineKeyframeTolerance)
+            guard updatedTrack != span.intensityTrack else { return }
+            span.intensityTrack = updatedTrack
+            selectedVideoFXID = spanID
+            updateVideoFXSpan(span, label: "Retime \(span.kind.displayName) Keyframe")
+            scrub(to: clampedNew, precise: true)
+            return
+        }
+
+        if item.id.hasPrefix("mkf:") {
+            var updated = grade.clipMotion
+            updated.scale = Self.movingKeyframes(in: updated.scale, near: oldTime, to: clampedNew, tolerance: Self.timelineKeyframeTolerance)
+            updated.panX = Self.movingKeyframes(in: updated.panX, near: oldTime, to: clampedNew, tolerance: Self.timelineKeyframeTolerance)
+            updated.panY = Self.movingKeyframes(in: updated.panY, near: oldTime, to: clampedNew, tolerance: Self.timelineKeyframeTolerance)
+            updated.rotationDegrees = Self.movingKeyframes(in: updated.rotationDegrees, near: oldTime, to: clampedNew, tolerance: Self.timelineKeyframeTolerance)
+            updated.opacity = Self.movingKeyframes(in: updated.opacity, near: oldTime, to: clampedNew, tolerance: Self.timelineKeyframeTolerance)
+            guard updated != grade.clipMotion else { return }
+            setClipMotion(updated, label: "Retime Motion Keyframe")
+            scrub(to: clampedNew, precise: true)
+        }
+    }
+
+    func deleteTimelineKeyframe(item: NLEOverlayItem) {
+        guard isVideo else { return }
+        let oldTime = item.anchorTime ?? item.timeRange.start
+
+        if item.id.hasPrefix("vfxkf:"),
+           let spanID = parseFXKeyframeSpanID(item.id),
+           var span = grade.videoFX.first(where: { $0.id == spanID }) {
+            span.intensityTrack.removeKeyframe(near: oldTime, tolerance: Self.timelineKeyframeTolerance)
+            updateVideoFXSpan(span, label: "Delete \(span.kind.displayName) Keyframe")
+            return
+        }
+
+        if item.id.hasPrefix("mkf:") {
+            var updated = grade.clipMotion
+            updated.scale.removeKeyframe(near: oldTime, tolerance: Self.timelineKeyframeTolerance)
+            updated.panX.removeKeyframe(near: oldTime, tolerance: Self.timelineKeyframeTolerance)
+            updated.panY.removeKeyframe(near: oldTime, tolerance: Self.timelineKeyframeTolerance)
+            updated.rotationDegrees.removeKeyframe(near: oldTime, tolerance: Self.timelineKeyframeTolerance)
+            updated.opacity.removeKeyframe(near: oldTime, tolerance: Self.timelineKeyframeTolerance)
+            if !updated.hasKeyframes {
+                updated.preset = .none
+            }
+            setClipMotion(updated, label: "Delete Motion Keyframe")
+        }
+    }
+
+    func setTimelineKeyframeEasing(item: NLEOverlayItem, easing: KeyframeEasing) {
+        guard isVideo else { return }
+        let oldTime = item.anchorTime ?? item.timeRange.start
+
+        if item.id.hasPrefix("vfxkf:"),
+           let spanID = parseFXKeyframeSpanID(item.id),
+           var span = grade.videoFX.first(where: { $0.id == spanID }) {
+            var changed = false
+            for idx in span.intensityTrack.keyframes.indices
+                where abs(span.intensityTrack.keyframes[idx].time - oldTime) <= Self.timelineKeyframeTolerance {
+                if span.intensityTrack.keyframes[idx].easing != easing {
+                    span.intensityTrack.keyframes[idx].easing = easing
+                    changed = true
+                }
+            }
+            if changed {
+                updateVideoFXSpan(span, label: "Set Keyframe Easing")
+            }
+            return
+        }
+
+        if item.id.hasPrefix("mkf:") {
+            var updated = grade.clipMotion
+            let keyPaths: [WritableKeyPath<ClipMotion, KeyframedTrack>] = [
+                \.scale, \.panX, \.panY, \.rotationDegrees, \.opacity,
+            ]
+            var changed = false
+            for kp in keyPaths {
+                var track = updated[keyPath: kp]
+                for idx in track.keyframes.indices where abs(track.keyframes[idx].time - oldTime) <= Self.timelineKeyframeTolerance {
+                    if track.keyframes[idx].easing != easing {
+                        track.keyframes[idx].easing = easing
+                        changed = true
+                    }
+                }
+                updated[keyPath: kp] = track
+            }
+            if changed {
+                setClipMotion(updated, label: "Set Keyframe Easing")
+            }
+        }
+    }
+
+    func timelineKeyframeEasing(for item: NLEOverlayItem) -> KeyframeEasing? {
+        let oldTime = item.anchorTime ?? item.timeRange.start
+        if item.id.hasPrefix("vfxkf:"),
+           let spanID = parseFXKeyframeSpanID(item.id),
+           let span = grade.videoFX.first(where: { $0.id == spanID }) {
+            return span.intensityTrack.keyframes.first(where: { abs($0.time - oldTime) <= Self.timelineKeyframeTolerance })?.easing
+        }
+        if item.id.hasPrefix("mkf:") {
+            let tracks = [
+                grade.clipMotion.scale,
+                grade.clipMotion.panX,
+                grade.clipMotion.panY,
+                grade.clipMotion.rotationDegrees,
+                grade.clipMotion.opacity,
+            ]
+            for track in tracks {
+                if let kf = track.keyframes.first(where: { abs($0.time - oldTime) <= Self.timelineKeyframeTolerance }) {
+                    return kf.easing
+                }
+            }
+        }
+        return nil
+    }
+
+    private func parseFXKeyframeSpanID(_ itemID: String) -> UUID? {
+        let parts = itemID.split(separator: ":")
+        guard parts.count >= 3, parts[0] == "vfxkf" else { return nil }
+        return UUID(uuidString: String(parts[1]))
+    }
+
+    private static func movingKeyframes(
+        in track: KeyframedTrack,
+        near oldTime: Double,
+        to newTime: Double,
+        tolerance: Double
+    ) -> KeyframedTrack {
+        guard !track.isEmpty else { return track }
+        var moved = track.keyframes
+        var changed = false
+        for idx in moved.indices where abs(moved[idx].time - oldTime) <= tolerance {
+            moved[idx].time = newTime
+            changed = true
+        }
+        return changed ? KeyframedTrack(keyframes: moved) : track
     }
 
     func setTextOverlayStartToPlayhead(_ id: UUID) {

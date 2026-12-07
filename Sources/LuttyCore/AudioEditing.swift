@@ -210,17 +210,31 @@ public enum AudioEditing {
         let isFadeIn: Bool
     }
 
-    /// An overlapping equal-power crossfade centred on a join between two non-contiguous source ranges.
-    /// The composition track carries the outgoing audio before the join and the incoming audio after
-    /// it; the handles supply the other side of the overlap.
+    /// An overlapping equal-power crossfade centred on a join (or J/L-shifted audio split point)
+    /// between two non-contiguous source ranges. The composition track carries the outgoing audio
+    /// before `join` and the incoming audio after it; the handles supply the other side of the overlap
+    /// and any J-Cut lead-in or L-Cut trail-out span.
     struct BoundaryCrossfade: Equatable, @unchecked Sendable {
         let join: CMTime
-        /// Frames on each side of the join at the plan's sample rate.
+        /// Frames on each side of the audio crossfade centre at the plan's sample rate.
         let halfFrames: Int
-        /// Interleaved incoming source audio for the `halfFrames` before the join.
+        /// Audio split offset in frames relative to `join` (`< 0` = J-Cut, `> 0` = L-Cut).
+        let offsetFrames: Int
+        /// Interleaved incoming source audio for the `incomingHandleFrames` before `join`.
         let incoming: [Float]
-        /// Interleaved outgoing source audio for the `halfFrames` after the join.
+        /// Interleaved outgoing source audio for the `outgoingHandleFrames` after `join`.
         let outgoing: [Float]
+
+        init(join: CMTime, halfFrames: Int, offsetFrames: Int = 0, incoming: [Float], outgoing: [Float]) {
+            self.join = join
+            self.halfFrames = halfFrames
+            self.offsetFrames = offsetFrames
+            self.incoming = incoming
+            self.outgoing = outgoing
+        }
+
+        var incomingHandleFrames: Int { max(0, halfFrames - offsetFrames) }
+        var outgoingHandleFrames: Int { max(0, halfFrames + offsetFrames) }
     }
 
     /// Fades and crossfades for one composition track. Crossfades apply only when the rendered
@@ -254,7 +268,8 @@ public enum AudioEditing {
     /// Each tap renders its track ahead of the player on its own reader. `waitsForRenderer` is for
     /// readers that drive the mix faster than real time; a player never waits.
     public static func playbackSession(for asset: AVAsset, edits: AudioEdits, analysis: LoudnessAnalysis? = nil,
-                                       waitsForRenderer: Bool = false) async throws -> (mix: AVAudioMix, session: PlaybackSession)? {
+                                       waitsForRenderer: Bool = false,
+                                       transitions: [ResolvedTransitionSpan] = []) async throws -> (mix: AVAudioMix, session: PlaybackSession)? {
         guard edits.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         guard !tracks.isEmpty else { return nil }
@@ -264,10 +279,11 @@ public enum AudioEditing {
         var parameters: [AVAudioMixInputParameters] = []
         var taps: [CMPersistentTrackID: AudioPlayerTap] = [:]
         for track in tracks {
-            let normalizedGain = try await gain(for: track, asset: asset, edits: edits, analysis: matching)
-            let params = AVMutableAudioMixInputParameters(track: track)
             let description = try await track.load(.formatDescriptions).first
-            let boundaries = try await boundaryPlan(for: track)
+            let boundaries = try await boundaryPlan(for: track, transitions: transitions)
+            let normalizedGain = try await gain(for: track, asset: asset, edits: edits, analysis: matching,
+                                                boundaries: boundaries)
+            let params = AVMutableAudioMixInputParameters(track: track)
             let (tap, client) = try AudioPlayerTap.makeWithClient(
                 edits: edits, gain: normalizedGain, boundaries: boundaries,
                 channelLabels: channelLabels(for: description), channels: channelCount(of: description),
@@ -359,12 +375,15 @@ public enum AudioEditing {
 
     /// Prepare an updated mix without replacing the player item or changing its playhead.
     public static func playbackMix(for asset: AVAsset, edits: AudioEdits,
-                                   analysis: LoudnessAnalysis? = nil) async throws -> AVAudioMix? {
-        try await playbackMix(for: asset, edits: edits, analysis: analysis, engines: .automatic)
+                                   analysis: LoudnessAnalysis? = nil,
+                                   transitions: [ResolvedTransitionSpan] = []) async throws -> AVAudioMix? {
+        try await playbackMix(for: asset, edits: edits, analysis: analysis, engines: .automatic,
+                              transitions: transitions)
     }
 
     static func playbackMix(for asset: AVAsset, edits: AudioEdits, analysis: LoudnessAnalysis?,
-                            engines: AudioProcessor.Engines) async throws -> AVAudioMix? {
+                            engines: AudioProcessor.Engines,
+                            transitions: [ResolvedTransitionSpan] = []) async throws -> AVAudioMix? {
         guard edits.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         guard !tracks.isEmpty else { return nil }
@@ -374,13 +393,14 @@ public enum AudioEditing {
         let matching = analysis.flatMap { $0.matches(asset, edits: edits) ? $0 : nil }
         let duration = try await asset.load(.duration)
         for track in tracks {
-            let gain = try await gain(for: track, asset: asset, edits: edits, analysis: matching, engines: engines)
+            let boundaries = try await boundaryPlan(for: track, transitions: transitions)
+            let gain = try await gain(for: track, asset: asset, edits: edits, analysis: matching,
+                                      engines: engines, boundaries: boundaries)
             let input = AVMutableAudioMixInputParameters(track: track)
             if edits.silencesTrack {
                 input.setVolume(0, at: .zero)
             } else {
                 let description = try await track.load(.formatDescriptions).first
-                let boundaries = try await boundaryPlan(for: track)
                 // This mix is read by asset readers, which run faster than real time.
                 input.audioTapProcessor = try AudioPlayerTap.makeWithClient(
                     edits: edits, gain: gain, boundaries: boundaries,
@@ -613,10 +633,12 @@ public enum AudioEditing {
         }
     }
 
-    /// A join between adjacent composition segments that can take an overlapping crossfade.
+    /// A join between adjacent composition segments that can take an overlapping crossfade
+    /// and/or J/L audio split offset.
     struct BoundaryJoin: Equatable, @unchecked Sendable {
         let join: CMTime
         let halfSeconds: Double
+        let splitOffsetSeconds: Double
         let outgoingURL: URL
         let outgoingTrackID: CMPersistentTrackID
         /// Source time just after the outgoing segment ends.
@@ -625,16 +647,91 @@ public enum AudioEditing {
         let incomingTrackID: CMPersistentTrackID
         /// Source time where the incoming segment starts.
         let incomingSourceStart: CMTime
+
+        init(join: CMTime, halfSeconds: Double, splitOffsetSeconds: Double = 0,
+             outgoingURL: URL, outgoingTrackID: CMPersistentTrackID, outgoingSourceEnd: CMTime,
+             incomingURL: URL, incomingTrackID: CMPersistentTrackID, incomingSourceStart: CMTime) {
+            self.join = join
+            self.halfSeconds = halfSeconds
+            self.splitOffsetSeconds = splitOffsetSeconds
+            self.outgoingURL = outgoingURL
+            self.outgoingTrackID = outgoingTrackID
+            self.outgoingSourceEnd = outgoingSourceEnd
+            self.incomingURL = incomingURL
+            self.incomingTrackID = incomingTrackID
+            self.incomingSourceStart = incomingSourceStart
+        }
+    }
+
+    /// Computes clamped crossfade half-duration (up to 1.0 s, i.e. 2.0 s full equal-power crossfade)
+    /// and J/L split offset for one audio join against adjacent segment lengths.
+    static func resolvedAudioJoinParameters(
+        for transition: ResolvedTransitionSpan?,
+        outgoingDuration: Double,
+        incomingDuration: Double,
+        hasAdjacentLeft: Bool = false,
+        hasAdjacentRight: Bool = false
+    ) -> (halfSeconds: Double, splitOffsetSeconds: Double) {
+        let safeOut = outgoingDuration.isFinite && outgoingDuration > 0 ? outgoingDuration : 0
+        let safeIn = incomingDuration.isFinite && incomingDuration > 0 ? incomingDuration : 0
+        guard let transition else {
+            let half = max(0.0, min(crossfadeHalfSeconds, safeOut * 0.45, safeIn * 0.45))
+            return (half, 0.0)
+        }
+        let maxHalfLimit = TimelineTransition.maxEffectiveAudioCrossfade * 0.5
+        let requestedHalf: Double
+        if transition.effectiveAudioCrossfade > 1e-6 {
+            requestedHalf = min(maxHalfLimit, transition.effectiveAudioCrossfade * 0.5)
+        } else {
+            // Fall back to the 20 ms de-click crossfade when a transition has zero audio crossfade
+            // (e.g. an audio-only J/L cut or explicit 0 s crossfade).
+            requestedHalf = crossfadeHalfSeconds
+        }
+        let outBudget = hasAdjacentLeft ? safeOut * 0.45 : max(0.0, safeOut - boundaryFadeSeconds)
+        let inBudget = hasAdjacentRight ? safeIn * 0.45 : max(0.0, safeIn - boundaryFadeSeconds)
+
+        let rawSplit = transition.effectiveAudioSplitOffset
+        let split: Double
+        if rawSplit < 0 {
+            split = -min(-rawSplit, outBudget)
+        } else if rawSplit > 0 {
+            split = min(rawSplit, inBudget)
+        } else {
+            split = 0
+        }
+        let maxHalf = max(0.0, min(outBudget + split, inBudget - split))
+        let half = min(requestedHalf, maxHalf)
+        return (half == 0 ? 0 : half, split == 0 ? 0 : split)
     }
 
     /// Joins where two non-empty segments meet with a source discontinuity. Contiguous splits are
     /// left out: they play straight through, with no fade or crossfade.
-    static func boundaryJoins(for track: AVAssetTrack) -> (crossfade: [BoundaryJoin], contiguous: [CMTime]) {
+    static func boundaryJoins(for track: AVAssetTrack,
+                              transitions: [ResolvedTransitionSpan] = []) -> (crossfade: [BoundaryJoin], contiguous: [CMTime]) {
         guard let track = track as? AVCompositionTrack else { return ([], []) }
         let segments = track.segments.filter { $0.timeMapping.target.duration > .zero }
         var joins: [BoundaryJoin] = []
         var contiguous: [CMTime] = []
-        for (outgoing, incoming) in zip(segments, segments.dropFirst()) {
+
+        func isDiscontinuousJoin(at pairIndex: Int) -> Bool {
+            guard pairIndex >= 0, pairIndex + 1 < segments.count else { return false }
+            let out = segments[pairIndex]
+            let inc = segments[pairIndex + 1]
+            guard !out.isEmpty, !inc.isEmpty,
+                  let outURL = out.sourceURL, let incURL = inc.sourceURL,
+                  abs((inc.timeMapping.target.start - out.timeMapping.target.end).seconds) < 1e-6 else {
+                return false
+            }
+            if outURL == incURL, out.sourceTrackID == inc.sourceTrackID,
+               abs((inc.timeMapping.source.start - out.timeMapping.source.end).seconds) < 1e-6 {
+                return false
+            }
+            return true
+        }
+
+        for pairIndex in 0..<max(0, segments.count - 1) {
+            let outgoing = segments[pairIndex]
+            let incoming = segments[pairIndex + 1]
             guard !outgoing.isEmpty, !incoming.isEmpty,
                   let outgoingURL = outgoing.sourceURL, let incomingURL = incoming.sourceURL else { continue }
             let target = outgoing.timeMapping.target
@@ -647,9 +744,20 @@ public enum AudioEditing {
                 contiguous.append(next.start)
                 continue
             }
-            let half = min(crossfadeHalfSeconds, target.duration.seconds * 0.45, next.duration.seconds * 0.45)
-            guard half > 0 else { continue }
-            joins.append(BoundaryJoin(join: next.start, halfSeconds: half,
+            let matchingTransition = transitions
+                .filter { abs($0.joinEditedTime - next.start.seconds) < 0.02 }
+                .min { abs($0.joinEditedTime - next.start.seconds) < abs($1.joinEditedTime - next.start.seconds) }
+            let hasLeft = isDiscontinuousJoin(at: pairIndex - 1)
+            let hasRight = isDiscontinuousJoin(at: pairIndex + 1)
+            let (half, splitOffset) = resolvedAudioJoinParameters(
+                for: matchingTransition,
+                outgoingDuration: target.duration.seconds,
+                incomingDuration: next.duration.seconds,
+                hasAdjacentLeft: hasLeft,
+                hasAdjacentRight: hasRight
+            )
+            guard half > 0 || abs(splitOffset) > 1e-6 else { continue }
+            joins.append(BoundaryJoin(join: next.start, halfSeconds: half, splitOffsetSeconds: splitOffset,
                                       outgoingURL: outgoingURL, outgoingTrackID: outgoing.sourceTrackID,
                                       outgoingSourceEnd: sourceEnd,
                                       incomingURL: incomingURL, incomingTrackID: incoming.sourceTrackID,
@@ -660,10 +768,11 @@ public enum AudioEditing {
 
     /// Fades for gap edges and the timeline's ends, and overlapping crossfades at ripple joins whose
     /// source has audio on both sides of the cut. Joins without handles keep the dip fades.
-    static func boundaryPlan(for track: AVAssetTrack) async throws -> BoundaryPlan {
+    static func boundaryPlan(for track: AVAssetTrack,
+                             transitions: [ResolvedTransitionSpan] = []) async throws -> BoundaryPlan {
         let fades = boundaryFades(for: track)
         guard !fades.isEmpty else { return .empty }
-        let (joins, contiguous) = boundaryJoins(for: track)
+        let (joins, contiguous) = boundaryJoins(for: track, transitions: transitions)
         let atContiguousJoin: (BoundaryFade) -> Bool = { fade in
             contiguous.contains { time in
                 fade.isFadeIn ? fade.timeRange.start == time : fade.timeRange.end == time
@@ -730,20 +839,59 @@ public enum AudioEditing {
         for request in requests {
             try Task.checkCancellation()
             let join = request.join
-            let half = Int((join.halfSeconds * sampleRate).rounded(.down))
-            guard half > 0,
-                  let incomingStart = AudioExportRenderer.frameIndex(of: join.incomingSourceStart, rate: sampleRate),
+            let requestedHalf = max(0, Int((join.halfSeconds * sampleRate).rounded(.down)))
+            let requestedOffset = Int((join.splitOffsetSeconds * sampleRate).rounded())
+            guard let incomingStart = AudioExportRenderer.frameIndex(of: join.incomingSourceStart, rate: sampleRate),
                   let outgoingEnd = AudioExportRenderer.frameIndex(of: join.outgoingSourceEnd, rate: sampleRate)
             else { continue }
+
+            let incomingSource = sources[request.incoming]
+            let outgoingSource = sources[request.outgoing]
+            let incomingTrackStart = AudioExportRenderer.frameIndex(of: incomingSource.timeRange.start, rate: sampleRate) ?? 0
+            let outgoingTrackEnd = AudioExportRenderer.frameIndex(of: outgoingSource.timeRange.end, rate: sampleRate) ?? outgoingEnd
+            let availableIncoming = max(Int64(0), incomingStart - incomingTrackStart)
+            let availableOutgoing = max(Int64(0), outgoingTrackEnd - outgoingEnd)
+
+            // Clamp J/L split offset and crossfade half-width to the actually available source audio handles.
+            let clampedOffset: Int
+            if requestedOffset < 0 {
+                clampedOffset = -min(-requestedOffset, Int(min(Int64(Int.max), availableIncoming)))
+            } else if requestedOffset > 0 {
+                clampedOffset = min(requestedOffset, Int(min(Int64(Int.max), availableOutgoing)))
+            } else {
+                clampedOffset = 0
+            }
+            let maxHalfIn = max(Int64(0), availableIncoming + Int64(clampedOffset))
+            let maxHalfOut = max(Int64(0), availableOutgoing - Int64(clampedOffset))
+            let half = min(requestedHalf, Int(min(Int64(Int.max), min(maxHalfIn, maxHalfOut))))
+            guard half > 0 || clampedOffset != 0 else { continue }
+
+            let incomingFrames = max(0, half - clampedOffset)
+            let outgoingFrames = max(0, half + clampedOffset)
+
             // Handles sit on the same frame grid the composition renders: the incoming handle ends
             // on the frame before the incoming segment's first, the outgoing one starts on the frame
             // after the outgoing segment's last.
-            guard let incoming = try decodeHandle(sources[request.incoming], firstFrame: incomingStart - Int64(half),
-                                                  frames: half, sampleRate: sampleRate, channels: channels),
-                  let outgoing = try decodeHandle(sources[request.outgoing], firstFrame: outgoingEnd,
-                                                  frames: half, sampleRate: sampleRate, channels: channels)
-            else { continue }
-            result.append(BoundaryCrossfade(join: join.join, halfFrames: half, incoming: incoming, outgoing: outgoing))
+            let incoming: [Float]
+            if incomingFrames > 0 {
+                guard let decoded = try decodeHandle(incomingSource, firstFrame: incomingStart - Int64(incomingFrames),
+                                                     frames: incomingFrames, sampleRate: sampleRate, channels: channels)
+                else { continue }
+                incoming = decoded
+            } else {
+                incoming = []
+            }
+            let outgoing: [Float]
+            if outgoingFrames > 0 {
+                guard let decoded = try decodeHandle(outgoingSource, firstFrame: outgoingEnd,
+                                                     frames: outgoingFrames, sampleRate: sampleRate, channels: channels)
+                else { continue }
+                outgoing = decoded
+            } else {
+                outgoing = []
+            }
+            result.append(BoundaryCrossfade(join: join.join, halfFrames: half, offsetFrames: clampedOffset,
+                                            incoming: incoming, outgoing: outgoing))
         }
         return result.sorted { $0.join < $1.join }
     }
@@ -854,8 +1002,9 @@ public enum AudioEditing {
         applyCrossfades(plan.crossfades, channels: channels, to: buffers, frames: frames, start: start, rate: rate)
     }
 
-    /// Equal-power overlap: before the join the composition holds the outgoing audio and the incoming
-    /// handle fades in; after it the composition holds the incoming audio and the outgoing handle fades out.
+    /// Equal-power overlap and optional J/L split: before `join` the composition holds the outgoing
+    /// audio and `incoming` supplies the incoming head handle; after `join` the composition holds the
+    /// incoming audio and `outgoing` supplies the outgoing tail handle.
     /// Joins and slices are placed on whole frames, so every slice of one stream agrees on each
     /// join's position. `crossfades` is ordered by join; only joins overlapping the slice are visited.
     static func applyCrossfades(_ crossfades: [BoundaryCrossfade], channels: Int,
@@ -865,23 +1014,36 @@ public enum AudioEditing {
         func joinFrame(_ crossfade: BoundaryCrossfade) -> Int64 {
             AudioExportRenderer.frameIndex(of: crossfade.join, rate: rate) ?? 0
         }
+        func spanEndFrame(_ crossfade: BoundaryCrossfade) -> Int64 {
+            joinFrame(crossfade) + Int64(crossfade.outgoingHandleFrames)
+        }
         var lower = 0
         var upper = crossfades.count
         while lower < upper {
             let mid = (lower + upper) / 2
-            let crossfade = crossfades[mid]
-            if joinFrame(crossfade) + Int64(crossfade.halfFrames) <= sliceStart { lower = mid + 1 } else { upper = mid }
+            if spanEndFrame(crossfades[mid]) <= sliceStart { lower = mid + 1 } else { upper = mid }
         }
         let sliceEnd = sliceStart + Int64(frames)
         for crossfade in crossfades[lower...] {
             let half = crossfade.halfFrames
+            let offset = crossfade.offsetFrames
             let absoluteJoin = joinFrame(crossfade)
-            if absoluteJoin - Int64(half) >= sliceEnd { break }
-            let join = Int(absoluteJoin - sliceStart)
-            let first = max(0, join - half)
-            let last = min(frames, join + half)
+            let incomingFrames = crossfade.incomingHandleFrames
+            let outgoingFrames = crossfade.outgoingHandleFrames
+            let spanStart = absoluteJoin - Int64(incomingFrames)
+            let spanEnd = absoluteJoin + Int64(outgoingFrames)
+            if spanStart >= sliceEnd { break }
+            if spanEnd <= sliceStart { continue }
+
+            let first = max(0, Int(spanStart - sliceStart))
+            let last = min(frames, Int(spanEnd - sliceStart))
             guard first < last else { continue }
-            let length = Double(2 * half)
+
+            let audioJoin = absoluteJoin + Int64(offset)
+            let fadeStart = audioJoin - Int64(half)
+            let fadeEnd = audioJoin + Int64(half)
+            let fadeLength = Double(2 * half)
+
             var channelBase = 0
             for buffer in buffers {
                 let stride = Int(buffer.mNumberChannels)
@@ -890,20 +1052,41 @@ public enum AudioEditing {
                 let available = min(last, Int(buffer.mDataByteSize) / (stride * MemoryLayout<Float>.size))
                 guard first < available else { continue }
                 for frame in first..<available {
-                    let position = frame - (join - half)
-                    let progress = (Double(position) + 0.5) / length
-                    let outgoingGain = Float(cos(progress * .pi / 2))
-                    let incomingGain = Float(sin(progress * .pi / 2))
+                    let absFrame = sliceStart + Int64(frame)
+                    let outgoingGain: Float
+                    let incomingGain: Float
+                    if absFrame < fadeStart {
+                        outgoingGain = 1
+                        incomingGain = 0
+                    } else if absFrame >= fadeEnd {
+                        outgoingGain = 0
+                        incomingGain = 1
+                    } else if half > 0 {
+                        let progress = (Double(absFrame - fadeStart) + 0.5) / fadeLength
+                        outgoingGain = Float(cos(progress * .pi / 2))
+                        incomingGain = Float(sin(progress * .pi / 2))
+                    } else {
+                        outgoingGain = 0
+                        incomingGain = 1
+                    }
                     for lane in 0..<stride {
                         let channel = channelBase + lane
                         guard channel < channels else { continue }
                         let main = data[frame * stride + lane]
-                        if position < half {
-                            let other = crossfade.incoming[position * channels + channel]
-                            data[frame * stride + lane] = main * outgoingGain + other * incomingGain
+                        if absFrame < absoluteJoin {
+                            let handleIndex = Int(absFrame - spanStart)
+                            let sampleIndex = handleIndex * channels + channel
+                            if sampleIndex < crossfade.incoming.count {
+                                let other = crossfade.incoming[sampleIndex]
+                                data[frame * stride + lane] = main * outgoingGain + other * incomingGain
+                            }
                         } else {
-                            let other = crossfade.outgoing[(position - half) * channels + channel]
-                            data[frame * stride + lane] = main * incomingGain + other * outgoingGain
+                            let handleIndex = Int(absFrame - absoluteJoin)
+                            let sampleIndex = handleIndex * channels + channel
+                            if sampleIndex < crossfade.outgoing.count {
+                                let other = crossfade.outgoing[sampleIndex]
+                                data[frame * stride + lane] = main * incomingGain + other * outgoingGain
+                            }
                         }
                     }
                 }

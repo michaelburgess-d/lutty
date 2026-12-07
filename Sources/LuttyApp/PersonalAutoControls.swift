@@ -58,9 +58,6 @@ struct PersonalAutoControls: View {
         .onChange(of: workspace.mediaInfoRevision) { _, _ in workspace.presentPersonalAuto() }
         .onChange(of: workspace.grade.input) { _, _ in workspace.presentPersonalAuto() }
         .onChange(of: isOn) { _, _ in workspace.presentPersonalAuto() }
-        .sheet(item: $workspace.personalAutoReview) { review in
-            PersonalAutoReviewSheet(workspace: workspace, review: review)
-        }
     }
 
     private var updateHelpText: String {
@@ -68,6 +65,93 @@ struct PersonalAutoControls: View {
         return workspace.grade.autoBias == nil
             ? "This file does not include your current remembered tweaks\(target)."
             : "This file keeps earlier remembered tweaks. Updating copies the current ones\(target)."
+    }
+}
+
+/// Compact Remembered Tweaks status & capture row shown directly beside Auto Adjust in `Styles › Look › Adjustments`
+/// (Plan 115 §2.4), keeping `"Auto Adjust + my tweaks"` truthful and one click away right where sliders are nudged.
+struct AdjustmentsPersonalAutoBar: View {
+    @ObservedObject var workspace: Workspace
+
+    private var activeBias: AutoBias? {
+        if workspace.personalAutoIsOn, let itemBias = workspace.grade.autoBias, !itemBias.isEmpty {
+            return itemBias
+        }
+        return workspace.personalAutoPreference?.offset
+    }
+
+    private var showsRow: Bool {
+        activeBias != nil || workspace.personalAutoBaseline != nil || workspace.personalAutoIsOn
+    }
+
+    var body: some View {
+        Group {
+            if showsRow {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        if let bias = activeBias {
+                            let target = workspace.personalAutoPreference?.key.map { PersonalAutoText.key($0) }
+                            let detail = [
+                                target.map { "Applies to \($0)." },
+                                PersonalAutoText.summary(bias),
+                                workspace.personalAutoIsOn
+                                    ? "Click to turn off remembered tweaks on this file."
+                                    : "Auto Adjust and Enhance include these tweaks automatically. Click to manage in Settings.",
+                            ].compactMap { $0 }.joined(separator: "\n")
+                            Button {
+                                if workspace.personalAutoIsOn && workspace.grade.autoBias != nil {
+                                    workspace.clearItemPersonalAuto()
+                                } else {
+                                    workspace.requestedSettingsSection = .editing
+                                    LuttySectionRegistry.open("settings.editing.myAuto")
+                                    workspace.page = .settings
+                                }
+                            } label: {
+                                Label("Auto Adjust + my tweaks", systemImage: "person.crop.circle.badge.checkmark")
+                                    .font(LuttyTheme.captionFont.weight(.medium))
+                                    .foregroundStyle(LuttyTheme.accent)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(LuttyTheme.accent.opacity(0.14), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Auto Adjust plus remembered tweaks")
+                            .accessibilityValue(PersonalAutoText.summary(bias))
+                            .optionTooltip("Auto Adjust + My Tweaks", detail: detail)
+                        }
+
+                        if workspace.personalAutoBaseline != nil || workspace.personalAutoIsOn {
+                            LuttyIconButton(
+                                title: "Remember My Tweaks",
+                                systemImage: "person.crop.circle.badge.plus",
+                                detail: "Saves how you tweaked Adjustments after Auto Adjust or Normalise Source so Auto Adjust and Enhance include it next time.",
+                                showsTitle: true,
+                                action: workspace.reviewPersonalAuto
+                            )
+                            .disabled(workspace.personalAutoRememberAvailability.isDisabled)
+                        }
+                    }
+
+                    if let notice = workspace.personalAutoNotice {
+                        Text(notice)
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+        .onAppear(perform: workspace.presentPersonalAuto)
+        .onChange(of: workspace.selection) { _, _ in
+            workspace.personalAutoNotice = nil
+            workspace.presentPersonalAuto()
+        }
+        .onChange(of: workspace.mediaInfoRevision) { _, _ in workspace.presentPersonalAuto() }
+        .onChange(of: workspace.grade.input) { _, _ in workspace.presentPersonalAuto() }
+        .onReceive(NotificationCenter.default.publisher(for: .luttyAutoBiasStoreDidChange)) { _ in
+            workspace.refreshPersonalAutoPreference()
+        }
     }
 }
 
@@ -114,23 +198,27 @@ struct PersonalAutoReviewSheet: View {
                 }
             }
             .font(LuttyTheme.bodyFont)
-            Text(review.baseline.fromEnabling
-                 ? "Measured from the Adjustments values when you turned on Normalise Source."
-                 : "Normalise Source was already on, so this is measured from the Adjustments values when this file was shown in "
-                    + "Styles. Earlier settings from before Normalise Source are not known.")
+            Text(!workspace.personalAutoIsOn
+                 ? "Measured from the last Auto Adjust result on this file. Future Auto Adjust and Enhance runs will include these tweaks."
+                 : review.baseline.fromEnabling
+                    ? "Measured from the Adjustments values when you turned on Normalise Source."
+                    : "Normalise Source was already on, so this is measured from the Adjustments values when this file was shown in "
+                        + "Styles. Earlier settings from before Normalise Source are not known.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Toggle(review.camera != nil
                    ? "Also use for all \(PersonalAutoText.kind(review.kind, plural: true)) from cameras without their own setting"
                    : "Also use for all \(PersonalAutoText.kind(review.kind, plural: true)) without their own setting",
                    isOn: $options.includeFallback)
-            Toggle("Use on this file now", isOn: $options.applyHere)
-                .accessibilityHint("Moves the change from the sliders into your remembered tweaks, so the picture stays the same.")
-            Text(options.applyHere
-                 ? "The picture stays the same: these changes move from the sliders into your remembered tweaks."
-                 : "Only the preference is saved. This file keeps its current edit.")
-                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if workspace.personalAutoIsOn {
+                Toggle("Use on this file now", isOn: $options.applyHere)
+                    .accessibilityHint("Moves the change from the sliders into your remembered tweaks, so the picture stays the same.")
+                Text(options.applyHere
+                     ? "The picture stays the same: these changes move from the sliders into your remembered tweaks."
+                     : "Only the preference is saved. This file keeps its current edit.")
+                    .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 LuttyIconButton(
                     title: "Cancel",
@@ -146,11 +234,15 @@ struct PersonalAutoReviewSheet: View {
                 LuttyIconButton(
                     title: "Save",
                     systemImage: "checkmark",
-                    detail: "Save these remembered tweaks for future Auto Adjust runs.",
+                    detail: "Save these remembered tweaks for future Auto Adjust and Enhance runs.",
                     prominent: true,
                     showsTitle: true
                 ) {
-                    workspace.savePersonalAuto(review, includeFallback: options.includeFallback, applyHere: options.applyHere)
+                    workspace.savePersonalAuto(
+                        review,
+                        includeFallback: options.includeFallback,
+                        applyHere: workspace.personalAutoIsOn && options.applyHere
+                    )
                 }
                 .keyboardShortcut(.defaultAction)
             }
@@ -257,6 +349,7 @@ struct PersonalAutoSettings: View {
                 strengths = Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0.strength) })
                 message = "Remembered tweaks could not be changed. " + failure
             } else {
+                NotificationCenter.default.post(name: .luttyAutoBiasStoreDidChange, object: nil)
                 load()
             }
         }
@@ -274,7 +367,7 @@ struct PersonalAutoSettings: View {
                                 detail: "Save your remembered tweaks to a JSON file.",
                                 action: model.exportPreferences)
             }
-            Text("Offsets Auto Adjust adds for each camera, Input Profile and kind. Edited files keep their saved offsets until you update them in Styles.")
+            Text("Offsets Auto Adjust and Enhance add for each camera, Input Profile and kind. Edited files keep their saved offsets until you update them in Styles.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let message = model.message {
@@ -283,7 +376,7 @@ struct PersonalAutoSettings: View {
                     .foregroundStyle(LuttyTheme.warning)
             }
             if model.entries.isEmpty {
-                Text("No remembered tweaks saved. Choose Remember My Tweaks beside Normalise Source in Styles.")
+                Text("No remembered tweaks saved. Choose Remember My Tweaks beside Auto Adjust or Normalise Source in Styles.")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
             }
             ForEach(model.entries, id: \.key) { entry in

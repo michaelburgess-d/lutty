@@ -79,7 +79,7 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                     .padding(.horizontal, LuttyTheme.paneInset)
                     .padding(.vertical, LuttyPaneMasthead.verticalPadding)
                 mastheadRule
-                if page == .looks || page == .touchUp || page == .picture || page == .audio || page == .text {
+                if page == .looks || page == .touchUp || page == .picture || page == .video || page == .videoEffects || page == .audio || page == .text {
                     EditsSummaryLine(workspace: workspace)
                         .padding(.horizontal, LuttyTheme.paneInset)
                         .padding(.top, 6)
@@ -138,7 +138,7 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
     private var hasPinnedPrimaryActionHeader: Bool {
         guard workspace.hasActiveProject else { return false }
         switch page {
-        case .export, .batch, .unify:
+        case .export, .batch, .automation, .unify:
             return true
         case .record:
             return workspace.loadedRecord?.section == .composite
@@ -160,6 +160,8 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
             }
         case .batch:
             BatchPrimaryActionHeader(workspace: workspace, tutorials: workspace.tutorials)
+        case .automation:
+            WorkflowsPrimaryActionHeader(workspace: workspace, automation: workspace.automation)
         case .unify:
             if workspace.composeSection == .composite {
                 CompositePrimaryActionHeader(workspace: workspace, record: workspace.record, composite: workspace.record.composite)

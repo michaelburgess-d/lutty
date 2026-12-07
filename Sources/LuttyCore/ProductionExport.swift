@@ -471,6 +471,8 @@ public enum ProductionExport {
         public var cropVariants: [String: CGRect]
         public var geometry: PictureGeometry
         public var stabilisation: StabilisationSettings
+        public var clipMotion: ClipMotion
+        public var videoFX: [VideoFXSpan]
         public var textOverlays: [TextOverlay]
         public var timeline: TimelineEdits
         public var audio: AudioEdits
@@ -485,6 +487,8 @@ public enum ProductionExport {
             cropVariants = grade.cropVariants
             geometry = grade.geometry
             stabilisation = grade.stabilisation
+            clipMotion = grade.clipMotion
+            videoFX = grade.videoFX
             textOverlays = grade.textOverlays
             timeline = grade.timeline
             audio = grade.audio
@@ -503,6 +507,8 @@ public enum ProductionExport {
             grade.cropVariants = cropVariants
             grade.geometry = geometry
             grade.stabilisation = stabilisation
+            grade.clipMotion = clipMotion
+            grade.videoFX = videoFX
             grade.textOverlays = textOverlays
             grade.timeline = timeline
             grade.audio = audio
@@ -1375,6 +1381,7 @@ public enum ProductionExport {
                        pictureOwner: UUID? = nil, sourceTime: CMTime? = nil,
                        sourceIsHDR: Bool = false,
                        skipSpatialNoiseReduction: Bool = false,
+                       clipDuration: Double? = nil,
                        enhanceGraded: ((CIImage) -> CIImage)? = nil) -> CIImage {
         let outputSize = CGSize(width: plan.width, height: plan.height)
         let size = size ?? outputSize
@@ -1383,55 +1390,149 @@ public enum ProductionExport {
         if pictureUnavailable {
             canvas = CIImage(color: .black).cropped(to: bounds)
         } else {
-            var adjusted = grade
-            adjusted.crop = .original
-            adjusted.cropRectangle = plan.normalizedCrop
-            let rendered = engine.renderPicture(image, with: adjusted, at: time, sourceScale: sourceScale,
-                                                pictureOwner: pictureOwner, sourceTime: sourceTime,
-                                                sourceIsHDR: sourceIsHDR,
-                                                skipSpatialNoiseReduction: skipSpatialNoiseReduction)
-            let graded = enhanceGraded?(rendered.picture) ?? rendered.picture
-            let background = opaque ? jpegBackground(plan.jpegBackground) : .clear
-            // The cover rule is measured in output pixels, so a scaled preview makes the same choice.
-            let coverTolerance = 2.0 * min(1, size.width / outputSize.width)
-            let border = plan.fill == .matte ? matteBorder(for: size, plan: plan) : 0
-            let placement: Placement
-            if border > 0 {
-                // A matte is a border, so it frames the picture whether or not padding is needed.
-                placement = .fit(bounds.insetBy(dx: border, dy: border))
-            } else if size == graded.extent.size {
-                placement = .same
-            } else if plan.carouselSplit != nil || (plan.backend != "imageio" && shouldCover(graded.extent.size, in: size, tolerance: coverTolerance)) {
-                placement = .cover
-            } else {
-                placement = .fit(bounds)
-            }
-            let picture = placement.place(graded, size: size)
-            let pictureRect = picture?.extent ?? bounds
-            switch placement {
-            case .same where !opaque:
-                canvas = picture ?? CIImage(color: .clear).cropped(to: bounds)
-            case .same, .cover:
-                let backdrop = CIImage(color: background).cropped(to: bounds)
-                canvas = picture.map { $0.composited(over: backdrop).cropped(to: bounds) } ?? backdrop
-            case .fit:
-                let surround = surround(graded, size: size, plan: plan, opaque: opaque, picture: pictureRect)
-                canvas = picture.map { $0.composited(over: surround).cropped(to: bounds) } ?? surround
-            }
-            if let grain = rendered.grain {
-                let grainPlacement: Placement = if case .same = placement, grain.extent.size != size {
-                    .fit(bounds)
-                } else {
-                    placement
-                }
-                if let placedGrain = grainPlacement.place(grain, size: size) {
-                    canvas = StyleTexture.applyGrain(to: canvas, amount: placedGrain, reference: pictureRect, at: time)
-                }
+            let placed = renderPlacedBranch(
+                image, plan: plan, grade: grade, engine: engine, opaque: opaque,
+                time: time, size: size, outputSize: outputSize, sourceScale: sourceScale,
+                pictureOwner: pictureOwner, sourceTime: sourceTime, sourceIsHDR: sourceIsHDR,
+                skipSpatialNoiseReduction: skipSpatialNoiseReduction, clipDuration: clipDuration,
+                enhanceGraded: enhanceGraded
+            )
+            canvas = placed.canvas
+            if let placedGrain = placed.placedGrain {
+                canvas = StyleTexture.applyGrain(to: canvas, amount: placedGrain, reference: placed.pictureRect, at: time)
             }
         }
         return engine.compositeText(over: canvas, overlays: grade.textOverlays, at: time,
                                     layoutSize: size == outputSize ? nil : outputSize,
-                                    context: grade.textTokenContext)
+                                    context: grade.textTokenContext,
+                                    clipDuration: clipDuration)
+    }
+
+    /// Renders a cut-boundary transition for export/preview with identical branch grading, placement,
+    /// linear-light `TransitionCompositor` blending, single post-transition grain pass, and text overlay pass.
+    static func renderTransition(
+        outgoing: CIImage,
+        incoming: CIImage,
+        outgoingOwner: UUID?,
+        incomingOwner: UUID?,
+        outgoingSourceTime: CMTime?,
+        incomingSourceTime: CMTime?,
+        transition: TimelineTransition,
+        progress: Double,
+        plan: Plan,
+        grade: Grade,
+        engine: GradeEngine,
+        opaque: Bool,
+        time: Double,
+        size: CGSize? = nil,
+        sourceScale: CGFloat = 1,
+        sourceIsHDR: Bool = false,
+        skipSpatialNoiseReduction: Bool = false,
+        clipDuration: Double? = nil,
+        enhanceGraded: ((CIImage) -> CIImage)? = nil
+    ) -> CIImage {
+        let outputSize = CGSize(width: plan.width, height: plan.height)
+        let size = size ?? outputSize
+        let bounds = CGRect(origin: .zero, size: size)
+        let branchA = renderPlacedBranch(
+            outgoing, plan: plan, grade: grade, engine: engine, opaque: opaque,
+            time: time, size: size, outputSize: outputSize, sourceScale: sourceScale,
+            pictureOwner: outgoingOwner, sourceTime: outgoingSourceTime, sourceIsHDR: sourceIsHDR,
+            skipSpatialNoiseReduction: skipSpatialNoiseReduction, clipDuration: clipDuration,
+            enhanceGraded: enhanceGraded
+        )
+        let branchB = renderPlacedBranch(
+            incoming, plan: plan, grade: grade, engine: engine, opaque: opaque,
+            time: time, size: size, outputSize: outputSize, sourceScale: sourceScale,
+            pictureOwner: incomingOwner, sourceTime: incomingSourceTime, sourceIsHDR: sourceIsHDR,
+            skipSpatialNoiseReduction: skipSpatialNoiseReduction, clipDuration: clipDuration,
+            enhanceGraded: enhanceGraded
+        )
+        var canvas = TransitionCompositor.composite(
+            outgoing: branchA.canvas,
+            incoming: branchB.canvas,
+            transition: transition,
+            progress: progress,
+            canvasExtent: bounds
+        )
+        let grain = progress < 0.5 ? branchA.placedGrain : (branchB.placedGrain ?? branchA.placedGrain)
+        if let grain {
+            let refRect = progress < 0.5 ? branchA.pictureRect : branchB.pictureRect
+            canvas = StyleTexture.applyGrain(to: canvas, amount: grain, reference: refRect, at: time)
+        }
+        return engine.compositeText(over: canvas, overlays: grade.textOverlays, at: time,
+                                    layoutSize: size == outputSize ? nil : outputSize,
+                                    context: grade.textTokenContext,
+                                    clipDuration: clipDuration)
+    }
+
+    private static func renderPlacedBranch(
+        _ image: CIImage,
+        plan: Plan,
+        grade: Grade,
+        engine: GradeEngine,
+        opaque: Bool,
+        time: Double?,
+        size: CGSize,
+        outputSize: CGSize,
+        sourceScale: CGFloat,
+        pictureOwner: UUID?,
+        sourceTime: CMTime?,
+        sourceIsHDR: Bool,
+        skipSpatialNoiseReduction: Bool,
+        clipDuration: Double?,
+        enhanceGraded: ((CIImage) -> CIImage)?
+    ) -> (canvas: CIImage, placedGrain: CIImage?, pictureRect: CGRect) {
+        let bounds = CGRect(origin: .zero, size: size)
+        var adjusted = grade
+        adjusted.crop = .original
+        adjusted.cropRectangle = plan.normalizedCrop
+        let rendered = engine.renderPicture(image, with: adjusted, at: time, sourceScale: sourceScale,
+                                            pictureOwner: pictureOwner, sourceTime: sourceTime,
+                                            sourceIsHDR: sourceIsHDR,
+                                            skipSpatialNoiseReduction: skipSpatialNoiseReduction,
+                                            clipDuration: clipDuration)
+        let graded = enhanceGraded?(rendered.picture) ?? rendered.picture
+        let background = opaque ? jpegBackground(plan.jpegBackground) : .clear
+        // The cover rule is measured in output pixels, so a scaled preview makes the same choice.
+        let coverTolerance = 2.0 * min(1, size.width / outputSize.width)
+        let border = plan.fill == .matte ? matteBorder(for: size, plan: plan) : 0
+        let placement: Placement
+        if border > 0 {
+            // A matte is a border, so it frames the picture whether or not padding is needed.
+            placement = .fit(bounds.insetBy(dx: border, dy: border))
+        } else if size == graded.extent.size {
+            placement = .same
+        } else if plan.carouselSplit != nil || (plan.backend != "imageio" && shouldCover(graded.extent.size, in: size, tolerance: coverTolerance)) {
+            placement = .cover
+        } else {
+            placement = .fit(bounds)
+        }
+        let picture = placement.place(graded, size: size)
+        let pictureRect = picture?.extent ?? bounds
+        let canvas: CIImage
+        switch placement {
+        case .same where !opaque:
+            canvas = picture ?? CIImage(color: .clear).cropped(to: bounds)
+        case .same, .cover:
+            let backdrop = CIImage(color: background).cropped(to: bounds)
+            canvas = picture.map { $0.composited(over: backdrop).cropped(to: bounds) } ?? backdrop
+        case .fit:
+            let surround = surround(graded, size: size, plan: plan, opaque: opaque, picture: pictureRect)
+            canvas = picture.map { $0.composited(over: surround).cropped(to: bounds) } ?? surround
+        }
+        let placedGrain: CIImage?
+        if let grain = rendered.grain {
+            let grainPlacement: Placement = if case .same = placement, grain.extent.size != size {
+                .fit(bounds)
+            } else {
+                placement
+            }
+            placedGrain = grainPlacement.place(grain, size: size)
+        } else {
+            placedGrain = nil
+        }
+        return (canvas, placedGrain, pictureRect)
     }
 
     static func shouldCover(_ source: CGSize, in target: CGSize, tolerance: CGFloat = 2.0) -> Bool {

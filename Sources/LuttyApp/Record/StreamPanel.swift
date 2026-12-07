@@ -329,7 +329,7 @@ struct StreamPanel: View {
             "Sound",
             id: "record.stream.sound",
             systemImage: "speaker.wave.2",
-            detail: "Shared via meeting app"
+            detail: soundSummaryDetail
         ) {
             soundSection
         }
@@ -683,12 +683,103 @@ struct StreamPanel: View {
         }
     }
 
-    // MARK: - 3. Sound
+    // MARK: - 3. Sound (`Plan 113`)
+
+    private var soundSummaryDetail: String {
+        if let mic = record.selectedMicrophone {
+            return mic.name
+        }
+        return "Shared via \(stream.selectedConnectApp.title)"
+    }
 
     private var soundSection: some View {
-        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            LuttyRowNote(StreamConnectGuide.sharedAudioNote)
-            LuttyRowNote("Enable \"Share sound\" / \"Include sound\" inside your meeting app when playing Content videos with audio.")
+        let mic = record.selectedMicrophone
+        let contentVideos = [record.content1, record.content2]
+            .compactMap { $0 }
+            .filter(MediaFormats.isVideo)
+        let contentAudioStatus: String = if contentVideos.isEmpty {
+            "No content video attached"
+        } else if stream.isContentPlaying {
+            "Playing via system output"
+        } else if contentVideos.count == 1 {
+            "1 video ready (routes via \(stream.selectedConnectApp.title))"
+        } else {
+            "\(contentVideos.count) videos ready (route via \(stream.selectedConnectApp.title))"
+        }
+
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            VStack(alignment: .leading, spacing: 6) {
+                LuttyGroupLabel("Live Sound & Routing")
+
+                streamSourceRow(
+                    symbol: "mic.fill",
+                    title: "Microphone",
+                    detail: mic?.name ?? "None selected",
+                    active: mic != nil
+                )
+                .accessibilityIdentifier("lutty.stream.sound.microphone")
+
+                streamSourceRow(
+                    symbol: "film",
+                    title: "Content Audio",
+                    detail: contentAudioStatus,
+                    active: !contentVideos.isEmpty
+                )
+                .accessibilityIdentifier("lutty.stream.sound.contentAudio")
+
+                streamSourceRow(
+                    symbol: "video.bubble",
+                    title: "Meeting App",
+                    detail: stream.selectedConnectApp.title,
+                    active: stream.isOnAir
+                )
+                .accessibilityIdentifier("lutty.stream.sound.meetingApp")
+
+                LuttyIconButton(
+                    title: "Configure Mic in Capture",
+                    systemImage: "mic",
+                    detail: "Switch to Capture to select a microphone input and verify live audio levels.",
+                    showsTitle: true
+                ) {
+                    record.section = .capture
+                    LuttySectionRegistry.open("record.sources")
+                }
+                .accessibilityIdentifier("lutty.stream.sound.configureMic")
+            }
+            .padding(LuttyTheme.rowSpacing)
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("lutty.stream.sound.routingCard")
+
+            LuttyGroupLabel("Share Sound Checklist")
+            VStack(alignment: .leading, spacing: 5) {
+                streamSoundChecklistItem(
+                    "Select your microphone directly inside \(stream.selectedConnectApp.title) so your voice is not doubled."
+                )
+                streamSoundChecklistItem(
+                    "Enable \"Share sound\" / \"Include sound\" inside \(stream.selectedConnectApp.title) when playing Content videos with audio."
+                )
+                if stream.recordToo {
+                    streamSoundChecklistItem(
+                        "Record Too is enabled: Lutty records your configured Capture microphone alongside the live stream."
+                    )
+                }
+            }
+            LuttyRowNote(StreamConnectGuide.sharedAudioNote, font: LuttyTheme.captionFont)
+        }
+    }
+
+    private func streamSoundChecklistItem(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "checkmark.circle")
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.accent)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.primary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

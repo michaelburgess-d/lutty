@@ -1072,6 +1072,11 @@ extension Workspace {
         selectedStyleLayer = nil
         selectedTextOverlay = nil
         selectedTimelineSegment = nil
+        selectedTransitionSectionID = nil
+        selectedVideoFXID = nil
+        videoEditDrillTarget = .clip
+        isEditingTextOnCanvas = false
+        transitionMailbox.clear()
         selectedMomentID = nil
         momentMarkerFocused = false
         endBrushing()
@@ -1249,7 +1254,21 @@ extension Workspace {
                     item = playback.item
                     session = playback.audioSession
                     playbackEnd = carrier.duration
+                } else if timeline.hasTransitions,
+                          let dualTrack = try await TransitionVideoCompositor.buildDualTrackPreviewComposition(
+                              from: asset,
+                              edits: timeline,
+                              duration: length,
+                              mailbox: transitionMailbox
+                          ) {
+                    let (composition, videoComposition) = dualTrack
+                    let playerItem = AVPlayerItem(asset: composition)
+                    playerItem.videoComposition = videoComposition
+                    playerItem.audioTimePitchAlgorithm = .spectral
+                    item = playerItem
+                    playbackEnd = try await composition.load(.duration)
                 } else {
+                    transitionMailbox.clear()
                     let editedAsset = try await timeline.asset(from: asset)
                     item = AVPlayerItem(asset: editedAsset)
                     item.audioTimePitchAlgorithm = .spectral

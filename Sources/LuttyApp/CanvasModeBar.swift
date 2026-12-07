@@ -487,6 +487,7 @@ extension Workspace {
     var canvasModeBarModel: CanvasModeBarModel? {
         CanvasModeCoordinator.resolve(among: [
             cropModeBarModel,
+            textEditModeBarModel,
             retouchModeBarModel,
             brushModeBarModel,
             maskSelectModeBarModel,
@@ -517,6 +518,51 @@ extension Workspace {
                               hint: "Apply this crop and leave crop editing.",
                               isProminent: cropDraftChanged, handler: finishCrop),
             keyHint: "⏎ · Esc"
+        )
+    }
+
+    /// Direct on-canvas text drag/resize mode activated on non-Text stage tabs (`Plan 112`, `UXP-4`).
+    private var textEditModeBarModel: CanvasModeBarModel? {
+        guard isEditingTextOnCanvas, page != .text, selection != nil,
+              let id = selectedTextOverlay,
+              let overlay = grade.textOverlays.first(where: { $0.id == id }) else { return nil }
+        let trimmed = overlay.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayTitle = trimmed.isEmpty ? overlay.kind.title : String(trimmed.prefix(24))
+        let timingState: String? = if isVideo {
+            if let start = overlay.start, let end = overlay.end {
+                "\(MomentsLaneFormat.timecode(start))–\(MomentsLaneFormat.timecode(end))"
+            } else {
+                "Throughout"
+            }
+        } else {
+            nil
+        }
+        return CanvasModeBarModel(
+            kind: .textEdit,
+            title: "Editing Text",
+            target: displayTitle,
+            state: timingState,
+            systemImage: "textformat",
+            secondaryAction: .init(
+                "Style in Text…",
+                systemImage: Page.text.icon,
+                hint: "Open the Text tab to adjust font, colour, backing, and animation.",
+                isProminent: false
+            ) {
+                self.isEditingTextOnCanvas = false
+                self.selectedTextOverlay = id
+                self.page = .text
+                LuttySectionRegistry.open("text.layers")
+            },
+            doneAction: .init(
+                "Done",
+                systemImage: "checkmark",
+                hint: "Finish positioning this text overlay on the canvas."
+            ) {
+                self.isEditingTextOnCanvas = false
+                self.requestViewerRedraw()
+            },
+            keyHint: "Esc"
         )
     }
 
@@ -704,16 +750,12 @@ extension Workspace {
         )
     }
 
-    /// Passive stage labels for the non-default views whose text is exact from state today. The export label
-    /// names only the plan's pixel size: `ProductionExport.Plan` carries no preset name, and whether the frame
-    /// is padded is a viewer-layout result, so both belong to the Export wave that owns that copy.
+    /// Passive stage label for Multi view. Export preview stage labels are rendered exclusively through
+    /// `PreviewOverlays.resolvedStagePill()` using `Workspace.exportPreviewStageLabel` (Plan 117 §2.3).
     private var stageLabelModel: CanvasModeBarModel? {
         if multiPreviewEffective {
             let count = multiPreviewFiles.count
             return .passive("Multi · \(count) file\(count == 1 ? "" : "s")", systemImage: "square.grid.2x2")
-        }
-        if page == .export, let plan = exportPreviewPlan, selection != nil, exportPreviewSource == selection {
-            return .passive("Export frame · \(plan.width) × \(plan.height)")
         }
         return nil
     }

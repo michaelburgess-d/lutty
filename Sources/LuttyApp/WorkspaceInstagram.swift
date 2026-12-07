@@ -16,6 +16,13 @@ extension Workspace {
         )
     }
 
+    func showReelGridCropBinding() -> Binding<Bool> {
+        Binding(
+            get: { self.layout.showReelGridCrop },
+            set: { self.setShowReelGridCrop($0) }
+        )
+    }
+
     /// Files targeted by `scope` in library/view order.
     func exportScopedURLs(for scope: AppExportScope) -> [URL] {
         switch scope {

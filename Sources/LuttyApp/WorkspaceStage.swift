@@ -21,13 +21,17 @@ struct WorkspaceStage: View {
     }
 
     private var previewCanvas: some View {
+        let panoramaProfileGrid = workspace.showsPanoramaSplitProfileGrid
         let multi = workspace.multiPreviewEffective
-        let multiNeedsSelection = !multi && workspace.showsMultiNeedsSelectionScreen
-        let hideSingleOverlays = multi || multiNeedsSelection
+        let multiNeedsSelection = !multi && !panoramaProfileGrid && workspace.showsMultiNeedsSelectionScreen
+        let hideSingleOverlays = multi || multiNeedsSelection || panoramaProfileGrid
         let generationJob = hideSingleOverlays ? nil : workspace.activeGenerationPreviewJob
         return ZStack {
             Color.black
-            if multi {
+            if panoramaProfileGrid {
+                ProfileGridView(workspace: workspace)
+                    .devLabel("ProfileGridView", row: 1)
+            } else if multi {
                 // Multi replaces the Viewer, which is rebuilt when Single returns (plan 56, MultiPreview.swift).
                 MultiPreview(workspace: workspace)
                     .devLabel("MultiPreview", row: 1)
@@ -69,10 +73,10 @@ struct WorkspaceStage: View {
                 CarouselSplitOverlay(workspace: workspace)
             }
             if !hideSingleOverlays, generationJob == nil,
-               (workspace.page == .export || workspace.batchExportPreviewActive),
+               workspace.page == .export,
                workspace.selection != nil, !workspace.cropEditing,
                workspace.viewerReferenceComparison == nil,
-               !(workspace.page == .export && (workspace.isCarouselSplitActive || workspace.exportPreviewPlan?.carouselSplit != nil)) {
+               !(workspace.isCarouselSplitActive || workspace.exportPreviewPlan?.carouselSplit != nil) {
                 ExportFramingLegendOverlay(workspace: workspace)
             }
             if !hideSingleOverlays, workspace.cropEditing { CropOverlay(workspace: workspace) }
@@ -108,25 +112,6 @@ struct WorkspaceStage: View {
             }
             if !hideSingleOverlays, generationJob == nil, (workspace.page == .touchUp || workspace.page == .looks), workspace.selection != nil {
                 DepthFocusOverlay(workspace: workspace)
-            }
-            if !hideSingleOverlays, generationJob == nil,
-               workspace.page == .export,
-               workspace.activeProject?.kind == .mediaEdit,
-               workspace.selection != nil,
-               !workspace.cropEditing,
-               !workspace.previewFullscreen,
-               workspace.compareMode == nil,
-               workspace.canvasModeBarModel == nil,
-               !(workspace.exportPreviewSource == workspace.selection && workspace.exportPreviewStageLabel != nil) {
-                VStack(spacing: 0) {
-                    CanvasModeBar(model: .passive(
-                        "Export preview · \(workspace.activeExportPresetTitle)",
-                        systemImage: Page.export.icon
-                    ))
-                    .padding(.top, 12)
-                    Spacer(minLength: 0)
-                }
-                .allowsHitTesting(false)
             }
         }
         // The Info overlay, at the anchor the person chose. It hides while cropping, so it never covers the crop's

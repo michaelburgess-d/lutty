@@ -57,7 +57,8 @@ final class TextCanvasInteraction {
     }
 
     func preview(in workspace: Workspace) -> TextOverlay? {
-        guard let drag, workspace.page == .text, workspace.selection == drag.asset,
+        let allowsDirectTextEdit = workspace.page == .text || workspace.isEditingTextOnCanvas
+        guard let drag, allowsDirectTextEdit, workspace.selection == drag.asset,
               workspace.grade.textOverlays.contains(drag.item.overlay) else { return nil }
         return drag.preview
     }
@@ -66,18 +67,18 @@ final class TextCanvasInteraction {
         // Control-click opens the AppKit context menu (`menu(for:)`) and must never start a text drag (`IDEAS #4`).
         if let event = NSApp.currentEvent, event.modifierFlags.contains(.control) { return false }
         guard let key, workspace.selection == key.asset else { return false }
-        let isTextPage = workspace.page == .text
-        // On non-Text tabs, only double-click captures a visible text overlay (to open its config popover)
+        let allowsDirectTextEdit = workspace.page == .text || workspace.isEditingTextOnCanvas
+        // On non-Text tabs (outside canvas text-edit mode), only double-click captures a visible text overlay
         // so single-click playback and zoomed pan stay untouched.
-        guard isTextPage || clickCount == 2 else { return false }
-        let selected = isTextPage ? items.first { $0.overlay.id == workspace.selectedTextOverlay } : nil
+        guard allowsDirectTextEdit || clickCount == 2 else { return false }
+        let selected = allowsDirectTextEdit ? items.first { $0.overlay.id == workspace.selectedTextOverlay } : nil
         let corner = selected.flatMap {
             TextOverlayLayout.Corner.nearest(to: point, in: $0.bounds, tolerance: Self.handleTolerance)
         }
         let hit = TextOverlayHitTest.topmost(at: point, in: items)
         let item = corner == nil ? hit : selected
         guard let item else {
-            if isTextPage {
+            if allowsDirectTextEdit {
                 workspace.selectedTextOverlay = nil
                 decoration.outline = nil
             }
@@ -85,13 +86,13 @@ final class TextCanvasInteraction {
         }
         guard let current = workspace.grade.textOverlays.first(where: { $0.id == item.overlay.id }),
               current == item.overlay else { return false }
-        if isTextPage {
+        if allowsDirectTextEdit {
             workspace.beginTextPreviewEdit(item.overlay.id)
         }
         let inverse = key.transform.inverted()
         drag = Drag(asset: key.asset, item: item, origin: point, inverse: inverse, corner: corner,
                     editOnRelease: clickCount == 2 && corner == nil ? hit : nil,
-                    allowsDrag: isTextPage,
+                    allowsDrag: allowsDirectTextEdit,
                     last: point, preview: item.overlay)
         return true
     }
@@ -104,7 +105,8 @@ final class TextCanvasInteraction {
             guard !activeDrag.touched else { return nil }
             drag = nil
         }
-        guard let key, workspace.page == .text, workspace.selection == key.asset else { return nil }
+        let allowsDirectTextEdit = workspace.page == .text || workspace.isEditingTextOnCanvas
+        guard let key, allowsDirectTextEdit, workspace.selection == key.asset else { return nil }
         let selected = items.first { $0.overlay.id == workspace.selectedTextOverlay }
         let selectedHandleHit: Item? = selected.flatMap { candidate in
             TextOverlayLayout.Corner.nearest(to: point, in: candidate.bounds, tolerance: Self.handleTolerance) != nil
@@ -157,6 +159,8 @@ final class TextCanvasInteraction {
             }
             if workspace.page == .text {
                 LuttySectionRegistry.open("text.layers")
+            } else {
+                workspace.isEditingTextOnCanvas = true
             }
             requestEdit?(target.overlay.id, target.bounds)
         } else if drag.allowsDrag {

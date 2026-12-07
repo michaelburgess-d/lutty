@@ -90,8 +90,7 @@ enum WorkflowQuickStepPreset: String, CaseIterable, Identifiable, Sendable {
 @MainActor
 extension Workspace {
     var isWorkflowGraphCanvasActive: Bool {
-        (page == .automation && automation.viewMode == .graph)
-            || (page == .batch && batchApplyKind == .workflow && automation.batchViewMode == .graph)
+        page == .automation && automation.viewMode == .graph
     }
 
     var isWorkflowGraphCanvasEditable: Bool {
@@ -99,11 +98,54 @@ extension Workspace {
     }
 
     var activeGraphWorkflow: AutomationWorkflow? {
-        switch page {
-        case .automation: automation.draft
-        case .batch: automation.batchWorkflow
-        default: nil
+        page == .automation ? automation.draft : nil
+    }
+
+    /// Creates a self-contained portable `AutomationStep` snapshot from a saved `PortableEditRecipe`
+    /// so exported `.json` workflows remain 100% portable (Plan 115 §2.5).
+    func makeWorkflowStep(from recipe: PortableEditRecipe) throws -> AutomationStep {
+        let styles = importedLayerStyles
+        let prepared = try recipe.prepared(groups: recipe.groups, availableStyles: styles)
+        let before = Grade()
+        var after = prepared.applying(to: before, isVideo: true)
+        after.layerStyles = styles
+        guard let step = try AutomationStep.capture(
+            before: before,
+            after: after,
+            title: "Apply Recipe: \(recipe.name)",
+            availableStyles: styles
+        ) else {
+            throw LuttyError.message("“\(recipe.name)” has no non-default edits to add as a step.")
         }
+        return step
+    }
+
+    /// Creates a self-contained portable `AutomationStep` snapshot from a saved `CustomAdjustmentStyle`
+    /// so exported `.json` workflows remain 100% portable (Plan 115 §2.5).
+    func makeWorkflowStep(from style: CustomAdjustmentStyle) throws -> AutomationStep {
+        let styles = importedLayerStyles
+        let before = Grade()
+        var after = before
+        if style.isAdjustmentsOnly {
+            after.picture = style.adjustments.withoutVignette
+        } else {
+            let layers = makeWholeFrameLayers(for: style)
+            after.styleLayers = layers
+            for layer in layers {
+                if let key = layer.styleKey, let cube = styles[key] {
+                    after.layerStyles[key] = cube
+                }
+            }
+        }
+        guard let step = try AutomationStep.capture(
+            before: before,
+            after: after,
+            title: "Apply Style: \(style.name)",
+            availableStyles: styles
+        ) else {
+            throw LuttyError.message("“\(style.name)” has no non-default edits to add as a step.")
+        }
+        return step
     }
 
     var workflowStyleTitles: [String: String] {
@@ -125,28 +167,27 @@ extension Workspace {
     }
 
     var workflowDryRunTargets: [URL] {
-        if page == .batch {
-            return LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
-        }
-        return workflowTargets(for: automation.runScope)
+        workflowTargets(for: automation.runScope)
     }
 
-    /// Available scopes in the shared Workflows Run / Preview Flow picker (`UX-108`, `UX-242`).
+    /// Available scopes in the shared Workflows Run / Preview Flow picker (`UX-108`, `UX-242`, Plan 116 §2.2).
     var availableWorkflowRunScopes: [WorkflowRunScope] {
-        var scopes: [WorkflowRunScope] = [.current, .selected, .shown, .unifyReel]
+        var scopes: [WorkflowRunScope] = [.current, .selected, .picked, .shown, .unifyReel]
         if automation.draft.hasCompositeSteps {
             scopes.append(.compositeProject)
         }
         return scopes
     }
 
-    /// Resolves the ordered target files for one `WorkflowRunScope` (`UX-108`, `UX-242`, `UXP-5`).
+    /// Resolves the ordered target files for one `WorkflowRunScope` (`UX-108`, `UX-242`, `UXP-5`, Plan 116 §2.2).
     func workflowTargets(for scope: WorkflowRunScope) -> [URL] {
         switch scope {
         case .current:
             return selection.map { [$0] } ?? []
         case .selected:
             return LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
+        case .picked:
+            return media.filter { workflow.mark(for: $0) == .pick }
         case .shown:
             return visibleMedia
         case .unifyReel:
@@ -156,13 +197,15 @@ extension Workspace {
         }
     }
 
-    /// Live display label for one `WorkflowRunScope` using `FileScopeLabel` (`UX-108`, `UX-242`, `UXP-5`).
+    /// Live display label for one `WorkflowRunScope` using `FileScopeLabel` (`UX-108`, `UX-242`, `UXP-5`, Plan 116 §2.2).
     func workflowScopeLabel(_ scope: WorkflowRunScope) -> String {
         switch scope {
         case .current:
             return FileScopeLabel.currentFile
         case .selected:
             return FileScopeLabel.selectedFiles(batchSelection.count)
+        case .picked:
+            return FileScopeLabel.pickedFiles(fileScopeCounts.picked)
         case .shown:
             return FileScopeLabel.shownFiles(visibleMedia.count, of: media.count)
         case .unifyReel:
@@ -199,10 +242,6 @@ extension Workspace {
     func exitWorkflowGraphMode() -> Bool {
         if page == .automation, automation.viewMode == .graph {
             automation.viewMode = .list
-            return true
-        }
-        if page == .batch, batchApplyKind == .workflow, automation.batchViewMode == .graph {
-            automation.batchViewMode = .list
             return true
         }
         return false

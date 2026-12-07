@@ -96,7 +96,7 @@ public struct NLETimelineCapabilities: Codable, Equatable, Hashable, Sendable {
         canSplit: true,
         canTrim: true,
         canReorder: false,
-        canEditTransitions: false,
+        canEditTransitions: true,
         canToggleEffectBypass: true,
         canSelectShots: true,
         supportsFilmstripThumbnails: true
@@ -410,9 +410,14 @@ public struct NLETransitionItem: Identifiable, Codable, Equatable, Hashable, Sen
         case cut
         case crossfade
         case dipToBlack
+        case dipToWhite
         case dissolve
         case slide
         case wipe
+        case whipBlur
+        case zoomCut
+        case flash
+        case filmBurn
         case beatCut
     }
 
@@ -426,6 +431,10 @@ public struct NLETransitionItem: Identifiable, Codable, Equatable, Hashable, Sen
     public let icon: String
     public let isEditable: Bool
     public let isSelected: Bool
+    public let incomingSectionID: UUID?
+    public let audioCrossfadeDuration: Double
+    public let audioSplitOffset: Double
+    public let wasClampedByHandles: Bool
 
     public init(
         id: String,
@@ -437,7 +446,11 @@ public struct NLETransitionItem: Identifiable, Codable, Equatable, Hashable, Sen
         kindTitle: String,
         icon: String,
         isEditable: Bool = false,
-        isSelected: Bool = false
+        isSelected: Bool = false,
+        incomingSectionID: UUID? = nil,
+        audioCrossfadeDuration: Double = 0,
+        audioSplitOffset: Double = 0,
+        wasClampedByHandles: Bool = false
     ) {
         self.id = id
         self.afterItemID = afterItemID
@@ -449,6 +462,35 @@ public struct NLETransitionItem: Identifiable, Codable, Equatable, Hashable, Sen
         self.icon = icon
         self.isEditable = isEditable
         self.isSelected = isSelected
+        self.incomingSectionID = incomingSectionID
+        self.audioCrossfadeDuration = audioCrossfadeDuration.isFinite ? max(0, audioCrossfadeDuration) : 0
+        self.audioSplitOffset = audioSplitOffset.isFinite ? audioSplitOffset : 0
+        self.wasClampedByHandles = wasClampedByHandles
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try container.decode(String.self, forKey: .id),
+            afterItemID: try container.decode(String.self, forKey: .afterItemID),
+            beforeItemID: try container.decode(String.self, forKey: .beforeItemID),
+            joinTime: try container.decode(Double.self, forKey: .joinTime),
+            duration: try container.decode(Double.self, forKey: .duration),
+            kind: try container.decode(Kind.self, forKey: .kind),
+            kindTitle: try container.decode(String.self, forKey: .kindTitle),
+            icon: try container.decode(String.self, forKey: .icon),
+            isEditable: try container.decodeIfPresent(Bool.self, forKey: .isEditable) ?? false,
+            isSelected: try container.decodeIfPresent(Bool.self, forKey: .isSelected) ?? false,
+            incomingSectionID: try container.decodeIfPresent(UUID.self, forKey: .incomingSectionID),
+            audioCrossfadeDuration: try container.decodeIfPresent(Double.self, forKey: .audioCrossfadeDuration) ?? 0,
+            audioSplitOffset: try container.decodeIfPresent(Double.self, forKey: .audioSplitOffset) ?? 0,
+            wasClampedByHandles: try container.decodeIfPresent(Bool.self, forKey: .wasClampedByHandles) ?? false
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, afterItemID, beforeItemID, joinTime, duration, kind, kindTitle, icon
+        case isEditable, isSelected, incomingSectionID, audioCrossfadeDuration, audioSplitOffset, wasClampedByHandles
     }
 }
 
@@ -459,6 +501,8 @@ public struct NLEOverlayItem: Identifiable, Codable, Equatable, Hashable, Sendab
         case beat
         case chapterCard
         case focusKeyframe
+        case fxSpan
+        case motionKeyframe
     }
 
     public let id: String
@@ -1367,7 +1411,7 @@ public enum NLETimelineGeometry {
                     let targetKind: NLESnapTarget.Kind = switch overlay.category {
                     case .moment: .moment
                     case .beat: .beat
-                    case .textOverlay, .chapterCard, .focusKeyframe: .overlay
+                    case .textOverlay, .chapterCard, .focusKeyframe, .fxSpan, .motionKeyframe: .overlay
                     }
                     if let anchor = overlay.anchorTime {
                         raw.append(NLESnapTarget(time: anchor, kind: targetKind, label: overlay.title))

@@ -78,15 +78,15 @@ struct ProjectModelAndExportTests {
 
     @Test func defaultTabsMatchPlan102Matrix() {
         #expect(ProjectTabPolicy.defaultTabs(for: .mediaEdit) == [
-            .media, .cull, .generation, .styles, .picture, .audio, .text,
+            .media, .cull, .generation, .styles, .picture, .video, .videoEffects, .audio, .text,
             .batch, .workflows, .export, .settings, .help, .updates,
         ])
         #expect(ProjectTabPolicy.defaultTabs(for: .reel) == [
-            .media, .cull, .generation, .styles, .picture, .audio, .text,
+            .media, .cull, .generation, .styles, .picture, .video, .videoEffects, .audio, .text,
             .unify, .export, .settings, .help, .updates,
         ])
         #expect(ProjectTabPolicy.defaultTabs(for: .composite) == [
-            .media, .generation, .styles, .picture, .audio, .recordCapture,
+            .media, .generation, .styles, .picture, .video, .videoEffects, .audio, .recordCapture,
             .composite, .export, .settings, .help, .updates,
         ])
         #expect(ProjectTabPolicy.defaultTabs(for: .stream) == [
@@ -94,9 +94,9 @@ struct ProjectModelAndExportTests {
         ])
 
         #expect(ProjectTabPolicy.toggleableOptionalTabs(for: .mediaEdit)
-            == [.audio, .text, .cull, .generation, .batch, .workflows])
+            == [.video, .text, .cull, .generation, .batch, .workflows])
         #expect(ProjectTabPolicy.toggleableOptionalTabs(for: .reel)
-            == [.cull, .generation, .text, .workflows])
+            == [.video, .cull, .generation, .text, .workflows])
         #expect(ProjectTabPolicy.toggleableOptionalTabs(for: .composite)
             == [.generation, .text, .workflows])
         #expect(ProjectTabPolicy.toggleableOptionalTabs(for: .stream) == [.generation])
@@ -166,8 +166,10 @@ struct ProjectModelAndExportTests {
     @Test func toggleableTabsFollowOverridesWithDisabledWinningTies() {
         let minimalPhoto = ProjectTabPolicy(
             kind: .mediaEdit,
-            overrides: ProjectTabOverrides(disabled: [.audio, .text, .cull, .generation, .batch, .workflows])
+            overrides: ProjectTabOverrides(disabled: [.video, .text, .cull, .generation, .batch, .workflows])
         )
+        #expect(!minimalPhoto.isVisible(.video))
+        #expect(!minimalPhoto.isVisible(.videoEffects))
         #expect(!minimalPhoto.isVisible(.audio))
         #expect(!minimalPhoto.isVisible(.text))
         #expect(!minimalPhoto.isVisible(.cull))
@@ -182,31 +184,36 @@ struct ProjectModelAndExportTests {
 
         let tie = ProjectTabPolicy(
             kind: .mediaEdit,
-            overrides: ProjectTabOverrides(enabled: [.audio], disabled: [.audio])
+            overrides: ProjectTabOverrides(enabled: [.video], disabled: [.video])
         )
+        #expect(!tie.isVisible(.video))
         #expect(!tie.isVisible(.audio))
 
         #expect(ProjectTabOverrides().isEmpty)
-        #expect(!ProjectTabOverrides(enabled: [.audio]).isEmpty)
+        #expect(!ProjectTabOverrides(enabled: [.video]).isEmpty)
     }
 
     @Test func railPagesSubtabsAndPageGuardsFollowPolicy() {
         let mediaEdit = ProjectTabPolicy(kind: .mediaEdit)
         #expect(mediaEdit.visibleRailPages == [
-            "media", "looks", "audio", "text", "batch", "generation", "export", "settings", "help",
+            "media", "looks", "video", "text", "batch", "generation", "export", "settings", "help",
         ])
         #expect(mediaEdit.visibleSubtabs(forRailPage: "media") == [.media, .cull])
         #expect(mediaEdit.visibleSubtabs(forRailPage: "generation") == [.generation])
         #expect(mediaEdit.visibleSubtabs(forRailPage: "looks") == [.styles, .picture])
+        #expect(mediaEdit.visibleSubtabs(forRailPage: "video") == [.video, .videoEffects, .audio])
         #expect(mediaEdit.visibleSubtabs(forRailPage: "batch") == [.batch, .workflows])
         #expect(mediaEdit.visibleSubtabs(forRailPage: "help") == [.help, .updates])
         #expect(mediaEdit.visibleSubtabs(forRailPage: "unify").isEmpty)
-        #expect(mediaEdit.visibleTabsSummary == "Media · Styles · Audio · Text · Batch · Cloud AI · Export")
+        #expect(mediaEdit.visibleTabsSummary == "Media · Styles · Video · Text · Batch · Cloud AI · Export")
         #expect(mediaEdit.composeRailLabel == "Compose")
-        #expect(mediaEdit.allowedWorkflowRunScopes == ["current", "selected", "shown"])
+        #expect(mediaEdit.allowedWorkflowRunScopes == ["current", "selected", "picked", "shown"])
         #expect(mediaEdit.isPageAllowed("looks"))
         #expect(mediaEdit.isPageAllowed("touchup"))
         #expect(mediaEdit.isPageAllowed("picture"))
+        #expect(mediaEdit.isPageAllowed("video"))
+        #expect(mediaEdit.isPageAllowed("video-effects"))
+        #expect(mediaEdit.isPageAllowed("audio"))
         #expect(!mediaEdit.isPageAllowed("record"))
         #expect(!mediaEdit.isPageAllowed("unify"))
         #expect(mediaEdit.fallbackPage(for: "record") == "media")
@@ -214,19 +221,20 @@ struct ProjectModelAndExportTests {
 
         let reel = ProjectTabPolicy(kind: .reel)
         #expect(reel.visibleRailPages == [
-            "media", "looks", "audio", "text", "unify", "generation", "export", "settings", "help",
+            "media", "looks", "video", "text", "unify", "generation", "export", "settings", "help",
         ])
         #expect(reel.visibleSubtabs(forRailPage: "unify") == [.unify])
         #expect(reel.composeRailLabel == "Reel")
         #expect(reel.allowedWorkflowRunScopes == ["unifyReel", "current", "selected"])
         #expect(reel.isPageAllowed("unify"))
         #expect(reel.isPageAllowed("touchup"))
+        #expect(reel.isPageAllowed("video"))
         #expect(reel.fallbackPage(for: "batch") == "unify")
-        #expect(reel.visibleTabsSummary == "Media · Styles · Audio · Text · Reel · Cloud AI · Export")
+        #expect(reel.visibleTabsSummary == "Media · Styles · Video · Text · Reel · Cloud AI · Export")
 
         let composite = ProjectTabPolicy(kind: .composite)
         #expect(composite.visibleRailPages == [
-            "media", "looks", "audio", "record", "unify", "generation", "export", "settings", "help",
+            "media", "looks", "video", "record", "unify", "generation", "export", "settings", "help",
         ])
         #expect(composite.visibleSubtabs(forRailPage: "record") == [.recordCapture])
         #expect(composite.visibleSubtabs(forRailPage: "unify") == [.composite])
@@ -237,7 +245,8 @@ struct ProjectModelAndExportTests {
         #expect(composite.allowedWorkflowRunScopes == ["compositeProject", "current", "selected"])
         #expect(composite.isPageAllowed("record"))
         #expect(composite.isPageAllowed("touchup"))
-        #expect(composite.visibleTabsSummary == "Media · Styles · Audio · Record · Composite · Cloud AI · Export")
+        #expect(composite.isPageAllowed("video"))
+        #expect(composite.visibleTabsSummary == "Media · Styles · Video · Record · Composite · Cloud AI · Export")
 
         let stream = ProjectTabPolicy(kind: .stream)
         #expect(stream.visibleRailPages == ["media", "record", "settings", "help"])
@@ -246,6 +255,7 @@ struct ProjectModelAndExportTests {
         #expect(stream.allowedWorkflowRunScopes.isEmpty)
         #expect(!stream.isPageAllowed("export"))
         #expect(!stream.isPageAllowed("touchup"))
+        #expect(!stream.isPageAllowed("video"))
         #expect(stream.fallbackPage(for: "export") == "record")
         #expect(stream.recordRailLabel == "Stream")
         #expect(stream.visibleTabsSummary == "Media · Stream")
@@ -257,6 +267,12 @@ struct ProjectModelAndExportTests {
         #expect(ProjectTab.picture.automationPageName == "picture")
         #expect(ProjectTab.picture.railPageName == "looks")
         #expect(ProjectTab.picture.displayTitle == "Frame")
+        #expect(ProjectTab.video.automationPageName == "video")
+        #expect(ProjectTab.video.railPageName == "video")
+        #expect(ProjectTab.videoEffects.automationPageName == "video-effects")
+        #expect(ProjectTab.videoEffects.railPageName == "video")
+        #expect(ProjectTab.audio.automationPageName == "audio")
+        #expect(ProjectTab.audio.railPageName == "video")
         #expect(ProjectTab.recordCapture.automationPageName == "record")
         #expect(ProjectTab.recordStream.railPageName == "record")
         #expect(ProjectTab.composite.automationPageName == "unify")
@@ -267,7 +283,7 @@ struct ProjectModelAndExportTests {
         #expect(ProjectTab.generation.displayTitle == "Cloud AI")
         for tab in ProjectTab.allCases {
             #expect(!tab.displayTitle.isEmpty)
-            #expect(["media", "looks", "audio", "text", "record", "unify",
+            #expect(["media", "looks", "video", "text", "record", "unify",
                      "batch", "generation", "export", "settings", "help"].contains(tab.railPageName))
         }
     }
@@ -555,7 +571,7 @@ struct ProjectModelAndExportTests {
             photoPresetTitle: "Web Crisp 2048", videoPresetTitle: "YouTube 1080p",
             activePresetTitle: "Web Crisp 2048")
         #expect(carousel.actionTitle == "Export Carousel (6 Slides)")
-        #expect(carousel.consequenceLine == "Feed 4:5 · Profile Grid order · → export-carousel/ beside source")
+        #expect(carousel.consequenceLine == "Feed 4:5 · Profile Grid order · → Exports/Product Shoot/Product Shoot-carousel/")
 
         let bundledExample = ProjectExportPlan.resolveMediaEdit(
             projectName: "Untitled Photo & Video", packageURL: nil, isScratch: true, config: config,

@@ -856,7 +856,8 @@ enum ProjectWorkspaceBridge {
             || id == "export frame" || id == "export preview"
             || id == "cache stats" || id == "cache clear" || id == "cache benchmark"
             || id == "view status" || id == "transport status"
-            || id == "audio show" || id == "timeline list" || id == "recipe save" {
+            || id == "audio show" || id == "timeline list" || id == "recipe save"
+            || id == "motion show" || id == "fx list" {
             return true
         }
         return false
@@ -980,6 +981,8 @@ enum ProjectWorkspaceBridge {
         }
         decision.geometry = edit.geometry
         decision.stabilisation = edit.stabilisation
+        decision.clipMotion = edit.clipMotion
+        decision.videoFX = edit.videoFX
         decision.auto = edit.auto
         decision.autoBias = edit.autoBias
         decision.shotMatch = edit.shotMatch
@@ -1046,6 +1049,8 @@ enum ProjectWorkspaceBridge {
             audio: decision.audio,
             rendering: decision.rendering,
             stabilisation: decision.stabilisation,
+            clipMotion: decision.clipMotion,
+            videoFX: decision.videoFX,
             reelCover: decision.reelCover,
             unknownFields: existing?.unknownFields ?? [:]
         )

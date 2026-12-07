@@ -871,6 +871,8 @@ extension Workspace {
         case .looks: .styles
         case .touchUp: .picture
         case .picture: .picture
+        case .video: .video
+        case .videoEffects: .videoEffects
         case .audio: .audio
         case .text: .text
         case .export: .export

@@ -725,9 +725,11 @@ class Tour:
         self.complex_text("complex-photo", ["Signature", "Copyright"])
         self.tab("export")
         self.shot("complex-photo-export", "edited RAW photo on the Export tab", expand=True)
-        # Audio on the clip with sound
+        # Audio on the clip with sound (Video › Audio)
         s.press(r"\|Pacific Ocean · Stereo\|", settle=1.5)
-        self.tab("audio"); self.expand_all()
+        self.tab("video")
+        s.press(r"\|lutty\.section\.audio\|", settle=1.0)
+        self.expand_all()
         self.step("EQ preset", s.press(r"^AXButton\|\|Voice Boost\|", settle=0.8))
         self.step("slider Bass", s.nudge(r"^AXSlider\|\|Bass\|", -8))
         self.shot("complex-audio", "clip with stereo audio, Voice Boost EQ and a bass cut", expand=True)

@@ -7,7 +7,13 @@ import SwiftUI
 
 extension PaletteDestination {
     /// The tab that holds the control.
-    var page: Page? { Page.allCases.first { $0.automationName == pageName } }
+    var page: Page? {
+        switch self {
+        case .stabilisation: .videoEffects
+        case .mediaMoments: .video
+        default: Page.allCases.first { $0.automationName == pageName }
+        }
+    }
 
     var settingsSection: SettingsSection? {
         switch self {
@@ -59,7 +65,7 @@ extension PaletteDestination {
         case .textLayers: "text.layers"
         case .folderEnhance, .folderAnalyze: "media.library"
         case .mediaFilter, .mediaSort, .mediaGroup: "media.filter"
-        case .mediaMoments: "media.library"
+        case .mediaMoments: "media.moments"
         case .exportPresets: "export.presets"
         case .exportSets: "export.sets"
         case .exportSettings: "export.settings"
@@ -67,7 +73,7 @@ extension PaletteDestination {
         case .compositeRegions: "record.composite.regions"
         case .recordStream: "record.stream"
         case .batchApply: "batch.apply"
-        case .batchExport: "batch.export"
+        case .batchExport: "batch.export" // Aliased to unified Export (selected scope) in openInspectorSection (Plan 116)
         case .generationJobs: "generation.jobs"
         case .workflowSteps: "workflows.workflow"
         case .workflowGraph: "workflows.workflow"
@@ -537,7 +543,9 @@ extension Workspace {
             }
         }()
         if sectionID == "timeline" {
-            if !WorkspaceSurface.stagePages.contains(page.automationName) {
+            if activeTabPolicy.isVisible(.video), isVideo {
+                page = .video
+            } else if !WorkspaceSurface.stagePages.contains(page.automationName) {
                 // Switching tabs leaves full screen through `page`'s didSet, as switching does for a palette jump.
                 page = .media
             } else if previewFullscreen {
@@ -560,6 +568,56 @@ extension Workspace {
             if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
             if !layout.isShown(.inspector) { showLayoutRegion(.inspector) }
             AccessibilityNotification.Announcement("Export").post()
+            return
+        }
+        // Plan 116 / 117: backwards-compatible section aliases for retired Batch, Workflows, and Export sections.
+        if sectionID == "batch.export" || sectionID == "batch.export.frameProcessing" {
+            guard activeTabPolicy.isPageAllowed(Page.export.automationName) else { return }
+            let plan = WorkspaceNavigationReducer.paletteJumpPlan(
+                currentPage: page.automationName,
+                targetPage: Page.export.automationName,
+                isFullscreen: previewFullscreen,
+                inspectorShown: layout.isShown(.inspector),
+                inspectorAutoRevealed: inspectorAutoRevealed
+            )
+            if !batchSelection.isEmpty { exportScope = .selected }
+            if plan.shouldSwitchPage { page = .export }
+            if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
+            if !layout.isShown(.inspector) { showLayoutRegion(.inspector) }
+            if sectionID == "batch.export.frameProcessing" {
+                LuttySectionRegistry.open("export.settings")
+                LuttySectionRegistry.open("export.settings.frameProcessing")
+            } else {
+                LuttySectionRegistry.open("export.presets")
+            }
+            AccessibilityNotification.Announcement("Export").post()
+            return
+        }
+        if sectionID == "batch.selection" || sectionID == "batch.selection.arrange" {
+            showLayoutRegion(.selector)
+            if page != .batch && page != .media {
+                openInspectorSection("media.selection")
+            }
+            AccessibilityNotification.Announcement("Selection").post()
+            return
+        }
+        if sectionID == "batch.match" || sectionID == "batch.audio" {
+            batchApplyKind = .match
+            batchMatchSubMode = sectionID == "batch.audio" ? .audio : .colour
+            openInspectorSection("batch.apply")
+            return
+        }
+        if sectionID == "workflows.run" {
+            openInspectorSection("workflows.workflow")
+            return
+        }
+        if sectionID == "export.presets.checks" {
+            openInspectorSection("export.preflight")
+            return
+        }
+        if sectionID == "export.settings.carousel" {
+            batchExportMode = .carousel
+            openInspectorSection("export.carousel")
             return
         }
         guard let target = LuttySectionRegistry.page(for: sectionID),

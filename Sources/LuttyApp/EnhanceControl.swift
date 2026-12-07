@@ -126,15 +126,25 @@ struct EnhanceControl: View {
     var showWhenDone = false
 }
 
-/// What Enhance does, the plain-English outcome lines for this file, and its results (`UX-028`, `O-5`, `O-6`).
+/// What Enhance does, the plain-English outcome lines for this file, and its results (`UX-028`, `O-5`, `O-6`, Plan 115 §2.4).
 private struct EnhancePopover: View {
     let model: EnhancePresentation
     let close: () -> Void
     let onRunFromPopover: () -> Void
+    @ObservedObject private var settings = LuttySettings.shared
+    @StateObject private var stepsState = StepsState()
+
+    @MainActor
+    private final class StepsState: ObservableObject {
+        @Published var expanded = false
+    }
 
     var body: some View {
         let chips = model.chips
         let running = model.running
+        let offeredSteps = EnhanceStep.offered(video: model.video)
+        let activeSteps = Set(model.video ? settings.enhanceVideoSteps : settings.enhanceStillSteps)
+
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Enhance").font(LuttyTheme.bodyFont.weight(.semibold))
@@ -185,9 +195,51 @@ private struct EnhancePopover: View {
                     note("Click a result to switch it off or on. Its arrow opens the control that owns it.")
                 }
             }
+
+            // Inline collapsible Steps… toggles synced live with SettingsStore (Plan 115 §2.4).
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    stepsState.expanded.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: stepsState.expanded ? "chevron.down" : "chevron.right")
+                            .font(LuttyTheme.microFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .frame(width: 10)
+                            .accessibilityHidden(true)
+                        Text("Steps…")
+                            .font(LuttyTheme.secondaryFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.primary)
+                        Spacer(minLength: 4)
+                        Text("\(activeSteps.intersection(offeredSteps).count) of \(offeredSteps.count)")
+                            .font(LuttyTheme.captionFont.monospacedDigit())
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Enhance Steps")
+                .accessibilityValue(stepsState.expanded ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("lutty.enhance.popover.stepsToggle")
+
+                if stepsState.expanded {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(offeredSteps, id: \.self) { step in
+                            Toggle(step.displayTitle, isOn: inlineStepBinding(for: step, offered: offeredSteps))
+                                .font(LuttyTheme.secondaryFont)
+                                .optionTooltip(step.displayTitle, detail: EnhanceSettings.detail(step, video: model.video))
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+                    .luttyFormControls()
+                }
+            }
+
             LuttyDivider()
             HStack {
-                Button("Enhance Settings…") {
+                Button("Open in Settings →") {
                     close()
                     model.actions.openSettings()
                 }
@@ -212,6 +264,29 @@ private struct EnhancePopover: View {
         }
         .padding(14)
         .frame(width: 344, alignment: .leading)
+    }
+
+    private func inlineStepBinding(for step: EnhanceStep, offered: [EnhanceStep]) -> Binding<Bool> {
+        Binding(
+            get: {
+                let current = model.video ? settings.enhanceVideoSteps : settings.enhanceStillSteps
+                return current.contains(step)
+            },
+            set: { on in
+                var chosen = Set(model.video ? settings.enhanceVideoSteps : settings.enhanceStillSteps)
+                if on { chosen.insert(step) } else { chosen.remove(step) }
+                let ordered = offered.filter(chosen.contains)
+                if model.video {
+                    if settings.enhanceVideoSteps != ordered {
+                        settings.enhanceVideoSteps = ordered
+                    }
+                } else {
+                    if settings.enhanceStillSteps != ordered {
+                        settings.enhanceStillSteps = ordered
+                    }
+                }
+            }
+        )
     }
 
     private func heading(_ text: String) -> some View {

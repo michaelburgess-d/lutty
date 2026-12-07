@@ -8,7 +8,7 @@ struct WorkspaceStageTests {
     @Test func everyPageHasExactlyOneSurface() {
         let pages = WorkspaceSurface.allPages
         #expect(Set(pages).count == pages.count)
-        #expect(pages.count == 15)
+        #expect(pages.count == 17)
         // Workflows and Repeat are one page, named `automation`; the CLI accepts `workflows` as an alias for it.
         #expect(WorkspaceSurface.previewPages.contains("generation"))
         #expect(WorkspaceSurface.previewPages.contains("automation"))
@@ -17,7 +17,11 @@ struct WorkspaceStageTests {
         #expect(WorkspaceSurface.previewPages.count + WorkspaceSurface.storyboardPages.count == pages.count)
         #expect(WorkspaceSurface(page: "workflows") == nil)
         #expect(WorkspaceSurface(page: "changelog") == nil)
-        #expect(WorkspaceSurface.stagePages == ["media", "looks", "touchup", "picture", "audio", "text", "export"])
+        #expect(WorkspaceSurface.stagePages == ["media", "looks", "touchup", "picture", "video", "video-effects", "audio", "text", "export"])
+        #expect(WorkspaceSurface(page: "video") == .stage)
+        #expect(WorkspaceSurface(page: "video-effects") == .stage)
+        #expect(WorkspaceSurface.keepsPlayback(for: "video"))
+        #expect(WorkspaceSurface.historyDocument(page: "video") == .edits)
         #expect(WorkspaceSurface(page: "touchup") == .stage)
         #expect(WorkspaceSurface.keepsPlayback(for: "touchup"))
         #expect(WorkspaceSurface.historyDocument(page: "touchup") == .edits)
@@ -201,6 +205,8 @@ struct WorkspaceStageTests {
             ("looks", .stage, .choose, .clip, .none, true, true),
             ("touchup", .stage, .choose, .clip, .none, false, true),
             ("picture", .stage, .choose, .clip, .none, false, true),
+            ("video", .stage, .choose, .clip, .none, false, true),
+            ("video-effects", .stage, .choose, .clip, .none, false, true),
             ("audio", .stage, .choose, .clip, .none, false, true),
             ("text", .stage, .choose, .clip, .none, false, true),
             ("export", .stage, .choose, .clip, .none, false, true),

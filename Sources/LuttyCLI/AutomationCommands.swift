@@ -316,7 +316,11 @@ enum AutomationCommands {
     ) throws -> [String] {
         if let selectedFiles { return selectedFiles }
         let rawScope = command["scope"] ?? defaultScope
-        let mappedScope = rawScope == "selected" ? "selection" : rawScope
+        let mappedScope: String = switch rawScope {
+        case "selected": "selection"
+        case "shown": "filtered"
+        default: rawScope
+        }
         return try state.scope(mappedScope)
     }
 
@@ -815,6 +819,10 @@ extension Decision {
         cropVariants = grade.cropVariants.isEmpty ? nil : grade.cropVariants.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
         geometry = grade.geometry.isIdentity && original.geometry == nil ? nil : (grade.geometry.isIdentity ? nil : grade.geometry.normalized)
         stabilisation = grade.stabilisation.isDefault && original.stabilisation == nil ? nil : (grade.stabilisation.isDefault ? nil : grade.stabilisation)
+        clipMotion = (grade.clipMotion.isNeutral && grade.clipMotion.autoEdgeClamp) && original.clipMotion == nil
+            ? nil
+            : ((grade.clipMotion.isNeutral && grade.clipMotion.autoEdgeClamp) ? nil : grade.clipMotion)
+        videoFX = grade.videoFX.isEmpty && original.videoFX == nil ? nil : (grade.videoFX.isEmpty ? nil : grade.videoFX)
         auto = grade.autoMode.rawValue
         autoBias = grade.autoBias
         shotMatch = grade.shotMatch

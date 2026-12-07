@@ -60,6 +60,8 @@ struct ReelExportPinnedHeader: View {
         let shareable = lastCompletedOutput
         let hasSourceClip = workspace.selection != nil
 
+        let hasCaption = !reelSettings.postCaption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
         PrimaryActionHeader(
             title: buttonTitle,
             systemImage: "square.and.arrow.up",
@@ -73,8 +75,14 @@ struct ReelExportPinnedHeader: View {
         .trailingActions {
             HStack(spacing: 6) {
                 if !shareable.isEmpty {
-                    ShareButton(urls: shareable, showsTitle: false)
-                        .accessibilityIdentifier("lutty.export.reel.shareLast")
+                    ExportLastDeliveryMenu(
+                        workspace: workspace,
+                        urls: shareable,
+                        captionTitle: "Copy Caption",
+                        hasCaption: hasCaption,
+                        onCopyCaption: { _ = workspace.copyProjectPostNotesToPasteboard(for: .reel) },
+                        identifier: "lutty.export.reel.shareLast"
+                    )
                 }
                 LuttyIconMenu(
                     title: "More Export Actions",
@@ -179,6 +187,19 @@ struct ReelExportView: View {
             unify.options = next
         }
 
+        if unify.plan != nil {
+            LuttyDisclosure(
+                "Reel Cover",
+                id: "export.reel.cover",
+                systemImage: "photo.on.rectangle.angled",
+                detail: reelCoverDetail,
+                revealed: reelSettings.exportReelCover || reelSettings.coverTimeSeconds != nil
+            ) {
+                UnifyReelCoverControls(workspace: workspace, unify: unify)
+            }
+            .accessibilityIdentifier("lutty.export.reel.cover")
+        }
+
         LuttyDisclosure(
             "Output & Destination",
             id: "export.reel.destination",
@@ -218,7 +239,7 @@ struct ReelExportView: View {
 
         if workspace.hasUnifiedExportQueueItems || unify.hasActiveExport {
             LuttyDisclosure(
-                "Export Queue",
+                "Recent Deliveries",
                 id: "export.reel.queue",
                 systemImage: "tray.full",
                 detail: queueDetail,
@@ -291,6 +312,22 @@ struct ReelExportView: View {
         if unify.options.recipe.letterbox {
             LuttyRowNote("Cinematic adds 2.39:1 widescreen bars on landscape canvases.")
         }
+
+        LuttyDivider()
+
+        ExportSafeZoneGuideControls(workspace: workspace)
+    }
+
+    private var reelCoverDetail: String {
+        guard let seconds = reelSettings.coverTimeSeconds else {
+            return reelSettings.exportReelCover ? "Frame 0 · Export JPEG" : "Frame 0"
+        }
+        let timeStr = Self.formattedDuration(seconds)
+        let offset = reelSettings.coverGridOffset
+        let gridText = abs(offset) < 0.005
+            ? "Grid centred"
+            : "Grid \(offset.formatted(.percent.precision(.fractionLength(0))))"
+        return "\(timeStr) · \(gridText)"
     }
 
     // MARK: - Output & Destination
@@ -516,10 +553,18 @@ struct ReelExportView: View {
         }
     }
 
+    private var isInstagramCanvas: Bool {
+        switch unify.options.canvas {
+        case .portrait1080, .portrait4x5, .square1080: true
+        case .landscape1080, .landscape4K: false
+        }
+    }
+
     @ViewBuilder
     private var postNotesSection: some View {
         let notes = PostNotes(caption: reelSettings.postCaption, altText: reelSettings.postAltText)
         let metrics = notes.metrics
+        let instagramCanvas = isInstagramCanvas
 
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             VStack(alignment: .leading, spacing: 4) {
@@ -527,10 +572,16 @@ struct ReelExportView: View {
                     Text("Caption")
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                     Spacer(minLength: 4)
-                    Text("\(metrics.characterCount.formatted()) / 2,200 · \(metrics.hashtagCount) #")
-                        .font(LuttyTheme.captionFont.monospacedDigit())
-                        .foregroundStyle(metrics.exceedsCaptionLimit || metrics.exceedsHashtagGuidance ? LuttyTheme.error : LuttyTheme.secondary)
-                        .optionTooltip("Caption Limits", detail: "Instagram limit: 2,200 characters · 3–5 hashtags recommended (30 max).")
+                    if instagramCanvas {
+                        Text("\(metrics.characterCount.formatted()) / 2,200 · \(metrics.hashtagCount) #")
+                            .font(LuttyTheme.captionFont.monospacedDigit())
+                            .foregroundStyle(metrics.exceedsCaptionLimit || metrics.exceedsHashtagGuidance ? LuttyTheme.error : LuttyTheme.secondary)
+                            .optionTooltip("Caption Limits", detail: "Instagram limit: 2,200 characters · 3–5 hashtags recommended (30 max).")
+                    } else if metrics.characterCount > 0 {
+                        Text("\(metrics.characterCount.formatted()) chars")
+                            .font(LuttyTheme.captionFont.monospacedDigit())
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
                 }
                 TextEditor(text: Binding(
                     get: { reelSettings.postCaption },
@@ -552,10 +603,16 @@ struct ReelExportView: View {
                     Text("Alt Text")
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                     Spacer(minLength: 4)
-                    Text("\(metrics.altTextCount.formatted()) / 1,000")
-                        .font(LuttyTheme.captionFont.monospacedDigit())
-                        .foregroundStyle(metrics.exceedsAltTextLimit ? LuttyTheme.error : LuttyTheme.secondary)
-                        .optionTooltip("Alt Text Limits", detail: "Keep alt text concise (~100 characters recommended; 1,000 max).")
+                    if instagramCanvas {
+                        Text("\(metrics.altTextCount.formatted()) / 1,000")
+                            .font(LuttyTheme.captionFont.monospacedDigit())
+                            .foregroundStyle(metrics.exceedsAltTextLimit ? LuttyTheme.error : LuttyTheme.secondary)
+                            .optionTooltip("Alt Text Limits", detail: "Keep alt text concise (~100 characters recommended; 1,000 max).")
+                    } else if metrics.altTextCount > 0 {
+                        Text("\(metrics.altTextCount.formatted()) chars")
+                            .font(LuttyTheme.captionFont.monospacedDigit())
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
                 }
                 TextEditor(text: Binding(
                     get: { reelSettings.postAltText },
@@ -615,11 +672,234 @@ struct ReelExportView: View {
                 detail: "Writes a UTF-8 <stem>.txt sidecar file beside the exported Reel when caption or alt text is non-empty."
             )
             .accessibilityIdentifier("lutty.export.reel.writeCaptionSidecar")
+
+            LuttyDivider()
+
+            ExportPhoneAndPhotosHandoffStrip()
         }
     }
 
     private var queueDetail: String? {
         let count = workspace.unifiedExportQueueCount
         return count > 0 ? "\(count)" : nil
+    }
+}
+
+/// Reel Cover controls for `.reel` (Unify) projects backed by `ReelExportSettings` (Plan 117 §2.3).
+@MainActor
+private struct UnifyReelCoverControls: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var unify: UnifyWorkspace
+    @StateObject private var preview = PreviewModel()
+
+    @MainActor
+    private final class PreviewModel: ObservableObject {
+        @Published var fullImage: CGImage?
+        @Published var gridImage: CGImage?
+        @Published var failed = false
+    }
+
+    private var reelSettings: ReelExportSettings {
+        workspace.activeProject?.exportConfiguration.reel ?? ReelExportSettings()
+    }
+
+    private var coverTime: Double {
+        let duration = max(0, unify.plan?.duration ?? 0)
+        return min(max(0, reelSettings.coverTimeSeconds ?? 0), duration)
+    }
+
+    var body: some View {
+        let hasCoverTime = reelSettings.coverTimeSeconds != nil
+        let gridOffset = reelSettings.coverGridOffset
+        let renderKey = "\(unify.plan?.duration ?? 0)|\(unify.options.canvas.rawValue)|\((coverTime * 100).rounded())|\((gridOffset * 100).rounded())"
+
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            HStack(alignment: .top, spacing: 10) {
+                thumbnailBox(image: preview.fullImage, failed: preview.failed, title: "Reel Cover", width: 54, height: 96)
+                thumbnailBox(image: preview.gridImage, failed: preview.failed, title: "3:4 Grid", width: 72, height: 96)
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 6) {
+                LuttyIconButton(
+                    title: "Set to Playhead",
+                    systemImage: "pin",
+                    detail: "Use the current storyboard playhead frame as this Reel's cover image.",
+                    showsTitle: true
+                ) {
+                    let current = max(0, unify.playbackClock.inspectTime)
+                    workspace.updateActiveProjectExportConfiguration { config in
+                        config.reel.coverTimeSeconds = current
+                        config.reel.exportReelCover = true
+                    }
+                }
+                .accessibilityIdentifier("lutty.export.reel.cover.setPlayhead")
+
+                LuttyIconButton(
+                    title: "Jump to Cover",
+                    systemImage: "arrow.uturn.left",
+                    detail: "Seek the Reel preview playhead to the chosen cover frame."
+                ) {
+                    unify.scrub(to: coverTime)
+                }
+                .disabled(!hasCoverTime)
+
+                LuttyIconButton(
+                    title: "Clear",
+                    systemImage: "xmark",
+                    detail: "Reset the Reel Cover back to frame 0."
+                ) {
+                    workspace.updateActiveProjectExportConfiguration { config in
+                        config.reel.coverTimeSeconds = nil
+                        config.reel.coverGridOffset = 0
+                        config.reel.exportReelCover = false
+                    }
+                }
+                .disabled(!hasCoverTime && !reelSettings.exportReelCover)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                LuttySliderHeader(
+                    title: "Cover grid offset",
+                    value: gridOffset.formatted(.percent.precision(.fractionLength(0)))
+                )
+                Slider(value: offsetBinding, in: -1...1) { Text("Cover grid offset") }
+                    .labelsHidden()
+                    .accessibilityValue(gridOffset.formatted(.percent.precision(.fractionLength(0))))
+                    .sliderReset("Cover grid offset", value: offsetBinding, to: 0.0)
+            }
+
+            Toggle("Export Cover JPEG", isOn: Binding(
+                get: { reelSettings.exportReelCover },
+                set: { value in
+                    workspace.updateActiveProjectExportConfiguration { $0.reel.exportReelCover = value }
+                }
+            ))
+            .optionTooltip("Export Cover JPEG", detail: "Writes a matching <stem>__cover.jpg beside the exported Reel MP4.")
+            .accessibilityIdentifier("lutty.export.reel.cover.exportJPEG")
+
+            LuttyIconButton(
+                title: "Export Cover Only",
+                systemImage: "photo.badge.arrow.down",
+                detail: "Export just the graded Reel Cover JPEG without re-encoding the Reel video.",
+                showsTitle: true
+            ) {
+                workspace.exportUnifyReelCoverOnly()
+            }
+            .disabled(unify.prepared == nil)
+            .accessibilityIdentifier("lutty.export.reel.cover.exportOnly")
+        }
+        .task(id: renderKey) {
+            await renderThumbnails(at: coverTime, offset: gridOffset)
+        }
+    }
+
+    private var offsetBinding: Binding<Double> {
+        Binding(
+            get: { reelSettings.coverGridOffset },
+            set: { proposed in
+                let snapped = min(1.0, max(-1.0, (proposed * 100).rounded() / 100))
+                workspace.updateActiveProjectExportConfiguration { $0.reel.coverGridOffset = snapped }
+            }
+        )
+    }
+
+    private func thumbnailBox(image: CGImage?, failed: Bool, title: String, width: CGFloat, height: CGFloat) -> some View {
+        VStack(spacing: 3) {
+            ZStack {
+                Color.black
+                if let image {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                } else if failed {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                } else {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+            .frame(width: width, height: height)
+            .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                    .strokeBorder(LuttyTheme.divider, lineWidth: 1)
+            }
+            Text(title)
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.secondary)
+        }
+    }
+
+    private func renderThumbnails(at seconds: Double, offset: Double) async {
+        guard let prepared = unify.prepared else {
+            preview.fullImage = nil
+            preview.gridImage = nil
+            return
+        }
+        let sources = prepared.sources
+        let plan = prepared.plan
+        let options = prepared.options
+        let engine = workspace.previewEngine
+        preview.failed = false
+
+        let result = await Task.detached(priority: .utility) { () -> (CGImage?, CGImage?)? in
+            guard !Task.isCancelled else { return nil }
+            guard let image = try? await Unify.frame(
+                sources: sources,
+                plan: plan,
+                options: options,
+                at: seconds,
+                engine: engine
+            ) else { return nil }
+            guard !Task.isCancelled else { return nil }
+            let full = Self.aspectFillCGImage(image, into: CGSize(width: 108, height: 192), offset: 0, aspect: nil, engine: engine)
+            let grid = Self.aspectFillCGImage(image, into: CGSize(width: 144, height: 192), offset: offset, aspect: .threeByFour, engine: engine)
+            return (full, grid)
+        }.value
+
+        guard !Task.isCancelled else { return }
+        if let (full, grid) = result, full != nil || grid != nil {
+            preview.fullImage = full
+            preview.gridImage = grid
+            preview.failed = false
+        } else {
+            preview.failed = true
+        }
+    }
+
+    private nonisolated static func aspectFillCGImage(
+        _ image: CIImage,
+        into size: CGSize,
+        offset: Double,
+        aspect: ProfileGridAspect?,
+        engine: GradeEngine
+    ) -> CGImage? {
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0, !extent.isInfinite else { return nil }
+        let cropped: CIImage
+        if let aspect {
+            let norm = ReelCover.gridCropRect(in: extent.size, aspect: aspect, offset: offset)
+            let rect = CGRect(
+                x: extent.minX + norm.minX * extent.width,
+                y: extent.minY + norm.minY * extent.height,
+                width: max(1, norm.width * extent.width),
+                height: max(1, norm.height * extent.height)
+            )
+            cropped = image.cropped(to: rect)
+                .transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
+        } else {
+            cropped = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+        }
+        let scale = max(size.width / cropped.extent.width, size.height / cropped.extent.height)
+        let tx = (size.width - cropped.extent.width * scale) / 2
+        let ty = (size.height - cropped.extent.height * scale) / 2
+        let bounds = CGRect(origin: .zero, size: size)
+        let scaled = cropped.clampedToExtent()
+            .transformed(by: CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: tx, ty: ty))
+            .cropped(to: bounds)
+        return engine.context.createCGImage(scaled, from: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB)
     }
 }

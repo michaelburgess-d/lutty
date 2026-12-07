@@ -57,9 +57,12 @@ public enum EditSummarySection: String, CaseIterable, Identifiable, Hashable, Se
     // Text tab
     case textLayers = "text.layers"
 
-    // Timeline & Moments
+    // Video & Timeline
     case timeline = "timeline"
     case moments = "media.moments"
+    case videoTransitions = "video.transitions"
+    case videoMotion = "video.motion"
+    case videoFX = "video.fx"
 
     public var id: String { rawValue }
 
@@ -68,13 +71,13 @@ public enum EditSummarySection: String, CaseIterable, Identifiable, Hashable, Se
         switch self {
         case .styleLibrary, .styleLayers, .adjustments, .sourceAndRecipes:
             .styles
-        case .cropAndFraming, .perspectiveAndLens, .retouch, .depthEffects, .stabilisation:
+        case .cropAndFraming, .perspectiveAndLens, .retouch, .depthEffects:
             .picture
         case .audioTrack, .loudness, .equaliser, .audioCleanup:
             .audio
         case .textLayers:
             .text
-        case .timeline, .moments:
+        case .stabilisation, .timeline, .moments, .videoTransitions, .videoMotion, .videoFX:
             .timeline
         }
     }
@@ -449,7 +452,45 @@ public enum EditSummaryGenerator {
             return timelineParts(grade.timeline, sourceDuration: input.sourceDuration)
         case .moments:
             return momentsParts(input.moments)
+        case .videoTransitions:
+            return videoTransitionsParts(grade.timeline)
+        case .videoMotion:
+            return videoMotionParts(grade.clipMotion)
+        case .videoFX:
+            return videoFXParts(grade.videoFX)
         }
+    }
+
+    private static func videoTransitionsParts(_ timeline: TimelineEdits) -> [String] {
+        let active = timeline.transitions.filter(\.isActive)
+        guard !active.isEmpty else { return [] }
+        if active.count == 1, let only = active.first {
+            if only.duration > 0 {
+                return [only.kind.displayName]
+            }
+            if abs(only.audioSplitOffset) > 0.001 {
+                return [only.audioSplitOffset < 0 ? "J-Cut" : "L-Cut"]
+            }
+        }
+        return ["\(active.count) transitions"]
+    }
+
+    private static func videoMotionParts(_ motion: ClipMotion) -> [String] {
+        guard !motion.isNeutral else { return [] }
+        if motion.preset != .none {
+            return [motion.preset.displayName]
+        }
+        let count = motion.allKeyframeTimes.count
+        return [count > 0 ? "\(count) keyframes" : "Custom Motion"]
+    }
+
+    private static func videoFXParts(_ spans: [VideoFXSpan]) -> [String] {
+        let active = spans.filter(\.enabled)
+        guard !active.isEmpty else { return [] }
+        if active.count == 1, let only = active.first {
+            return [only.kind.displayName]
+        }
+        return ["\(active.count) FX"]
     }
 
     private static func activeStyleLayers(in grade: Grade) -> [StyleLayerDecision] {
@@ -908,6 +949,19 @@ public enum EditSummaryGenerator {
 
         if grade.stabilisation.enabled {
             segments.append(EditSummarySegment(title: "Stabilised", section: .stabilisation))
+        }
+
+        let transitionSummaryParts = videoTransitionsParts(grade.timeline)
+        if !transitionSummaryParts.isEmpty {
+            segments.append(EditSummarySegment(title: transitionSummaryParts[0], section: .videoTransitions))
+        }
+        let motionSummaryParts = videoMotionParts(grade.clipMotion)
+        if !motionSummaryParts.isEmpty {
+            segments.append(EditSummarySegment(title: motionSummaryParts[0], section: .videoMotion))
+        }
+        let fxSummaryParts = videoFXParts(grade.videoFX)
+        if !fxSummaryParts.isEmpty {
+            segments.append(EditSummarySegment(title: fxSummaryParts[0], section: .videoFX))
         }
 
         // 4. Text

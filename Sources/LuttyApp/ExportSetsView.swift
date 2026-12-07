@@ -134,68 +134,6 @@ struct ExportSetMemberBadges: View {
     }
 }
 
-/// Export Set controls embedded inside Batch › Export when the user switches from Single Preset to Export Set.
-struct BatchExportSetControls: View {
-    @ObservedObject var workspace: Workspace
-    let targets: [URL]
-
-    private var selectedSet: ExportSet? { workspace.selectedBatchExportSet }
-
-    var body: some View {
-        let selectionBinding = Binding<UUID?>(
-            get: { workspace.selectedBatchExportSet?.id },
-            set: { workspace.batchExportSetID = $0 }
-        )
-        let count = targets.count
-        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            if let loadError = ExportSetStore.shared.loadError {
-                LuttyBanner(severity: .warning, message: loadError)
-            }
-            if !workspace.exportSets.isEmpty {
-                LuttyPicker("Export Set", selection: selectionBinding,
-                            choices: workspace.exportSets.map { .init($0.id as UUID?, $0.name) })
-            }
-            if let set = selectedSet {
-                ExportSetMemberBadges(members: set.members)
-                let compatible = count > 0 ? workspace.exportSetCompatibleOutputCount(set, in: targets) : 0
-                let allIncompatible = count > 0 && compatible == 0
-                if allIncompatible {
-                    LuttyBanner(
-                        severity: .warning,
-                        message: "None of the \(count) selected \(count == 1 ? "item is" : "items are") compatible with \(set.name)."
-                    )
-                } else if let skip = workspace.exportSetSkipSummary(set, in: targets) {
-                    LuttyBanner(severity: .warning, message: skip)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Destination: export-batch/ beside each source (fixed for Batch)")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let example = workspace.batchExampleFilenameLine(for: targets) {
-                        Text(example)
-                            .font(LuttyTheme.secondaryFont.monospacedDigit())
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Text(Workspace.exportCollisionRuleDescription)
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            // Single Export & Queue buttons live in the pinned Batch header (A5-02).
-            if count == 0 {
-                Button("Select files to export — Selection") {
-                    workspace.openInspectorSection("batch.selection")
-                }
-                .buttonStyle(LuttyLinkButtonStyle())
-            }
-        }
-    }
-}
-
 /// Queue card showing a grouped Export Set with shared progress and per-output rows.
 struct ExportGroupQueueCard: View {
     let summary: ExportGroupSummary

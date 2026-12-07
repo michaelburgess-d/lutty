@@ -268,6 +268,8 @@ struct LuttyCLI {
             return ["default": StyleAutoMethod.standard.rawValue, "methods": methods,
                     "controls": StyleAutoControl.allCases.map(\.rawValue),
                     "groups": ["all", "tone", "color", "temperature"]] as [String: Any]
+        case "recipe list", "recipe show", "recipe rename", "recipe remove":
+            return try RecipeLibraryCommands.run(command)
         case "automation list":
             return ["workflows": try AutomationCommands.savedWorkflows(at: command["library"]).map(AutomationCommands.describe)]
         case "automation inspect":
@@ -437,6 +439,8 @@ struct LuttyCLI {
         "depth analyze",
         "depth export",
         "timeline inspect",
+        "motion show",
+        "fx list",
         "history list",
         "notes get",
         "audio profile",
@@ -477,6 +481,7 @@ struct LuttyCLI {
         switch id {
         case "text presets", "audio presets", "shots detect", "export formats",
              "auto bias list", "auto bias set", "auto bias remove", "style methods",
+             "recipe list", "recipe show", "recipe rename", "recipe remove",
              "automation list", "automation inspect", "automation export", "automation validate",
              "automation graph inspect", "automation graph templates", "automation graph set",
              "export presets", "export preset", "docs generate", "ui screenshot":

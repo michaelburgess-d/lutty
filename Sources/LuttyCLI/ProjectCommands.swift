@@ -348,7 +348,8 @@ enum ProjectCommands {
             let toggleableNames = toggleable.map(\.rawValue).joined(separator: ", ")
 
             for tab in enableTabs + disableTabs {
-                guard toggleableSet.contains(tab) else {
+                let isLegacyAudioToggle = tab == .audio && toggleableSet.contains(.video)
+                guard toggleableSet.contains(tab) || isLegacyAudioToggle else {
                     throw CLIError.usage(
                         "Tab '\(tab.rawValue)' cannot be toggled in a \(opened.manifest.kind.displayName) project. "
                             + "Toggleable tabs: \(toggleableNames)."
@@ -1820,6 +1821,7 @@ enum ProjectCommands {
         case "looks": return .styles
         case "ai": return .generation
         case "automation": return .workflows
+        case "video-effects": return .videoEffects
         case "record-capture", "capture": return .recordCapture
         case "record-stream", "stream": return .recordStream
         default:

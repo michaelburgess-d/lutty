@@ -165,6 +165,7 @@ extension WorkspaceOperation {
         var trimOutcome: SingleClipTimelineOperations.TrimOutcome?
         var survivingID: UUID?
         var closedGapID: UUID?
+        var transitionSectionID: UUID?
         switch id {
         case "timeline split":
             let time = try command.number(args[0], in: 0...previousDuration, label: "time")
@@ -363,6 +364,89 @@ extension WorkspaceOperation {
                     throw CLIError.usage("The section cannot be deleted. Keep at least one playable section.")
                 }
             }
+        case "timeline transition set":
+            guard let incomingID = Self.resolveTransitionIncomingSectionID(
+                args[0],
+                timeline: timeline,
+                segments: before
+            ) else {
+                throw CLIError.usage("Choose a valid cut join ID, incoming section ID, or 0-based cut index from timeline list.")
+            }
+            guard let rawKind = command["kind"] else {
+                throw CLIError.usage("Specify --kind dissolve|dip-black|dip-white|slide|wipe|whip-blur|zoom-cut|flash|film-burn.")
+            }
+            let kind = try Self.parseTransitionKind(rawKind)
+            let existing = timeline.transition(forIncomingSectionID: incomingID)
+            let duration: Double
+            if let rawDuration = command["duration"] {
+                duration = try command.number(rawDuration, in: TimelineTransition.durationRange, label: "duration")
+            } else if let existing, existing.duration > 0 {
+                duration = existing.duration
+            } else {
+                duration = TimelineTransition.defaultDuration
+            }
+            let direction: TransitionDirection
+            if let rawDirection = command["direction"] {
+                direction = try Self.parseTransitionDirection(rawDirection)
+            } else {
+                direction = existing?.direction ?? .left
+            }
+            let feather: Double
+            if let rawFeather = command["feather"] {
+                feather = try command.number(rawFeather, in: TimelineTransition.featherRange, label: "feather")
+            } else {
+                feather = existing?.feather ?? TimelineTransition.defaultFeather
+            }
+            let audioCrossfade: Double?
+            if let rawAudioXfade = command["audio-crossfade"] {
+                let lowered = rawAudioXfade.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if lowered == "auto" || lowered == "link" || lowered == "null" || lowered == "none" {
+                    audioCrossfade = nil
+                } else {
+                    audioCrossfade = try command.number(rawAudioXfade, in: TimelineTransition.audioCrossfadeRange, label: "audio-crossfade")
+                }
+            } else {
+                audioCrossfade = existing?.audioCrossfadeDuration
+            }
+            let audioSplit: Double
+            if let rawAudioSplit = command["audio-split"] {
+                audioSplit = try command.number(rawAudioSplit, in: TimelineTransition.audioSplitOffsetRange, label: "audio-split")
+            } else {
+                audioSplit = existing?.audioSplitOffset ?? 0.0
+            }
+            let transition = TimelineTransition(
+                incomingSectionID: incomingID,
+                kind: kind,
+                duration: duration,
+                direction: direction,
+                feather: feather,
+                audioCrossfadeDuration: audioCrossfade,
+                audioSplitOffset: audioSplit
+            )
+            timeline.setTransition(transition)
+            transitionSectionID = incomingID
+        case "timeline transition clear":
+            guard let incomingID = Self.resolveTransitionIncomingSectionID(
+                args[0],
+                timeline: timeline,
+                segments: before,
+                allowExistingOnly: true
+            ) else {
+                throw CLIError.usage("Choose a valid cut join ID, incoming section ID, or 0-based cut index from timeline list.")
+            }
+            timeline.clearTransition(forIncomingSectionID: incomingID)
+            transitionSectionID = incomingID
+        case "timeline audio-split set":
+            guard let incomingID = Self.resolveTransitionIncomingSectionID(
+                args[0],
+                timeline: timeline,
+                segments: before
+            ) else {
+                throw CLIError.usage("Choose a valid cut join ID, incoming section ID, or 0-based cut index from timeline list.")
+            }
+            let offset = try command.number(args[1], in: TimelineTransition.audioSplitOffsetRange, label: "audio split offset")
+            timeline.setAudioSplitOffset(offset, forIncomingSectionID: incomingID)
+            transitionSectionID = incomingID
         case "timeline reset": timeline.reset()
         default: break
         }
@@ -398,12 +482,33 @@ extension WorkspaceOperation {
                 "ramp": rampPayload,
             ]
         }
+        let resolvedTransitions = Dictionary(
+            uniqueKeysWithValues: timeline.resolvedTransitions(segments: resolved, sourceDuration: sourceTime)
+                .map { ($0.incomingSectionID, $0) }
+        )
+        let transitionsPayload: [[String: Any]] = timeline.transitions.map { transition in
+            let span = resolvedTransitions[transition.incomingSectionID]
+            return [
+                "incomingSectionID": transition.incomingSectionID.uuidString,
+                "kind": transition.kind.rawValue,
+                "duration": transition.duration,
+                "effectiveDuration": span?.effectiveDuration ?? transition.duration,
+                "direction": transition.direction.rawValue,
+                "feather": transition.feather,
+                "audioCrossfadeDuration": transition.audioCrossfadeDuration ?? NSNull(),
+                "effectiveAudioCrossfade": span?.effectiveAudioCrossfade ?? (transition.audioCrossfadeDuration ?? transition.duration),
+                "audioSplitOffset": transition.audioSplitOffset,
+                "effectiveAudioSplitOffset": span?.effectiveAudioSplitOffset ?? transition.audioSplitOffset,
+                "wasClampedByHandles": span?.wasClampedByHandles ?? false,
+            ]
+        }
         var result: [String: Any] = [
             "duration": duration,
             "sourceDuration": sourceDuration,
             "sourceFps": sourceFPS,
             "conformedFps": timeline.conformedFrameRate?.value ?? NSNull(),
             "segments": segments,
+            "transitions": transitionsPayload,
         ]
         if let newSection { result["splitID"] = newSection.uuidString }
         if let freeze { result["freezeID"] = freeze.uuidString }
@@ -414,6 +519,7 @@ extension WorkspaceOperation {
         }
         if let survivingID { result["survivingID"] = survivingID.uuidString }
         if let closedGapID { result["closedGapID"] = closedGapID.uuidString }
+        if let transitionSectionID { result["transitionSectionID"] = transitionSectionID.uuidString }
         guard id != "timeline list", timeline != previous else { return (result, nil) }
         decision.timeline = timeline
         if var shotGrades = decision.shotGrades, !shotGrades.isEmpty {
@@ -431,6 +537,79 @@ extension WorkspaceOperation {
         state.decisions[video.path] = decision
         state.transport.time = min(state.transport.time, duration)
         return (result, state)
+    }
+
+    private static func resolveTransitionIncomingSectionID(
+        _ raw: String,
+        timeline: TimelineEdits,
+        segments: [TimelineSegment],
+        allowExistingOnly: Bool = false
+    ) -> UUID? {
+        var cutIncomingIDs: [UUID] = []
+        var seenIncoming: Set<UUID> = []
+        if segments.count >= 2 {
+            for idx in 1..<segments.count {
+                let outgoing = segments[idx - 1]
+                let incoming = segments[idx]
+                guard outgoing.kind != .gap,
+                      incoming.kind != .gap,
+                      outgoing.sectionID != incoming.sectionID,
+                      abs(incoming.start - outgoing.end) < 1e-6 else { continue }
+                if seenIncoming.insert(incoming.sectionID).inserted {
+                    cutIncomingIDs.append(incoming.sectionID)
+                }
+            }
+        }
+        let validSet = seenIncoming
+        let existingSet = Set(timeline.transitions.map(\.incomingSectionID))
+
+        func matchUUID(_ candidate: UUID) -> UUID? {
+            if validSet.contains(candidate) { return candidate }
+            if let segment = segments.first(where: { $0.id == candidate }),
+               validSet.contains(segment.sectionID) {
+                return segment.sectionID
+            }
+            if allowExistingOnly && existingSet.contains(candidate) {
+                return candidate
+            }
+            return nil
+        }
+
+        if let parsed = SingleClipTimelineOperations.parseJoinID(raw) {
+            return matchUUID(parsed.beforeID)
+        }
+        if let uuid = UUID(uuidString: raw) {
+            return matchUUID(uuid)
+        }
+        if let idx = Int(raw), cutIncomingIDs.indices.contains(idx) {
+            return cutIncomingIDs[idx]
+        }
+        return nil
+    }
+
+    private static func parseTransitionKind(_ raw: String) throws -> TimelineTransitionKind {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch normalized {
+        case "dissolve": return .dissolve
+        case "dip-black", "dipblack": return .dipBlack
+        case "dip-white", "dipwhite": return .dipWhite
+        case "slide": return .slide
+        case "wipe": return .wipe
+        case "whip-blur", "whipblur": return .whipBlur
+        case "zoom-cut", "zoomcut": return .zoomCut
+        case "flash": return .flash
+        case "film-burn", "filmburn": return .filmBurn
+        default:
+            throw CLIError.usage("Transition kind must be one of dissolve, dip-black, dip-white, slide, wipe, whip-blur, zoom-cut, flash, film-burn.")
+        }
+    }
+
+    private static func parseTransitionDirection(_ raw: String) throws -> TransitionDirection {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let direction = TransitionDirection(rawValue: normalized) else {
+            throw CLIError.usage("Direction must be one of left, right, up, down.")
+        }
+        return direction
     }
 
     private static func parsePitchMode(_ raw: String?) throws -> SegmentAudioSpeedMode? {

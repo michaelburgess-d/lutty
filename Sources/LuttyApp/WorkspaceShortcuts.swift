@@ -125,6 +125,11 @@ extension Workspace {
                 if isWorkflowGraphCanvasActive, exitWorkflowGraphMode() {
                     return true
                 }
+                if isEditingTextOnCanvas {
+                    isEditingTextOnCanvas = false
+                    requestViewerRedraw()
+                    return true
+                }
                 if isCompositeActive, let rec = loadedRecord, rec.composite.isEditingFocusRegion {
                     rec.composite.cancelFocusRegionEditing()
                     return true
@@ -582,6 +587,16 @@ extension Workspace {
                 switch destination {
                 case .looks:
                     page = (!policy.isVisible(.styles) && policy.isVisible(.picture)) ? .picture : .looks
+                case .video:
+                    if policy.isVisible(.video) {
+                        page = .video
+                    } else if policy.isVisible(.videoEffects) {
+                        page = .videoEffects
+                    } else if policy.isVisible(.audio) {
+                        page = .audio
+                    } else {
+                        page = .video
+                    }
                 case .unify:
                     if policy.isVisible(.composite) && !policy.isVisible(.unify) {
                         openCompositeTab()

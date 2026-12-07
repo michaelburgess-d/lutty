@@ -104,7 +104,7 @@ struct TutorialGuideTests {
     @Test func newGuidesFollowTheContractSteps() {
         #expect(TutorialGuide.video.steps.count == 14 && TutorialGuide.photo.steps.count == 11)
         #expect(TutorialGuide.batch.steps.map(\.action.id) == [
-            "tab:batch", "select:2", "apply-kind:Enhance", "apply", "batch-preset:whatsapp-480p", "batch-export",
+            "tab:batch", "select:2", "apply-kind:Enhance", "apply", "tab:export", "preset:whatsapp-480p", "export",
         ])
         #expect(TutorialGuide.workflows.steps.map(\.action.id) == [
             "tab:media", "example:video", "tab:automation", "record", "tab:looks", "style:warm", "pause",

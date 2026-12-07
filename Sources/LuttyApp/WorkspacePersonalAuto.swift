@@ -1,6 +1,10 @@
 import Foundation
 import LuttyCore
 
+extension Notification.Name {
+    static let luttyAutoBiasStoreDidChange = Notification.Name("LuttyAutoBiasStoreDidChange")
+}
+
 /// The Adjustments values a remembered-tweaks nudge is measured from.
 struct PersonalAutoBaseline: Equatable {
     let picture: PictureAdjustments
@@ -259,19 +263,45 @@ extension Workspace {
         return CachedPersonalAutoCamera(camera: preference.camera, revision: revision)
     }
 
+    /// Resolves the active camera/profile `AutoBias` from `AutoBiasStore.shared` off the main actor
+    /// for Auto Adjust, single-file Enhance, and Batch Enhance (Plan 115 §2.4).
+    nonisolated static func resolveAutoBias(
+        for source: URL,
+        input: InputProfile,
+        preloadedEntries: [AutoBiasStore.Entry]? = nil
+    ) async -> AutoBias? {
+        let entries: [AutoBiasStore.Entry]
+        if let preloadedEntries {
+            entries = preloadedEntries
+        } else {
+            guard let loaded = try? AutoBiasStore.shared.entries() else { return nil }
+            entries = loaded
+        }
+        guard !entries.isEmpty else { return nil }
+        let cameraRead = await PersonalAutoReader.camera(for: source, cached: nil)
+        guard cameraRead.stable, !Task.isCancelled else { return nil }
+        guard let entry = AutoBiasStore.resolve(
+            entries,
+            camera: cameraRead.camera,
+            profile: input,
+            kind: AutoBiasKey.Kind(source: source)
+        ) else { return nil }
+        return try? entry.resolvedOffset()
+    }
+
     /// Whether Normalise Source is on for the selected file, so a stored offset takes effect.
     var personalAutoIsOn: Bool {
         guard let context = personalAutoContext else { return false }
         return grade.autoMode.resolved(for: context.source, input: context.input) != .off
     }
 
-    /// Single-predicate availability for Remember My Tweaks (`UX-053`, `UXP-9`).
+    /// Single-predicate availability for Remember My Tweaks (`UX-053`, `UXP-9`, Plan 115 §2.4).
     var personalAutoRememberAvailability: ActionAvailability {
         guard selection != nil else {
             return .disabled(item: "Remember My Tweaks", requirement: "open or select a file first")
         }
-        guard personalAutoIsOn else {
-            return .disabled(item: "Remember My Tweaks", requirement: "turn on Normalise Source, then move a slider")
+        guard personalAutoIsOn || personalAutoBaseline != nil else {
+            return .disabled(item: "Remember My Tweaks", requirement: "run Auto Adjust or turn on Normalise Source, then move a slider")
         }
         return .enabled
     }
@@ -389,10 +419,12 @@ extension Workspace {
         }
     }
 
-    /// Opens the Remember My Tweaks review for the nudge since the baseline.
+    /// Opens the Remember My Tweaks review for the nudge since the baseline (either from Auto Adjust or Normalise Source).
     func reviewPersonalAuto() {
-        guard let context = personalAutoContext, personalAutoIsOn else {
-            personalAutoNotice = "Turn on Normalise Source, then tweak Adjustments, then choose Remember My Tweaks."
+        guard let context = personalAutoContext else { return }
+        let sourceAutoActive = personalAutoIsOn
+        guard sourceAutoActive || personalAutoBaselines[context.source] != nil else {
+            personalAutoNotice = "Run Auto Adjust or turn on Normalise Source, tweak Adjustments, then choose Remember My Tweaks."
             return
         }
         guard let baseline = personalAutoBaselines[context.source] else {
@@ -400,9 +432,11 @@ extension Workspace {
             personalAutoNotice = "Tweak Adjustments, then choose Remember My Tweaks."
             return
         }
-        // The look the user sees is normalisation plus the stored offset plus the sliders. The saved offset is
-        // that look's difference from the baseline, so it replaces any stored offset rather than stacking on it.
-        let adjusted = grade.autoBias?.applying(to: grade.picture) ?? grade.picture
+        // When Normalise Source is active, the rendered picture is normalisation + stored autoBias + sliders.
+        // When measuring from Auto Adjust, the sliders themselves already hold the full adjusted picture.
+        let adjusted = sourceAutoActive
+            ? (grade.autoBias?.applying(to: grade.picture) ?? grade.picture)
+            : grade.picture
         let offset: AutoBias
         do {
             offset = try AutoBias.difference(from: baseline.picture, to: adjusted)
@@ -431,7 +465,8 @@ extension Workspace {
         Task { [weak self] in
             let cameraRead = await PersonalAutoReader.cameraDetached(for: context.source, cached: nil)
             guard let self, self.personalAutoRequest == request, self.personalAutoContext == context,
-                  self.personalAutoIsOn, self.personalAutoBaselines[context.source] == baseline,
+                  (self.personalAutoIsOn || self.personalAutoBaselines[context.source] != nil),
+                  self.personalAutoBaselines[context.source] == baseline,
                   self.grade.picture == startPicture, self.grade.autoBias == startBias,
                   cameraRead.isCurrent(for: context.source) else { return }
             self.personalAutoReview = PersonalAutoReview(
@@ -471,8 +506,9 @@ extension Workspace {
             }
             self.personalAutoNotice = "Saved remembered tweaks for \(title)."
                 + (includeFallback ? " Also used for other \(PersonalAutoText.kind(review.kind, plural: true))." : "")
+            NotificationCenter.default.post(name: .luttyAutoBiasStoreDidChange, object: nil)
             self.refreshPersonalAutoPreference()
-            guard applyHere else { return }
+            guard applyHere && self.personalAutoIsOn else { return }
             guard self.personalAutoRequest == request, self.selection == review.source,
                   self.mediaInfoRevision == review.infoRevision, self.personalAutoIsOn,
                   self.grade.input.supported(for: review.source) == review.input,

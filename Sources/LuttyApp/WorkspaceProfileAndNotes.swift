@@ -40,6 +40,38 @@ extension Workspace {
         multiPreview.layoutStyleChanged()
     }
 
+    /// True when Profile Grid should render virtual Panorama Split tiles for the current single photo (Plan 117 §2.3).
+    var showsPanoramaSplitProfileGrid: Bool {
+        layout.arrangement == .multi
+            && layout.multiStyle == .profileGrid
+            && !singleCanvasToolActive
+            && isCarouselSplitActive
+            && currentCarouselSplitPlan != nil
+            && selection != nil
+            && !isVideo
+    }
+
+    /// Opens the Profile Grid preview directly from Export › Carousel, Export › Reel Cover, or the stage Guides HUD.
+    func openProfileGridPreview() {
+        if !isCarouselSplitActive {
+            let scoped = exportScopedURLs(for: exportScope)
+            if scoped.count >= 2 {
+                batchSelection = Set(scoped)
+            } else if batchSelection.count < 2, visibleMedia.count >= 2 {
+                var initial = Array(visibleMedia.prefix(9))
+                if let current = selection, !initial.contains(current) {
+                    initial.insert(current, at: 0)
+                }
+                batchSelection = Set(initial)
+            }
+        }
+        changeLayout {
+            $0.setArrangement(.multi)
+            $0.setMultiStyle(.profileGrid)
+        }
+        multiPreview.layoutStyleChanged()
+    }
+
     func setProfileGridAspect(_ aspect: ProfileGridAspect) {
         changeLayout { $0.setProfileGridAspect(aspect) }
         multiPreview.layoutStyleChanged()
@@ -177,6 +209,20 @@ extension Workspace {
         let aspect = exportAspect.rawValue
         let includeLocation = exportLocation
         let settings = exportSettings(for: source, includeCarouselSplit: false)
+        let coverJob = AppExportJob(
+            source: source,
+            destination: destination,
+            grade: nil,
+            preset: .posterFrame,
+            aspect: exportAspect,
+            location: includeLocation,
+            settings: settings,
+            status: .rendering,
+            writeCaptionSidecar: exportWriteCaptionSidecar,
+            userPresetTitle: "Reel Cover"
+        )
+        let deliveryID = coverJob.id
+        exportJobs.append(coverJob)
         let jobID = jobs.start("Export Reel Cover", kind: .export, detail: destination.lastPathComponent)
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
@@ -192,7 +238,23 @@ extension Workspace {
                 await MainActor.run {
                     guard let self else { return }
                     self.activeCoverExportDestinations.remove(destination)
-                    self.lastCompletedExportOutputs = [result.destination]
+                    if let idx = self.exportJobs.firstIndex(where: { $0.id == deliveryID }) {
+                        self.exportJobs[idx].status = .done
+                        self.exportJobs[idx].actualBytes = result.bytes
+                        self.exportJobs[idx].warnings = result.warnings
+                    }
+                    let notes = self.postNotes(for: source)
+                    let sidecarText = self.exportWriteCaptionSidecar ? notes.sidecarText() : nil
+                    let writtenSidecar = self.didCompleteExportHandoff(
+                        outputs: [result.destination],
+                        captionText: notes.caption,
+                        sidecarText: sidecarText,
+                        sidecarDestination: result.destination
+                    )
+                    if let writtenSidecar, let idx = self.exportJobs.firstIndex(where: { $0.id == deliveryID }) {
+                        self.exportJobs[idx].captionSidecarOutput = writtenSidecar
+                    }
+                    self.trimExportHistory()
                     let summary = (["Exported cover \(result.destination.lastPathComponent)"] + result.warnings).joined(separator: " · ")
                     self.jobs.finish(jobID, detail: summary)
                     self.status = summary
@@ -201,6 +263,118 @@ extension Workspace {
                 await MainActor.run {
                     guard let self else { return }
                     self.activeCoverExportDestinations.remove(destination)
+                    if let idx = self.exportJobs.firstIndex(where: { $0.id == deliveryID }) {
+                        self.exportJobs[idx].status = .failed
+                        self.exportJobs[idx].error = error.localizedDescription
+                    }
+                    self.trimExportHistory()
+                    self.jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
+                    self.status = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    /// Exports a standalone JPEG cover for the active `.reel` (Unify) project from `ReelExportSettings` (Plan 117 §2.3).
+    func exportUnifyReelCoverOnly() {
+        guard unifyLoaded, let prepared = unify.prepared else {
+            status = "Build the Reel before exporting its cover."
+            return
+        }
+        let reelSettings = activeProject?.exportConfiguration.reel ?? ReelExportSettings()
+        let folder = projectExportDestinationURL()
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        } catch {
+            status = error.localizedDescription
+            return
+        }
+        let stem = (reelSettings.filenameStem?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (activeProject?.displayName ?? "Reel")
+        let safeStem = stem.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        let placeholder = folder.appending(path: "\(safeStem).mp4")
+        exportUnifyReelCover(
+            beside: placeholder,
+            prepared: prepared,
+            reelSettings: reelSettings,
+            logStandaloneDelivery: true
+        )
+    }
+
+    /// Renders and writes `<stem>__cover.jpg` for a `.reel` project at `reelSettings.coverTimeSeconds ?? 0`.
+    func exportUnifyReelCover(
+        beside videoDestination: URL,
+        prepared: UnifyWorkspace.Prepared,
+        reelSettings: ReelExportSettings,
+        logStandaloneDelivery: Bool
+    ) {
+        let destination = ReelCover.coverDestination(for: videoDestination, reserving: reservedExportDestinations)
+        activeCoverExportDestinations.insert(destination)
+        let coverTime = min(max(0, reelSettings.coverTimeSeconds ?? 0), max(0, prepared.plan.duration))
+        let sources = prepared.sources
+        let plan = prepared.plan
+        let options = prepared.options
+        let fallbackSource = unify.selection.first ?? selection ?? destination
+
+        let deliveryID: UUID?
+        if logStandaloneDelivery {
+            let coverJob = AppExportJob(
+                source: fallbackSource,
+                destination: destination,
+                grade: nil,
+                preset: .posterFrame,
+                aspect: .set,
+                location: false,
+                settings: [:],
+                status: .rendering,
+                writeCaptionSidecar: reelSettings.writeCaptionSidecar,
+                userPresetTitle: "Reel Cover"
+            )
+            deliveryID = coverJob.id
+            exportJobs.append(coverJob)
+        } else {
+            deliveryID = nil
+        }
+        let jobID = jobs.start("Export Reel Cover", kind: .export, detail: destination.lastPathComponent)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let engine = GradeEngine()
+                let image = try await Unify.frame(sources: sources, plan: plan, options: options, at: coverTime, engine: engine)
+                try engine.writeCapturedFrame(image, to: destination)
+                let bytes = Int64((try? destination.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                await MainActor.run {
+                    guard let self else { return }
+                    self.activeCoverExportDestinations.remove(destination)
+                    if let deliveryID, let idx = self.exportJobs.firstIndex(where: { $0.id == deliveryID }) {
+                        self.exportJobs[idx].status = .done
+                        self.exportJobs[idx].actualBytes = bytes
+                    }
+                    if logStandaloneDelivery {
+                        let notes = PostNotes(caption: reelSettings.postCaption, altText: reelSettings.postAltText)
+                        let writtenSidecar = self.didCompleteExportHandoff(
+                            outputs: [destination],
+                            captionText: reelSettings.postCaption,
+                            sidecarText: reelSettings.writeCaptionSidecar ? notes.sidecarText() : nil,
+                            sidecarDestination: destination
+                        )
+                        if let writtenSidecar, let deliveryID, let idx = self.exportJobs.firstIndex(where: { $0.id == deliveryID }) {
+                            self.exportJobs[idx].captionSidecarOutput = writtenSidecar
+                        }
+                        self.trimExportHistory()
+                    }
+                    let summary = "Exported cover \(destination.lastPathComponent)"
+                    self.jobs.finish(jobID, detail: summary)
+                    self.status = summary
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.activeCoverExportDestinations.remove(destination)
+                    if let deliveryID, let idx = self.exportJobs.firstIndex(where: { $0.id == deliveryID }) {
+                        self.exportJobs[idx].status = .failed
+                        self.exportJobs[idx].error = error.localizedDescription
+                    }
+                    self.trimExportHistory()
                     self.jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
                     self.status = error.localizedDescription
                 }

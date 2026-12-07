@@ -583,7 +583,8 @@ extension Workspace {
         case "enhance": return .enhance
         case "copiededits", "copied edits", "copied-edits": return .copiedEdits
         case "recipe": return .recipe
-        case "workflow": return .workflow
+        case "match": return .match
+        case "workflow": return .enhance
         default: return .enhance
         }
     }
@@ -593,7 +594,7 @@ extension Workspace {
         case .enhance: "enhance"
         case .copiedEdits: "copiedEdits"
         case .recipe: "recipe"
-        case .workflow: "workflow"
+        case .match: "match"
         }
     }
 
@@ -1080,6 +1081,51 @@ extension Workspace {
 
     // MARK: - Spawn
 
+    /// Creates an unsaved scratch project of `kind` from `urls` (defaulting to the current Batch selection
+    /// or current file), copying their saved clip `Grade`s and opening the new project immediately with zero
+    /// upfront Save panel modal (Plan 109 zero-friction handoff).
+    func spawnScratchProjectFromSelection(kind: ProjectKind, urls: [URL]? = nil) async {
+        guard !projectSession.isTransitioning, let project = projectSession.activeProject else { return }
+        let selectedURLs: [URL]
+        if let urls {
+            selectedURLs = urls
+        } else if !batchSelection.isEmpty {
+            selectedURLs = media.filter { batchSelection.contains($0) }
+        } else if let selection {
+            selectedURLs = [selection]
+        } else {
+            selectedURLs = []
+        }
+        guard !selectedURLs.isEmpty else {
+            status = "Select files first, then create a \(kind.displayName) project."
+            return
+        }
+        updateSavedDecision()
+        _ = await flushLibrary()
+        do {
+            let destination = makeScratchPackageURL()
+            let baseName = project.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let newName = baseName.isEmpty ? kind.untitledName : "\(baseName) \(kind.displayName)"
+            let opened = try await ProjectPackageStore.spawn(
+                from: project.packageURL,
+                sourceLibraryStore: activeLibraryStore,
+                to: destination,
+                kind: kind,
+                name: newName,
+                selectedURLs: selectedURLs,
+                overwrite: true
+            )
+            await opened.libraryStore.checkpointAndClose()
+            await openProject(at: opened.packageURL)
+            if projectSession.activeProject?.packageURL == opened.packageURL {
+                let fileWord = selectedURLs.count == 1 ? "file" : "files"
+                status = "Opened \(selectedURLs.count) \(fileWord) in a new unsaved \(kind.displayName) project. Save Project to keep it."
+            }
+        } catch {
+            presentProjectError(error)
+        }
+    }
+
     /// Creates a new project of `kind` from the current Batch selection (or current file), copying
     /// their saved edits, then opens it.
     func spawnProjectFromSelection(kind: ProjectKind) async {
@@ -1532,6 +1578,7 @@ extension Workspace {
         batchPhotoIncludeMetadata = settings.includeMetadata
         batchPhotoStripGPS = settings.stripGPS
         exportLocation = !settings.stripGPS
+        batchCarouselOptions.includeLocation = !settings.stripGPS
         exportDPI = settings.dpi
         batchPhotoDPI = settings.dpi
         if let frame = CarouselFrame(rawValue: settings.carouselFrame) {
@@ -1577,7 +1624,7 @@ extension Workspace {
         configuration.mediaEdit.aspect = exportAspect.rawValue
         configuration.mediaEdit.fillMode = exportFill.rawValue
         configuration.mediaEdit.includeMetadata = exportIncludeMetadata
-        configuration.mediaEdit.stripGPS = batchPhotoStripGPS
+        configuration.mediaEdit.stripGPS = !exportLocation
         configuration.mediaEdit.dpi = exportDPI ?? batchPhotoDPI
         configuration.mediaEdit.carouselFrame = batchCarouselOptions.frame.rawValue
         configuration.mediaEdit.carouselUseGridOrder = batchCarouselUseGridOrder

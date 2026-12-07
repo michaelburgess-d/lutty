@@ -295,8 +295,43 @@ struct TimelineEditorLeadingControls: View {
                 .accessibilityIdentifier("lutty.timeline.freeze")
                 .tutorialTarget(.freeze)
             }
+
+            if onAddMoment != nil || onAddText != nil {
+                HStack(spacing: 2) {
+                    if let onAddMoment {
+                        LuttyRailCell(
+                            title: "Add Moment",
+                            detail: workspace.canAddMoment
+                                ? "Mark a moment at the current playhead."
+                                : "Open a video clip to add a moment.",
+                            shortcut: .addMoment,
+                            action: onAddMoment
+                        ) {
+                            Image(systemName: "sparkles")
+                                .font(LuttyTheme.captionFont.weight(.medium))
+                        }
+                        .disabled(!workspace.canAddMoment)
+                        .accessibilityIdentifier("lutty.timeline.addMoment")
+                    }
+
+                    if let onAddText {
+                        LuttyRailCell(
+                            title: "Add Text",
+                            detail: workspace.selection != nil
+                                ? "Add a timed title overlay at the current playhead."
+                                : "Open media to add a text overlay.",
+                            action: onAddText
+                        ) {
+                            Image(systemName: "textformat")
+                                .font(LuttyTheme.captionFont.weight(.medium))
+                        }
+                        .disabled(workspace.selection == nil)
+                        .accessibilityIdentifier("lutty.timeline.addText")
+                    }
+                }
+            }
         }
-        .frame(width: 54, height: 50)
+        .frame(width: 54)
     }
 }
 
@@ -307,6 +342,9 @@ struct TimelineEditorTrailingControls: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var nleState: NLETimelineViewState
     var compact: Bool = false
+    /// Overrides the default `!compact` gate so the trailing timeline rail can surface `HighFPSConformChip`
+    /// whenever the active clip qualifies (`Plan 109`).
+    var showConformChip: Bool? = nil
 
     var body: some View {
         let cutCount = max(0, workspace.timelineSegments.filter { !$0.isGap && !$0.isFreeze }.count - 1)
@@ -320,7 +358,7 @@ struct TimelineEditorTrailingControls: View {
             "Reset Cuts (no cuts yet)"
         }
         HStack(spacing: 6) {
-            if workspace.isHighFPSConformEligible && !compact {
+            if workspace.isHighFPSConformEligible && (showConformChip ?? !compact) {
                 HighFPSConformChip(workspace: workspace)
             }
             LuttyIconMenu(

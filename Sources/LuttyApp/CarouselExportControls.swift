@@ -3,33 +3,133 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Panoramic split controls placed inside Export › Output Settings (`export.settings`) for Instagram still presets.
+/// Unified deliverable controls for `Export › Carousel` (`export.carousel`, Plan 117 §2.2),
+/// combining `Split Panorama` (1 photo → 2–5 seamless slides) and `Multi-Slide` (ordered slide folder).
+struct CarouselDeliverableControls: View {
+    @ObservedObject var workspace: Workspace
+
+    private var modeBinding: Binding<CarouselDeliveryMode> {
+        Binding(
+            get: { workspace.effectiveCarouselDeliveryMode },
+            set: { next in
+                workspace.carouselDeliveryModeOverride = next
+                if next == .splitPanorama {
+                    workspace.ensureValidCarouselSplitSlideCount()
+                }
+                workspace.persistExportConfigurationChange()
+            }
+        )
+    }
+
+    private var splitFrameBinding: Binding<CarouselFrame> {
+        Binding(
+            get: {
+                workspace.batchCarouselOptions.frame == .portrait3x4 ? .portrait3x4 : .feed4x5
+            },
+            set: { next in
+                workspace.batchCarouselOptions.frame = next
+                workspace.persistExportConfigurationChange()
+            }
+        )
+    }
+
+    var body: some View {
+        let mode = workspace.effectiveCarouselDeliveryMode
+        VStack(alignment: .leading, spacing: 8) {
+            LuttySegments(
+                title: "Carousel type",
+                selection: modeBinding,
+                choices: [
+                    .init(.splitPanorama, "Split Panorama"),
+                    .init(.multiSlide, "Multi-Slide"),
+                ],
+                showsTitle: true,
+                detail: { choice in
+                    switch choice {
+                    case .splitPanorama:
+                        "Slice one wide still photo into 2–5 seamless Instagram carousel slides."
+                    case .multiSlide:
+                        "Export multiple files as an ordered carousel folder with unified framing."
+                    }
+                }
+            )
+            .accessibilityIdentifier("lutty.export.carousel.mode")
+
+            if mode == .splitPanorama {
+                if let reason = workspace.carouselSplitUnavailableReason {
+                    LuttyBanner(
+                        severity: .warning,
+                        message: reason,
+                        actionTitle: "Switch to Multi-Slide",
+                        action: {
+                            workspace.carouselDeliveryModeOverride = .multiSlide
+                        }
+                    )
+                    .accessibilityIdentifier("lutty.export.carousel.splitUnavailable")
+                } else {
+                    LuttyPicker(
+                        "Slide frame",
+                        selection: splitFrameBinding,
+                        choices: [
+                            .init(.feed4x5, CarouselFrame.feed4x5.title),
+                            .init(.portrait3x4, CarouselFrame.portrait3x4.title),
+                        ]
+                    )
+                    .optionTooltip(
+                        "Slide Frame",
+                        detail: "Target dimensions for each seamless panorama slide (4:5 Feed or 3:4 Portrait)."
+                    )
+                    .accessibilityIdentifier("lutty.export.carousel.splitFrame")
+
+                    CarouselSplitControls(workspace: workspace)
+                }
+            } else {
+                let scoped = workspace.exportScopedURLs(for: workspace.exportScope)
+                let carouselTargets = workspace.orderedBatchCarouselTargets(from: scoped)
+                let previewPlan = CarouselBatchPlan.resolve(
+                    sources: carouselTargets,
+                    directory: URL(fileURLWithPath: "/carousel-preview", isDirectory: true),
+                    options: workspace.batchCarouselOptions
+                )
+                BatchCarouselExportControls(workspace: workspace, targets: carouselTargets, plan: previewPlan)
+            }
+        }
+    }
+}
+
+/// Panoramic split controls mounted inside `Export › Carousel` when `Split Panorama` is active.
 struct CarouselSplitControls: View {
     @ObservedObject var workspace: Workspace
+
+    private var slideCountBinding: Binding<Int> {
+        Binding(
+            get: {
+                CarouselSplitPlan.slideRange.contains(workspace.carouselSplitSlides)
+                    ? workspace.carouselSplitSlides
+                    : workspace.recommendedCarouselSplitSlides
+            },
+            set: { workspace.carouselSplitSlides = $0 }
+        )
+    }
 
     var body: some View {
         if workspace.isCarouselSplitSupported {
             VStack(alignment: .leading, spacing: 6) {
                 LuttyPicker(
-                    "Carousel split",
-                    selection: $workspace.carouselSplitSlides,
+                    "Slides",
+                    selection: slideCountBinding,
                     choices: [
-                        .init(0, "Off"),
                         .init(2, "2 Slides"),
                         .init(3, "3 Slides"),
                         .init(4, "4 Slides"),
                         .init(5, "5 Slides"),
                     ]
                 )
-                if !workspace.isCarouselSplitActive {
-                    if let cropped = workspace.carouselSplitCroppedSize, cropped.width > cropped.height * 1.15 {
-                        let suggested = workspace.recommendedCarouselSplitSlides
-                        Text("Suggested for this crop: \(suggested) slides.")
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(.secondary)
-                    }
-                } else if let split = workspace.currentCarouselSplitPlan {
-                    Text("\(split.slideCount) slides · \(split.slideWidth) × \(split.slideHeight) each")
+                .optionTooltip("Slides", detail: "Number of seamless horizontal tiles to cut from this photo.")
+                .accessibilityIdentifier("lutty.export.carousel.splitSlides")
+
+                if let split = workspace.currentCarouselSplitPlan {
+                    Text("\(split.slideCount) slides · \(split.slideWidth) × \(split.slideHeight) each · \(split.stripWidth) × \(split.stripHeight) strip")
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -75,7 +175,19 @@ struct CarouselSplitControls: View {
                             workspace.stepCarouselSplitFocus(delta: 1)
                         }
                     }
+                    Button("Preview in Profile Grid →") {
+                        workspace.openProfileGridPreview()
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle())
+                    .optionTooltip(
+                        "Preview in Profile Grid",
+                        detail: "Open Profile Grid on the stage to preview how these panorama split slides look in a 3-column feed."
+                    )
+                    .accessibilityIdentifier("lutty.export.carousel.split.openProfileGrid")
                 }
+            }
+            .onAppear {
+                workspace.ensureValidCarouselSplitSlideCount()
             }
         }
     }
@@ -167,31 +279,42 @@ struct BatchCarouselExportControls: View {
                 }
             }
 
-            // Order source picker + Reset to Library Order (`UX-251`).
-            HStack(spacing: 6) {
-                LuttyPicker(
-                    "Slide order",
-                    selection: Binding(
-                        get: { orderMode },
-                        set: { workspace.setBatchCarouselOrderMode($0) }
-                    ),
-                    choices: BatchCarouselOrderMode.allCases.map { .init($0, $0.rawValue) }
-                )
-                .optionTooltip(
-                    "Slide Order",
-                    detail: "Choose slide order for export. Reordering here shares the per-folder order with Profile Grid."
-                )
-            }
-            if orderMode != .library || workspace.hasCustomProfileGridOrder {
-                LuttyIconButton(
-                    title: "Reset to Library Order",
-                    systemImage: "arrow.counterclockwise",
-                    detail: "Restore library order for both Carousel export and Profile Grid.",
-                    showsTitle: true
-                ) {
-                    workspace.resetBatchCarouselOrderToLibrary()
+            // Order source picker + Profile Grid launcher + Reset to Library Order (`UX-251`, Plan 117 §2.3).
+            LuttyPicker(
+                "Slide order",
+                selection: Binding(
+                    get: { orderMode },
+                    set: { workspace.setBatchCarouselOrderMode($0) }
+                ),
+                choices: BatchCarouselOrderMode.allCases.map { .init($0, $0.rawValue) }
+            )
+            .optionTooltip(
+                "Slide Order",
+                detail: "Choose slide order for export. Reordering here shares the per-folder order with Profile Grid."
+            )
+
+            LuttyFlowLayout(spacing: 8, rowSpacing: 6) {
+                Button("Open Profile Grid →") {
+                    workspace.openProfileGridPreview()
                 }
-                .accessibilityIdentifier("lutty.batch.carousel.resetOrder")
+                .buttonStyle(LuttyLinkButtonStyle())
+                .optionTooltip(
+                    "Open Profile Grid",
+                    detail: "Preview and reorder these slides in a 3-column Instagram Profile Grid on the stage."
+                )
+                .accessibilityIdentifier("lutty.export.carousel.openProfileGrid")
+
+                if orderMode != .library || workspace.hasCustomProfileGridOrder {
+                    LuttyIconButton(
+                        title: "Reset to Library Order",
+                        systemImage: "arrow.counterclockwise",
+                        detail: "Restore library order for both Carousel export and Profile Grid.",
+                        showsTitle: true
+                    ) {
+                        workspace.resetBatchCarouselOrderToLibrary()
+                    }
+                    .accessibilityIdentifier("lutty.batch.carousel.resetOrder")
+                }
             }
 
             // Inline numbered aspect-cropped slide strip (`UX-251`, `UXP-12`).
@@ -216,24 +339,10 @@ struct BatchCarouselExportControls: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            let destinationLabel = workspace.mediaEditExportPlan().destinationLabel
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Destination: \(destinationLabel)")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let example = workspace.batchExampleFilenameLine(for: targets) {
-                    Text(example)
-                        .font(LuttyTheme.secondaryFont.monospacedDigit())
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Text("Exports an ordered subfolder with unified \(options.frame.rawValue) framing. Library crops are never modified.")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text("Exports an ordered subfolder with unified \(options.frame.rawValue) framing. Library crops are never modified.")
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -448,6 +557,7 @@ struct CarouselQueueGroupRow: View {
         let shareable = ShareButton.shareableOutputs(finished: allDone, outputs: allOutputs)
         let totalBytes = jobs.compactMap(\.actualBytes).reduce(Int64(0), +)
         let warnings = Array(Set(jobs.flatMap(\.warnings))).sorted()
+        let captionSidecar = jobs.compactMap(\.captionSidecarOutput).first
         let firstError = jobs.compactMap(\.error).first
 
         VStack(alignment: .leading, spacing: 6) {
@@ -464,6 +574,12 @@ struct CarouselQueueGroupRow: View {
             ))
             .font(LuttyTheme.secondaryFont)
             .foregroundStyle(LuttyTheme.secondary)
+            if allDone, let captionSidecar {
+                Text("Caption: \(captionSidecar.lastPathComponent)")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+            }
             if active, totalSlides > 1 {
                 ProgressView(value: Double(completedSlides), total: Double(totalSlides))
             }

@@ -318,7 +318,7 @@ private struct LocalMaskRow: View {
                     Button("Rename…") {
                         onStartRename()
                     }
-                    if layer.hasEffectiveAdjustments {
+                    if layer.hasActiveContent {
                         Divider()
                         Button("Save as Custom Style…") {
                             onSaveCustomStyle(layer)

@@ -138,17 +138,17 @@ struct StyleLayerMenu: View {
             .disabled(clearAvailability.isDisabled)
             .help(clearAvailability.menuHelpTag ?? "Clear all brush strokes and reset this mask to empty.")
         }
-        if layer.isAdjustmentLayer, let onSaveCustomStyle {
+        if let onSaveCustomStyle {
             let saveAvailability = ActionAvailability.when(
-                layer.hasEffectiveAdjustments,
+                layer.hasActiveContent,
                 item: "Save as Custom Style…",
-                requirement: "move a slider first"
+                requirement: "choose a style or move a slider first"
             )
             Button(saveAvailability.inlineLabel("Save as Custom Style…")) {
                 onSaveCustomStyle(layer)
             }
             .disabled(saveAvailability.isDisabled)
-            .help(saveAvailability.menuHelpTag ?? "Save this layer's adjustments to Style Library.")
+            .help(saveAvailability.menuHelpTag ?? "Save this layer's look, texture and adjustments to Style Library.")
         }
         if layer.styleKey != nil {
             Menu("Glow") { texture(\.glow, current: layer.texture?.glow ?? 0, name: "Glow") }
@@ -365,17 +365,17 @@ struct StyleLayerMenu: View {
             }
         }
 
-        if layer.isAdjustmentLayer, let onSaveCustomStyle {
+        if let onSaveCustomStyle {
             let saveAvailability = ActionAvailability.when(
-                layer.hasEffectiveAdjustments,
+                layer.hasActiveContent,
                 item: "Save as Custom Style…",
-                requirement: "move a slider first"
+                requirement: "choose a style or move a slider first"
             )
             LuttyNativeMenu.addItem(
                 to: menu,
                 title: saveAvailability.inlineLabel("Save as Custom Style…"),
                 enabled: !saveAvailability.isDisabled,
-                toolTip: saveAvailability.menuHelpTag ?? "Save this layer's adjustments to Style Library."
+                toolTip: saveAvailability.menuHelpTag ?? "Save this layer's look, texture and adjustments to Style Library."
             ) {
                 onSaveCustomStyle(layer)
             }
@@ -527,10 +527,10 @@ struct StyleTileMenu: View {
             Button(applySelectedAvailability.inlineLabel(applySelectedTitle)) {
                 workspace.endBrushing()
                 workspace.activateStyleTileFromLibrary(look, mode: .only)
-                workspace.applyStyle(to: workspace.selectedTargets)
+                workspace.applySingleLook(look, to: workspace.selectedTargets)
             }
             .disabled(applySelectedAvailability.isDisabled)
-            .help(applySelectedAvailability.menuHelpTag ?? "Use \(look.title) on this file and copy it to the selected files.")
+            .help(applySelectedAvailability.menuHelpTag ?? "Apply only \(look.title) to this file and the selected files, keeping their Local Masks and Normalise Source settings.")
             if let whole {
                 Divider()
                 StyleLayerMenu(workspace: workspace, layer: whole)
@@ -619,11 +619,11 @@ struct StyleTileMenu: View {
                 title: applySelectedAvailability.inlineLabel(applySelectedTitle),
                 enabled: !applySelectedAvailability.isDisabled,
                 toolTip: applySelectedAvailability.menuHelpTag
-                    ?? "Use \(look.title) on this file and copy it to the selected files."
+                    ?? "Apply only \(look.title) to this file and the selected files, keeping their Local Masks and Normalise Source settings."
             ) {
                 workspace.endBrushing()
                 workspace.activateStyleTileFromLibrary(look, mode: .only)
-                workspace.applyStyle(to: workspace.selectedTargets)
+                workspace.applySingleLook(look, to: workspace.selectedTargets)
             }
 
             if let whole {

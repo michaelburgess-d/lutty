@@ -315,7 +315,9 @@ enum TimelyTipEngine {
             case .rememberTweaks:
                 workspace.beginPaletteJump(.personalAuto, page: .looks)
             case .findMoments:
-                if workspace.isVideo {
+                if workspace.isVideo, workspace.activeTabPolicy.isVisible(.video) {
+                    workspace.openInspectorSection("media.moments")
+                } else if workspace.isVideo {
                     workspace.openInspectorSection("timeline")
                 } else {
                     workspace.beginPaletteJump(.mediaFilter, page: .media)

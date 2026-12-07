@@ -278,8 +278,14 @@ extension Workspace {
         page == .unify && composeSection == .composite
     }
 
-    /// Switches to Compose › Composite and opens `url` in Single-Recording Composite region detection (Plan 81).
+    /// Switches to Compose › Composite and opens `url` in Single-Recording Composite region detection (Plan 81),
+    /// or spawns an unsaved Talk & Composite scratch project carrying over `url`'s edits when the active project
+    /// does not include Composite (`Plan 109`).
     func openInComposite(_ url: URL) {
+        guard activeTabPolicy.isVisible(.composite) else {
+            Task { await spawnScratchProjectFromSelection(kind: .composite, urls: [url]) }
+            return
+        }
         openCompositeTab()
         record.composite.newFromSingleRecording(url: url)
     }

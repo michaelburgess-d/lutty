@@ -3,168 +3,36 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Workflows inspector (`UX-108`, plan 57 E, plan 63). The shared preview stage on the left shows the current source
-/// media (or `WorkflowNodeCanvas` in Graph mode) above the shared tray. A pinned Run primary action header sits above
-/// task-ordered disclosures: Workflow, Record Steps, Save, Run, Library, and Last Run.
-struct AutomationPanel: View {
+/// Pinned UXP-2 Run primary action header for Workflows (`UX-108`, Plan 116 §2.2).
+/// Mounted inside `AutomationPanel` when `showsPinnedHeader` is true, or pinned above the scroll view in `WorkspacePane`.
+struct WorkflowsPrimaryActionHeader: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var automation: AutomationWorkspace
-    @ObservedObject private var tutorials: GuidedTutorials
     @ObservedObject private var models: ModelStoreController
-    @Environment(\.luttyStartingSectionState) private var startingState
 
     init(workspace: Workspace, automation: AutomationWorkspace) {
         self.workspace = workspace
         self.automation = automation
-        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
         _models = ObservedObject(wrappedValue: workspace.models)
     }
-
-    private var workflowsStartingSectionState: LuttyStartingSectionState {
-        var state = startingState
-        state.workflowsPreferredSectionID = automation.preferredStartingSectionID
-        return state
-    }
-
-    var body: some View {
-        Group {
-            // section-inventory: header
-            pinnedRunHeader
-
-            LuttyDisclosure("Workflow", id: "workflows.workflow", detail: workflowDetail) {
-                LuttySegments(
-                    title: "Workflow View",
-                    selection: $automation.viewMode,
-                    choices: WorkflowViewMode.allCases.map { .init($0, $0.title) },
-                    showsTitle: true,
-                    symbol: { $0.symbol },
-                    detail: { mode in
-                        switch mode {
-                        case .list: "Show workflow steps as an ordered list in the inspector."
-                        case .graph: "Show and connect workflow nodes on the interactive canvas."
-                        }
-                    }
-                )
-                .paletteTarget(.workflowGraph)
-                draftHeader
-                recordingStatus
-                if automation.viewMode == .list {
-                    if automation.draft.hasBranchingGraph {
-                        graphListTree
-                        let graphNodes = automation.draft.effectiveGraph.nodes
-                        if !graphNodes.contains(where: { if case .audioMatch = $0.kind { return true }; return false }) {
-                            audioMatchSteps
-                        }
-                        if !graphNodes.contains(where: { if case .unify = $0.kind { return true }; return false }) {
-                            unifySteps
-                        }
-                        if !graphNodes.contains(where: { if case .composite = $0.kind { return true }; return false }) {
-                            compositeSteps
-                        }
-                    } else {
-                        steps
-                        audioMatchSteps
-                        unifySteps
-                        compositeSteps
-                    }
-                } else {
-                    graphModeSummary
-                }
-            }
-            .paletteTarget(.workflowSteps)
-            if automation.viewMode == .graph {
-                LuttyDisclosure(nodeInspectorSectionTitle, id: "workflows.nodeInspector", detail: selectedNodeDetail,
-                                revealed: automation.selectedNodeID != nil) {
-                    WorkflowNodeInspectorView(workspace: workspace, automation: automation)
-                }
-                LuttyDisclosure("Node Palette", id: "workflows.nodePalette") {
-                    WorkflowNodePaletteView(workspace: workspace, automation: automation)
-                }
-            }
-            // A tutorial step on a control inside a section holds that section open.
-            LuttyDisclosure("Record Steps", id: "workflows.record", detail: recordDetail,
-                            revealed: tutorials.expected == .record) { recording }
-            LuttyDisclosure("Save", id: "workflows.save", detail: saveDetail,
-                            revealed: tutorials.expected == .saveWorkflow) { saving }
-            LuttyDisclosure("Run", id: "workflows.run", detail: runDetail,
-                            revealed: tutorials.expected == .runWorkflow) { runControls }
-            LuttyDisclosure("Library", id: "workflows.library", detail: libraryDetail) { library }
-            LuttyDisclosure("Last Run", id: "workflows.lastRun", detail: lastRunDetail) {
-                lastRunContent
-            }
-            .paletteTarget(.workflowLastRun)
-        }
-        .foregroundStyle(LuttyTheme.primary)
-        .environment(\.luttyStartingSectionState, workflowsStartingSectionState)
-        .onAppear {
-            if automation.onGraphDraftMutated == nil {
-                let ws = workspace
-                automation.onGraphDraftMutated = { [weak ws] in
-                    ws?.lastCommandNotice = nil
-                }
-            }
-            automation.clampRunScope(for: workspace.activeTabPolicy)
-        }
-        .onChange(of: workspace.activeTabPolicy) { _, policy in
-            automation.clampRunScope(for: policy)
-        }
-        .task {
-            await models.refreshIfNeeded()
-        }
-    }
-
-    private var workflowDetail: String? {
-        let count = automation.draft.actionableCount
-        if count == 0 { return "Empty" }
-        let unit = count == 1 ? "step" : "steps"
-        if automation.draft.hasBranchingGraph {
-            return "Branched · \(count) \(unit)"
-        }
-        return "\(count) \(unit)"
-    }
-
-    private var recordDetail: String? {
-        guard isRecording else { return nil }
-        let captured = max(automation.recordingCapturedCount, automation.draft.actionableCount)
-        return "Recording · \(captured)"
-    }
-
-    private var saveDetail: String? {
-        guard automation.loaded, automation.draft.actionableCount > 0 else { return nil }
-        return automation.unsaved ? "Unsaved changes" : "Saved"
-    }
-
-    private var runDetail: String? {
-        workspace.workflowScopeLabel(automation.runScope)
-    }
-
-    private var libraryDetail: String? {
-        automation.saved.isEmpty ? nil : "\(automation.saved.count) saved"
-    }
-
-    private var nodeInspectorSectionTitle: String {
-        guard let id = automation.selectedNodeID,
-              let node = automation.draft.effectiveGraph.node(id: id) else {
-            return "Node Inspector"
-        }
-        return node.inspectorMastheadTitle
-    }
-
-    private var selectedNodeDetail: String? {
-        guard let id = automation.selectedNodeID,
-              let node = automation.draft.effectiveGraph.node(id: id) else { return nil }
-        return node.enabled ? nil : "Skipped"
-    }
-
-    private var lastRunDetail: String? {
-        automation.lastRunHeaderDetail
-    }
-
-    // MARK: Pinned Run Primary Action Header (UXP-2, UX-108)
 
     private struct RunBlocker {
         let label: String
         let fix: (() -> Void)?
+    }
+
+    private var isRecording: Bool {
+        automation.recordingAsset != nil || automation.recordingUnify || automation.recordingComposite
+    }
+
+    private var runsOnFiles: Bool { automation.draft.runsOnFiles }
+
+    private var busyReason: String? {
+        guard automation.loaded else { return nil }
+        if automation.running { return "Wait for the running workflow to finish." }
+        if isRecording { return "Pause recording first." }
+        if !automation.canEdit { return "Wait for the workflow to finish saving or processing steps." }
+        return nil
     }
 
     /// Evaluates missing downloadable ML models for the active draft and run scope (`UX-215`).
@@ -173,6 +41,7 @@ struct AutomationPanel: View {
         let targetCount: Int = switch automation.runScope {
         case .current: workspace.selection == nil ? 0 : 1
         case .selected: workspace.workflowTargets(for: .selected).count
+        case .picked: workspace.workflowTargets(for: .picked).count
         case .shown: workspace.workflowTargets(for: .shown).count
         case .unifyReel: workspace.workflowTargets(for: .unifyReel).count
         case .compositeProject: 0
@@ -186,7 +55,7 @@ struct AutomationPanel: View {
         )
     }
 
-    private var pinnedRunHeader: some View {
+    var body: some View {
         let allowedScopes = automation.allowedRunScopes(for: workspace.activeTabPolicy)
         let scopeChoices = allowedScopes.map { scope in
             LuttyChoice(scope, workspace.workflowScopeLabel(scope))
@@ -211,18 +80,10 @@ struct AutomationPanel: View {
             return nil
         }()
 
-        return Group {
+        Group {
             if automation.running {
                 VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                    LuttyPicker(
-                        "Run Scope",
-                        selection: $automation.runScope,
-                        choices: scopeChoices,
-                        showsTitle: true
-                    )
-                    .disabled(true)
-                    .accessibilityIdentifier("lutty.workflows.runScope")
-
+                    scopeRow(choices: scopeChoices, disabled: true)
                     runningProgressBar
                 }
             } else {
@@ -236,14 +97,7 @@ struct AutomationPanel: View {
                     executeCurrentScope(purpose: .apply)
                 }
                 .topAccessory {
-                    LuttyPicker(
-                        "Run Scope",
-                        selection: $automation.runScope,
-                        choices: scopeChoices,
-                        showsTitle: true
-                    )
-                    .disabled(automation.running || scopeChoices.isEmpty)
-                    .accessibilityIdentifier("lutty.workflows.runScope")
+                    scopeRow(choices: scopeChoices, disabled: automation.running || scopeChoices.isEmpty)
                 }
                 .trailingActions {
                     LuttyIconButton(
@@ -271,6 +125,61 @@ struct AutomationPanel: View {
         .padding(.bottom, 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.workflows.runHeader")
+        .onAppear {
+            automation.clampRunScope(for: workspace.activeTabPolicy)
+        }
+        .onChange(of: workspace.activeTabPolicy) { _, policy in
+            automation.clampRunScope(for: policy)
+        }
+        .task {
+            await models.refreshIfNeeded()
+        }
+    }
+
+    private func scopeRow(choices: [LuttyChoice<WorkflowRunScope>], disabled: Bool) -> some View {
+        let counts = workspace.fileScopeCounts
+        return HStack(spacing: 6) {
+            LuttyPicker(
+                "Run Scope",
+                selection: $automation.runScope,
+                choices: choices,
+                showsTitle: true
+            )
+            .disabled(disabled)
+            .accessibilityIdentifier("lutty.workflows.runScope")
+
+            if automation.runScope.runsOnFiles {
+                LuttyTitleMenu(
+                    "Select…",
+                    detail: "Adjust selected files or reveal the media tray.",
+                    accessibilityLabel: "Adjust selection"
+                ) {
+                    Button("Select Shown (\(counts.shown))", action: workspace.selectShown)
+                        .disabled(workspace.visibleMedia.isEmpty)
+                    Button("Select Picks (\(counts.picked))", action: workspace.selectPicks)
+                        .disabled(counts.picked == 0)
+                    Button("Select All (\(counts.total))") {
+                        workspace.batchSelection = Set(workspace.media)
+                    }
+                    .disabled(workspace.media.isEmpty || counts.selected == counts.total)
+                    Button("Clear Selection", action: workspace.clearSelection)
+                        .disabled(counts.selected == 0)
+                    Divider()
+                    Button("Adjust Selection in Media") {
+                        workspace.page = .media
+                        LuttySectionRegistry.open("media.selection")
+                    }
+                    if workspace.columnRegions.selectorCollapsed {
+                        Button("Show Media Tray") {
+                            workspace.showLayoutRegion(.selector)
+                        }
+                    }
+                }
+                .fixedSize()
+                .disabled(disabled)
+                .accessibilityIdentifier("lutty.workflows.adjustSelection")
+            }
+        }
     }
 
     @ViewBuilder private var runningProgressBar: some View {
@@ -338,16 +247,19 @@ struct AutomationPanel: View {
                 return fileScopeOnlySetStepsBlocker
             }
             if workspace.batchSelection.isEmpty {
-                if workspace.activeTabPolicy.isVisible(.batch) {
-                    return RunBlocker(label: "Select files first — Batch › Selection") {
-                        workspace.page = .batch
-                        LuttySectionRegistry.open("batch.selection")
-                    }
-                } else {
-                    return RunBlocker(label: "Select files first — Media › Selection") {
-                        workspace.page = .media
-                        LuttySectionRegistry.open("media.selection")
-                    }
+                return RunBlocker(label: "Select files first — Media › Selection") {
+                    workspace.page = .media
+                    LuttySectionRegistry.open("media.selection")
+                }
+            }
+        case .picked:
+            if !runsOnFiles {
+                return fileScopeOnlySetStepsBlocker
+            }
+            if workspace.fileScopeCounts.picked == 0 {
+                return RunBlocker(label: "Mark files as Pick first — Media") {
+                    workspace.page = .media
+                    LuttySectionRegistry.open("media.library")
                 }
             }
         case .shown:
@@ -407,6 +319,11 @@ struct AutomationPanel: View {
             guard !urls.isEmpty else { return }
             automation.noteExternalWorkflowRunStarted()
             workspace.runAutomation(automation.draft, on: urls, purpose: purpose)
+        case .picked:
+            let urls = workspace.workflowTargets(for: .picked)
+            guard !urls.isEmpty else { return }
+            automation.noteExternalWorkflowRunStarted()
+            workspace.runAutomation(automation.draft, on: urls, purpose: purpose)
         case .shown:
             let urls = workspace.workflowTargets(for: .shown)
             guard !urls.isEmpty else { return }
@@ -423,6 +340,162 @@ struct AutomationPanel: View {
             }
             workspace.runCompositeAutomation(automation.draft, purpose: purpose)
         }
+    }
+}
+
+/// Workflows inspector (`UX-108`, plan 57 E, plan 63, Plan 116 §2.2). The shared preview stage on the left shows the current source
+/// media (or `WorkflowNodeCanvas` in Graph mode) above the shared tray. A pinned Run primary action header sits above
+/// task-ordered disclosures: Workflow, Record Steps, Save, Library, and Last Run.
+struct AutomationPanel: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var automation: AutomationWorkspace
+    @ObservedObject private var tutorials: GuidedTutorials
+    @ObservedObject private var models: ModelStoreController
+    var showsPinnedHeader: Bool = true
+    @Environment(\.luttyStartingSectionState) private var startingState
+
+    init(workspace: Workspace, automation: AutomationWorkspace, showsPinnedHeader: Bool = true) {
+        self.workspace = workspace
+        self.automation = automation
+        self.showsPinnedHeader = showsPinnedHeader
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+        _models = ObservedObject(wrappedValue: workspace.models)
+    }
+
+    private var workflowsStartingSectionState: LuttyStartingSectionState {
+        var state = startingState
+        state.workflowsPreferredSectionID = automation.preferredStartingSectionID
+        return state
+    }
+
+    var body: some View {
+        Group {
+            // section-inventory: header
+            if showsPinnedHeader {
+                WorkflowsPrimaryActionHeader(workspace: workspace, automation: automation)
+            }
+
+            LuttyDisclosure("Workflow", id: "workflows.workflow", detail: workflowDetail) {
+                LuttySegments(
+                    title: "Workflow View",
+                    selection: $automation.viewMode,
+                    choices: WorkflowViewMode.allCases.map { .init($0, $0.title) },
+                    showsTitle: true,
+                    symbol: { $0.symbol },
+                    detail: { mode in
+                        switch mode {
+                        case .list: "Show workflow steps as an ordered list in the inspector."
+                        case .graph: "Show and connect workflow nodes on the interactive canvas."
+                        }
+                    }
+                )
+                .paletteTarget(.workflowGraph)
+                draftHeader
+                recordingStatus
+                if automation.viewMode == .list {
+                    if automation.draft.hasBranchingGraph {
+                        graphListTree
+                        let graphNodes = automation.draft.effectiveGraph.nodes
+                        if !graphNodes.contains(where: { if case .audioMatch = $0.kind { return true }; return false }) {
+                            audioMatchSteps
+                        }
+                        if !graphNodes.contains(where: { if case .unify = $0.kind { return true }; return false }) {
+                            unifySteps
+                        }
+                        if !graphNodes.contains(where: { if case .composite = $0.kind { return true }; return false }) {
+                            compositeSteps
+                        }
+                    } else {
+                        steps
+                        audioMatchSteps
+                        unifySteps
+                        compositeSteps
+                    }
+                } else {
+                    graphModeSummary
+                }
+            }
+            .paletteTarget(.workflowSteps)
+            if automation.viewMode == .graph {
+                LuttyDisclosure(nodeInspectorSectionTitle, id: "workflows.nodeInspector", detail: selectedNodeDetail,
+                                revealed: automation.selectedNodeID != nil) {
+                    WorkflowNodeInspectorView(workspace: workspace, automation: automation)
+                }
+                LuttyDisclosure("Node Palette", id: "workflows.nodePalette") {
+                    WorkflowNodePaletteView(workspace: workspace, automation: automation)
+                }
+            }
+            // A tutorial step on a control inside a section holds that section open.
+            LuttyDisclosure("Record Steps", id: "workflows.record", detail: recordDetail,
+                            revealed: tutorials.expected == .record) { recording }
+            LuttyDisclosure("Save", id: "workflows.save", detail: saveDetail,
+                            revealed: tutorials.expected == .saveWorkflow) { saving }
+            LuttyDisclosure("Library", id: "workflows.library", detail: libraryDetail) { library }
+            LuttyDisclosure("Last Run", id: "workflows.lastRun", detail: lastRunDetail) {
+                lastRunContent
+            }
+            .paletteTarget(.workflowLastRun)
+        }
+        .foregroundStyle(LuttyTheme.primary)
+        .environment(\.luttyStartingSectionState, workflowsStartingSectionState)
+        .onAppear {
+            if automation.onGraphDraftMutated == nil {
+                let ws = workspace
+                automation.onGraphDraftMutated = { [weak ws] in
+                    ws?.lastCommandNotice = nil
+                }
+            }
+            automation.clampRunScope(for: workspace.activeTabPolicy)
+        }
+        .onChange(of: workspace.activeTabPolicy) { _, policy in
+            automation.clampRunScope(for: policy)
+        }
+        .task {
+            await models.refreshIfNeeded()
+        }
+    }
+
+    private var workflowDetail: String? {
+        let count = automation.draft.actionableCount
+        if count == 0 { return "Empty" }
+        let unit = count == 1 ? "step" : "steps"
+        if automation.draft.hasBranchingGraph {
+            return "Branched · \(count) \(unit)"
+        }
+        return "\(count) \(unit)"
+    }
+
+    private var recordDetail: String? {
+        guard isRecording else { return nil }
+        let captured = max(automation.recordingCapturedCount, automation.draft.actionableCount)
+        return "Recording · \(captured)"
+    }
+
+    private var saveDetail: String? {
+        guard automation.loaded, automation.draft.actionableCount > 0 else { return nil }
+        return automation.unsaved ? "Unsaved changes" : "Saved"
+    }
+
+    private var libraryDetail: String? {
+        automation.saved.isEmpty ? nil : "\(automation.saved.count) saved"
+    }
+
+    private var nodeInspectorSectionTitle: String {
+        guard let id = automation.selectedNodeID,
+              let node = automation.draft.effectiveGraph.node(id: id) else {
+            return "Node Inspector"
+        }
+        return node.inspectorMastheadTitle
+    }
+
+    private var selectedNodeDetail: String? {
+        guard let id = automation.selectedNodeID,
+              let node = automation.draft.effectiveGraph.node(id: id) else { return nil }
+        return node.enabled ? nil : "Skipped"
+    }
+
+    private var lastRunDetail: String? {
+        automation.lastRunHeaderDetail
     }
 
     // MARK: Workflow section
@@ -486,9 +559,6 @@ struct AutomationPanel: View {
             parts.append("\(draft.composite.count) Composite \(draft.composite.count == 1 ? "step" : "steps")")
         }
         if draft.requiresVideo { parts.append("needs video") }
-        if workspace.activeTabPolicy.isVisible(.batch), let id = savedDraftID, automation.batchWorkflowID == id {
-            parts.append("chosen in Batch")
-        }
         return parts.joined(separator: ", ")
     }
 
@@ -890,10 +960,7 @@ struct AutomationPanel: View {
                              ?? "Could not read the workflow library. Changes cannot be saved.")
             }
             if automation.saved.isEmpty {
-                LuttyRowNote(workspace.activeTabPolicy.isVisible(.batch)
-                             ? "No saved workflows yet. Record edits on one file, save them, then run them on other files "
-                                 + "or use them in Batch."
-                             : "No saved workflows yet. Record edits on one file, save them, then run them on other files.")
+                LuttyRowNote("No saved workflows yet. Record edits on one file, save them, then run them on other files.")
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(automation.saved) { savedRow($0) }
@@ -979,9 +1046,6 @@ struct AutomationPanel: View {
         if workflow.hasAudioMatchSteps { parts.append("Match Audio") }
         if workflow.hasUnifySteps { parts.append("Reel") }
         if workflow.hasCompositeSteps { parts.append("Composite") }
-        if workspace.activeTabPolicy.isVisible(.batch), automation.batchWorkflowID == workflow.id {
-            parts.append("Chosen in Batch")
-        }
         if automation.draft.id == workflow.id { parts.append(automation.unsaved ? "Open, edited" : "Open") }
         return parts
     }
@@ -1059,13 +1123,12 @@ struct AutomationPanel: View {
         }
     }
 
-    // Save: Save, Batch › Apply checkbox, and Manage… with unified disabled reasons (`UX-108`, `UXP-9`).
+    // Save: Save and Manage… with unified disabled reasons (`UX-108`, `UXP-9`, Plan 116 §2.2).
 
     @ViewBuilder private var saving: some View {
         let exportAvail = automation.manageExportAvailability
         let revertAvail = automation.manageRevertAvailability
         let removeAvail = automation.manageRemoveAvailability
-        let batchOfferUnavailable = automation.draft.actionableCount > 0 && !automation.draft.runsOnFiles
 
         HStack(spacing: 8) {
             LuttyIconButton(title: "Save", systemImage: "checkmark", detail: "Save this workflow to the library.",
@@ -1093,25 +1156,7 @@ struct AutomationPanel: View {
             }
         }
 
-        if workspace.activeTabPolicy.isVisible(.batch) {
-            Toggle(
-                "Also offer it in Batch › Apply",
-                isOn: Binding(
-                    get: { automation.offerDraftInBatchOnSave },
-                    set: { automation.setOfferDraftInBatch($0) }
-                )
-            )
-            .toggleStyle(.checkbox)
-            .font(LuttyTheme.secondaryFont)
-            .disabled(!automation.canEdit || automation.running || batchOfferUnavailable)
-            .accessibilityIdentifier("lutty.workflows.offerInBatch")
-
-            if batchOfferUnavailable {
-                LuttyRowNote("Batch applies file steps. This workflow only changes Reel or Composite.")
-            } else if let reason = saveReason {
-                LuttyRowNote(reason)
-            }
-        } else if let reason = saveReason {
+        if let reason = saveReason {
             LuttyRowNote(reason)
         }
     }
@@ -1122,42 +1167,6 @@ struct AutomationPanel: View {
         if isRecording { return "Pause recording to save." }
         return "This workflow has unsaved changes."
     }
-
-    // Run: consequence line + quick navigation links (primary Preview & Apply live in the pinned UXP-2 header).
-
-    @ViewBuilder private var runControls: some View {
-        let hasBatch = workspace.activeTabPolicy.isVisible(.batch)
-        LuttyRowNote(runConsequenceLine)
-        HStack(spacing: LuttyTheme.controlSpacing) {
-            Button("Adjust selection") {
-                if hasBatch {
-                    workspace.page = .batch
-                    LuttySectionRegistry.open("batch.selection")
-                } else {
-                    workspace.page = .media
-                    LuttySectionRegistry.open("media.selection")
-                }
-            }
-            .buttonStyle(LuttyLinkButtonStyle())
-            .optionTooltip(
-                "Adjust Selection",
-                detail: hasBatch
-                    ? "Open Batch › Selection to choose files for Selected files scope."
-                    : "Open Media › Selection to choose files for Selected files scope."
-            )
-
-            if automation.draft.actionableCount > 0 && automation.viewMode == .list {
-                Button("Open Graph") {
-                    automation.viewMode = .graph
-                }
-                .buttonStyle(LuttyLinkButtonStyle(quiet: true))
-                .optionTooltip("Open Graph", detail: "Open Graph mode to inspect branches and run Preview Flow.")
-            }
-        }
-    }
-
-    /// The draft has steps or graph nodes that run on files.
-    private var runsOnFiles: Bool { automation.draft.runsOnFiles }
 
     private func beginRecording(at index: Int? = nil) {
         if let selected = workspace.selection { workspace.beginWorkflowRecording(on: selected, at: index) }

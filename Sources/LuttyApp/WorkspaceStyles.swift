@@ -123,6 +123,7 @@ struct StyleAutoReport: Equatable {
     let asset: URL
     let estimate: StyleAutoEstimate
     let controls: Set<StyleAutoControl>
+    var appliedBias: AutoBias? = nil
 
     /// Notes for the controls this run changed, in slider order.
     var notes: [StyleAutoEstimate.Note] {
@@ -596,13 +597,16 @@ extension Workspace {
         let engine = previewEngine
         let time: Double? = isVideo ? playhead : nil
         let label = Self.styleAutoLabel(controls)
+        let supportedInput = settings.input.supported(for: asset)
         styleAutoRunning = true
         status = "Measuring the picture for \(label)…"
         styleAutoTask = Task { [weak self] in
-            let work = Task.detached(priority: .userInitiated) {
-                try await engine.estimateStyleControls(source: asset, grade: settings, method: method, editedTime: time)
+            let work = Task.detached(priority: .userInitiated) { () async throws -> (StyleAutoEstimate, AutoBias?) in
+                let estimate = try await engine.estimateStyleControls(source: asset, grade: settings, method: method, editedTime: time)
+                let bias = await Workspace.resolveAutoBias(for: asset, input: supportedInput)
+                return (estimate, bias)
             }
-            let outcome: Result<StyleAutoEstimate, Error>
+            let outcome: Result<(StyleAutoEstimate, AutoBias?), Error>
             do {
                 outcome = .success(try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() })
             } catch {
@@ -615,14 +619,18 @@ extension Workspace {
             switch outcome {
             case .failure(let error):
                 self.status = error.localizedDescription
-            case .success(let estimate):
+            case .success(let (estimate, autoBias)):
                 guard self.grade.picture == settings.picture else {
                     self.status = "Kept your newer Adjustments edit."
                     return
                 }
-                self.styleAutoReport = StyleAutoReport(asset: asset, estimate: estimate, controls: controls)
+                self.styleAutoReport = StyleAutoReport(asset: asset, estimate: estimate, controls: controls, appliedBias: autoBias)
                 var next = self.grade
-                next.picture = estimate.applying(to: next.picture, controls: controls)
+                let rawPicture = estimate.applying(to: next.picture, controls: controls, autoBias: nil)
+                next.picture = estimate.applying(to: next.picture, controls: controls, autoBias: autoBias)
+                if !self.personalAutoIsOn {
+                    self.personalAutoBaselines[asset] = PersonalAutoBaseline(picture: rawPicture, fromEnabling: true)
+                }
                 guard next.picture != self.grade.picture else {
                     self.status = "\(label) (\(method.title)) found nothing to change."
                     return
@@ -630,7 +638,8 @@ extension Workspace {
                 self.recordedStyleAuto = (method, controls)
                 self.edit(label, scope: .styles, grade: next)
                 self.recordedStyleAuto = nil
-                self.status = "\(label) (\(method.title)) applied. Undo restores the previous values."
+                let tweaksSuffix = autoBias != nil ? " + my tweaks" : ""
+                self.status = "\(label) (\(method.title)\(tweaksSuffix)) applied. Undo restores the previous values."
             }
         }
     }

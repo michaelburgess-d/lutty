@@ -212,6 +212,7 @@ private struct WorkspaceBackgroundWatchers: View {
             WorkspaceSelectionTaskWatcher(workspace: workspace)
             WorkspaceStabilisationTaskWatcher(workspace: workspace)
             WorkspaceExportPreviewTaskWatcher(workspace: workspace)
+            WorkspaceProjectExportHandoffWatcher(workspace: workspace)
         }
         .frame(width: 0, height: 0)
         .allowsHitTesting(false)
@@ -271,6 +272,67 @@ private struct WorkspaceExportPreviewTaskWatcher: View {
     var body: some View {
         Color.clear
             .task(id: workspace.exportPreviewKey) { await workspace.refreshExportPreview() }
+    }
+}
+
+/// Observes `.reel` and `.composite` export completions even when the user switches away from the Export tab,
+/// routing them through `Workspace`'s unified post-export handoff helper (sidecar, Reel Cover JPEG,
+/// `lastCompletedExportOutputs`, and `copyCaptionAfterExport`, Plan 117 §2.5).
+private struct WorkspaceProjectExportHandoffWatcher: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        ZStack {
+            if workspace.unifyLoaded {
+                UnifyExportCompletionObserver(workspace: workspace, unify: workspace.unify)
+            }
+            if let composite = workspace.loadedRecord?.composite {
+                CompositeExportCompletionObserver(workspace: workspace, composite: composite)
+            }
+        }
+    }
+}
+
+private struct UnifyExportCompletionObserver: View {
+    let workspace: Workspace
+    @ObservedObject var unify: UnifyWorkspace
+    @StateObject private var tracker = HandledSet()
+
+    @MainActor
+    private final class HandledSet: ObservableObject {
+        var ids: Set<UUID> = []
+    }
+
+    var body: some View {
+        let completedIDs = unify.exports.compactMap { $0.state == .completed ? $0.id : nil }
+        Color.clear
+            .onChange(of: completedIDs) { _, _ in
+                for item in unify.exports where item.state == .completed {
+                    if tracker.ids.insert(item.id).inserted {
+                        workspace.handleCompletedReelExport(output: item.output)
+                    }
+                }
+            }
+    }
+}
+
+private struct CompositeExportCompletionObserver: View {
+    let workspace: Workspace
+    @ObservedObject var composite: CompositeWorkspace
+    @StateObject private var tracker = LastURLBox()
+
+    @MainActor
+    private final class LastURLBox: ObservableObject {
+        var handledURL: URL?
+    }
+
+    var body: some View {
+        Color.clear
+            .onChange(of: composite.lastExportURL) { _, nextURL in
+                guard let nextURL, !composite.isExporting, tracker.handledURL != nextURL else { return }
+                tracker.handledURL = nextURL
+                workspace.handleCompletedCompositeExport(output: nextURL)
+            }
     }
 }
 
@@ -549,7 +611,7 @@ private struct FileMenuCommands: View {
             }()
             let quickExportKindBlocker: ActionAvailability = switch projectKind {
             case .mediaEdit:
-                .when(workspace.selection != nil, item: "Quick Export", requirement: "select media first")
+                .from(disabledReason: workspace.exportHeaderBlockedReason?.detail)
             case .reel:
                 .when(workspace.unifyLoaded && workspace.unify.canRender,
                       disabledReason: "Add photos or clips in Reel before exporting.")
@@ -567,11 +629,7 @@ private struct FileMenuCommands: View {
             ])
             let quickExportEnabledDetail: String = switch projectKind {
             case .mediaEdit:
-                if workspace.workflow.lastExport != nil {
-                    "Export using \(quickExportTitle) · \(workspace.quickExportDestinationLabel)."
-                } else {
-                    "Open Export to confirm preset and destination before exporting."
-                }
+                "Export using this project’s live Export settings · \(workspace.quickExportDestinationLabel)."
             case .reel:
                 "Export the active Reel using this project’s saved Export settings."
             case .composite:
@@ -906,10 +964,14 @@ private struct MediaMenuCommands: View {
                 .when(workspace.selection != nil && workspace.isVideo && workspace.duration > 0,
                       disabledReason: "Needs a selected video clip."),
             ])
-            Button("Save Frame…", action: workspace.saveCurrentFrame)
+            Button("Save Frame to Exports", action: workspace.saveCurrentFrameToExports)
                 .menuShortcut(.grabFrame, in: settings.shortcuts)
                 .disabled(saveFrameAvailability.isDisabled)
-                .help(saveFrameAvailability.tooltip(whenEnabled: "Save the current video frame to disk at full resolution."))
+                .help(saveFrameAvailability.tooltip(whenEnabled: "Save the current graded video frame directly to the project's Exports folder."))
+
+            Button("Save Frame As…", action: workspace.saveCurrentFrame)
+                .disabled(saveFrameAvailability.isDisabled)
+                .help(saveFrameAvailability.tooltip(whenEnabled: "Save the current graded video frame to a chosen location at full resolution."))
 
             let copyFrameAvailability = ActionAvailability.firstBlocker([
                 loaded,
@@ -917,10 +979,15 @@ private struct MediaMenuCommands: View {
                 .when(workspace.selection != nil && workspace.isVideo && workspace.duration > 0,
                       disabledReason: "Needs a selected video clip."),
             ])
-            Button("Copy Frame", action: workspace.copyCurrentFrame)
+            Button("Copy Graded Frame", action: workspace.copyCurrentFrame)
                 .menuShortcut(.copyFrame, in: settings.shortcuts)
                 .disabled(copyFrameAvailability.isDisabled)
-                .help(copyFrameAvailability.tooltip(whenEnabled: "Copy the current video frame to the clipboard at full resolution."))
+                .help(copyFrameAvailability.tooltip(whenEnabled: "Copy the current graded video frame to the clipboard at full resolution."))
+
+            Button("Set Playhead as Reel Cover", action: workspace.setReelCoverToPlayhead)
+                .menuShortcut(.setReelCover, in: settings.shortcuts)
+                .disabled(saveFrameAvailability.isDisabled)
+                .help(saveFrameAvailability.tooltip(whenEnabled: "Use the current playhead frame as this clip's Instagram Reel Cover image."))
 
             let enhanceAvailability = ActionAvailability.firstBlocker([
                 loaded,

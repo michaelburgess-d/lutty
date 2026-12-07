@@ -12,6 +12,8 @@ enum Page: String, CaseIterable {
     case looks = "Styles"
     case touchUp = "TouchUp"
     case picture = "Picture"
+    case video = "Video"
+    case videoEffects = "Video Effects"
     case audio = "Audio"
     case text = "Text"
     case export = "Export"
@@ -31,6 +33,7 @@ enum Page: String, CaseIterable {
     var railPage: Page {
         switch self {
         case .looks, .touchUp, .picture: .looks
+        case .video, .videoEffects, .audio: .video
         case .automation: .batch
         case .updates: .help
         default: self
@@ -40,6 +43,7 @@ enum Page: String, CaseIterable {
     var sectionPages: [Page] {
         switch railPage {
         case .looks: [.looks, .touchUp, .picture]
+        case .video: [.video, .videoEffects, .audio]
         case .batch: [.batch, .automation]
         case .help: [.help, .updates]
         default: []
@@ -52,6 +56,8 @@ enum Page: String, CaseIterable {
         switch self {
         case .looks: "Styles"
         case .picture: "Frame"
+        case .video: "Video"
+        case .videoEffects: "Effects"
         case .unify: "Compose"
         case .generation: "Cloud AI"
         default: rawValue
@@ -80,6 +86,8 @@ enum Page: String, CaseIterable {
         case .looks: "Look"
         case .touchUp: "TouchUp"
         case .picture: "Frame"
+        case .video: "Edit"
+        case .videoEffects: "Effects"
         case .generation: "Cloud AI"
         default: rawValue
         }
@@ -90,7 +98,10 @@ enum Page: String, CaseIterable {
         switch self {
         case .looks: "Look, styles, masks and colour adjustments"
         case .touchUp: "TouchUp, retouch and depth effects"
-        case .picture: "Frame, crop, perspective and stabilisation"
+        case .picture: "Frame, crop, perspective and lens correction"
+        case .video: "Edit, cuts, speed, transitions and moments"
+        case .videoEffects: "Effects, clip motion, video FX, stabilisation and frame processing"
+        case .audio: "Audio, loudness, clean-up and stereo equaliser"
         case .generation: "Cloud AI, generate or Cloud Edit media via OpenRouter"
         case .automation: "Workflows, record and run saved workflows"
         case .updates: "Updates, what is new in each release"
@@ -104,6 +115,8 @@ enum Page: String, CaseIterable {
         case .looks: "camera.filters"
         case .touchUp: "bandage"
         case .picture: "crop"
+        case .video: "film"
+        case .videoEffects: "wand.and.stars"
         case .audio: "waveform"
         case .text: "textformat"
         case .export: "square.and.arrow.up"
@@ -143,7 +156,9 @@ enum Page: String, CaseIterable {
         case .media: "Browse, filter, and cull photos and videos in the current folder."
         case .looks: "Import, browse, and apply styles, local masks, and colour adjustments to the current file."
         case .touchUp: "Retouch blemishes, clone and repair pixels, and add on-device lens blur or atmospheric depth effects."
-        case .picture: "Crop, straighten, correct perspective and lens distortion, or stabilise the current file."
+        case .picture: "Crop, straighten, and correct perspective and lens distortion on the current file."
+        case .video: "Cut, retime, add transitions and freeze frames, detect shots, and review moments on the current video."
+        case .videoEffects: "Animate clip motion, add creative video FX spans, stabilise camera motion, and configure frame processing."
         case .audio: "Adjust stereo equaliser, levels, loudness normalisation, and voice clean-up on the current clip."
         case .text: "Add and style titles, captions, and watermarks on the current file."
         case .export: "Choose an output preset, framing, and destination to export the current file."
@@ -164,6 +179,7 @@ enum Page: String, CaseIterable {
         switch self {
         case .media: "Media & Cull"
         case .looks: "Styles (Look, TouchUp & Frame)"
+        case .video: "Video (Edit, Effects & Audio)"
         case .record: "Record (Capture & Stream)"
         case .unify: "Compose (Reel & Composite)"
         case .batch: "Batch & Workflows"
@@ -191,6 +207,18 @@ enum Page: String, CaseIterable {
             if hasStyles { return "Styles (Look)" }
             if hasPicture { return "Styles (TouchUp & Frame)" }
             return railTooltipTitle
+        case .video:
+            let names: [String] = [
+                policy.isVisible(.video) ? "Edit" : nil,
+                policy.isVisible(.videoEffects) ? "Effects" : nil,
+                policy.isVisible(.audio) ? "Audio" : nil,
+            ].compactMap { $0 }
+            switch names.count {
+            case 0: return "Video"
+            case 1: return "Video (\(names[0]))"
+            case 2: return "Video (\(names[0]) & \(names[1]))"
+            default: return "Video (Edit, Effects & Audio)"
+            }
         case .record:
             let hasCapture = policy.isVisible(.recordCapture)
             let hasStream = policy.isVisible(.recordStream)
@@ -223,7 +251,9 @@ enum Page: String, CaseIterable {
         case .media:
             "Browse, filter, and cull local photos and videos in the current folder."
         case .looks:
-            "Apply styles, local masks, and colour adjustments (Look), retouch and add depth effects (TouchUp), or crop and stabilise (Frame)."
+            "Apply styles, local masks, and colour adjustments (Look), retouch and add depth effects (TouchUp), or crop and correct perspective (Frame)."
+        case .video:
+            "Cut, retime, and add transitions (Edit), animate motion, FX, and stabilisation (Effects), or adjust equaliser and levels (Audio)."
         case .record:
             "Capture camera, microphone, and screen recordings, or present live on Stream."
         case .unify:
@@ -251,8 +281,21 @@ enum Page: String, CaseIterable {
             let hasPicture = policy.isVisible(.picture)
             if hasStyles && hasPicture { return railDetail }
             if hasStyles { return "Apply styles, local masks, and colour adjustments (Look)." }
-            if hasPicture { return "Retouch and add depth effects (TouchUp), or crop and stabilise (Frame)." }
+            if hasPicture { return "Retouch and add depth effects (TouchUp), or crop and correct perspective (Frame)." }
             return railDetail
+        case .video:
+            let hasEdit = policy.isVisible(.video)
+            let hasEffects = policy.isVisible(.videoEffects)
+            let hasAudio = policy.isVisible(.audio)
+            if hasEdit && hasEffects && hasAudio { return railDetail }
+            var clauses: [String] = []
+            if hasEdit { clauses.append("cut, retime, and add transitions (Edit)") }
+            if hasEffects { clauses.append("animate motion, FX, and stabilisation (Effects)") }
+            if hasAudio { clauses.append("adjust equaliser and levels (Audio)") }
+            guard let first = clauses.first else { return railDetail }
+            let capFirst = first.prefix(1).uppercased() + first.dropFirst()
+            if clauses.count == 1 { return capFirst + "." }
+            return capFirst + ", or " + clauses[1] + "."
         case .record:
             let hasCapture = policy.isVisible(.recordCapture)
             let hasStream = policy.isVisible(.recordStream)
@@ -298,7 +341,10 @@ enum Page: String, CaseIterable {
         switch self {
         case .looks: ["styles", "look", "masks", "colour", "adjustments", "brush", "picture"]
         case .touchUp: ["touchup", "touch up", "retouch", "heal", "clone", "blemish", "depth", "blur", "bokeh", "picture", "styles"]
-        case .picture: ["frame", "framing", "picture", "crop", "straighten", "rotate", "perspective", "lens", "stabilisation", "styles"]
+        case .picture: ["frame", "framing", "picture", "crop", "straighten", "rotate", "perspective", "lens", "styles"]
+        case .video: ["video", "timeline", "cuts", "speed", "ramp", "freeze", "moments", "transitions", "shots", "split"]
+        case .videoEffects: ["video", "effects", "fx", "motion", "keyframes", "ken burns", "stabilisation", "motion blur", "temporal denoise", "frame processing"]
+        case .audio: ["audio", "sound", "equaliser", "loudness", "normalise", "voice", "video"]
         case .generation: ["cloud ai", "cloud edit", "ai", "ai generation", "generate", "openrouter", "clean up", "ai clean up"]
         case .automation: ["automation", "repeat", "workflow"]
         case .record: ["record", "capture", "stream", "camera", "screen recording"]
@@ -317,6 +363,8 @@ enum Page: String, CaseIterable {
         case .looks: "looks"
         case .touchUp: "touchup"
         case .picture: "picture"
+        case .video: "video"
+        case .videoEffects: "video-effects"
         case .generation: "generation"
         case .automation: "automation"
         default: rawValue.lowercased()
@@ -324,17 +372,17 @@ enum Page: String, CaseIterable {
     }
 
     /// Grouped destinations for the Go menu (`UX-023`, `UX-024`): the rail tabs in exact rail order,
-    /// followed by the header sub-pages (`AI Generation`, `TouchUp`, `Frame`, `Workflows`, `Updates`).
+    /// followed by the header sub-pages (`TouchUp`, `Frame`, `Effects`, `Audio`, `Workflows`, `Updates`).
     /// Keeps every `Page` case covered so the Go menu can never drift from the rail or command palette.
     static let goMenuGroups: [[Page]] = [
         // Edit
-        [.media, .looks, .audio, .text],
+        [.media, .looks, .video, .text],
         // Make
         [.record, .unify, .batch, .generation, .export],
         // App (⌘, / ⌘?)
         [.settings, .help],
         // Header sub-pages
-        [.touchUp, .picture, .automation, .updates],
+        [.touchUp, .picture, .videoEffects, .audio, .automation, .updates],
     ]
 
     /// Flat ordered list of all Go menu destinations derived from `goMenuGroups`.
@@ -346,6 +394,8 @@ enum Page: String, CaseIterable {
         case .looks: .stylesTab
         case .touchUp: nil
         case .picture: .pictureTab
+        case .video: nil
+        case .videoEffects: nil
         case .audio: .audioTab
         case .text: .textTab
         case .export: .exportTab

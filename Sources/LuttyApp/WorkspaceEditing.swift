@@ -68,6 +68,10 @@ extension Workspace {
         selectedStyleLayer = nil
         selectedTextOverlay = nil
         selectedTimelineSegment = nil
+        selectedTransitionSectionID = nil
+        selectedVideoFXID = nil
+        videoEditDrillTarget = .clip
+        isEditingTextOnCanvas = false
         styleBrush.enabled = false
         let historySequenceBefore = editHistory.entries.last?.sequence
         edit("Revert Edits", scope: .media, grade: reset, resetCuts: true)
@@ -87,7 +91,7 @@ extension Workspace {
     func addTextOverlay(_ preset: TextPreset) {
         guard selection != nil else { return }
         var overlay = preset.overlay()
-        if preset.kind == .title, isVideo, duration > 0 {
+        if preset.defaultsToTimedOnVideo, isVideo, duration > 0 {
             let start = min(playhead, max(0, duration - 0.05))
             overlay.start = start
             overlay.end = min(duration, start + LuttySettings.shared.titleDefaultDurationSeconds)
@@ -111,6 +115,7 @@ extension Workspace {
         case .media: .media
         case .looks: .styles
         case .touchUp, .picture: .picture
+        case .video, .videoEffects: .timeline
         case .audio: .audio
         case .text: .text
         case .batch: .batch
@@ -461,8 +466,29 @@ extension Workspace {
 
     private func repairEditSelection() {
         repairStyleSelection()
-        if !grade.textOverlays.contains(where: { $0.id == selectedTextOverlay }) { selectedTextOverlay = nil }
+        if !grade.textOverlays.contains(where: { $0.id == selectedTextOverlay }) {
+            selectedTextOverlay = nil
+            isEditingTextOnCanvas = false
+        }
         if !timelineSegments.contains(where: { $0.id == selectedTimelineSegment }) { selectedTimelineSegment = nil }
+        if let transID = selectedTransitionSectionID,
+           !timelineSegments.contains(where: { $0.sectionID == transID }) {
+            selectedTransitionSectionID = nil
+        }
+        if let fxID = selectedVideoFXID,
+           !grade.videoFX.contains(where: { $0.id == fxID }) {
+            selectedVideoFXID = nil
+        }
+        switch videoEditDrillTarget {
+        case .clip:
+            break
+        case .shot(let id):
+            if !timelineSegments.contains(where: { $0.id == id }) { videoEditDrillTarget = .clip }
+        case .transition(let id):
+            if !timelineSegments.contains(where: { $0.sectionID == id }) { videoEditDrillTarget = .clip }
+        case .textOverlay(let id):
+            if !grade.textOverlays.contains(where: { $0.id == id }) { videoEditDrillTarget = .clip }
+        }
         if !grade.retouch.contains(where: { $0.id == selectedRetouchSpot }) { selectedRetouchSpot = nil }
         if !grade.retouchOperations.contains(where: { $0.id == selectedRetouchOperation }) { selectedRetouchOperation = nil }
         syncMatchReferenceSession()
@@ -513,6 +539,56 @@ extension Workspace {
     }
 
     func applyLookToFolder() { applyStyle(to: Set(media)) }
+
+    /// Non-destructively applies a single clicked Style Library look (or clears base looks when `look == nil`)
+    /// onto `targets`, preserving each target's Local Masks, `autoMode`, `autoBias`, and `picture` (Plan 115 §2.2).
+    func applySingleLook(_ look: Cube?, to targets: Set<URL>) {
+        var changes: [EditHistoryChange] = []
+        var grades: [URL: Grade] = [:]
+        let token = look.flatMap(styleToken)
+        for url in targets where url != selection {
+            let original = resolvedGrade(for: url)
+            var decision = original
+            let localMasks = decision.styleLayers.filter(\.isLocalMask)
+            decision.look = nil
+            decision.unresolvedCreativeStyle = nil
+            decision.strength = 1
+            if let look {
+                if let token {
+                    let baseLayer = StyleLayerDecision(
+                        name: look.title,
+                        styleKey: token,
+                        strength: 1,
+                        enabled: true,
+                        mask: .whole
+                    )
+                    decision.styleLayers = [baseLayer] + localMasks
+                    if look.kind != .stock {
+                        decision.layerStyles[token] = look
+                    }
+                } else {
+                    decision.look = look
+                    decision.styleLayers = localMasks
+                }
+            } else {
+                decision.styleLayers = localMasks
+            }
+            let change = EditHistoryChange(media: url, before: original, after: decision)
+            if change.inferredScope != nil {
+                changes.append(change)
+                grades[url] = decision
+            }
+        }
+        guard !changes.isEmpty else {
+            status = look.map { "Selected files already use \($0.title)." } ?? "Selected files already have no base looks."
+            return
+        }
+        let label = look.map { "Apply \($0.title) to Media" } ?? "Clear Base Looks on Media"
+        applyGradeChanges(changes, grades: grades, label: label, scope: .styles)
+        let noun = grades.count == 1 ? "file" : "files"
+        status = look.map { "Applied \($0.title) to \(grades.count) \(noun)." }
+            ?? "Cleared base looks on \(grades.count) \(noun)."
+    }
 
     func applyStyle(to targets: Set<URL>) {
         // Bulk-apply goes through the same portable sanitization as Copy/Paste so it never stamps

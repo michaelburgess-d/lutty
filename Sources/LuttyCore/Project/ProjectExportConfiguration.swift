@@ -43,6 +43,7 @@ public struct MediaEditExportSettings: Codable, Equatable, Sendable {
     public var dpi: Int?
     public var carouselFrame: String
     public var carouselUseGridOrder: Bool
+    public var carouselSplitEnabled: Bool
     public var writeCaptionSidecar: Bool
     public var exportReelCover: Bool
     public var unknownFields: [String: LibraryJSONValue]
@@ -61,6 +62,7 @@ public struct MediaEditExportSettings: Codable, Equatable, Sendable {
         dpi: Int? = nil,
         carouselFrame: String = "Feed 4:5",
         carouselUseGridOrder: Bool = true,
+        carouselSplitEnabled: Bool = false,
         writeCaptionSidecar: Bool = false,
         exportReelCover: Bool = false,
         unknownFields: [String: LibraryJSONValue] = [:]
@@ -78,6 +80,7 @@ public struct MediaEditExportSettings: Codable, Equatable, Sendable {
         self.dpi = dpi
         self.carouselFrame = carouselFrame
         self.carouselUseGridOrder = carouselUseGridOrder
+        self.carouselSplitEnabled = carouselSplitEnabled
         self.writeCaptionSidecar = writeCaptionSidecar
         self.exportReelCover = exportReelCover
         self.unknownFields = unknownFields
@@ -97,6 +100,7 @@ public struct MediaEditExportSettings: Codable, Equatable, Sendable {
         case dpi
         case carouselFrame
         case carouselUseGridOrder
+        case carouselSplitEnabled
         case writeCaptionSidecar
         case exportReelCover
     }
@@ -119,6 +123,7 @@ public struct MediaEditExportSettings: Codable, Equatable, Sendable {
         dpi = try container.decodeIfPresent(Int.self, forKey: .dpi)
         carouselFrame = try container.decodeIfPresent(String.self, forKey: .carouselFrame) ?? defaults.carouselFrame
         carouselUseGridOrder = try container.decodeIfPresent(Bool.self, forKey: .carouselUseGridOrder) ?? defaults.carouselUseGridOrder
+        carouselSplitEnabled = try container.decodeIfPresent(Bool.self, forKey: .carouselSplitEnabled) ?? defaults.carouselSplitEnabled
         writeCaptionSidecar = try container.decodeIfPresent(Bool.self, forKey: .writeCaptionSidecar) ?? defaults.writeCaptionSidecar
         exportReelCover = try container.decodeIfPresent(Bool.self, forKey: .exportReelCover) ?? defaults.exportReelCover
         unknownFields = try projectDecodeUnknownFields(from: decoder, knownKeys: Self.knownKeys)
@@ -139,6 +144,9 @@ public struct MediaEditExportSettings: Codable, Equatable, Sendable {
         try container.encodeIfPresent(dpi, forKey: .dpi)
         try container.encode(carouselFrame, forKey: .carouselFrame)
         try container.encode(carouselUseGridOrder, forKey: .carouselUseGridOrder)
+        if carouselSplitEnabled {
+            try container.encode(carouselSplitEnabled, forKey: .carouselSplitEnabled)
+        }
         try container.encode(writeCaptionSidecar, forKey: .writeCaptionSidecar)
         try container.encode(exportReelCover, forKey: .exportReelCover)
         try projectEncodeUnknownFields(unknownFields, to: encoder, knownKeys: Self.knownKeys)
@@ -155,7 +163,18 @@ public struct ReelExportSettings: Codable, Equatable, Sendable {
     public var writeCaptionSidecar: Bool
     public var postCaption: String
     public var postAltText: String
+    public var exportReelCover: Bool
+    public var coverTimeSeconds: Double?
+    public var coverGridOffset: Double {
+        didSet {
+            coverGridOffset = Self.clampedGridOffset(coverGridOffset)
+        }
+    }
     public var unknownFields: [String: LibraryJSONValue]
+
+    private static func clampedGridOffset(_ value: Double) -> Double {
+        value.isFinite ? min(1, max(-1, value)) : 0
+    }
 
     public init(
         filenameStem: String? = nil,
@@ -164,6 +183,9 @@ public struct ReelExportSettings: Codable, Equatable, Sendable {
         writeCaptionSidecar: Bool = false,
         postCaption: String = "",
         postAltText: String = "",
+        exportReelCover: Bool = false,
+        coverTimeSeconds: Double? = nil,
+        coverGridOffset: Double = 0,
         unknownFields: [String: LibraryJSONValue] = [:]
     ) {
         self.filenameStem = filenameStem
@@ -172,6 +194,9 @@ public struct ReelExportSettings: Codable, Equatable, Sendable {
         self.writeCaptionSidecar = writeCaptionSidecar
         self.postCaption = postCaption
         self.postAltText = postAltText
+        self.exportReelCover = exportReelCover
+        self.coverTimeSeconds = coverTimeSeconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        self.coverGridOffset = Self.clampedGridOffset(coverGridOffset)
         self.unknownFields = unknownFields
     }
 
@@ -182,6 +207,9 @@ public struct ReelExportSettings: Codable, Equatable, Sendable {
         case writeCaptionSidecar
         case postCaption
         case postAltText
+        case exportReelCover
+        case coverTimeSeconds
+        case coverGridOffset
     }
 
     private static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -194,6 +222,10 @@ public struct ReelExportSettings: Codable, Equatable, Sendable {
         writeCaptionSidecar = try container.decodeIfPresent(Bool.self, forKey: .writeCaptionSidecar) ?? false
         postCaption = try container.decodeIfPresent(String.self, forKey: .postCaption) ?? ""
         postAltText = try container.decodeIfPresent(String.self, forKey: .postAltText) ?? ""
+        exportReelCover = try container.decodeIfPresent(Bool.self, forKey: .exportReelCover) ?? false
+        let decodedCoverTime = try container.decodeIfPresent(Double.self, forKey: .coverTimeSeconds)
+        coverTimeSeconds = decodedCoverTime.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        coverGridOffset = Self.clampedGridOffset(try container.decodeIfPresent(Double.self, forKey: .coverGridOffset) ?? 0)
         unknownFields = try projectDecodeUnknownFields(from: decoder, knownKeys: Self.knownKeys)
     }
 
@@ -205,6 +237,14 @@ public struct ReelExportSettings: Codable, Equatable, Sendable {
         try container.encode(writeCaptionSidecar, forKey: .writeCaptionSidecar)
         try container.encode(postCaption, forKey: .postCaption)
         try container.encode(postAltText, forKey: .postAltText)
+        if exportReelCover {
+            try container.encode(exportReelCover, forKey: .exportReelCover)
+        }
+        try container.encodeIfPresent(coverTimeSeconds, forKey: .coverTimeSeconds)
+        let clampedOffset = Self.clampedGridOffset(coverGridOffset)
+        if clampedOffset != 0 {
+            try container.encode(clampedOffset, forKey: .coverGridOffset)
+        }
         try projectEncodeUnknownFields(unknownFields, to: encoder, knownKeys: Self.knownKeys)
     }
 }

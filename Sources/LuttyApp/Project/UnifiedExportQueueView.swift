@@ -3,11 +3,11 @@ import LuttyCore
 import SwiftUI
 
 /// Calm "Latest Export" summary strip rendered inside `Export › Export Queue` (`export.queue`, `export.reel.queue`,
-/// `export.composite.queue`, Plan 117).
+/// `export.composite.queue`, Plan 121).
 ///
-/// Surfaces any active in-progress export OR the single most recent completed/failed export with inline
-/// `Reveal in Finder`, `Share…`, or `Retry` actions, and links straight to `Activity › Exports` as the single
-/// full queue.
+/// Consumes `workspace.recentExportDeliveries` (Plan 117 §2.5 boundary) to surface any active in-progress export OR
+/// the single most recent completed/failed export with inline `Reveal in Finder`, `Share…`, or `Retry` actions, and
+/// links straight to `Activity › Exports` as the single full queue.
 struct UnifiedExportQueueView: View {
     @ObservedObject var workspace: Workspace
 
@@ -55,17 +55,28 @@ private struct UnifiedExportQueueContent: View {
 
 // MARK: - Media Exports Summary Strip
 
+private extension Workspace.ExportDeliveryEntry {
+    var isActive: Bool {
+        switch self {
+        case .single(let job):
+            return job.status == .waiting || job.status == .rendering
+        case let .carouselGroup(_, _, _, jobs), let .exportSetGroup(_, jobs):
+            return jobs.contains { $0.status == .waiting || $0.status == .rendering }
+        }
+    }
+}
+
 private struct MediaLatestExportStrip: View {
     @ObservedObject var workspace: Workspace
     let activityExportCount: Int
 
     var body: some View {
-        let entries = MediaExportQueueEntry.entries(from: workspace.exportJobs)
+        let entries = workspace.recentExportDeliveries
         let activeEntries = entries.filter(\.isActive)
 
         if activeEntries.isEmpty, entries.isEmpty {
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                LuttyRowNote("No exports in the queue yet.")
+                LuttyRowNote("No recent deliveries yet.")
                     .accessibilityIdentifier("lutty.export.queue.empty")
                 if activityExportCount > 0 {
                     OpenActivityExportsButton(count: activityExportCount) {
@@ -93,70 +104,8 @@ private struct MediaLatestExportStrip: View {
     }
 }
 
-private enum MediaExportQueueEntry: Identifiable {
-    case single(AppExportJob)
-    case carouselGroup(id: UUID, title: String, directory: URL?, jobs: [AppExportJob])
-    case exportSetGroup(id: UUID, jobs: [AppExportJob])
-
-    var id: UUID {
-        switch self {
-        case .single(let job): job.id
-        case let .carouselGroup(id, _, _, _): id
-        case let .exportSetGroup(id, _): id
-        }
-    }
-
-    var isActive: Bool {
-        switch self {
-        case .single(let job):
-            return job.status == .waiting || job.status == .rendering
-        case let .carouselGroup(_, _, _, jobs), let .exportSetGroup(_, jobs):
-            return jobs.contains { $0.status == .waiting || $0.status == .rendering }
-        }
-    }
-
-    static func entries(from jobs: [AppExportJob]) -> [MediaExportQueueEntry] {
-        var entries: [MediaExportQueueEntry] = []
-        var groupedIndices: [UUID: Int] = [:]
-        for job in jobs {
-            guard let groupID = job.groupID else {
-                entries.append(.single(job))
-                continue
-            }
-            if let existing = groupedIndices[groupID] {
-                switch entries[existing] {
-                case let .carouselGroup(id, title, directory, groupJobs):
-                    entries[existing] = .carouselGroup(
-                        id: id,
-                        title: title,
-                        directory: directory ?? job.groupDirectory,
-                        jobs: groupJobs + [job]
-                    )
-                case let .exportSetGroup(id, groupJobs):
-                    entries[existing] = .exportSetGroup(id: id, jobs: groupJobs + [job])
-                case .single:
-                    break
-                }
-            } else {
-                groupedIndices[groupID] = entries.count
-                if job.isExportSetGroup {
-                    entries.append(.exportSetGroup(id: groupID, jobs: [job]))
-                } else {
-                    entries.append(.carouselGroup(
-                        id: groupID,
-                        title: job.groupTitle ?? job.destination.lastPathComponent,
-                        directory: job.groupDirectory,
-                        jobs: [job]
-                    ))
-                }
-            }
-        }
-        return entries
-    }
-}
-
 private struct MediaExportSummaryCard: View {
-    let entry: MediaExportQueueEntry
+    let entry: Workspace.ExportDeliveryEntry
     @ObservedObject var workspace: Workspace
 
     var body: some View {
@@ -468,7 +417,7 @@ private struct ReelLatestExportStrip: View {
 
     var body: some View {
         let activeReel = unify.exports.filter { $0.state.isActive }
-        let mediaEntries = MediaExportQueueEntry.entries(from: workspace.exportJobs)
+        let mediaEntries = workspace.recentExportDeliveries
         let activeMedia = mediaEntries.filter(\.isActive)
 
         if activeReel.isEmpty && activeMedia.isEmpty && unify.exports.isEmpty && mediaEntries.isEmpty {
@@ -620,7 +569,7 @@ private struct CompositeLatestExportStrip: View {
 
     var body: some View {
         let hasCompositeStatus = composite.isExporting || composite.lastExportURL != nil || composite.exportError != nil
-        let mediaEntries = MediaExportQueueEntry.entries(from: workspace.exportJobs)
+        let mediaEntries = workspace.recentExportDeliveries
         let activeMedia = mediaEntries.filter(\.isActive)
 
         if !hasCompositeStatus && mediaEntries.isEmpty {

@@ -238,7 +238,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
 
     /// Known Batch Apply kinds (`BatchApplyKind.rawValue`) validated by `checkIntegrity(guides:)`.
     public static let knownApplyKinds: Set<String> = [
-        "Enhance", "Copied Edits", "Recipe", "Workflow",
+        "Enhance", "Copied Edits", "Recipe", "Match",
     ]
 
     /// Known bundled example base names validated by `checkIntegrity(guides:)`.
@@ -352,7 +352,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .video: "You opened a sample clip, found a frame with the playhead, split the timeline, added a creative style, applied a square crop, and exported a compact copy."
         case .photo: "You opened a Sony RAW, applied a creative style and a square crop, and exported a copy using the photo preset."
         case .batch: "You selected two samples, enhanced both with one Apply, and exported them together with a compact preset. Next, choose Copied Edits or Recipe under Apply to spread one file’s edits across a whole shoot."
-        case .workflows: "You recorded the Warm style as a step on one clip in a Tutorial Workflow draft, saved the workflow, and applied it to two more clips at once. Next, tick Also offer it in Batch › Apply to run it from Batch’s Apply, or add steps with Record Steps After Step."
+        case .workflows: "You recorded the Warm style as a step on one clip in a Tutorial Workflow draft, saved the workflow, and applied it to two more clips at once. Next, switch to Graph view to branch by media properties, or add steps with Record Steps After Step."
         case .unify: "You added a photo and two clips to a reel, gave it the Memories Template, played a draft, and exported one MP4. Next, try another Template, reorder the shots in the reel, or add a soundtrack."
         case .cull: "You opened Media, switched to Cull mode, marked a Pick, and sent your picks to Batch. Next, try Auto-Pick Best in Groups, press X to reject, or click Export Picks."
         case .shotMatch: "You matched a clip’s exposure and colour to a photo, compared them side by side, and eased the match with Strength. The Match Layer stays editable: Recompute, Remove or Undo it at any time, or right-click files in the media selector to match many at once."
@@ -417,10 +417,11 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
     private static let batchSteps: [TutorialStep] = [
         .init(.init(.tab, "batch"), "Open Batch", "Click the Batch icon to work on several files at once."),
         .init(.init(.select, "2"), on: "batch", samples: ["Lavender-Rec709", "Pacific-Arena-Cove-Stereo"], "Select two samples", "Command-click the highlighted Lavender · Rec.709 and Pacific Ocean · Stereo, in the grid or the tray, or click their check badges. A plain click only shows a file in the preview."),
-        .init(.init(.applyKind, "Enhance"), on: "batch", "Choose Enhance", "Under Apply, click the wand to choose Enhance. It analyses and corrects each selected file on its own."),
-        .init(.init(.apply), on: "batch", "Apply to the selection", "Click Apply to 2 and wait while each sample is analysed. Both are enhanced, and one Undo restores them."),
-        .init(.init(.batchPreset, "whatsapp-480p"), on: "batch", "Choose a compact preset", "Under Export, choose WhatsApp 480p from the Preset menu."),
-        .init(.init(.batchExport), on: "batch", "Export the selection", "Click Export 2. Each sample renders with its new edits to an export-batch folder. This writes separate files.")
+        .init(.init(.applyKind, "Enhance"), on: "batch", "Choose Enhance", "Under Apply, click Enhance. It analyses and corrects each selected file on its own."),
+        .init(.init(.apply), on: "batch", "Apply to the selection", "Click Enhance 2 selected files and wait while each sample is analysed. Both are enhanced, and one Undo restores them."),
+        .init(.init(.tab, "export"), on: "batch", "Open Export", "Click Export Selected at the bottom of Batch (or click Export in the sidebar) to deliver your selected files."),
+        .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Under Preset, click WhatsApp 480p for compact, shareable copies."),
+        .init(.init(.export), on: "export", "Export the selection", "Click Export to render both selected samples with their new edits. This writes separate files.")
     ]
 
     private static let workflowSteps: [TutorialStep] = [

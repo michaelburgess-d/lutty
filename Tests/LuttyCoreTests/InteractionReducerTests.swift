@@ -9,7 +9,7 @@ struct InteractionReducerTests {
 
     @Test func activeScopesMatchesCanonicalRulesAcrossAllFourteenPages() {
         let allFourteenPages = [
-            "media", "looks", "touchup", "picture", "audio", "text", "export",
+            "media", "looks", "touchup", "picture", "video", "video-effects", "audio", "text", "export",
             "record", "unify", "batch", "generation", "automation", "settings", "help", "updates",
         ]
         #expect(Set(allFourteenPages) == Set(WorkspaceSurface.allPages))
@@ -19,6 +19,8 @@ struct InteractionReducerTests {
             "looks": .styles,
             "touchup": .picture,
             "picture": .picture,
+            "video": nil,
+            "video-effects": nil,
             "audio": .audio,
             "text": .text,
             "export": .export,
@@ -32,7 +34,7 @@ struct InteractionReducerTests {
             "updates": nil,
         ]
 
-        // 1. Without selection: `.asset` MUST NOT be present on any of the 15 pages.
+        // 1. Without selection: `.asset` MUST NOT be present on any of the 17 pages.
         for page in allFourteenPages {
             let ctx = ShortcutContext(page: page, hasSelection: false, isVideo: false, unifyHasPlan: false)
             let scopes = ctx.activeScopes()
@@ -46,7 +48,7 @@ struct InteractionReducerTests {
         }
 
         // 2. With selection on editing tabs vs non-editing tabs.
-        let editingTabs: Set<String> = ["media", "looks", "touchup", "picture", "audio", "text", "export", "batch"]
+        let editingTabs: Set<String> = ["media", "looks", "touchup", "picture", "video", "video-effects", "audio", "text", "export", "batch"]
         for page in allFourteenPages {
             let ctx = ShortcutContext(page: page, hasSelection: true, isVideo: true, unifyHasPlan: false)
             let scopes = ctx.activeScopes()
