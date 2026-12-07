@@ -2177,6 +2177,23 @@ extension ProductionExport {
             }
             var outputRate = resolvedRate?.rate
             var regridsFrameRate = resolvedRate?.regrids ?? false
+            var targetFrameRateWarning: String?
+            if isVideo, let target = frameProcessing.targetFrameRate {
+                let sourceRate = effectiveFPS.map {
+                    FrameRate.resolve(sourceFPS: $0, acceptedRates: nil, frameDuration: effectiveFrameDuration).rate
+                }
+                let allowed = acceptedRates.map { $0.contains(target) } ?? true
+                if allowed {
+                    outputRate = target
+                    regridsFrameRate = sourceRate.map { target != $0 } ?? true
+                } else {
+                    let targetLabel = ProductionExport.formatPOSIXDecimal(target.value, maxFractionDigits: 3)
+                    let fallbackLabel = outputRate.map {
+                        "\(ProductionExport.formatPOSIXDecimal($0.value, maxFractionDigits: 3)) fps"
+                    } ?? "the source frame rate"
+                    targetFrameRateWarning = "Target frame rate \(targetLabel) fps is not supported by this preset; using \(fallbackLabel)."
+                }
+            }
             let outputDuration = id == "prototype" ? duration.map { min(3, $0) } : duration
             var bitrate = isVideo ? videoBitrate : nil
             let hasAudio = audioTrackCount > 0 && id != "prototype" && delivery.audio != .none
@@ -2186,6 +2203,9 @@ extension ProductionExport {
             if audioMode == .mono, let rate = aac { aac = min(160_000, rate) }
             var estimatedBytes: Int64?
             var warnings = sourceWarnings
+            if let targetFrameRateWarning {
+                warnings.append(targetFrameRateWarning)
+            }
             if ext == "mkv" {
                 warnings.append("MKV export needs temporary disk space for the encoded MP4 and the final MKV.")
             }
@@ -2417,7 +2437,7 @@ extension ProductionExport {
                 resolvedFrameProcessing = activeFrameProcessing
                 if activeFrameProcessing != nil || temporalDenoiseActive || motionBlurActive {
                     let frameCaps = FrameProcessingCapabilities.probe()
-                    let frameProcessingTargetFPS = frameProcessing.targetFrameRate?.value ?? outputFPS
+                    let frameProcessingTargetFPS = outputFPS
                     resolvedFrameProcessingEstimate = FrameProcessingEstimator.estimate(
                         frameProcessing: frameProcessing,
                         temporalDenoiseActive: temporalDenoiseActive,

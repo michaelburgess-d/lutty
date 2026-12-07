@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import CoreMedia
 import Foundation
@@ -582,9 +583,9 @@ struct FrameProcessingTests {
             enhanceResolution: true,
             quality: .highQuality
         ))
-        // Stage 1 leaves outputRate / regridsFrameRate unchanged.
-        #expect(plan.frameRate == .ntsc29_97)
-        #expect(!plan.regridsFrameRate)
+        // Stage 2 honours explicit targetFrameRate when the preset accepts it.
+        #expect(plan.frameRate == .rate60)
+        #expect(plan.regridsFrameRate)
 
         let estimate = try #require(plan.frameProcessingEstimate)
         #expect(estimate.activeProcessors.contains("frameRateConversion"))
@@ -1358,5 +1359,219 @@ struct FrameProcessingTests {
                 context: engine.context
             ) != nil)
         }
+    }
+
+    // MARK: - Stage 2 Slice 2a: Export Frame-Rate Conversion
+
+    private struct DecodedFrameSummary {
+        let time: CMTime
+        let width: Int
+        let height: Int
+        let centroidX: Double
+        let maxLumaColumn: Int
+    }
+
+    private static func readVideoFramesAndStats(
+        from asset: AVAsset,
+        captureIndices: Set<Int>
+    ) async throws -> (timestamps: [CMTime], captured: [Int: DecodedFrameSummary]) {
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+            return ([], [:])
+        }
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        ])
+        output.alwaysCopiesSampleData = false
+        reader.add(output)
+        guard reader.startReading() else {
+            throw reader.error ?? LuttyError.message("Failed to start AVAssetReader.")
+        }
+        var times: [CMTime] = []
+        var captured: [Int: DecodedFrameSummary] = [:]
+        var index = 0
+        while let sample = output.copyNextSampleBuffer() {
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            times.append(pts)
+            if captureIndices.contains(index), let buffer = CMSampleBufferGetImageBuffer(sample) {
+                CVPixelBufferLockBaseAddress(buffer, .readOnly)
+                defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+                let width = CVPixelBufferGetWidth(buffer)
+                let height = CVPixelBufferGetHeight(buffer)
+                let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+                if let base = CVPixelBufferGetBaseAddress(buffer) {
+                    let ptr = base.assumingMemoryBound(to: UInt8.self)
+                    var rgba = [UInt8](repeating: 0, count: width * height * 4)
+                    for y in 0..<height {
+                        let row = ptr.advanced(by: y * bytesPerRow)
+                        for x in 0..<width {
+                            let dst = (y * width + x) * 4
+                            rgba[dst + 0] = row[x * 4 + 2]
+                            rgba[dst + 1] = row[x * 4 + 1]
+                            rgba[dst + 2] = row[x * 4 + 0]
+                            rgba[dst + 3] = row[x * 4 + 3]
+                        }
+                    }
+                    let stats = Self.lumaStats(rgba, width: width, height: height)
+                    captured[index] = DecodedFrameSummary(
+                        time: pts,
+                        width: width,
+                        height: height,
+                        centroidX: stats.centroidX,
+                        maxLumaColumn: stats.maxLumaColumn
+                    )
+                }
+            }
+            index += 1
+        }
+        if let error = reader.error { throw error }
+        return (times, captured)
+    }
+
+    @Test(.fastTest) func resolveTargetFrameRateHonouredAndRejected() throws {
+        let videoURL = URL(fileURLWithPath: "/synthetic.mp4")
+        let bounds = CGRect(x: 0, y: 0, width: 1280, height: 720)
+        let sourceFPS = 30_000.0 / 1001.0
+
+        // Allowed targetFps on youtube-4k: 29.97 -> 60 regrids and sets framesPerSecond == 60.
+        let honouredConfig = try ProductionExport.Configuration(
+            source: videoURL,
+            preset: "youtube-4k",
+            settings: ["targetFps": "60"]
+        )
+        let honouredPlan = try honouredConfig.resolve(
+            bounds: bounds, grade: Grade(), aspect: "keep", ext: "mp4",
+            duration: 8.0, fps: sourceFPS
+        )
+        #expect(honouredPlan.frameRate == .rate60)
+        #expect(honouredPlan.regridsFrameRate)
+        #expect(honouredPlan.framesPerSecond == 60.0)
+        #expect(!honouredPlan.warnings.contains { $0.contains("not supported by this preset") })
+
+        // Disallowed targetFps on youtube-1080p (acceptedRates cap at 30): keeps resolved source rate + adds 1 warning.
+        let baseline1080 = try ProductionExport.Configuration(
+            source: videoURL,
+            preset: "youtube-1080p",
+            settings: [:]
+        ).resolve(
+            bounds: bounds, grade: Grade(), aspect: "keep", ext: "mp4",
+            duration: 8.0, fps: sourceFPS
+        )
+        let rejectedConfig = try ProductionExport.Configuration(
+            source: videoURL,
+            preset: "youtube-1080p",
+            settings: ["targetFps": "60"]
+        )
+        let rejectedPlan = try rejectedConfig.resolve(
+            bounds: bounds, grade: Grade(), aspect: "keep", ext: "mp4",
+            duration: 8.0, fps: sourceFPS
+        )
+        #expect(rejectedPlan.frameRate == .ntsc29_97)
+        #expect(!rejectedPlan.regridsFrameRate)
+        #expect(rejectedPlan.warnings.count == baseline1080.warnings.count + 1)
+        let rejectionWarning = try #require(rejectedPlan.warnings.first { $0.contains("not supported by this preset") })
+        #expect(rejectionWarning.contains("60 fps"))
+        #expect(rejectionWarning.contains("29.97 fps"))
+
+        // Disallowed targetFps when source fps is unknown falls back to "the source frame rate" wording.
+        let rejectedNilFPSPlan = try rejectedConfig.resolve(
+            bounds: bounds, grade: Grade(), aspect: "keep", ext: "mp4",
+            duration: 8.0, fps: nil
+        )
+        #expect(rejectedNilFPSPlan.frameRate == nil)
+        #expect(!rejectedNilFPSPlan.regridsFrameRate)
+        #expect(rejectedNilFPSPlan.warnings.contains {
+            $0.contains("not supported by this preset") && $0.contains("the source frame rate")
+        })
+
+        // targetFps matching source rate: no regridding, no warning.
+        let matchingConfig = try ProductionExport.Configuration(
+            source: videoURL,
+            preset: "youtube-4k",
+            settings: ["targetFps": "29.97"]
+        )
+        let matchingPlan = try matchingConfig.resolve(
+            bounds: bounds, grade: Grade(), aspect: "keep", ext: "mp4",
+            duration: 8.0, fps: sourceFPS
+        )
+        #expect(matchingPlan.frameRate == .ntsc29_97)
+        #expect(!matchingPlan.regridsFrameRate)
+        #expect(!matchingPlan.warnings.contains { $0.contains("not supported by this preset") })
+    }
+
+    @Test(.tags(.media), .mediaTest) func opticalFlowExportSynthesizesMidFrames() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "frame-fx-frc-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let sourceURL = folder.appending(path: "moving-bar-25fps.mp4")
+        try await writeTestVideo(
+            to: sourceURL,
+            width: 320,
+            height: 180,
+            frameRate: .rate25,
+            frameCount: 25,
+            colorForPixel: { frameIndex, x, _ in
+                let barStart = 20 + frameIndex * 8
+                return (x >= barStart && x < barStart + 20) ? (255, 255, 255) : (0, 0, 0)
+            }
+        )
+
+        // Custom preset with no longEdge keeps source 320x180 dimensions and has acceptedRates == nil.
+        let opticalFlowURL = folder.appending(path: "out-optical-flow-50fps.mp4")
+        try await ProductionExport.run(
+            source: sourceURL,
+            grade: Grade(),
+            destination: opticalFlowURL,
+            preset: "custom",
+            aspect: "keep",
+            includeLocation: false,
+            settings: ["frameRateMode": "optical-flow", "targetFps": "50"]
+        )
+        #expect(FileManager.default.fileExists(atPath: opticalFlowURL.path))
+
+        let caps = FrameProcessingCapabilities.probe()
+        guard caps.frameRateConversion.available else {
+            return
+        }
+
+        let cadenceURL = folder.appending(path: "out-cadence-50fps.mp4")
+        try await ProductionExport.run(
+            source: sourceURL,
+            grade: Grade(),
+            destination: cadenceURL,
+            preset: "custom",
+            aspect: "keep",
+            includeLocation: false,
+            settings: ["frameRateMode": "cadence", "targetFps": "50"]
+        )
+
+        let opticalFlowResult = try await Self.readVideoFramesAndStats(
+            from: AVURLAsset(url: opticalFlowURL),
+            captureIndices: [0, 1, 2]
+        )
+        #expect((48...52).contains(opticalFlowResult.timestamps.count))
+        let of0 = try #require(opticalFlowResult.captured[0])
+        let of1 = try #require(opticalFlowResult.captured[1])
+        let of2 = try #require(opticalFlowResult.captured[2])
+        #expect(of0.width == 320 && of0.height == 180)
+        #expect(of1.width == 320 && of1.height == 180)
+        #expect(abs(of1.time.seconds - 0.02) < 0.005)
+
+        let cadenceResult = try await Self.readVideoFramesAndStats(
+            from: AVURLAsset(url: cadenceURL),
+            captureIndices: [0, 1, 2]
+        )
+        #expect((48...52).contains(cadenceResult.timestamps.count))
+        let cad0 = try #require(cadenceResult.captured[0])
+        let cad1 = try #require(cadenceResult.captured[1])
+        // Bar moves +8 px per source frame (frame 0 at x=20..<40, source frame 1 at x=28..<48).
+        // Synthesized frame 1 sits mid-way between frame 0 and frame 2 (~+4 px from each).
+        #expect(of1.centroidX - of0.centroidX >= 3.0)
+        #expect(of2.centroidX - of1.centroidX >= 3.0)
+        #expect(cad0.width == 320 && cad0.height == 180)
+        #expect(abs(cad1.centroidX - cad0.centroidX) < 1.0)
+        #expect(of1.centroidX - cad1.centroidX >= 3.0)
     }
 }
