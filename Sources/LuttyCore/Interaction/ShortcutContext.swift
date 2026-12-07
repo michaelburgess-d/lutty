@@ -539,6 +539,7 @@ public struct ShortcutContext: Equatable, Sendable {
         case .focusSearch, .deleteSection, .freezeFrame, .openSegmentSpeed, .resetSegmentSpeed, .detectShots, .addMoment,
              .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown,
              .toggleMaskOverlay, .invertMask,
+             .findObjects, .toggleStickyBrush, .correctObjectTrack,
              .undo, .redo, .revealOutput, .reviewGeneration,
              .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious,
              .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush,

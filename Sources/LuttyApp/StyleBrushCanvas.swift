@@ -14,6 +14,10 @@ struct StyleBrushCanvas: View {
     /// (e.g. `"9:16 crop"`), drawn over the canvas while brushing on a cropped file (`UX-057`).
     var deliveredCropRect: CGRect? = nil
     var deliveredCropLabel: String? = nil
+    /// Pending sticky strokes in normalized source coordinates (bottom-left Y), rendered dashed while awaiting commit.
+    let pendingStickyStrokes: () -> [StyleBrushStroke]
+    /// Called when a new drag gesture begins so pending sticky commit timers can pause during multi-stroke scribbles.
+    let onStrokeBegan: (() -> Void)?
     /// Every run of one drag, delivered together on mouse-up so the gesture is one edit.
     let onStroke: ([StyleBrushStroke]) -> Void
 
@@ -26,6 +30,8 @@ struct StyleBrushCanvas: View {
          brush: StyleBrushSettings, mask: StyleMaskMode,
          deliveredCropRect: CGRect? = nil,
          deliveredCropLabel: String? = nil,
+         pendingStickyStrokes: @escaping () -> [StyleBrushStroke] = { [] },
+         onStrokeBegan: (() -> Void)? = nil,
          onStroke: @escaping ([StyleBrushStroke]) -> Void) {
         self.pictureFrame = pictureFrame
         self.framing = framing
@@ -36,6 +42,8 @@ struct StyleBrushCanvas: View {
         self.mask = mask
         self.deliveredCropRect = deliveredCropRect
         self.deliveredCropLabel = deliveredCropLabel
+        self.pendingStickyStrokes = pendingStickyStrokes
+        self.onStrokeBegan = onStrokeBegan
         self.onStroke = onStroke
     }
 
@@ -46,10 +54,11 @@ struct StyleBrushCanvas: View {
             Canvas { canvas, size in
                 let liveStack = transformStack()
                 let settings = interaction.activeBrush ?? brush
-                let removes = removesStyle(settings)
+                let isSticky = settings.stickyObject
+                let removes = isSticky ? settings.erases : removesStyle(settings)
                 // Flash active strokes in ruby overlay red (or amber when erasing) so subtle looks give
-                // immediate spatial feedback while dragging (`UX-057`).
-                let color: Color = removes ? .orange : .red
+                // immediate spatial feedback while dragging (`UX-057`). Sticky Object uses dashed cyan/orange prompts.
+                let color: Color = isSticky ? (settings.erases ? .orange : .cyan) : (removes ? .orange : .red)
                 let cursorColor: Color = removes ? .orange : .cyan
                 let points = interaction.points.map {
                     CGPoint(x: $0.x * size.width, y: (1 - $0.y) * size.height)
@@ -61,34 +70,77 @@ struct StyleBrushCanvas: View {
                     canvas.stroke(Path(cropRect), with: .color(.white.opacity(0.85)),
                                   style: StrokeStyle(lineWidth: 1.25, dash: [5, 3]))
                 }
+                if brush.stickyObject || isSticky {
+                    let pending = pendingStickyStrokes()
+                    if !pending.isEmpty {
+                        var pendingLayer = canvas
+                        if let stage2 = framingOutline(in: size) {
+                            pendingLayer.clip(to: stage2)
+                        }
+                        if let stage1 = stabilisedSourceOutline(in: size, stack: liveStack) {
+                            pendingLayer.clip(to: stage1)
+                        }
+                        for stroke in pending {
+                            let screenPts = screenPoints(forSourceStroke: stroke, in: size, stack: liveStack)
+                            drawStickyPromptStroke(
+                                points: screenPts,
+                                radius: stroke.radius,
+                                erases: stroke.erases,
+                                in: pendingLayer,
+                                size: size
+                            )
+                        }
+                    }
+                }
                 if !points.isEmpty {
-                    // Show the paint as it will be stored: only on the picture, and with each dab's own shape
-                    // and size, which perspective and stretch vary along the stroke.
                     var trail = canvas
-                    trail.opacity = 0.42
                     if let stage2 = framingOutline(in: size) {
                         trail.clip(to: stage2)
                     }
                     if let stage1 = stabilisedSourceOutline(in: size, stack: liveStack) {
                         trail.clip(to: stage1)
                     }
-                    trail.drawLayer { layer in
-                        for dab in trailFootprints(points, settings: settings, in: size, stack: liveStack) {
-                            layer.fill(dab, with: .color(color))
+                    if isSticky {
+                        drawStickyPromptStroke(
+                            points: points,
+                            radius: settings.radius,
+                            erases: settings.erases,
+                            in: trail,
+                            size: size
+                        )
+                    } else {
+                        // Show the paint as it will be stored: only on the picture, and with each dab's own shape
+                        // and size, which perspective and stretch vary along the stroke.
+                        trail.opacity = 0.42
+                        trail.drawLayer { layer in
+                            for dab in trailFootprints(points, settings: settings, in: size, stack: liveStack) {
+                                layer.fill(dab, with: .color(color))
+                            }
                         }
                     }
                 }
                 if let cursor = interaction.cursor {
-                    if settings.feather > 0 {
-                        let outer = footprint(at: cursor, scale: 1 + settings.feather, settings: settings,
-                                              in: size, stack: liveStack).path
-                        canvas.stroke(outer, with: .color(cursorColor.opacity(0.8)),
-                                      style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    if isSticky {
+                        drawStickyCursor(
+                            at: cursor,
+                            settings: settings,
+                            cursorColor: cursorColor,
+                            in: canvas,
+                            size: size,
+                            stack: liveStack
+                        )
+                    } else {
+                        if settings.feather > 0 {
+                            let outer = footprint(at: cursor, scale: 1 + settings.feather, settings: settings,
+                                                  in: size, stack: liveStack).path
+                            canvas.stroke(outer, with: .color(cursorColor.opacity(0.8)),
+                                          style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        }
+                        let border = footprint(at: cursor, scale: 1, settings: settings,
+                                               in: size, stack: liveStack).path
+                        canvas.stroke(border, with: .color(.black.opacity(0.8)), lineWidth: 3)
+                        canvas.stroke(border, with: .color(cursorColor), lineWidth: 1.5)
                     }
-                    let border = footprint(at: cursor, scale: 1, settings: settings,
-                                           in: size, stack: liveStack).path
-                    canvas.stroke(border, with: .color(.black.opacity(0.8)), lineWidth: 3)
-                    canvas.stroke(border, with: .color(cursorColor), lineWidth: 1.5)
                 }
             }
             .overlay(alignment: .topLeading) {
@@ -121,13 +173,19 @@ struct StyleBrushCanvas: View {
             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
                 .onChanged { value in
                     if interaction.activeBrush == nil {
+                        interaction.wasCancelled = false
                         interaction.activeBrush = brush
+                        onStrokeBegan?()
                         addPoint(value.startLocation)
                     }
                     addPoint(value.location)
                     interaction.cursor = value.location
                 }
                 .onEnded { value in
+                    if interaction.wasCancelled {
+                        interaction.clearStroke()
+                        return
+                    }
                     let settings = interaction.activeBrush ?? brush
                     if interaction.points.isEmpty { addPoint(value.startLocation) }
                     addPoint(value.location)
@@ -156,16 +214,142 @@ struct StyleBrushCanvas: View {
                     }
                     if !runs.isEmpty { onStroke(runs) }
                 })
+            .onChange(of: brush.stickyObject) { _, _ in
+                interaction.cancelActiveStroke()
+            }
+            .onChange(of: brush.enabled) { _, enabled in
+                if !enabled {
+                    interaction.cancelActiveStroke()
+                    interaction.cursor = nil
+                }
+            }
             .onDisappear { interaction.clear() }
             .frame(width: pictureFrame.width, height: pictureFrame.height)
             .clipped()
             .position(x: pictureFrame.midX, y: pictureFrame.midY)
-            .accessibilityLabel(removesStyle(brush) ? "Brush out style" : "Brush in style")
+            .accessibilityLabel(
+                brush.stickyObject
+                    ? (brush.erases ? "Exclude area from sticky object" : "Brush object to snap mask")
+                    : (removesStyle(brush) ? "Brush out style" : "Brush in style")
+            )
         }
     }
 
     private func removesStyle(_ settings: StyleBrushSettings) -> Bool {
         settings.erases != (mask == .inverseBrush)
+    }
+
+    /// Maps a source-space normalized stroke (bottom-left Y) onto screen canvas coordinates.
+    private func screenPoints(forSourceStroke stroke: StyleBrushStroke, in size: CGSize, stack: FrameTransformStack?) -> [CGPoint] {
+        guard size.width > 0, size.height > 0 else { return [] }
+        if let stack, !stack.stabilisation.isIdentity,
+           stack.sourceExtent.width > 0, stack.sourceExtent.height > 0,
+           stack.cropBounds.width > 0, stack.cropBounds.height > 0 {
+            let source = stack.sourceExtent, crop = stack.cropBounds
+            return stroke.points.compactMap { pt in
+                guard pt.x.isFinite, pt.y.isFinite else { return nil }
+                let src = CGPoint(x: source.minX + pt.x * source.width,
+                                  y: source.minY + pt.y * source.height)
+                let out = stack.sourceToOutput(src)
+                let onScreen = CGPoint(x: out.x / crop.width * size.width,
+                                       y: (1 - out.y / crop.height) * size.height)
+                return (onScreen.x.isFinite && onScreen.y.isFinite) ? onScreen : nil
+            }
+        }
+        if let framing,
+           framing.source.width > 0, framing.source.height > 0,
+           framing.canvas.width > 0, framing.canvas.height > 0 {
+            let source = framing.source, canvas = framing.canvas
+            return stroke.points.compactMap { pt in
+                guard pt.x.isFinite, pt.y.isFinite else { return nil }
+                let src = CGPoint(x: source.minX + pt.x * source.width,
+                                  y: source.minY + pt.y * source.height)
+                let drawn = framing.point(src)
+                let onScreen = CGPoint(x: (drawn.x - canvas.minX) / canvas.width * size.width,
+                                       y: (1 - (drawn.y - canvas.minY) / canvas.height) * size.height)
+                return (onScreen.x.isFinite && onScreen.y.isFinite) ? onScreen : nil
+            }
+        }
+        return stroke.points.compactMap { pt in
+            guard pt.x.isFinite, pt.y.isFinite else { return nil }
+            return CGPoint(x: pt.x * size.width, y: (1 - pt.y) * size.height)
+        }
+    }
+
+    /// Renders a Sticky Object prompt stroke distinctly from solid paint: translucent halo + dashed centerline.
+    private func drawStickyPromptStroke(
+        points: [CGPoint],
+        radius: Double,
+        erases: Bool,
+        in canvas: GraphicsContext,
+        size: CGSize
+    ) {
+        guard let first = points.first else { return }
+        let strokeColor: Color = erases ? .orange : .cyan
+        let minSide = min(size.width, size.height)
+        let haloWidth = max(8, min(48, radius * minSide * 1.35))
+        if points.count == 1 {
+            let r = max(5, min(18, radius * minSide * 0.5))
+            let rect = CGRect(x: first.x - r, y: first.y - r, width: r * 2, height: r * 2)
+            canvas.fill(Path(ellipseIn: rect), with: .color(strokeColor.opacity(0.20)))
+            canvas.stroke(Path(ellipseIn: rect), with: .color(.black.opacity(0.65)),
+                          style: StrokeStyle(lineWidth: 3.5, lineCap: .round, dash: [5, 4]))
+            canvas.stroke(Path(ellipseIn: rect), with: .color(strokeColor),
+                          style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [5, 4]))
+            return
+        }
+        var path = Path()
+        path.addLines(points)
+        canvas.stroke(path, with: .color(strokeColor.opacity(0.16)),
+                      style: StrokeStyle(lineWidth: haloWidth, lineCap: .round, lineJoin: .round))
+        canvas.stroke(path, with: .color(.black.opacity(0.7)),
+                      style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round, dash: [7, 5]))
+        canvas.stroke(path, with: .color(strokeColor),
+                      style: StrokeStyle(lineWidth: 2.25, lineCap: .round, lineJoin: .round, dash: [7, 5]))
+    }
+
+    /// Renders the Sticky Object brush cursor: dashed ring, center prompt dot, and a small drawn magnet badge.
+    private func drawStickyCursor(
+        at cursor: CGPoint,
+        settings: StyleBrushSettings,
+        cursorColor: Color,
+        in canvas: GraphicsContext,
+        size: CGSize,
+        stack: FrameTransformStack?
+    ) {
+        let border = footprint(at: cursor, scale: 1, settings: settings, in: size, stack: stack)
+        canvas.stroke(border.path, with: .color(.black.opacity(0.8)),
+                      style: StrokeStyle(lineWidth: 3.5, lineCap: .round, dash: [6, 4]))
+        canvas.stroke(border.path, with: .color(cursorColor),
+                      style: StrokeStyle(lineWidth: 1.75, lineCap: .round, dash: [6, 4]))
+
+        // Small center dot showing prompt sampling center.
+        let dotRect = CGRect(x: cursor.x - 2.5, y: cursor.y - 2.5, width: 5, height: 5)
+        canvas.fill(Path(ellipseIn: dotRect.insetBy(dx: -1, dy: -1)), with: .color(.black.opacity(0.8)))
+        canvas.fill(Path(ellipseIn: dotRect), with: .color(cursorColor))
+
+        // Compact U-magnet badge offset to the upper-right of the brush ring (pure Path, zero SF Symbol dependency).
+        let badgeOffset = max(10, border.radius * 0.72)
+        let badgeCenter = CGPoint(x: cursor.x + badgeOffset, y: cursor.y - badgeOffset)
+        let badgeRadius: CGFloat = 7
+        let badgeRect = CGRect(x: badgeCenter.x - badgeRadius, y: badgeCenter.y - badgeRadius,
+                               width: badgeRadius * 2, height: badgeRadius * 2)
+        canvas.fill(Path(ellipseIn: badgeRect), with: .color(.black.opacity(0.82)))
+        canvas.stroke(Path(ellipseIn: badgeRect), with: .color(cursorColor.opacity(0.9)), lineWidth: 1)
+
+        var magnet = Path()
+        let halfW: CGFloat = 3
+        let topY = badgeCenter.y - 3
+        let bendY = badgeCenter.y + 0.5
+        magnet.move(to: CGPoint(x: badgeCenter.x - halfW, y: topY))
+        magnet.addLine(to: CGPoint(x: badgeCenter.x - halfW, y: bendY))
+        magnet.addQuadCurve(
+            to: CGPoint(x: badgeCenter.x + halfW, y: bendY),
+            control: CGPoint(x: badgeCenter.x, y: bendY + halfW * 1.45)
+        )
+        magnet.addLine(to: CGPoint(x: badgeCenter.x + halfW, y: topY))
+        canvas.stroke(magnet, with: .color(cursorColor),
+                      style: StrokeStyle(lineWidth: 1.6, lineCap: .butt, lineJoin: .round))
     }
 
     private func deliveredCropPixelRect(in size: CGSize) -> CGRect? {
@@ -382,10 +566,21 @@ struct StyleBrushCanvas: View {
         @Published var cursor: CGPoint?
         @Published var redrawTick: UInt64 = 0
         var activeBrush: StyleBrushSettings?
+        var wasCancelled = false
 
         func clearStroke() {
             points.removeAll(keepingCapacity: true)
             activeBrush = nil
+            wasCancelled = false
+        }
+
+        func cancelActiveStroke() {
+            if activeBrush != nil || !points.isEmpty {
+                points.removeAll(keepingCapacity: true)
+                activeBrush = nil
+                wasCancelled = true
+                redrawTick &+= 1
+            }
         }
 
         func clear() {

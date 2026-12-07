@@ -89,6 +89,8 @@ struct WorkspaceStage: View {
                                      brush: workspace.styleBrush, mask: mask,
                                      deliveredCropRect: deliveredCrop.rect,
                                      deliveredCropLabel: deliveredCrop.label,
+                                     pendingStickyStrokes: { workspace.pendingStickyStrokesForActiveLayer },
+                                     onStrokeBegan: { workspace.pausePendingStickyCommit() },
                                      onStroke: workspace.addStroke)
                 }
             }

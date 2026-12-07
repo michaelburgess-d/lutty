@@ -759,11 +759,37 @@ public enum ProductionExport {
             track = await resolver.cachedTrack(for: config, source: source, grade: grade)
         }
         guard let track else { return true }
-        return !segments.allSatisfy { seg in
+        let coveredByTrack = segments.allSatisfy { seg in
             if seg.isFreeze {
                 return track.covers(sourceSeconds: seg.sourceStart)
             }
             return track.covers(rangeStart: seg.sourceStart, rangeEnd: seg.sourceEnd)
+        }
+        if coveredByTrack { return false }
+        guard config.kind == .object,
+              let sidecar = await resolver.objectTrackSidecar(for: config, source: source, grade: grade),
+              !sidecar.lostRanges.isEmpty else {
+            return true
+        }
+        let tolerance = max(1e-3, 1.5 * track.nominalFrameDuration)
+        let expanded = (track.coverageRanges + sidecar.lostRanges)
+            .filter { $0.start.isFinite && $0.end.isFinite }
+            .map { (start: $0.start - tolerance, end: $0.end + tolerance) }
+            .sorted { $0.start < $1.start }
+        guard !expanded.isEmpty else { return true }
+        var merged: [(start: Double, end: Double)] = []
+        for interval in expanded {
+            if let last = merged.last, interval.start <= last.end + 1e-6 {
+                merged[merged.count - 1].end = max(last.end, interval.end)
+            } else {
+                merged.append(interval)
+            }
+        }
+        return !segments.allSatisfy { seg in
+            if seg.isFreeze {
+                return merged.contains { $0.start <= seg.sourceStart && $0.end >= seg.sourceStart }
+            }
+            return merged.contains { $0.start <= seg.sourceStart && $0.end >= seg.sourceEnd }
         }
     }
 
@@ -803,7 +829,8 @@ public enum ProductionExport {
                   let config = layer.smartMask, config.kind.isSupported,
                   config.kind != .depth,
                   !config.kind.isCameraAuxiliary,
-                  !(config.kind == .click && config.prompts.isEmpty) else { continue }
+                  !(config.kind == .click && config.prompts.isEmpty),
+                  !(config.kind == .object && (config.objectTrack?.keyframes.isEmpty ?? true)) else { continue }
             let untracked = await hasUntrackedSmartMaskSegments(
                 config: config, source: source, grade: grade,
                 duration: duration, resolver: resolver,
@@ -811,7 +838,13 @@ public enum ProductionExport {
             )
             if untracked {
                 if configuration.autoTrackMasks {
-                    warnings.append("Layer \(index + 1) \(config.kind.title) smart mask has untracked segments and will be tracked before encoding.")
+                    if config.kind == .object, let name = config.objectTrack?.name {
+                        warnings.append("Layer \(index + 1) object '\(name)' will be tracked before encoding.")
+                    } else {
+                        warnings.append("Layer \(index + 1) \(config.kind.title) smart mask has untracked segments and will be tracked before encoding.")
+                    }
+                } else if config.kind == .object, let name = config.objectTrack?.name {
+                    warnings.append("Layer \(index + 1) object '\(name)' has untracked segments; export will hold the single-frame mask.")
                 } else {
                     warnings.append("Layer \(index + 1) \(config.kind.title) smart mask has untracked segments; export will hold the single-frame mask.")
                 }
@@ -928,6 +961,7 @@ public enum ProductionExport {
             if configuration.outputsVideo,
                !config.kind.isCameraAuxiliary,
                !(config.kind == .click && config.prompts.isEmpty),
+               !(config.kind == .object && (config.objectTrack?.keyframes.isEmpty ?? true)),
                let existing = grade.smartMattes.matte(for: config) {
                 let effectiveDuration = videoDurationForMasks ?? existing.sourceDuration?.seconds ?? 0
                 let untracked = await hasUntrackedSmartMaskSegments(
@@ -955,7 +989,13 @@ public enum ProductionExport {
                         )
                         grade.smartMattes.insert(updated, for: config.identity)
                     } else if existing.track == nil {
-                        smartMaskWarnings.append("Layer \(index + 1) \(config.kind.title) smart mask has untracked segments; export will hold the single-frame mask.")
+                        if config.kind == .object, let name = config.objectTrack?.name {
+                            smartMaskWarnings.append("Layer \(index + 1) object '\(name)' has untracked segments; export will hold the single-frame mask.")
+                        } else {
+                            smartMaskWarnings.append("Layer \(index + 1) \(config.kind.title) smart mask has untracked segments; export will hold the single-frame mask.")
+                        }
+                    } else if config.kind == .object, let name = config.objectTrack?.name {
+                        smartMaskWarnings.append("Layer \(index + 1) object '\(name)' has untracked segments outside tracked coverage.")
                     } else {
                         smartMaskWarnings.append("Layer \(index + 1) \(config.kind.title) smart mask has untracked segments outside tracked coverage.")
                     }

@@ -312,7 +312,7 @@ struct StylesPanel: View {
     private var layersSection: some View {
         LuttyDisclosure("Style Layers", id: "styles.layers", systemImage: "square.3.layers.3d",
                         detail: layersDetail,
-                        revealed: [.adjustMatchStrength, .addStyleLayer, .maskSubject, .maskOverlay, .duplicateInvertedMask].contains(tutorials.expected)) {
+                        revealed: [.adjustMatchStrength, .addStyleLayer, .maskSubject, .maskOverlay, .maskObjects, .maskObjectSelect, .maskSticky, .duplicateInvertedMask].contains(tutorials.expected)) {
             MatchLayerCard(workspace: workspace)
             StyleLayerControls(layers: workspace.displayedStyleLayers, selectedID: $workspace.selectedStyleLayer,
                                brush: $workspace.styleBrush,
@@ -372,6 +372,7 @@ struct StylesPanel: View {
         )
         .disabled(workspace.selection == nil)
 
+        let fallbackMaskTarget = activeMaskTutorialTarget
         StyleMaskSection(
             layer: layer,
             layers: workspace.displayedStyleLayers,
@@ -386,7 +387,12 @@ struct StylesPanel: View {
             onResetMask: { workspace.resetStyleLayerMask(layer.id) }
         )
         .disabled(workspace.selection == nil)
-        .tutorialTarget(activeMaskTutorialTarget)
+        .tutorialTarget(activeMaskSectionTutorialTarget)
+        .transformAnchorPreference(key: TutorialTargetPreference.self, value: .bounds) { markers, anchor in
+            if let fallbackMaskTarget, markers[.target(fallbackMaskTarget)] == nil {
+                markers[.target(fallbackMaskTarget)] = anchor
+            }
+        }
     }
 
     // 4. Source — configuration section; always shows collapsed decoding summary (`UX-050`).
@@ -468,12 +474,26 @@ struct StylesPanel: View {
 
     private func handleTutorialExpected(_ expected: TutorialTarget?) {
         switch expected {
-        case .maskSubject, .maskOverlay:
+        case .maskSubject, .maskOverlay, .maskObjects:
             if workspace.selectedStyleLayer == nil,
                let lastID = workspace.displayedStyleLayers.wrappedValue.last?.id {
                 workspace.selectStyleLayer(lastID)
             }
             LuttySectionRegistry.open("styles.mask")
+        case .maskObjectSelect:
+            if workspace.selectedStyleLayer == nil,
+               let lastID = workspace.displayedStyleLayers.wrappedValue.last?.id {
+                workspace.selectStyleLayer(lastID)
+            }
+            LuttySectionRegistry.open("styles.mask")
+            LuttySectionRegistry.open("styles.mask.controls")
+        case .maskSticky:
+            if workspace.selectedStyleLayer == nil,
+               let lastID = workspace.displayedStyleLayers.wrappedValue.last?.id {
+                workspace.selectStyleLayer(lastID)
+            }
+            LuttySectionRegistry.open("styles.mask")
+            LuttySectionRegistry.open("styles.layer.maskRefine")
         case .duplicateInvertedMask:
             if workspace.selectedStyleLayer == nil,
                let lastID = workspace.displayedStyleLayers.wrappedValue.last?.id {
@@ -708,10 +728,23 @@ struct StylesPanel: View {
         .tutorialTarget(.addStyleLayer)
     }
 
+    private var activeMaskSectionTutorialTarget: TutorialTarget? {
+        switch tutorials.expected {
+        case .maskSubject: .maskSubject
+        case .maskOverlay: .maskOverlay
+        case .maskObjects, .maskObjectSelect, .maskSticky:
+            settings.isSectionExpanded("styles.mask", default: LuttySectionRegistry.defaultExpanded) ? nil : tutorials.expected
+        default: nil
+        }
+    }
+
     private var activeMaskTutorialTarget: TutorialTarget? {
         switch tutorials.expected {
         case .maskSubject: .maskSubject
         case .maskOverlay: .maskOverlay
+        case .maskObjects: .maskObjects
+        case .maskObjectSelect: .maskObjectSelect
+        case .maskSticky: .maskSticky
         default: nil
         }
     }

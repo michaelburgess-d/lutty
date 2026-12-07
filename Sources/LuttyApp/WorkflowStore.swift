@@ -3,6 +3,33 @@ import Foundation
 import LuttyCore
 import Observation
 
+/// How Batch Apply handles source-specific `.object` smart mask layers so tracks are never copied between files (Plan 15).
+enum BatchObjectMaskHandling: String, CaseIterable, Hashable, Sendable {
+    case skipLayer
+    case mapToSubject
+
+    var title: String {
+        switch self {
+        case .skipLayer: "Skip layer"
+        case .mapToSubject: "Map to Subject"
+        }
+    }
+
+    var consequenceSummary: String {
+        switch self {
+        case .skipLayer: "skipped"
+        case .mapToSubject: "mapped to Subject"
+        }
+    }
+
+    var previewNote: String {
+        switch self {
+        case .skipLayer: "Object mask skipped (source-specific)"
+        case .mapToSubject: "Object mask mapped to Subject"
+        }
+    }
+}
+
 @MainActor @Observable
 final class WorkflowStore {
     private struct Saved: Codable {
@@ -33,6 +60,8 @@ final class WorkflowStore {
     var batchRecipeGroups: Set<RecipeGroup> = []
     /// When true and the selected recipe uses point-focus Lens Blur, switch each target to Auto Foreground.
     var batchAutoFocusDepth = false
+    /// How Batch Apply handles source-specific `.object` smart mask layers in recipes and workflows.
+    var batchObjectMaskHandling: BatchObjectMaskHandling = .skipLayer
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -92,6 +121,7 @@ final class WorkflowStore {
         selectedBatchRecipeID = id
         batchRecipeGroups = batchRecipe?.groups ?? []
         batchAutoFocusDepth = false
+        batchObjectMaskHandling = .skipLayer
     }
 
     var persistedMarks: [String: MediaMark]? { marksTable.persistedMarks }

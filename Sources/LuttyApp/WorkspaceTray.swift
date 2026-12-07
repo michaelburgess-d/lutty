@@ -903,7 +903,10 @@ private struct WorkspaceTrayTimelineStack: View {
                         width: contentWidth,
                         scale: scale,
                         windowStartX: window.startX,
-                        windowWidth: window.width
+                        windowWidth: window.width,
+                        onLostSpanClick: coverage.lostSpans.isEmpty ? nil : { editedTime in
+                            workspace.seekToLostObjectSpan(layerID: coverage.layerID, editedTime: editedTime)
+                        }
                     )
                 } else if let depthCoverage = workspace.depthTimelineCoverage, !depthCoverage.spans.isEmpty {
                     DepthTimelineCoverageBar(

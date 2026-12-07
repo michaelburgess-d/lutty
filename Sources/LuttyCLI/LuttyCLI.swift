@@ -401,6 +401,7 @@ struct LuttyCLI {
         "style layers list",
         "style custom list",
         "style suggest",
+        "mask objects",
         "mask status",
         "mask export",
         "depth status",

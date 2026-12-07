@@ -171,6 +171,7 @@ final class CanvasView: MTKView {
         workspace.cropEditing || workspace.retouchEditing || workspace.brushEditing
             || workspace.depthFocusOverlayActive || workspace.depthMaskPickOverlayActive
             || workspace.cinematicFocusOverlayActive || workspace.clickMaskOverlayActive
+            || workspace.hasInteractiveObjectBoxes
     }
 
     /// Uniform canvas click precedence (`UX-030`, `UXP-12`):
@@ -950,6 +951,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let allowsTextInteraction = !workspace.cropEditing && !workspace.retouchEditing && !workspace.brushEditing
                 && !workspace.depthFocusOverlayActive && !workspace.depthMaskPickOverlayActive
                 && !workspace.cinematicFocusOverlayActive && !workspace.clickMaskOverlayActive
+                && !workspace.hasInteractiveObjectBoxes
                 && workspace.compareMode == nil && activeReferenceCompare == nil
             if allowsTextInteraction, (workspace.page == .text || !interactiveOverlays.isEmpty),
                let source, let asset = workspace.selection {

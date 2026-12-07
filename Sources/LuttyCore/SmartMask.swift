@@ -28,6 +28,8 @@ public struct SmartMaskKind: RawRepresentable, Codable, Hashable, Sendable {
     public static let subject = Self(rawValue: "subject")
     public static let person = Self(rawValue: "person")
     public static let click = Self(rawValue: "click")
+    /// Plan 15 tracked object mask bound via `SmartMaskConfig.objectTrack`.
+    public static let object = Self(rawValue: "object")
     /// Plan 11 depth-range mask driven by the shared cached depth map.
     public static let depth = Self(rawValue: "depth")
     /// Plan 94 camera-made ImageIO semantic segmentation mattes.
@@ -40,7 +42,7 @@ public struct SmartMaskKind: RawRepresentable, Codable, Hashable, Sendable {
     }
 
     public var isSupported: Bool {
-        self == .subject || self == .person || self == .click || self == .depth || isCameraAuxiliary
+        self == .subject || self == .person || self == .click || self == .object || self == .depth || isCameraAuxiliary
     }
 
     public var title: String {
@@ -48,6 +50,7 @@ public struct SmartMaskKind: RawRepresentable, Codable, Hashable, Sendable {
         case .subject: "Subject"
         case .person: "Person"
         case .click: "Click"
+        case .object: "Object"
         case .depth: "Depth"
         case .cameraHair: "Hair"
         case .cameraSkin: "Skin"
@@ -61,6 +64,7 @@ public struct SmartMaskKind: RawRepresentable, Codable, Hashable, Sendable {
         case .subject: "masks.foreground"
         case .person: "masks.person"
         case .click: "masks.click"
+        case .object: "objects.matte"
         case .depth: "depth.map"
         case .cameraHair: "masks.camera.hair"
         case .cameraSkin: "masks.camera.skin"
@@ -244,19 +248,24 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
     public var modelVersion: String?
     /// Depth selection window used when `kind == .depth` (excluded from `Identity` so range drags reuse cached depth).
     public var depthRange: DepthMaskRange?
+    /// Bound object track seed keyframes used when `kind == .object`.
+    public var objectTrack: ObjectTrackRef?
 
     public struct Identity: Hashable, Sendable {
         public let kind: SmartMaskKind
         public let instances: [Int]?
         public let sourceTimeMilliseconds: Int64?
         public let prompts: [SmartMaskPrompt.Canonical]
+        public let objectTrack: ObjectTrackRef.Identity?
 
         public init(kind: SmartMaskKind, instances: [Int]? = nil, sourceTimeMilliseconds: Int64? = nil,
-                    prompts: [SmartMaskPrompt.Canonical] = []) {
+                    prompts: [SmartMaskPrompt.Canonical] = [],
+                    objectTrack: ObjectTrackRef.Identity? = nil) {
             self.kind = kind
             self.instances = instances
             self.sourceTimeMilliseconds = sourceTimeMilliseconds
             self.prompts = prompts
+            self.objectTrack = objectTrack
         }
     }
 
@@ -265,7 +274,8 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
                 prompts: [SmartMaskPrompt] = [],
                 trackedSegments: [UUID] = [],
                 modelVersion: String? = nil,
-                depthRange: DepthMaskRange? = nil) {
+                depthRange: DepthMaskRange? = nil,
+                objectTrack: ObjectTrackRef? = nil) {
         self.kind = kind
         self.instances = instances
         self.sourceTime = sourceTime
@@ -274,10 +284,11 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
         self.trackedSegments = trackedSegments
         self.modelVersion = modelVersion
         self.depthRange = depthRange
+        self.objectTrack = objectTrack
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, instances, sourceTime, refinement, prompts, trackedSegments, modelVersion, depthRange
+        case kind, instances, sourceTime, refinement, prompts, trackedSegments, modelVersion, depthRange, objectTrack
     }
 
     public init(from decoder: Decoder) throws {
@@ -290,6 +301,7 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
         trackedSegments = try values.decodeIfPresent([UUID].self, forKey: .trackedSegments) ?? []
         modelVersion = try values.decodeIfPresent(String.self, forKey: .modelVersion)
         depthRange = try values.decodeIfPresent(DepthMaskRange.self, forKey: .depthRange)
+        objectTrack = try values.decodeIfPresent(ObjectTrackRef.self, forKey: .objectTrack)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -306,6 +318,7 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
         }
         try container.encodeIfPresent(modelVersion, forKey: .modelVersion)
         try container.encodeIfPresent(depthRange, forKey: .depthRange)
+        try container.encodeIfPresent(objectTrack, forKey: .objectTrack)
     }
 
     public var promptTokenCount: Int {
@@ -325,13 +338,14 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
         }
         let canonicalPrompts = prompts.map(\.canonical)
         return Identity(kind: kind, instances: normalizedInstances,
-                        sourceTimeMilliseconds: milliseconds, prompts: canonicalPrompts)
+                        sourceTimeMilliseconds: milliseconds, prompts: canonicalPrompts,
+                        objectTrack: objectTrack?.identity)
     }
 }
 
-/// Mask picker choices in display order (`Whole`, `Subject`, `Person`, `Click`, `Depth`, `Brush`).
+/// Mask picker choices in display order (`Whole`, `Subject`, `Person`, `Click`, `Object`, `Depth`, `Brush`).
 public enum StyleMaskChoice: String, CaseIterable, Identifiable, Sendable {
-    case whole, subject, person, click, depth, brush
+    case whole, subject, person, click, object, depth, brush
 
     public var id: Self { self }
 
@@ -341,6 +355,7 @@ public enum StyleMaskChoice: String, CaseIterable, Identifiable, Sendable {
         case .subject: "Subject"
         case .person: "Person"
         case .click: "Click"
+        case .object: "Object"
         case .depth: "Depth"
         case .brush: "Brush"
         }
@@ -431,6 +446,7 @@ extension StyleLayerDecision {
             case .subject: return .subject
             case .person: return .person
             case .click: return .click
+            case .object: return .object
             case .depth: return .depth
             default: return .whole
             }
@@ -464,7 +480,7 @@ public enum SmartMaskEditing {
             let inverted = layer.maskInverted
             layer.mask = inverted ? .inverseBrush : .brush
             layer.smartMask = nil
-        case .subject, .person, .click, .depth:
+        case .subject, .person, .click, .object, .depth:
             break
         }
     }
@@ -478,6 +494,7 @@ public enum SmartMaskEditing {
     }
 
     /// Strips source-specific instance indices, video frame time, and tracked segments for Automation and portable recipes.
+    /// Object-track seed keyframes stay intact because seeds are the portable representation of an object mask.
     public static func portable(_ layer: StyleLayerDecision) -> StyleLayerDecision {
         var copy = layer
         if copy.mask == .smart, var config = copy.smartMask {
@@ -542,6 +559,14 @@ public enum SmartMaskEditing {
                 guard depthRange.isValid else {
                     throw LuttyError.message("Depth mask near/far bounds must be within 0...1 with near <= far, and falloff within 0...1.")
                 }
+            }
+            if config.kind == .object {
+                guard let objectTrack = config.objectTrack else {
+                    throw LuttyError.message("An object smart mask requires objectTrack configuration.")
+                }
+                try objectTrack.validate()
+            } else if config.objectTrack != nil {
+                throw LuttyError.message("Only object smart masks can carry objectTrack configuration.")
             }
         } else if layer.smartMask != nil {
             throw LuttyError.message("Only smart mask layers can carry smartMask configuration.")

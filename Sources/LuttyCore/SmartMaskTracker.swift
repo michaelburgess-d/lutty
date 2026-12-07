@@ -466,19 +466,20 @@ package enum MaskOpticalFlow {
 /// Off-actor cancellable video mask tracker orchestrated through `AnalysisScheduler`
 /// and persisted as chunked LZ4 `.lmask` packs via `MaskTrackStore` (`AnalysisArtifactStore`).
 public enum SmartMaskTracker {
-    private static let trackSchemaVersion = 2
+    package static let trackSchemaVersion = 2
     private static let samKeyframeInterval = 3
     private static let samIoURepromptThreshold = 0.88
     private static let minPointSurvivalFraction = 0.20
-    private static let backwardChunkFrames = 48
+    package static let backwardChunkFrames = 48
 
     /// Source-space cache key decoupled from timeline splits/trims and tracking scope so
     /// splitting or trimming a clip never invalidates tracked source-space `.lmask` frames
     /// and multi-segment re-tracking merges seamlessly into one pack.
-    private struct TrackCacheParameters: Encodable {
+    package struct TrackCacheParameters: Encodable, Sendable {
         let kind: String
         let instances: [Int]?
         let prompts: [SmartMaskPrompt.Canonical]
+        let objectTrack: String?
         let input: String
         let analysisLongEdge: Int
     }
@@ -678,7 +679,7 @@ public enum SmartMaskTracker {
         let ranges: [MaskTrackRange]
     }
 
-    private struct VideoStreamSource {
+    package struct VideoStreamSource {
         let asset: AVURLAsset
         let track: AVAssetTrack
         let geometry: VideoFrameGeometry
@@ -1312,7 +1313,7 @@ public enum SmartMaskTracker {
         return merged
     }
 
-    private static func deduplicateCuts(_ cuts: [Double]) -> [Double] {
+    package static func deduplicateCuts(_ cuts: [Double]) -> [Double] {
         let sorted = cuts.filter(\.isFinite).sorted()
         var result: [Double] = []
         for c in sorted {
@@ -1322,7 +1323,7 @@ public enum SmartMaskTracker {
         return result
     }
 
-    private static func coveredSegmentIDs(in segments: [TimelineSegment], track: MaskTrackHandle) -> [UUID] {
+    package static func coveredSegmentIDs(in segments: [TimelineSegment], track: MaskTrackHandle) -> [UUID] {
         segments.compactMap { seg in
             if seg.isFreeze {
                 return track.covers(sourceSeconds: seg.sourceStart) ? seg.id : nil
@@ -1331,7 +1332,7 @@ public enum SmartMaskTracker {
         }
     }
 
-    private static func capPromptsToTokenBudget(_ prompts: [SmartMaskPrompt]) -> [SmartMaskPrompt] {
+    package static func capPromptsToTokenBudget(_ prompts: [SmartMaskPrompt]) -> [SmartMaskPrompt] {
         var kept: [SmartMaskPrompt] = []
         var tokens = 0
         for prompt in prompts {
@@ -1350,9 +1351,12 @@ public enum SmartMaskTracker {
 
     // MARK: - Cache Key
 
-    private struct PreparedTrackKey {
+    package struct PreparedTrackKey: Sendable {
         let cacheKey: AnalysisCacheKey
+        let fingerprint: SourceFingerprint
         let modelID: String
+        let modelVersion: String
+        let parameters: TrackCacheParameters
         let input: InputProfile
         let anchorSeconds: Double
         let rangeStart: Double
@@ -1361,7 +1365,7 @@ public enum SmartMaskTracker {
         let clipSegments: [TimelineSegment]
     }
 
-    private static func buildTrackCacheKey(
+    package static func buildTrackCacheKey(
         config: SmartMaskConfig,
         source: URL,
         grade: Grade,
@@ -1382,6 +1386,10 @@ public enum SmartMaskTracker {
         let anchor: Double
         if let explicit = anchorSourceTime ?? config.sourceTime, explicit.isFinite, explicit >= 0 {
             anchor = min(duration, explicit)
+        } else if config.kind == .object,
+                  let seedTime = config.objectTrack?.keyframes.first?.sourceTime,
+                  seedTime.isFinite, seedTime >= 0 {
+            anchor = min(duration, seedTime)
         } else {
             anchor = clipSegments.first?.sourceStart ?? 0
         }
@@ -1409,7 +1417,7 @@ public enum SmartMaskTracker {
 
         let modelID: String
         let modelVersion: String
-        if config.kind == .click {
+        if config.kind == .click || config.kind == .object {
             modelID = samProvider.modelID
             modelVersion = await samProvider.modelVersion()
         } else {
@@ -1417,10 +1425,16 @@ public enum SmartMaskTracker {
             modelVersion = visionProvider.modelVersion(kind: config.kind, instances: config.identity.instances)
         }
 
+        let objectTrackFragment: String? = if config.kind == .object {
+            SmartMaskResolver.objectTrackCacheFragment(for: config.identity.objectTrack)
+        } else {
+            nil
+        }
         let params = TrackCacheParameters(
             kind: config.kind.rawValue,
             instances: config.identity.instances,
             prompts: config.identity.prompts,
+            objectTrack: objectTrackFragment,
             input: input.rawValue,
             analysisLongEdge: SmartMaskResolver.analysisLongEdge
         )
@@ -1434,7 +1448,10 @@ public enum SmartMaskTracker {
         )
         return PreparedTrackKey(
             cacheKey: key,
+            fingerprint: fingerprint,
             modelID: modelID,
+            modelVersion: modelVersion,
+            parameters: params,
             input: input,
             anchorSeconds: anchor,
             rangeStart: rangeStart,
@@ -1444,7 +1461,7 @@ public enum SmartMaskTracker {
         )
     }
 
-    private static func elapsedMilliseconds(since start: ContinuousClock.Instant) -> Int {
+    package static func elapsedMilliseconds(since start: ContinuousClock.Instant) -> Int {
         let duration = start.duration(to: .now)
         let ms = Double(duration.components.seconds) * 1000.0 + Double(duration.components.attoseconds) / 1e15
         return max(0, Int(ms.rounded()))

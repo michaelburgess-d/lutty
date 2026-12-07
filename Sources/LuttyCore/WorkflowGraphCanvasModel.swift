@@ -712,11 +712,21 @@ public extension WorkflowNode {
         guard enabled else { return .bypassed }
         switch kind {
         case .step(let step):
-            if step.usesClickSmartMasks && step.usesPointFocusDepth {
-                return .warning("Click mask and depth focus point depend on source framing.")
+            let hasFramingMask = step.usesClickSmartMasks || step.usesObjectSmartMasks
+            if hasFramingMask && step.usesPointFocusDepth {
+                let maskName = step.usesClickSmartMasks && step.usesObjectSmartMasks
+                    ? "Click/Object mask"
+                    : (step.usesClickSmartMasks ? "Click mask" : "Object mask")
+                return .warning("\(maskName) and depth focus point depend on source framing.")
+            }
+            if step.usesClickSmartMasks && step.usesObjectSmartMasks {
+                return .warning("Click and object masks are specific to source framing; review on target media.")
             }
             if step.usesClickSmartMasks {
                 return .warning("Click mask is specific to source framing; review prompts on target media.")
+            }
+            if step.usesObjectSmartMasks {
+                return .warning("Object mask is specific to source framing; review seeds or map to Subject on target media.")
             }
             if step.usesPointFocusDepth {
                 return .warning("Depth focus point is specific to source framing; consider Auto Foreground.")

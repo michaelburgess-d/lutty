@@ -224,3 +224,130 @@ import Testing
     #expect(abs(first.geometry.straighten + 5) <= 1)
     #expect(abs(second.geometry.straighten - 5) <= 1)
 }
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func objectMaskAutomationAndPortableRecipeRoundTripValidationAndFramingWarning() throws {
+    let baseLayer = StyleLayerDecision(name: "Warm", styleKey: "warm", strength: 0.85)
+    var before = Grade()
+    before.styleLayers = [baseLayer]
+
+    let box = ObjectBox(x: 0.15, y: 0.2, width: 0.4, height: 0.5)
+    let boxPrompt = SmartMaskPrompt(kind: .box(x: box.x, y: box.y, width: box.width, height: box.height))
+    let keyframe = ObjectKeyframe(sourceTime: 1.5, seed: .detectedBox, prompts: [boxPrompt], bounds: box)
+    let track = ObjectTrackRef(name: "Car", label: "Car", keyframes: [keyframe], scope: .segment)
+    let config = SmartMaskConfig(
+        kind: .object,
+        sourceTime: 1.5,
+        refinement: SmartMaskRefinement(invert: false, feather: 0.12, expand: 0.04, fineEdges: true),
+        trackedSegments: [UUID()],
+        objectTrack: track
+    )
+
+    var after = before
+    SmartMaskEditing.apply(config, to: &after.styleLayers[0])
+
+    // 1. Automation capture, no version bump (remains version 11), framing warnings, and replay round-trip.
+    let capturedStep = try AutomationStep.capture(before: before, after: after, title: "Mask Car")
+    let step = try #require(capturedStep)
+    #expect(step.usesObjectSmartMasks)
+    #expect(step.appliesObjectSmartMasks)
+    #expect(!step.usesClickSmartMasks)
+
+    let workflow = AutomationWorkflow(name: "Object Mask Flow", steps: [step])
+    #expect(workflow.version == 11)
+    #expect(workflow.hasObjectSmartMasks)
+    #expect(!workflow.hasClickSmartMasks)
+    let warnings = workflow.smartMaskWarnings()
+    #expect(warnings.count == 1)
+    #expect(warnings.allSatisfy { $0.contains("Object mask is specific to source framing") })
+
+    if case .warning(let preflightMessage) = WorkflowNode(kind: .step(step)).preflightStatus {
+        #expect(preflightMessage.contains("Object mask is specific to source framing"))
+    } else {
+        Issue.record("Expected warning preflight status for object smart mask step.")
+    }
+
+    let encoded = try JSONEncoder().encode(workflow)
+    let decoded = try JSONDecoder().decode(AutomationWorkflow.self, from: encoded)
+    #expect(decoded.version == 11)
+    try decoded.validate()
+
+    var target = Grade()
+    target.styleLayers = [baseLayer]
+    let replayed = try decoded.prepared(availableStyles: [:]).apply(to: target, isVideo: false)
+    let replayedConfig = try #require(replayed.styleLayers.first?.smartMask)
+    #expect(replayedConfig.kind == .object)
+    #expect(replayedConfig.sourceTime == nil)
+    #expect(replayedConfig.trackedSegments.isEmpty)
+    #expect(replayedConfig.objectTrack == track)
+    #expect(replayedConfig.refinement == config.refinement)
+
+    // 2. Invalid object track (empty keyframes / missing objectTrack) is rejected on capture and workflow validation.
+    var badAfter = before
+    SmartMaskEditing.apply(SmartMaskConfig(kind: .object, objectTrack: nil), to: &badAfter.styleLayers[0])
+    #expect(throws: Error.self) {
+        _ = try AutomationStep.capture(before: before, after: badAfter, title: "Missing Object Track")
+    }
+    var badBoxAfter = before
+    let invalidKeyframe = ObjectKeyframe(sourceTime: 0, seed: .detectedBox, bounds: ObjectBox(x: 0.9, y: 0.9, width: 0.5, height: 0.5))
+    let invalidTrack = ObjectTrackRef(name: "Bad", label: "Bad", keyframes: [invalidKeyframe])
+    SmartMaskEditing.apply(SmartMaskConfig(kind: .object, objectTrack: invalidTrack), to: &badBoxAfter.styleLayers[0])
+    #expect(throws: Error.self) {
+        _ = try AutomationStep.capture(before: before, after: badBoxAfter, title: "Out of Bounds Object Box")
+    }
+
+    // Mutated workflow JSON with out-of-range object keyframe box fails validate() on load.
+    var rawWorkflow = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    if var stepsArr = rawWorkflow["steps"] as? [[String: Any]],
+       var stylesObj = stepsArr[0]["styles"] as? [String: Any],
+       var upserts = stylesObj["upserts"] as? [[String: Any]],
+       var smartMaskObj = upserts[0]["smartMask"] as? [String: Any] {
+        smartMaskObj.removeValue(forKey: "objectTrack")
+        upserts[0]["smartMask"] = smartMaskObj
+        stylesObj["upserts"] = upserts
+        stepsArr[0]["styles"] = stylesObj
+        rawWorkflow["steps"] = stepsArr
+    }
+    let brokenWorkflow = try JSONDecoder().decode(
+        AutomationWorkflow.self,
+        from: try JSONSerialization.data(withJSONObject: rawWorkflow)
+    )
+    #expect(throws: Error.self) {
+        try brokenWorkflow.validate()
+    }
+
+    // 3. PortableEditRecipe: version stays 5, portable() preserves object seeds, hasObjectSmartMasks flags it,
+    //    and invalid object layers are rejected on both creation and prepared() load.
+    let recipe = try PortableEditRecipe(name: "Car Look", grade: after, groups: [.styles])
+    #expect(recipe.version == 5)
+    #expect(recipe.hasObjectSmartMasks)
+    #expect(!recipe.hasClickSmartMasks)
+    let recipeData = try JSONEncoder().encode(recipe)
+    let decodedRecipe = try JSONDecoder().decode(PortableEditRecipe.self, from: recipeData)
+    #expect(decodedRecipe.version == 5)
+    #expect(decodedRecipe.hasObjectSmartMasks)
+    let appliedRecipe = try decodedRecipe.applying(to: Grade(), groups: [.styles], availableStyles: [:])
+    let appliedConfig = try #require(appliedRecipe.styleLayers.first?.smartMask)
+    #expect(appliedConfig.kind == .object)
+    #expect(appliedConfig.sourceTime == nil)
+    #expect(appliedConfig.trackedSegments.isEmpty)
+    #expect(appliedConfig.objectTrack == track)
+
+    #expect(throws: Error.self) {
+        _ = try PortableEditRecipe(name: "Broken", grade: badAfter, groups: [.styles])
+    }
+
+    var rawRecipe = try #require(JSONSerialization.jsonObject(with: recipeData) as? [String: Any])
+    if var layersArr = rawRecipe["styleLayers"] as? [[String: Any]],
+       var smartMaskObj = layersArr[0]["smartMask"] as? [String: Any] {
+        smartMaskObj.removeValue(forKey: "objectTrack")
+        layersArr[0]["smartMask"] = smartMaskObj
+        rawRecipe["styleLayers"] = layersArr
+    }
+    let brokenRecipe = try JSONDecoder().decode(
+        PortableEditRecipe.self,
+        from: try JSONSerialization.data(withJSONObject: rawRecipe)
+    )
+    #expect(throws: Error.self) {
+        _ = try brokenRecipe.prepared(groups: [.styles], availableStyles: [:])
+    }
+}

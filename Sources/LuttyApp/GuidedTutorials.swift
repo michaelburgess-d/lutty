@@ -87,6 +87,12 @@ enum TutorialTarget: Hashable {
     case depthBlur
     /// Atmospheric Haze raised in Picture › Depth Effects (`UX-218`).
     case depthHaze
+    /// Object mask chosen or Find Objects run on a style layer (Plan 15).
+    case maskObjects
+    /// Detected object bound from a viewer box or the Objects strip (Plan 15).
+    case maskObjectSelect
+    /// Object mask seeded or refined with the Sticky Object brush (Plan 15).
+    case maskSticky
 
     var area: TutorialArea {
         switch self {
@@ -118,7 +124,8 @@ enum TutorialTarget: Hashable {
         // Interactive/canvas/model steps (`depthPickFocus`, `maskSubject`, etc.) leave canvas & model cards usable.
         case .split, .speed, .freeze, .export, .select, .reelAdd, .batchExport, .reelExport, .mark,
              .selectMatchReference, .stabilise, .addStyleLayer, .maskSubject, .maskOverlay,
-             .duplicateInvertedMask, .depthPickFocus, .depthBlur, .depthHaze: false
+             .duplicateInvertedMask, .depthPickFocus, .depthBlur, .depthHaze,
+             .maskObjects, .maskObjectSelect, .maskSticky: false
         default: true
         }
     }
@@ -175,6 +182,9 @@ extension TutorialTarget {
         case .depthPickFocus: .init(.depthPickFocus)
         case .depthBlur: .init(.depthBlur)
         case .depthHaze: .init(.depthHaze)
+        case .maskObjects: .init(.maskObjects)
+        case .maskObjectSelect: .init(.maskObjectSelect)
+        case .maskSticky: .init(.maskSticky)
         }
     }
 
@@ -247,6 +257,9 @@ extension TutorialTarget {
         case .depthPickFocus: self = .depthPickFocus
         case .depthBlur: self = .depthBlur
         case .depthHaze: self = .depthHaze
+        case .maskObjects: self = .maskObjects
+        case .maskObjectSelect: self = .maskObjectSelect
+        case .maskSticky: self = .maskSticky
         }
     }
 }

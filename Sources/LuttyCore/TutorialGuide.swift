@@ -172,6 +172,12 @@ public struct TutorialAction: Hashable, Sendable {
         case depthBlur = "depth-blur"
         /// Raised Atmospheric Haze in Picture › Depth Effects (`UX-218`).
         case depthHaze = "depth-haze"
+        /// Chose Object mask or ran Find Objects on the active style layer (Plan 15).
+        case maskObjects = "mask-objects"
+        /// Bound a detected object from the viewer box or Objects strip on the active style layer (Plan 15).
+        case maskObjectSelect = "mask-object-select"
+        /// Seeded or refined an object mask with the Sticky Object brush (Plan 15).
+        case maskSticky = "mask-sticky"
     }
 
     public let kind: Kind
@@ -209,6 +215,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
     case speed
     case smartMasks = "smart-masks"
     case depth = "depth"
+    case objectTracking
 
     public var id: Self { self }
 
@@ -254,6 +261,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .speed: "Slow Motion & Freeze Frames"
         case .smartMasks: "Mask a Subject"
         case .depth: "Depth Blur & Haze"
+        case .objectTracking: "Follow an Object"
         }
     }
 
@@ -271,6 +279,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .speed: "gauge.with.needle"
         case .smartMasks: "person.crop.rectangle.badge.plus"
         case .depth: "camera.aperture"
+        case .objectTracking: "scope"
         }
     }
 
@@ -287,6 +296,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .speed: "Change clip speed and hold a frame"
         case .smartMasks: "Isolate a subject from its background"
         case .depth: "Pick focus and add lens blur and haze"
+        case .objectTracking: "Detect, bind, and follow one object"
         }
     }
 
@@ -295,7 +305,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .video, .photo: .startHere
         case .shotMatch: .photos
         case .stabilise, .speed: .video
-        case .smartMasks, .depth: .fixPart
+        case .smartMasks, .depth, .objectTracking: .fixPart
         case .cull, .batch, .unify: .manyFiles
         case .workflows: .automate
         }
@@ -314,7 +324,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .video: .photo
         case .photo: .smartMasks
         case .smartMasks: .depth
-        case .depth: .shotMatch
+        case .depth: .objectTracking
+        case .objectTracking: .shotMatch
         case .shotMatch: .stabilise
         case .stabilise: .speed
         case .speed: .cull
@@ -338,6 +349,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .speed: "You split a clip into shots, slowed a shot to half speed with pitch preserved, inserted a freeze frame, and exported the retimed video. Next, expand Speed Ramp in the Speed popover or conform 120 fps clips 1:1."
         case .smartMasks: "You loaded the Sony RAW sample, added a style layer, isolated the subject on-device, inspected the matte with Mask Overlay, duplicated the layer with an inverted mask for the background, and exported your photo. Next, try Person or Brush masks or refine Feather and Expand."
         case .depth: "You loaded the Sony RAW sample, picked focus on the flower with on-device depth estimation, raised Depth Blur, added Atmospheric Haze, and exported your photo. Next, try another aperture shape or press D to preview the depth map."
+        case .objectTracking: "You loaded the Sony RAW sample, added a style layer, ran Find Objects on-device, bound the layer to the flower, tried the Sticky Object brush, duplicated the layer with an inverted mask for the background, and exported your photo. On video clips with a moving subject, click Track Segment to follow the bound object until the next cut and use Correct Here… if the track drifts or reappears after an occlusion."
         }
     }
 
@@ -354,6 +366,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .speed: Self.speedSteps
         case .smartMasks: Self.smartMasksSteps
         case .depth: Self.depthSteps
+        case .objectTracking: Self.objectTrackingSteps
         }
     }
 
@@ -479,6 +492,21 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.depthPickFocus), on: "picture", "Pick Focus on the flower", "Under Depth Effects, click Pick Focus (or press F) and click the flower. On-device depth estimation runs locally."),
         .init(.init(.depthBlur), on: "picture", "Raise Depth Blur", "Drag Depth Blur upward to soften the background behind the focal plane."),
         .init(.init(.depthHaze), on: "picture", "Add Atmospheric Haze", "Raise Atmospheric Haze to add subtle depth mist to the background."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
+        .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
+        .init(.init(.export), on: "export", "Export your photo", "Click Export to render the sample. This writes a separate file.")
+    ]
+
+    private static let objectTrackingSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a camera RAW sample."),
+        .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Load the RAW sample", "Click the highlighted photo to open it in the viewer."),
+        .init(.init(.tab, "looks"), "Open Styles", "Click Styles to work with style layers and object masks."),
+        .init(.init(.addStyleLayer), on: "looks", "Add a style layer", "Click Add under Style Layers, choose Add Style Layer, and apply a style or adjustment so your object edit stays separate from the background."),
+        .init(.init(.maskObjects), on: "looks", "Find Objects", "Under Mask, choose Object (or click Find Objects) to detect individual objects in this frame on-device."),
+        .init(.init(.maskObjectSelect), on: "looks", "Bind an object", "Click the flower’s box in the viewer or its chip in the Objects strip to bind this layer to that object."),
+        .init(.init(.maskSticky), on: "looks", "Try Sticky Object brush", "Under Refine Mask, turn on Refine with Brush, switch Brush mode to Sticky Object, and scribble across the flower to snap the mask to its edges — or click Skip Step to keep the bound box."),
+        .init(.init(.duplicateInvertedMask), on: "looks", "Duplicate with Inverted Mask", "Open the layer’s ⋯ menu › Mask and choose Duplicate Layer with Inverted Mask to style everything except the bound object."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
         .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
         .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
@@ -652,7 +680,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
                  .reelDraft, .reelExport, .record, .pause, .saveWorkflow, .runWorkflow,
                  .openMatchPicker, .selectMatchReference, .adjustMatchStrength, .stabilise, .speed, .freeze,
                  .addStyleLayer, .maskSubject, .maskOverlay, .duplicateInvertedMask,
-                 .depthPickFocus, .depthBlur, .depthHaze:
+                 .depthPickFocus, .depthBlur, .depthHaze,
+                 .maskObjects, .maskObjectSelect, .maskSticky:
                 break
             }
         }

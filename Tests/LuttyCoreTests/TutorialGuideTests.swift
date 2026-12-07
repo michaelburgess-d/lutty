@@ -13,7 +13,7 @@ struct TutorialGuideTests {
     @Test func guidesKeepTheHelpOrderAndIds() {
         #expect(TutorialGuide.allCases.map(\.rawValue) == [
             "video", "photo", "batch", "workflows", "unify", "cull", "shot-match", "stabilise", "speed",
-            "smart-masks", "depth",
+            "smart-masks", "depth", "objectTracking",
         ])
         #expect(TutorialGuide.speed.title == "Slow Motion & Freeze Frames")
         #expect(TutorialGuide.speed.subtitle == "Change clip speed and hold a frame")
@@ -41,6 +41,12 @@ struct TutorialGuideTests {
         #expect(TutorialGuide.depth.group == .fixPart)
         #expect(TutorialGuide.depth.estimatedMinutes == 2)
         #expect(TutorialGuide.depth.durationAndStepLabel == "~2 min · 10 steps")
+        #expect(TutorialGuide.objectTracking.title == "Follow an Object")
+        #expect(TutorialGuide.objectTracking.symbol == "scope")
+        #expect(TutorialGuide.objectTracking.subtitle == "Detect, bind, and follow one object")
+        #expect(TutorialGuide.objectTracking.group == .fixPart)
+        #expect(TutorialGuide.objectTracking.estimatedMinutes == 3)
+        #expect(TutorialGuide.objectTracking.durationAndStepLabel == "~3 min · 12 steps")
         for guide in TutorialGuide.allCases {
             #expect(!guide.steps.isEmpty && !guide.recap.isEmpty && !guide.symbol.isEmpty, "\(guide)")
             #expect((1...3).contains(guide.estimatedMinutes), "\(guide)")
@@ -75,6 +81,7 @@ struct TutorialGuideTests {
         #expect(TutorialGuide.speed.group == .video)
         #expect(TutorialGuide.smartMasks.group == .fixPart)
         #expect(TutorialGuide.depth.group == .fixPart)
+        #expect(TutorialGuide.objectTracking.group == .fixPart)
         #expect(TutorialGuide.cull.group == .manyFiles)
         #expect(TutorialGuide.batch.group == .manyFiles)
         #expect(TutorialGuide.unify.group == .manyFiles)
@@ -88,7 +95,7 @@ struct TutorialGuideTests {
             #expect(chain.count <= TutorialGuide.allCases.count, "Cycle detected in nextSuggested")
         }
         #expect(chain == [
-            .video, .photo, .smartMasks, .depth, .shotMatch, .stabilise, .speed, .cull, .batch, .unify, .workflows,
+            .video, .photo, .smartMasks, .depth, .objectTracking, .shotMatch, .stabilise, .speed, .cull, .batch, .unify, .workflows,
         ])
         #expect(Set(chain) == Set(TutorialGuide.allCases))
     }
@@ -129,6 +136,14 @@ struct TutorialGuideTests {
         ])
         #expect(TutorialGuide.depth.steps[1].samples == ["Sony-RX100V-Flower"])
         #expect(TutorialGuide.depth.steps[3...5].allSatisfy { $0.requiredPage == "picture" })
+        #expect(TutorialGuide.objectTracking.steps.map(\.action.id) == [
+            "tab:media", "example:photo", "tab:looks", "add-style-layer", "mask-objects",
+            "mask-object-select", "mask-sticky", "duplicate-inverted-mask", "tab:export",
+            "preset:instagram-feed", "export-scope", "export",
+        ])
+        #expect(TutorialGuide.objectTracking.steps[1].samples == ["Sony-RX100V-Flower"])
+        #expect(TutorialGuide.objectTracking.steps[3...7].allSatisfy { $0.requiredPage == "looks" })
+        #expect(TutorialGuide.objectTracking.steps[9...11].allSatisfy { $0.requiredPage == "export" })
         #expect(TutorialGuide.shotMatch.steps[4].samples == ["Sony-RX100V-Flower"])
         #expect(TutorialGuide.shotMatch.steps[4].detail.contains("Sony RX100 V · RAW"))
         #expect(TutorialGuide.shotMatch.steps.dropFirst(3).allSatisfy { $0.requiredPage == "looks" })
@@ -148,6 +163,7 @@ struct TutorialGuideTests {
             .addStyleLayer: "add-style-layer", .maskSubject: "mask-subject", .maskOverlay: "mask-overlay",
             .duplicateInvertedMask: "duplicate-inverted-mask", .depthPickFocus: "depth-pick-focus",
             .depthBlur: "depth-blur", .depthHaze: "depth-haze",
+            .maskObjects: "mask-objects", .maskObjectSelect: "mask-object-select", .maskSticky: "mask-sticky",
         ]
         for (kind, raw) in expected { #expect(kind.rawValue == raw) }
         #expect(Set(TutorialAction.Kind.allCases.map(\.rawValue)).count == TutorialAction.Kind.allCases.count)
@@ -226,7 +242,7 @@ struct TutorialGuideTests {
 
     @Test func checkIntegrityPassesForAllGuidesAndFlagsInvalidSteps() {
         #expect(TutorialGuide.checkIntegrity().isEmpty)
-        #expect(TutorialGuide.checkIntegrity(guides: [.smartMasks, .depth]).isEmpty)
+        #expect(TutorialGuide.checkIntegrity(guides: [.smartMasks, .depth, .objectTracking]).isEmpty)
 
         let badSteps: [TutorialStep] = [
             .init(.init(.tab, "nonexistent-tab"), on: "bad-page", samples: [""], "", ""),
@@ -247,7 +263,7 @@ struct TutorialGuideTests {
     }
 
     @Test func verifyHandlesExactSkippedAndUnknownEvents() throws {
-        for guide in [TutorialGuide.smartMasks, .depth, .video] {
+        for guide in [TutorialGuide.smartMasks, .depth, .objectTracking, .video] {
             let exact = try guide.verify(events: guide.steps.map(\.action.id))
             #expect(exact.guide == guide.rawValue)
             #expect(exact.complete)
@@ -267,6 +283,15 @@ struct TutorialGuideTests {
         #expect(withSkips.ignoredEvents == 0)
         #expect(withSkips.nextStepIndex == nil)
 
+        var objectTrackingEvents = TutorialGuide.objectTracking.steps.map(\.action.id)
+        objectTrackingEvents[6] = TutorialGuide.skippedEventToken
+        let objectWithSkip = try TutorialGuide.objectTracking.verify(events: objectTrackingEvents)
+        #expect(objectWithSkip.complete)
+        #expect(objectWithSkip.completedSteps == TutorialGuide.objectTracking.steps.count)
+        #expect(objectWithSkip.skippedSteps == 1)
+        #expect(objectWithSkip.ignoredEvents == 0)
+        #expect(objectWithSkip.nextStepIndex == nil)
+
         let partial = try TutorialGuide.depth.verify(events: ["tab:media", "skipped", "tab:picture"])
         #expect(!partial.complete)
         #expect(partial.completedSteps == 3)
@@ -283,14 +308,17 @@ struct TutorialGuideTests {
         #expect(entries.count == TutorialGuide.allCases.count)
         let smartMasksEntry = entries.first { $0.id == "tutorial:smart-masks" }
         let depthEntry = entries.first { $0.id == "tutorial:depth" }
+        let objectTrackingEntry = entries.first { $0.id == "tutorial:objectTracking" }
         #expect(smartMasksEntry?.subtitle == "Fix Part of a Picture · ~2 min · 11 steps")
         #expect(depthEntry?.subtitle == "Fix Part of a Picture · ~2 min · 10 steps")
+        #expect(objectTrackingEntry?.subtitle == "Fix Part of a Picture · ~3 min · 12 steps")
 
         let index = PaletteIndex(entries: entries)
         #expect(index.search("smart mask").contains { $0.id == "tutorial:smart-masks" })
         #expect(index.search("subject").contains { $0.id == "tutorial:smart-masks" })
         #expect(index.search("bokeh").contains { $0.id == "tutorial:depth" })
         #expect(index.search("haze").contains { $0.id == "tutorial:depth" })
+        #expect(index.search("object").contains { $0.id == "tutorial:objectTracking" })
 
         let resume = PaletteIndex.resumeTutorialEntry(guide: .video, stepIndex: 3)
         #expect(resume.id == "tutorial:resume:video")

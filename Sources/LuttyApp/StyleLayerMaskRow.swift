@@ -1,11 +1,11 @@
 import LuttyCore
 import SwiftUI
 
-/// Mask controls for a single style layer: Mask picker (`Whole`, `Subject`, `Person`, `Click`, `Brush`, plus
-/// Plan 94 camera auxiliary mattes when present on stills), inline first-use `sam2.1-small` download prompt,
-/// on-device / `"From camera"` status, video tracking progress & cut-boundary banner, Click prompt controls,
-/// `Invert` toggle, preview `Overlay` menu, person instance chips, and `Refine Mask` (`Feather`, `Expand`,
-/// `Fine Edges`, `Refine with Brush`).
+/// Mask controls for a single style layer: Mask picker (`Whole`, `Subject`, `Person`, `Click`, `Object`, `Depth`,
+/// `Brush`, plus Plan 94 camera auxiliary mattes when present on stills), inline first-use `sam2.1-small` download
+/// prompt, on-device / `"From camera"` status, video tracking progress & cut-boundary banner, Click prompt controls,
+/// Object detection strip & bind/clear controls, `Invert` toggle, preview `Overlay` menu, person instance chips,
+/// and `Refine Mask` (`Feather`, `Expand`, `Fine Edges`, `Refine with Brush`).
 struct StyleLayerMaskRow<BrushRefinement: View>: View {
     let layer: StyleLayerDecision
     let context: SmartMaskRowContext
@@ -14,6 +14,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
     @ObservedObject private var session: SmartMaskSession
     @ObservedObject private var depthSession: DepthSession
     @ObservedObject private var models: ModelStoreController
+    @ObservedObject private var settings = LuttySettings.shared
 
     init(
         layer: StyleLayerDecision,
@@ -53,6 +54,9 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
         if let pending = pendingChoice {
             return pending.title
         }
+        if isObjectPicking && !isObjectBound {
+            return StyleMaskChoice.object.title
+        }
         if layer.mask == .smart, let kind = layer.smartMask?.kind, kind.isCameraAuxiliary {
             return "\(kind.title) (Camera)"
         }
@@ -66,9 +70,17 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
     /// Engine detail for the shared status row's `OnDeviceBadge` tooltip (UX-201), per mask kind.
     private var maskBadgeDetail: String {
         switch layer.smartMask?.kind {
-        case .click: "Click masks use the SAM 2.1 model."
-        case .depth: "Depth masks use the Depth Anything V2 model."
-        default: "Smart masks are found with Apple Vision."
+        case .click:
+            return "Click masks use the SAM 2.1 model."
+        case .object:
+            return "Object masks use Apple Vision detection with SAM 2.1 refinement."
+        case .depth:
+            return "Depth masks use the Depth Anything V2 model."
+        default:
+            if isObjectPicking {
+                return "Object detection uses Apple Vision on this Mac."
+            }
+            return "Smart masks are found with Apple Vision."
         }
     }
 
@@ -78,6 +90,26 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
 
     private var isClickLayer: Bool {
         layer.mask == .smart && layer.smartMask?.kind == .click
+    }
+
+    private var isObjectBound: Bool {
+        layer.mask == .smart && layer.smartMask?.kind == .object
+    }
+
+    private var isObjectPicking: Bool {
+        session.objectPickLayerID == layer.id
+    }
+
+    private var isCorrectingObject: Bool {
+        session.objectCorrectionLayerID == layer.id
+    }
+
+    private var isObjectLayer: Bool {
+        isObjectBound || isObjectPicking
+    }
+
+    private var showsFindObjectsButton: Bool {
+        isObjectLayer && settings.isSectionExpanded("styles.mask.controls", default: LuttySectionRegistry.defaultExpanded)
     }
 
     private var isDepthLayer: Bool {
@@ -118,6 +150,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
 
     private var hasTaskSpecificControls: Bool {
         if isDepthLayer { return true }
+        if isObjectLayer { return true }
         if isClickLayer, samReady, (layer.smartMask?.prompts.isEmpty ?? true), session.trackingProgress[layer.id] == nil {
             return true
         }
@@ -130,6 +163,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
 
     private var taskControlsTitle: String {
         if isDepthLayer { return "Depth Range" }
+        if isObjectLayer { return "Objects" }
         if isClickLayer { return "Click Points" }
         if isCrowdFallback || detectedPersonCount >= 2 { return "People" }
         return "Tracking"
@@ -166,14 +200,20 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                     badgeDetail: maskBadgeDetail,
                     showsIndeterminateBar: true
                 )
+            } else if isObjectLayer {
+                objectStatusRow
             } else if let status, status != .idle {
                 statusRow(status)
             }
 
             if hasTaskSpecificControls {
-                LuttyDisclosure(taskControlsTitle, id: "styles.mask.controls", level: .group) {
+                LuttyDisclosure(taskControlsTitle, id: "styles.mask.controls", level: .group, revealed: isObjectPicking || isCorrectingObject) {
                     if isDepthLayer {
                         depthRangeControls
+                    }
+
+                    if isObjectLayer {
+                        objectControls
                     }
 
                     if isClickLayer, samReady, (layer.smartMask?.prompts.isEmpty ?? true),
@@ -196,6 +236,8 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                     if shouldShowVideoTrackingActions {
                         if isDepthLayer {
                             videoDepthAnalysisRow
+                        } else if isObjectBound {
+                            objectVideoTrackingActionRow
                         } else {
                             videoTrackingActionRow
                         }
@@ -231,14 +273,18 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             nil
         }
         let currentChoice: StyleMaskChoice? = currentCameraKind == nil
-            ? (pendingChoice?.choice ?? layer.maskChoice)
+            ? (pendingChoice?.choice ?? (isObjectPicking && !isObjectBound ? .object : layer.maskChoice))
             : nil
+        let menuDetail = currentChoice == .object
+            ? "Style one detected or brushed object and follow it through the video. Runs on this Mac."
+            : "Choose what this style layer affects. Smart masks run on this Mac."
 
+        let maskObjectsTarget: TutorialTarget? = showsFindObjectsButton ? nil : .maskObjects
         return LuttyTitleMenu(
             currentTitle,
-            isActive: layer.mask != .whole,
+            isActive: layer.mask != .whole || isObjectPicking,
             fillsWidth: true,
-            detail: "Choose what this style layer affects. Smart masks run on this Mac.",
+            detail: menuDetail,
             accessibilityLabel: "Mask source: \(currentTitle)"
         ) {
             ForEach(StyleMaskChoice.allCases) { choice in
@@ -251,6 +297,9 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                         Text(choice.title)
                     }
                 }
+                .help(choice == .object
+                      ? "Style one detected or brushed object and follow it through the video. Runs on this Mac."
+                      : "")
             }
             if !extraCameraMattes.isEmpty {
                 Divider()
@@ -270,6 +319,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             }
         }
         .accessibilityValue(currentTitle)
+        .tutorialTarget(maskObjectsTarget)
     }
 
     // MARK: - First-use Click Download Prompt
@@ -498,7 +548,10 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             let singlePersonDetail: String? = (layer.smartMask?.kind == .person && instanceCount == 1 && !isCrowdFallback)
                 ? "1 person"
                 : nil
-            let detail = [singlePersonDetail, trackedSummary ?? (isVideo ? "Current frame only" : nil)]
+            let boundObjectDetail: String? = (layer.smartMask?.kind == .object)
+                ? layer.smartMask?.objectTrack?.name
+                : nil
+            let detail = [singlePersonDetail, boundObjectDetail, trackedSummary ?? (isVideo ? "Current frame only" : nil)]
                 .compactMap { $0 }
                 .joined(separator: " · ")
             return AnalysisStatusInput(state: .ready(cached: false), feature: "Smart Mask", subject: "mask",
@@ -522,7 +575,12 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
     }
 
     private func emptyState(_ status: SmartMaskStatus) -> some View {
-        LuttyEmptyState(status.message) {
+        let message: String = if case .empty(let kind) = status, kind == .object {
+            "No objects found in this frame — try Sticky Object brush, Click, or another frame."
+        } else {
+            status.message
+        }
+        return LuttyEmptyState(message) {
             HStack(spacing: 6) {
                 if !isClickLayer {
                     Button {
@@ -553,6 +611,182 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
         }
     }
 
+    // MARK: - Object Detection Status & Controls (Plan 15 Stage 1)
+
+    @ViewBuilder
+    private var objectStatusRow: some View {
+        let isFresh = context.objectDetectionIsFresh()
+        if session.isDetectingObjects {
+            AnalysisInspectorStatusRow(
+                input: AnalysisStatusInput(
+                    state: .analysing(fraction: nil),
+                    feature: "Object Mask",
+                    subject: "objects",
+                    analysingLabel: "Finding objects…"
+                ),
+                actions: AnalysisStatusActions(cancel: { context.cancelObjectDetection() }),
+                badgeDetail: maskBadgeDetail
+            )
+        } else if let pending = pendingChoice, pending.choice == .object, let status, status != .idle {
+            statusRow(status)
+        } else if let error = session.objectDetectionError {
+            AnalysisInspectorStatusRow(
+                input: AnalysisStatusInput(
+                    state: .failed(message: error),
+                    feature: "Object Mask",
+                    subject: "objects"
+                ),
+                actions: AnalysisStatusActions(retry: { context.findObjects(layer.id) }),
+                badgeDetail: maskBadgeDetail
+            )
+        } else if isCorrectingObject, isFresh {
+            if session.detectedObjects.isEmpty {
+                emptyState(.empty(kind: .object))
+            } else {
+                let line = "Click the object on this frame to correct the track"
+                HStack(spacing: 6) {
+                    Image(systemName: "scope")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.accent)
+                        .accessibilityHidden(true)
+                    Text(line)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    OnDeviceBadge(detail: maskBadgeDetail)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Object track correction")
+                .accessibilityValue(line)
+            }
+        } else if isObjectBound, let status, status != .idle {
+            statusRow(status)
+        } else if isFresh {
+            if session.detectedObjects.isEmpty {
+                emptyState(.empty(kind: .object))
+            } else {
+                let count = session.detectedObjects.count
+                let noun = count == 1 ? "object" : "objects"
+                let line = "\(count) \(noun) found — click one"
+                HStack(spacing: 6) {
+                    Image(systemName: "scope")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .accessibilityHidden(true)
+                    Text(line)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    OnDeviceBadge(detail: maskBadgeDetail)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Object mask status")
+                .accessibilityValue(line)
+            }
+        } else {
+            HStack(spacing: 6) {
+                Image(systemName: "scope")
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .accessibilityHidden(true)
+                Text("Find objects in this frame to pick one.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                OnDeviceBadge(detail: maskBadgeDetail)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Object mask status")
+            .accessibilityValue("No objects detected for this frame yet")
+        }
+    }
+
+    private var objectControls: some View {
+        let isFresh = context.objectDetectionIsFresh()
+        let objects: [DetectedObject] = isFresh
+            ? session.detectedObjects
+            : (session.isDetectingObjects ? session.detectedObjects : [])
+        let dimmed = !isFresh && session.isDetectingObjects
+        let boundIndex = isFresh ? context.boundObjectIndex(layer.id, objects) : nil
+        let busy = session.isDetectingObjects || pendingChoice != nil
+        let findTitle = isFresh ? "Re-find" : "Find Objects"
+        let promoteFind = !isObjectBound && (!isFresh || objects.isEmpty)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            if !objects.isEmpty {
+                LuttyFlowLayout(spacing: 5, rowSpacing: 5) {
+                    ForEach(Array(objects.enumerated()), id: \.element.id) { index, object in
+                        let pct = Int((object.confidence * 100).rounded())
+                        let isBound = boundIndex == index
+                        let isHighlighted = !dimmed && session.hoveredObjectIndex == index
+                        ObjectMaskChip(
+                            label: object.label,
+                            confidencePercent: pct,
+                            isBound: isBound,
+                            isHighlighted: isHighlighted,
+                            action: {
+                                context.bindObject(layer.id, object)
+                            },
+                            onHoverChanged: { hovered in
+                                if hovered {
+                                    context.setHoveredObjectIndex(index)
+                                } else if session.hoveredObjectIndex == index {
+                                    context.setHoveredObjectIndex(nil)
+                                }
+                            }
+                        )
+                        .contextMenu {
+                            Button("Mask \(object.label) on This Layer") {
+                                context.bindObject(layer.id, object)
+                            }
+                            Button("New Layer for Object…") {
+                                context.newLayerForObject(object)
+                            }
+                        }
+                    }
+                }
+                .disabled(busy || dimmed)
+                .opacity(dimmed ? 0.55 : 1)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Detected objects")
+                .tutorialTarget(.maskObjectSelect)
+            }
+
+            let findButtonTarget: TutorialTarget? = showsFindObjectsButton ? .maskObjects : nil
+            HStack(spacing: 6) {
+                Button {
+                    context.findObjects(layer.id)
+                } label: {
+                    Text(findTitle)
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: promoteFind))
+                .disabled(busy)
+                .optionTooltip(findTitle, detail: "Find the objects in this frame so you can pick one.")
+                .accessibilityLabel("Find objects in this frame")
+                .tutorialTarget(findButtonTarget)
+
+                if isObjectBound {
+                    Button {
+                        context.clearObject(layer.id)
+                    } label: {
+                        Text("Clear Object")
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                    }
+                    .buttonStyle(LuttyButtonStyle())
+                    .disabled(busy)
+                    .optionTooltip("Clear Object", detail: "Detach this layer from its object. The style stays; the mask returns to Whole Frame.")
+                    .accessibilityLabel("Clear object mask")
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
     // MARK: - Video Tracking Actions
 
     private var shouldShowVideoTrackingActions: Bool {
@@ -568,7 +802,76 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             return depthSession.analysisProgress == nil
         }
         if config.kind == .click && config.prompts.isEmpty { return false }
+        if config.kind == .object && (config.objectTrack?.keyframes.isEmpty ?? true) { return false }
         return true
+    }
+
+    private var objectVideoTrackingActionRow: some View {
+        let tracked = context.isTracked(layer.id)
+        let fullyTracked = context.isFullyTracked(layer.id)
+        let lostAtPlayhead = context.isObjectLostAtPlayhead(layer.id)
+        let busy = session.isDetectingObjects || pendingChoice != nil
+        return LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+            if !tracked {
+                Button {
+                    context.track(layer.id, .segment, false)
+                } label: {
+                    Text("Track Segment")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: true))
+                .disabled(busy)
+                .optionTooltip("Track Segment", detail: "Follow this object across frames until the next cut.")
+                .accessibilityLabel("Track object across video")
+
+                Button {
+                    context.track(layer.id, .clip, false)
+                } label: {
+                    Text("Track Whole Clip")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                }
+                .buttonStyle(LuttyButtonStyle())
+                .disabled(busy)
+                .optionTooltip("Track Whole Clip", detail: "Follow this object across the entire video clip.")
+                .accessibilityLabel("Track object across whole clip")
+            } else if !fullyTracked {
+                Button {
+                    context.track(layer.id, .clip, false)
+                } label: {
+                    Text("Track Whole Clip")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                }
+                .buttonStyle(LuttyButtonStyle())
+                .disabled(busy)
+                .optionTooltip("Track Whole Clip", detail: "Follow this object across the entire video clip.")
+                .accessibilityLabel("Track object across whole clip")
+            }
+
+            Button {
+                context.correctObjectHere(layer.id)
+            } label: {
+                Text("Correct Here…")
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+            }
+            .buttonStyle(LuttyButtonStyle(prominent: tracked && (lostAtPlayhead || isCorrectingObject)))
+            .disabled(!tracked || busy)
+            .optionTooltip("Correct Here…", detail: "Click the object on this frame to fix the track from here.")
+            .accessibilityLabel("Correct object track at playhead")
+
+            if tracked {
+                Button {
+                    context.track(layer.id, .segment, true)
+                } label: {
+                    Text("Re-track")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                }
+                .buttonStyle(LuttyButtonStyle())
+                .disabled(busy)
+                .optionTooltip("Re-track", detail: "Re-track this object across frames until the next cut.")
+                .accessibilityLabel("Re-track object across video")
+            }
+        }
+        .accessibilityElement(children: .contain)
     }
 
     private var videoTrackingActionRow: some View {
@@ -854,10 +1157,12 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                 .optionTooltip("Fine Edges", detail: "Refine hair, fur, and foliage edges against the image.")
                 .accessibilityLabel("Refine fine mask edges")
 
+            let refineBrushTarget: TutorialTarget? = brushBinding.wrappedValue ? nil : .maskSticky
             Toggle("Refine with Brush", isOn: brushBinding)
                 .disabled(!layer.enabled || !layer.hasActiveContent)
                 .optionTooltip("Refine with Brush", detail: "Paint to add or erase areas on top of the smart mask.")
                 .accessibilityLabel("Refine smart mask with brush")
+                .tutorialTarget(refineBrushTarget)
 
             if brushBinding.wrappedValue || !layer.strokes.isEmpty, let brushRefinementContent {
                 brushRefinementContent()
@@ -883,5 +1188,65 @@ extension StyleLayerMaskRow where BrushRefinement == EmptyView {
             onEditingChanged: onEditingChanged,
             optionalBrushRefinement: nil
         )
+    }
+}
+
+/// Compact inspector chip for one detected object instance (label + confidence % + bound indicator dot).
+/// Mirrors `LuttyChip` tokens and uses `LuttyHoverBox` (`ObservableObject`) for CLT-safe hover tracking.
+private struct ObjectMaskChip: View {
+    let label: String
+    let confidencePercent: Int
+    let isBound: Bool
+    let isHighlighted: Bool
+    let action: () -> Void
+    let onHoverChanged: (Bool) -> Void
+
+    @StateObject private var hover = LuttyHoverBox()
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        let highlighted = isHighlighted || hover.isHovered
+        let shape = RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if isBound {
+                    Circle()
+                        .fill(LuttyTheme.accent)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                }
+                Text(label)
+                    .font(LuttyTheme.captionFont.weight(isBound ? .semibold : .medium))
+                    .foregroundStyle(isBound ? LuttyTheme.accent : LuttyTheme.primary)
+                    .lineLimit(1)
+                Text("\(confidencePercent)%")
+                    .font(LuttyTheme.microFont.monospacedDigit())
+                    .foregroundStyle(isBound ? LuttyTheme.accent.opacity(0.85) : LuttyTheme.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 9)
+            .frame(minHeight: LuttyTheme.segmentMinHeight)
+            .background {
+                ZStack {
+                    if highlighted && !isBound && isEnabled {
+                        shape.fill(LuttyTheme.primary.opacity(0.08))
+                    }
+                    LuttyTheme.optionSurface(selected: isBound, cornerRadius: LuttyTheme.fieldCornerRadius)
+                    if highlighted && !isBound && isEnabled {
+                        shape.strokeBorder(LuttyTheme.accent.opacity(0.55), lineWidth: 1)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            hover.isHovered = inside
+            onHoverChanged(inside)
+        }
+        .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
+        .optionTooltip(label, detail: "Click to apply this layer to \(label) only.")
+        .accessibilityLabel("\(label), \(confidencePercent) percent, \(isBound ? "bound" : "not bound")")
+        .accessibilityAddTraits(isBound ? .isSelected : [])
     }
 }
