@@ -52,7 +52,7 @@ struct StyleLayerMenu: View {
             let cameraMattes = workspace.smartMaskSession.availableCameraMattes.filter(\.isCameraAuxiliary)
             let isCameraMatte = layer.mask == .smart && layer.smartMask?.kind.isCameraAuxiliary == true
             ForEach(StyleMaskChoice.allCases) { choice in
-                let title = choice == .click ? "Select Object…" : choice.title
+                let title = choice.title
                 let selected = !isCameraMatte && layer.maskChoice == choice
                 if choice == .depth {
                     Button {
@@ -72,6 +72,19 @@ struct StyleLayerMenu: View {
                     ForEach(cameraMattes, id: \.rawValue) { kind in
                         checked("\(kind.title) (Camera)", layer.mask == .smart && layer.smartMask?.kind == kind) {
                             workspace.setStyleLayerSmartMaskKind(layer.id, to: kind)
+                        }
+                    }
+                }
+            }
+            let reusableMasks = workspace.grade.styleLayers.filter {
+                $0.id != layer.id && $0.mask == .smart && $0.smartMask != nil
+            }
+            if !reusableMasks.isEmpty {
+                Divider()
+                Menu("Reuse Mask from Layer…") {
+                    ForEach(reusableMasks) { other in
+                        Button(other.name) {
+                            workspace.reuseSmartMask(from: other.id, to: layer.id)
                         }
                     }
                 }
@@ -100,7 +113,8 @@ struct StyleLayerMenu: View {
                 ? (layer.isAdjustmentLayer ? "Brush Out Adjustment" : "Brush Out Style")
                 : "Paint on Picture"
             Button(paintAvailability.inlineLabel(paintLabel)) {
-                workspace.styleBrush.erases = false
+                // Universal polarity: "Brush Out" starts in Erase (hides); "Paint" starts revealing.
+                workspace.styleBrush.erases = (layer.mask == .inverseBrush)
                 workspace.startBrushing(layer.id)
             }
             .disabled(paintAvailability.isDisabled)
@@ -108,6 +122,7 @@ struct StyleLayerMenu: View {
 
             Button(paintAvailability.inlineLabel("Fill Mask")) {
                 workspace.fillStyleLayerMask(layer.id)
+                workspace.styleBrush.erases = true
             }
             .disabled(paintAvailability.isDisabled)
             .help(paintAvailability.menuHelpTag ?? "Fill the whole frame with this layer so you can brush it out.")
@@ -252,7 +267,7 @@ struct StyleLayerMenu: View {
             let cameraMattes = workspace.smartMaskSession.availableCameraMattes.filter(\.isCameraAuxiliary)
             let isCameraMatte = layer.mask == .smart && layer.smartMask?.kind.isCameraAuxiliary == true
             for choice in StyleMaskChoice.allCases {
-                let title = choice == .click ? "Select Object…" : choice.title
+                let title = choice.title
                 let selected = !isCameraMatte && layer.maskChoice == choice
                 let symbol: String? = (choice == .depth && !selected) ? "square.3.layers.3d" : nil
                 LuttyNativeMenu.addItem(to: submenu, title: title, symbol: symbol, checked: selected) {
@@ -269,6 +284,19 @@ struct StyleLayerMenu: View {
                         checked: layer.mask == .smart && layer.smartMask?.kind == kind
                     ) {
                         workspace.setStyleLayerSmartMaskKind(layerID, to: kind)
+                    }
+                }
+            }
+            let reusableMasks = workspace.grade.styleLayers.filter {
+                $0.id != layerID && $0.mask == .smart && $0.smartMask != nil
+            }
+            if !reusableMasks.isEmpty {
+                LuttyNativeMenu.addSeparator(to: submenu)
+                LuttyNativeMenu.addSubmenu(to: submenu, title: "Reuse Mask from Layer…") { reuseMenu in
+                    for other in reusableMasks {
+                        LuttyNativeMenu.addItem(to: reuseMenu, title: other.name) {
+                            workspace.reuseSmartMask(from: other.id, to: layerID)
+                        }
                     }
                 }
             }
@@ -307,7 +335,8 @@ struct StyleLayerMenu: View {
                 enabled: !paintAvailability.isDisabled,
                 toolTip: paintAvailability.menuHelpTag ?? "Paint this layer onto the picture."
             ) {
-                workspace.styleBrush.erases = false
+                // Universal polarity: "Brush Out" starts in Erase (hides); "Paint" starts revealing.
+                workspace.styleBrush.erases = (layer.mask == .inverseBrush)
                 workspace.startBrushing(layerID)
             }
 
@@ -318,6 +347,7 @@ struct StyleLayerMenu: View {
                 toolTip: paintAvailability.menuHelpTag ?? "Fill the whole frame with this layer so you can brush it out."
             ) {
                 workspace.fillStyleLayerMask(layerID)
+                workspace.styleBrush.erases = true
             }
 
             let clearAvailability = ActionAvailability.when(
@@ -610,12 +640,25 @@ struct StyleMaskQuickActionsMenu: View {
         let objectRequiredReason = isTracking
             ? "Wait for object tracking to finish."
             : "Bind an object mask on this layer first."
+        let cameraMattes = workspace.smartMaskSession.availableCameraMattes.filter(\.isCameraAuxiliary)
+        let reusableMasks = workspace.grade.styleLayers.filter {
+            $0.id != layer.id && $0.mask == .smart && $0.smartMask != nil
+        }
         if let detected = detectedObject {
             Button("New Layer for Object…") {
                 workspace.newLayerForObject(detected)
             }
             .help("Create a new layer pre-bound to \(detected.label).")
             Divider()
+        }
+        Button {
+            workspace.setStyleLayerMaskChoice(layer.id, to: .whole)
+        } label: {
+            if !isCameraMatte && layer.maskChoice == .whole {
+                Label("Whole Frame", systemImage: "checkmark")
+            } else {
+                Text("Whole Frame")
+            }
         }
         Button {
             workspace.setStyleLayerMaskChoice(layer.id, to: .subject)
@@ -639,9 +682,9 @@ struct StyleMaskQuickActionsMenu: View {
             workspace.setStyleLayerMaskChoice(layer.id, to: .click)
         } label: {
             if !isCameraMatte && layer.maskChoice == .click {
-                Label("Select Object…", systemImage: "checkmark")
+                Label("Click", systemImage: "checkmark")
             } else {
-                Text("Select Object…")
+                Text("Click")
             }
         }
         Button {
@@ -662,6 +705,31 @@ struct StyleMaskQuickActionsMenu: View {
                 Label("Mask Depth", systemImage: "checkmark")
             } else {
                 Label("Mask Depth", systemImage: "square.3.layers.3d")
+            }
+        }
+        Button {
+            workspace.setStyleLayerMaskChoice(layer.id, to: .brush)
+        } label: {
+            if !isCameraMatte && layer.maskChoice == .brush {
+                Label("Brush", systemImage: "checkmark")
+            } else {
+                Text("Brush")
+            }
+        }
+        if !cameraMattes.isEmpty {
+            Divider()
+            Section("From Camera") {
+                ForEach(cameraMattes, id: \.rawValue) { kind in
+                    Button {
+                        workspace.setStyleLayerSmartMaskKind(layer.id, to: kind)
+                    } label: {
+                        if layer.mask == .smart && layer.smartMask?.kind == kind {
+                            Label("\(kind.title) (Camera)", systemImage: "checkmark")
+                        } else {
+                            Text("\(kind.title) (Camera)")
+                        }
+                    }
+                }
             }
         }
         if workspace.isVideo {
@@ -704,6 +772,15 @@ struct StyleMaskQuickActionsMenu: View {
         }
         .disabled(layer.mask == .whole)
         .help(layer.mask == .whole ? maskRequiredReason : "Show or hide the mask overlay on the preview.")
+        if !reusableMasks.isEmpty {
+            Menu("Reuse Mask from Layer…") {
+                ForEach(reusableMasks) { other in
+                    Button(other.name) {
+                        workspace.reuseSmartMask(from: other.id, to: layer.id)
+                    }
+                }
+            }
+        }
         Divider()
         Button("Duplicate Layer with Inverted Mask") {
             workspace.duplicateStyleLayerWithInvertedMask(layer.id)
@@ -732,13 +809,16 @@ struct StyleViewerContextMenu {
             ? "Wait for object tracking to finish."
             : "Bind an object mask on this layer first."
 
+        LuttyNativeMenu.addItem(to: menu, title: "Whole Frame", checked: !isCameraMatte && layer.maskChoice == .whole) { [workspace, id = layer.id] in
+            workspace.setStyleLayerMaskChoice(id, to: .whole)
+        }
         LuttyNativeMenu.addItem(to: menu, title: "Mask Subject", checked: !isCameraMatte && layer.maskChoice == .subject) { [workspace, id = layer.id] in
             workspace.setStyleLayerMaskChoice(id, to: .subject)
         }
         LuttyNativeMenu.addItem(to: menu, title: "Mask Person", checked: !isCameraMatte && layer.maskChoice == .person) { [workspace, id = layer.id] in
             workspace.setStyleLayerMaskChoice(id, to: .person)
         }
-        LuttyNativeMenu.addItem(to: menu, title: "Select Object…", checked: !isCameraMatte && layer.maskChoice == .click) { [workspace, id = layer.id] in
+        LuttyNativeMenu.addItem(to: menu, title: "Click", checked: !isCameraMatte && layer.maskChoice == .click) { [workspace, id = layer.id] in
             workspace.setStyleLayerMaskChoice(id, to: .click)
         }
         LuttyNativeMenu.addItem(
@@ -752,6 +832,23 @@ struct StyleViewerContextMenu {
         }
         LuttyNativeMenu.addItem(to: menu, title: "Mask Depth", symbol: (!isCameraMatte && layer.maskChoice == .depth) ? nil : "square.3.layers.3d", checked: !isCameraMatte && layer.maskChoice == .depth) { [workspace, id = layer.id] in
             workspace.setStyleLayerMaskChoice(id, to: .depth)
+        }
+        LuttyNativeMenu.addItem(to: menu, title: "Brush", checked: !isCameraMatte && layer.maskChoice == .brush) { [workspace, id = layer.id] in
+            workspace.setStyleLayerMaskChoice(id, to: .brush)
+        }
+        let cameraMattes = workspace.smartMaskSession.availableCameraMattes.filter(\.isCameraAuxiliary)
+        if !cameraMattes.isEmpty {
+            LuttyNativeMenu.addSeparator(to: menu)
+            LuttyNativeMenu.addSectionHeader(to: menu, title: "From Camera")
+            for kind in cameraMattes {
+                LuttyNativeMenu.addItem(
+                    to: menu,
+                    title: "\(kind.title) (Camera)",
+                    checked: layer.mask == .smart && layer.smartMask?.kind == kind
+                ) { [workspace, id = layer.id] in
+                    workspace.setStyleLayerSmartMaskKind(id, to: kind)
+                }
+            }
         }
         if workspace.isVideo {
             LuttyNativeMenu.addSeparator(to: menu)
@@ -785,6 +882,18 @@ struct StyleViewerContextMenu {
         LuttyNativeMenu.addItem(to: menu, title: "Show Mask Overlay", checked: workspace.smartMaskSession.overlay != .off, enabled: hasMask,
                                 toolTip: hasMask ? nil : maskRequiredReason) { [workspace] in
             workspace.toggleSmartMaskOverlay()
+        }
+        let reusableMasks = workspace.grade.styleLayers.filter {
+            $0.id != layer.id && $0.mask == .smart && $0.smartMask != nil
+        }
+        if !reusableMasks.isEmpty {
+            LuttyNativeMenu.addSubmenu(to: menu, title: "Reuse Mask from Layer…") { reuseMenu in
+                for other in reusableMasks {
+                    LuttyNativeMenu.addItem(to: reuseMenu, title: other.name) { [workspace, id = layer.id] in
+                        workspace.reuseSmartMask(from: other.id, to: id)
+                    }
+                }
+            }
         }
         LuttyNativeMenu.addSeparator(to: menu)
         LuttyNativeMenu.addItem(to: menu, title: "Duplicate Layer with Inverted Mask", enabled: hasMask,

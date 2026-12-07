@@ -272,6 +272,34 @@ public actor ModelRuntime {
         }
     )
 
+    // MARK: Memory-pressure observers (Workstream A contract)
+
+    /// Static, lock-guarded observer list so caches that outlive any single `ModelRuntime`
+    /// instance (`SAM2MatteProvider.embeddingLRU`, `MaskTrackFrameCache`, …) can subscribe
+    /// once and purge on `.warning` / `.critical` without actor hops at registration time.
+    private static let memoryPressureObservers = OSAllocatedUnfairLock<[@Sendable (DispatchSource.MemoryPressureEvent) -> Void]>(
+        initialState: []
+    )
+
+    /// Registers `handler` to run synchronously on every applied memory-pressure transition
+    /// (`.normal`, `.warning`, `.critical`). Handlers must be fast and non-blocking; hop to
+    /// an actor/task for heavier work. There is no removal API — register singletons once.
+    public static func addMemoryPressureObserver(_ handler: @escaping @Sendable (DispatchSource.MemoryPressureEvent) -> Void) {
+        memoryPressureObservers.withLock { $0.append(handler) }
+    }
+
+    private static func notifyMemoryPressureObservers(_ level: MemoryPressureLevel) {
+        let event: DispatchSource.MemoryPressureEvent = switch level {
+        case .normal: .normal
+        case .warning: .warning
+        case .critical: .critical
+        }
+        let handlers = memoryPressureObservers.withLock { $0 }
+        for handler in handlers {
+            handler(event)
+        }
+    }
+
     package enum MemoryTier: Equatable, Sendable {
         case compact   // <= 8 GiB
         case standard  // > 8 GiB && < 32 GiB
@@ -615,6 +643,8 @@ public actor ModelRuntime {
     private func handleMemoryPressure(_ level: MemoryPressureLevel, sequence: UInt64) async {
         guard sequence > lastAppliedMemoryPressureSequence else { return }
         lastAppliedMemoryPressureSequence = sequence
+
+        Self.notifyMemoryPressureObservers(level)
 
         switch level {
         case .normal:

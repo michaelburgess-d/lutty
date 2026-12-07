@@ -1,4 +1,5 @@
 import CoreImage
+import CoreMedia
 import Foundation
 
 public struct StyleTexture: Codable, Equatable, Sendable {
@@ -289,20 +290,33 @@ struct RenderedPicture {
 
 extension GradeEngine {
     /// Glow and halation of a scene-rendered grade, as linear scene light to add before the rendering curve.
-    /// Each style layer with texture contributes inside its brush mask.
+    /// Each style layer with texture contributes inside its brush or smart mask using the shared neutral guide.
     func sceneBloom(_ image: CIImage, with grade: Grade, auto: AutoAdjustment?,
                     shotMatch: ShotMatchLayer? = nil, at time: Double?,
+                    sourceTime: CMTime? = nil,
                     referenceBounds: CGRect, precomputedSceneLight: CIImage? = nil,
+                    guideSource: CIImage? = nil,
+                    coverageMemo: StyleCoverageMemo? = nil,
                     resolve: (String) -> Cube?) -> CIImage? {
         let extent = image.extent
         guard !extent.isInfinite, !extent.isEmpty else { return nil }
+        let effectiveGuide = guideSource ?? maskGuideImage(image, with: grade)
         let activeLayers: [(layer: StyleLayerDecision, coverage: StyleLayerCoverage)] = grade.styleLayers.compactMap { layer in
             guard layer.enabled, layer.texture?.blooms == true,
                   PictureAdjustments.clamp(layer.strength, to: 0...1) > 0,
                   layer.styleKey.flatMap(resolve) != nil else { return nil }
-            let coverage = Self.coverage(of: layer, extent: extent, mattes: grade.smartMattes,
-                                         depthMap: grade.depthMap,
-                                         at: time, timeline: grade.timeline, guideSource: image)
+            let coverage: StyleLayerCoverage
+            if let cached = coverageMemo?[layer.id] {
+                coverage = cached
+            } else {
+                let computed = Self.coverage(
+                    of: layer, extent: extent, mattes: grade.smartMattes,
+                    depthMap: grade.depthMap, at: time, sourceTime: sourceTime,
+                    timeline: grade.timeline, guideSource: effectiveGuide
+                )
+                coverageMemo?[layer.id] = computed
+                coverage = computed
+            }
             if case .none = coverage { return nil }
             return (layer, coverage)
         }

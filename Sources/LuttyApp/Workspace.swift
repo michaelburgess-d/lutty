@@ -565,6 +565,7 @@ final class Workspace: ObservableObject {
                 shotSelectionChanged()
                 shotMatchSelectionChanged()
                 quickLookOriginalSelectionChanged()
+                clearBrushTileGuardNotice()
                 carouselSplitFocusSlide = nil
                 exportSelectionChanged()
                 if semanticLoaded {
@@ -966,6 +967,23 @@ final class Workspace: ObservableObject {
             if let picking = depthSession.depthMaskPickLayerID, picking != selectedStyleLayer {
                 endPickingDepthMask()
             }
+            if oldValue != selectedStyleLayer {
+                if let id = selectedStyleLayer,
+                   let layer = displayedStyleLayer(withID: id),
+                   layer.mask == .smart,
+                   let config = layer.smartMask,
+                   config.kind == .click {
+                    smartMaskSession.clickMaskEditing = config.prompts.isEmpty
+                    if !smartMaskSession.clickMaskEditing {
+                        clearClickHoverPreview()
+                    }
+                } else {
+                    if smartMaskSession.clickMaskEditing {
+                        smartMaskSession.clickMaskEditing = false
+                    }
+                    clearClickHoverPreview()
+                }
+            }
         }
     }
     /// The Styles slider drag in progress, from its mouse-down to its mouse-up. While it is set, a continuous
@@ -987,6 +1005,15 @@ final class Workspace: ObservableObject {
         didSet { if selectedTextOverlay != nil { selectedMomentID = nil } }
     }
     @Published var styleBrush = StyleBrushSettings(defaults: LuttySettings.shared.brushDefaults)
+    /// Transient notice shown when the user clicks a Style Library tile while actively brush painting.
+    @Published var brushTileGuardNotice: String?
+    var brushTileGuardTask: Task<Void, Never>? {
+        didSet { teardownBag.track("brushTileGuardTask", task: brushTileGuardTask) }
+    }
+    /// Maps recent `"Brush Stroke"` / `"Refine Mask Brush"` edit-history entry IDs to the layer they painted,
+    /// so `undoLastBrushStroke(for:)` can invoke real `Undo` (preserving Redo) when the top entry belongs to that layer.
+    var brushStrokeHistoryLayerByEntryID: [UUID: UUID] = [:]
+    var brushStrokeHistoryEntryOrder: [UUID] = []
     /// True while Auto Style Controls measures the picture.
     @Published var styleAutoRunning = false
     /// The last Auto Style Controls result, kept so the panel can explain each value.
@@ -1027,21 +1054,34 @@ final class Workspace: ObservableObject {
         PictureFraming(source: CGRect(origin: .zero, size: sourceSize), geometry: activeGeometry)
     }
 
-    /// The delivered canvas fitted into the preview canvas, in its top-left coordinates (SwiftUI's), at zoom 1 and no
-    /// pan, as the viewer draws it while cropping or brushing. The crop overlay and style brush use it. While
-    /// cropping it is the draft framing's canvas, otherwise the committed one's.
+    /// The delivered canvas fitted into the preview canvas, in its top-left coordinates (SwiftUI's).
+    /// While cropping, uses zoom 1 and no pan over the draft framing's canvas; otherwise respects the viewer's
+    /// live `zoom` and `pan` so brushing stays aligned while zoomed and panned.
     func fittedCanvasFrame(in pointSize: CGSize, displayScale: CGFloat) -> CGRect {
         let canvas = (cropEditing ? activeFraming : currentFraming).canvas.size
         let drawable = viewerMetrics.resolvedDrawableSize(for: pointSize, displayScale: displayScale)
+        guard drawable.width > 0, drawable.height > 0,
+              pointSize.width > 0, pointSize.height > 0 else { return .zero }
+        let activeZoom: Double
+        let pixelPan: CGSize
+        if cropEditing {
+            activeZoom = 1
+            pixelPan = .zero
+        } else {
+            activeZoom = zoom
+            let scaleX = drawable.width / pointSize.width
+            let scaleY = drawable.height / pointSize.height
+            pixelPan = CGSize(width: pan.width * scaleX, height: pan.height * scaleY)
+        }
         guard let fit = PictureFit(extent: CGRect(origin: .zero, size: canvas), in: drawable,
-                                   zoom: 1, pan: .zero, anchor: pictureAnchor),
+                                   zoom: activeZoom, pan: pixelPan, anchor: pictureAnchor),
               let projected = fit.projected(to: pointSize) else { return .zero }
         return projected.flippedFrame
     }
 
-    /// Adds the strokes of one brush gesture to the selected layer in a single grade change, so a drag split where
-    /// it leaves the picture is still one Undo and one Automation step. When Sticky Object mode is active,
-    /// routes completed strokes into the pending sticky-object conversion path instead of appending paint strokes.
+    /// Adds the strokes of one brush gesture to the selected layer in a single labeled undoable edit, so a drag
+    /// split where it leaves the picture is still one Undo and one Automation step. When Sticky Object mode is
+    /// active, routes completed strokes into the pending sticky-object conversion path instead of appending paint strokes.
     func addStroke(_ strokes: [StyleBrushStroke]) {
         guard !strokes.isEmpty, brushEditing else { return }
         if styleBrush.stickyObject {
@@ -1049,9 +1089,27 @@ final class Workspace: ObservableObject {
             return
         }
         guard let index = grade.styleLayers.firstIndex(where: { $0.id == selectedStyleLayer }) else { return }
-        var layers = grade.styleLayers
-        layers[index].strokes.append(contentsOf: strokes)
-        grade.styleLayers = layers
+        let targetLayer = grade.styleLayers[index]
+        let label = targetLayer.mask == .smart ? "Refine Mask Brush" : "Brush Stroke"
+        let strokeTime = isVideo ? currentSmartMaskSourceTime : nil
+        let strokeSegment = isVideo ? TimelineSegment.containing(playhead, in: timelineSegments)?.id : nil
+        let stampedStrokes = strokes.map { stroke -> StyleBrushStroke in
+            var copy = stroke
+            if copy.sourceTime == nil { copy.sourceTime = strokeTime }
+            if copy.segmentID == nil { copy.segmentID = strokeSegment }
+            return copy
+        }
+        var next = grade
+        next.styleLayers[index].strokes.append(contentsOf: stampedStrokes)
+        edit(label, scope: .styles, grade: next)
+        if let entryID = editHistory.availability(.undo).entry?.id {
+            brushStrokeHistoryLayerByEntryID[entryID] = targetLayer.id
+            brushStrokeHistoryEntryOrder.append(entryID)
+            if brushStrokeHistoryEntryOrder.count > 200 {
+                let evicted = brushStrokeHistoryEntryOrder.removeFirst()
+                brushStrokeHistoryLayerByEntryID.removeValue(forKey: evicted)
+            }
+        }
     }
     @Published var copyStyleInput = false
     @Published var styleNotice: String?
@@ -1175,18 +1233,52 @@ final class Workspace: ObservableObject {
 
     func activateStyleTile(_ look: Cube?, mode: StyleTileSelection = .only) {
         cancelStylePreview()
-        // While a LUT brush layer is being painted, clicking a style paints with it instead of replacing the stack.
-        if mode == .only, let look, brushEditing, let target = selectedStyleLayer,
-           grade.styleLayers.first(where: { $0.id == target })?.isAdjustmentLayer != true {
-            guard let key = styleToken(look) else { return }
-            var settings = grade
-            StyleStackEditing.assign(key: key, name: look.title, toLayer: target, in: &settings.styleLayers)
-            if settings.styleLayers != grade.styleLayers {
-                edit("Brush with " + look.title, scope: .styles, grade: settings)
-            }
+        // Prevent destructive tile commits while actively brush painting (StyleTile, Original, Adjustment Brush).
+        if brushEditing {
+            notifyBrushTileBlocked()
             return
         }
         if styleBrush.enabled { styleBrush.enabled = false }
+        // When a masked style layer (e.g., Click/Object/Subject/Person/Brush) is selected,
+        // single-clicking a Style Library tile applies that style directly to the selected object/mask
+        // (preserving its mask, prompts, refinements, and `.lmask` video track) instead of wiping the stack.
+        if mode == .only, let target = styleTileMaskedTargetLayer {
+            var settings = grade
+            promoteLegacyStyle(in: &settings)
+            if let index = settings.styleLayers.firstIndex(where: { $0.id == target.id }) {
+                if let look {
+                    guard let key = styleToken(look) else { return }
+                    let priorKey = settings.styleLayers[index].styleKey
+                    let priorTitle = priorKey.flatMap { token -> String? in
+                        if let stock = StockLook(rawValue: token) { return stock.title }
+                        return looks.first(where: { styleToken($0) == token })?.title
+                    }
+                    settings.styleLayers[index].styleKey = key
+                    settings.styleLayers[index].enabled = true
+                    let currentName = settings.styleLayers[index].name
+                    let isGenericName = currentName == "Object"
+                        || currentName == "Click"
+                        || currentName == "Layer \(index + 1)"
+                        || (priorTitle.map { currentName == $0 || currentName == "\($0) Object" || currentName == "\($0) · Click" } ?? false)
+                    if isGenericName {
+                        let maskSuffix = settings.styleLayers[index].smartMask?.kind == .click ? "Object" : nil
+                        settings.styleLayers[index].name = maskSuffix.map { "\(look.title) \($0)" } ?? look.title
+                    }
+                    if smartMaskSession.clickMaskEditing,
+                       !(settings.styleLayers[index].smartMask?.prompts.isEmpty ?? true) {
+                        setClickMaskEditing(false)
+                    }
+                    edit("Apply \(look.title) to \(settings.styleLayers[index].name)", scope: .styles, grade: settings)
+                    return
+                } else {
+                    if settings.styleLayers[index].styleKey != nil {
+                        settings.styleLayers[index].styleKey = nil
+                        edit("Clear Style on \(target.name)", scope: .styles, grade: settings)
+                    }
+                    return
+                }
+            }
+        }
         var settings = grade
         if let look {
             guard let key = styleToken(look) else { return }
@@ -1268,9 +1360,10 @@ final class Workspace: ObservableObject {
         let key = styleToken(preview.look)
         if preview.look != nil, key == nil { return }
         promoteLegacyStyle(in: &settings)
+        let maskedTargetID = (brushEditing || styleTileMaskedTargetLayer != nil) ? selectedStyleLayer : nil
         settings.styleLayers = StyleStackEditing.audition(
             key: key, name: preview.look?.title ?? "Original", previewID: preview.id,
-            brushTarget: brushEditing ? selectedStyleLayer : nil, in: settings.styleLayers)
+            brushTarget: maskedTargetID, in: settings.styleLayers)
     }
 
     var visibleStyles: [Cube] {
@@ -1483,6 +1576,9 @@ final class Workspace: ObservableObject {
     }
     @Published var exportIncludeMetadata = true {
         didSet { if !isApplyingSavedExportPreset && oldValue != exportIncludeMetadata { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var exportAutoTrackMasks = true {
+        didSet { if !isApplyingSavedExportPreset && oldValue != exportAutoTrackMasks { detachUserExportPresetIfNeeded() } }
     }
     @Published var exportDPI: Int? = nil {
         didSet { if !isApplyingSavedExportPreset && oldValue != exportDPI { detachUserExportPresetIfNeeded() } }
@@ -1739,6 +1835,7 @@ final class Workspace: ObservableObject {
             if searchFocusRequest != nil { searchFocusRequest = nil }
             if oldValue == .looks {
                 endBrushing()
+                setClickMaskEditing(false)
                 StyleTileHoverController.shared.cancel(in: self)
             } else if oldValue == .media {
                 StyleTileHoverController.shared.cancel(in: self)
@@ -1883,6 +1980,7 @@ final class Workspace: ObservableObject {
         didSet {
             if cropEditing, depthSession.isPickingFocus { endPickingDepthFocus() }
             if cropEditing, depthSession.depthMaskPickLayerID != nil { endPickingDepthMask() }
+            if cropEditing, smartMaskSession.clickMaskEditing { setClickMaskEditing(false) }
         }
     }
     /// Picture › Retouch is open: the viewer shows the delivered picture with spot guides and takes clicks.
@@ -1891,6 +1989,7 @@ final class Workspace: ObservableObject {
         didSet {
             if retouchEditing, depthSession.isPickingFocus { endPickingDepthFocus() }
             if retouchEditing, depthSession.depthMaskPickLayerID != nil { endPickingDepthMask() }
+            if retouchEditing, smartMaskSession.clickMaskEditing { setClickMaskEditing(false) }
         }
     }
     @Published var selectedRetouchSpot: UUID?
@@ -2596,6 +2695,9 @@ final class Workspace: ObservableObject {
             let changes = zip(original.styleLayers, grade.styleLayers).filter(!=)
             guard changes.count == 1, let (old, next) = changes.first else { return nil }
             var comparable = old
+            comparable.name = next.name
+            if comparable == next { return "layerName." + next.id.uuidString }
+            comparable = old
             comparable.strength = next.strength
             if comparable == next { return "strength." + next.id.uuidString }
             comparable = old

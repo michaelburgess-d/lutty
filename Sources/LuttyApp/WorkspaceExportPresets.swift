@@ -619,6 +619,7 @@ extension Workspace {
                         for (key, value) in batchFrameProcessing.exportSettingsDictionary(includeTargetFps: false) where settings[key] == nil {
                             settings[key] = value
                         }
+                        settings["autoTrackMasks"] = exportAutoTrackMasks ? "true" : "false"
                     }
                     includeLocation = ExportSetMember.defaultLocation(forPreset: presetID)
                 } else {

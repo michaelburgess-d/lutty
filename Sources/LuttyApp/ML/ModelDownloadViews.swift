@@ -106,6 +106,11 @@ struct InlineModelDownloadPrompt: View {
     var onInstalled: (@MainActor () -> Void)?
     /// The feature's fallback when this Mac cannot run the model, shown as Use Basic Mode.
     var basicMode: (() -> Void)?
+    /// Optional feature fallback rendered once inside this card's own button rows, such as "Use Quick
+    /// Subject", so callers never stack a second fallback button below the card. Takes precedence over
+    /// `basicMode` on unsupported hardware.
+    var fallbackTitle: String? = nil
+    var onFallback: (() -> Void)? = nil
     @StateObject private var completions = PromptCompletions()
 
     var body: some View {
@@ -166,6 +171,7 @@ struct InlineModelDownloadPrompt: View {
                                 detail: "Check the connection and download again.", showsTitle: true) {
                     start(retrying: true)
                 }
+                fallbackButton
                 cancelButton
             }
         case .lowDisk(let required, let available):
@@ -178,11 +184,14 @@ struct InlineModelDownloadPrompt: View {
                         controller.requestModelsSettings()
                     }
                 }
+                fallbackButton
                 cancelButton
             }
         case .unsupported:
             message(systemImage: "info.circle", tint: LuttyTheme.secondary, text: model.requirement) {
-                if let basicMode {
+                if onFallback != nil {
+                    fallbackButton
+                } else if let basicMode {
                     LuttyIconButton(title: "Use Basic Mode", systemImage: "wand.and.rays",
                                     detail: "Use the feature’s built-in method instead of the model.",
                                     showsTitle: true) {
@@ -200,10 +209,14 @@ struct InlineModelDownloadPrompt: View {
                                 prominent: true, showsTitle: true) {
                     start(retrying: true)
                 }
+                fallbackButton
                 cancelButton
             }
         case .unavailable(let reason):
-            message(systemImage: "info.circle", tint: LuttyTheme.secondary, text: reason) { cancelButton }
+            message(systemImage: "info.circle", tint: LuttyTheme.secondary, text: reason) {
+                fallbackButton
+                cancelButton
+            }
         case .ready:
             Label("\(model.shortName) model is ready.", systemImage: "checkmark.circle")
                 .font(LuttyTheme.secondaryFont)
@@ -234,7 +247,7 @@ struct InlineModelDownloadPrompt: View {
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
             }
-            HStack(spacing: 8) {
+            LuttyFlowLayout(spacing: 8, rowSpacing: 6) {
                 Button {
                     start(retrying: false)
                 } label: {
@@ -248,6 +261,7 @@ struct InlineModelDownloadPrompt: View {
                 .optionTooltip("Download \(model.shortName) Model",
                                detail: "\(size) from a pinned HTTPS source, verified by SHA-256. "
                                    + "Your media never leaves this Mac.")
+                fallbackButton
                 cancelButton
             }
         }
@@ -268,6 +282,22 @@ struct InlineModelDownloadPrompt: View {
                 }
             }
             ModelProgressBar(model: model, activity: activity)
+        }
+    }
+
+    /// The single in-card fallback action (`fallbackTitle` / `onFallback`), shown once in each button row.
+    @ViewBuilder
+    private var fallbackButton: some View {
+        if let fallbackTitle, let onFallback {
+            Button {
+                onFallback()
+                dismiss()
+            } label: {
+                Text(fallbackTitle).font(LuttyTheme.secondaryFont.weight(.medium))
+            }
+            .buttonStyle(LuttyButtonStyle())
+            .accessibilityLabel(fallbackTitle)
+            .optionTooltip(fallbackTitle, detail: "Use the feature’s built-in method instead of downloading the model.")
         }
     }
 
@@ -293,7 +323,7 @@ struct InlineModelDownloadPrompt: View {
             .font(LuttyTheme.secondaryFont)
             .foregroundStyle(LuttyTheme.primary)
             .accessibilityElement(children: .combine)
-            HStack(spacing: 8) { actions() }
+            LuttyFlowLayout(spacing: 8, rowSpacing: 6) { actions() }
         }
     }
 }

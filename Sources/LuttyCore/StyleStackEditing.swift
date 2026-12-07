@@ -10,13 +10,17 @@ public enum StyleStackEditing {
     /// - A style the stack already holds as a whole-frame layer is shown through that layer (enabled if it was
     ///   hidden) rather than added a second time.
     /// - Any other style is shown as a whole-frame layer on top of the stack.
-    /// - While a brush layer is being painted (`brushTarget`), the style is auditioned inside that layer's mask.
+    /// - While a layer is being painted or refined with the brush (`brushTarget`) — a brush layer or a
+    ///   smart-mask layer under `Refine with Brush` — the style is auditioned inside that layer's mask,
+    ///   matching the mask semantics of the layer under the brush.
+    /// - While an adjustment layer is being painted, style tiles do not apply, so the stack is unchanged.
     /// - The Original tile (`key == nil`) previews the stack without styles, or, while painting, the stack
     ///   without the painted layer.
     public static func audition(key: String?, name: String, previewID: UUID, brushTarget: UUID? = nil,
                                 in layers: [StyleLayerDecision]) -> [StyleLayerDecision] {
         var result = layers
-        if let brushTarget, let index = result.firstIndex(where: { $0.id == brushTarget && $0.mask.usesBrush && !$0.isAdjustmentLayer }) {
+        if let brushTarget, let index = result.firstIndex(where: { $0.id == brushTarget }) {
+            if result[index].isAdjustmentLayer { return result }
             if let key {
                 result[index].styleKey = key
                 result[index].enabled = true

@@ -35,10 +35,21 @@ extension Workspace {
         page == .looks && styleBrush.enabled && selectedStyleLayerDecision != nil
     }
 
-    /// True when the pinned Styles target bar should appear (`UX-049`): only when there is a target choice
-    /// (at least one adjustment layer or multiple shots / active shot offsets) or while brush painting.
+    /// Selected non-adjustment masked style layer (e.g., Click/Object/Subject/Person/Depth/Brush)
+    /// that Style Library hover and single-click target directly instead of wiping the layer stack.
+    var styleTileMaskedTargetLayer: StyleLayerDecision? {
+        guard page == .looks,
+              let layer = selectedStyleLayerDecision,
+              !layer.isAdjustmentLayer,
+              layer.mask != .whole else { return nil }
+        return layer
+    }
+
+    /// True when the pinned Styles target bar should appear (`UX-049`): when there is a target choice
+    /// (masked style layer, adjustment layer, multiple shots / active shot offsets) or while brush painting.
     var showsStylesTargetHeader: Bool {
         isStyleBrushTargetActive
+            || styleTileMaskedTargetLayer != nil
             || grade.styleLayers.contains(where: \.isAdjustmentLayer)
             || shotPictureShots.count > 1
             || isEditingShotPicture
@@ -67,9 +78,32 @@ extension Workspace {
         pictureEditScope = .shot
     }
 
+    /// Pulses the active brush target bar notice when the user clicks a Style Library tile while painting,
+    /// auto-clearing after ~2.5 s so tile clicks never silently wipe the layer stack.
+    func notifyBrushTileBlocked() {
+        let notice = "Finish painting (Done or Esc) to change styles"
+        brushTileGuardNotice = notice
+        StylesBrushConflictNotice.shared.pulse(notice)
+        status = notice
+        brushTileGuardTask?.cancel()
+        brushTileGuardTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(2500)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.brushTileGuardNotice = nil
+            self.brushTileGuardTask = nil
+        }
+    }
+
+    func clearBrushTileGuardNotice() {
+        brushTileGuardTask?.cancel()
+        brushTileGuardTask = nil
+        if brushTileGuardNotice != nil { brushTileGuardNotice = nil }
+        StylesBrushConflictNotice.shared.clear()
+    }
+
     /// Stops brush painting cleanly, cancelling any pending sticky strokes and restoring the user's prior mask overlay mode (`UX-057`).
     func endBrushing() {
-        StylesBrushConflictNotice.shared.clear()
+        clearBrushTileGuardNotice()
         cancelPendingStickyStrokes(resetToPaint: true)
         let wasBrushing = styleBrush.enabled
         if wasBrushing {
@@ -258,6 +292,9 @@ extension Workspace {
         if isStyleBrushTargetActive, let layer = selectedStyleLayerDecision {
             return layer.name
         }
+        if let masked = styleTileMaskedTargetLayer {
+            return masked.name
+        }
         if let layer = selectedAdjustmentLayer {
             return layer.name
         }
@@ -274,6 +311,9 @@ extension Workspace {
     var editingTargetSymbol: String {
         if isStyleBrushTargetActive {
             return "paintbrush.pointed.fill"
+        }
+        if let masked = styleTileMaskedTargetLayer {
+            return masked.mask == .smart ? "scope" : "paintbrush.pointed"
         }
         if isEditingAdjustmentLayer {
             return "slider.horizontal.3"
@@ -293,6 +333,40 @@ extension Workspace {
         )
         guard abs(next - styleBrush.diameter) > 1e-9 else { return }
         styleBrush.diameter = next
+        viewerRedraw.send()
+    }
+
+    /// Steps the active style brush hardness by `steps * 0.05` (5%), clamped to `0...1`.
+    func stepStyleBrushHardness(by steps: Int) {
+        let next = StyleBrushDefaults.snap(
+            min(1.0, max(0.0, styleBrush.hardness + Double(steps) * 0.05))
+        )
+        guard abs(next - styleBrush.hardness) > 1e-9 else { return }
+        styleBrush.hardness = next
+        viewerRedraw.send()
+    }
+
+    /// Undoes the last brush stroke on `layerID`. When the top undo history entry is a stroke painted on `layerID`,
+    /// calls real `Undo` (preserving the Redo stack); otherwise removes the last stroke as `"Remove Last Stroke"`.
+    func undoLastBrushStroke(for layerID: UUID) {
+        guard let layer = displayedStyleLayer(withID: layerID),
+              !layer.strokes.isEmpty else { return }
+        let availability = editHistory.availability(.undo)
+        if availability.canApply,
+           let entry = availability.entry,
+           let asset = selection,
+           entry.media == [asset],
+           (entry.label == "Brush Stroke" || entry.label == "Refine Mask Brush"),
+           brushStrokeHistoryLayerByEntryID[entry.id] == layerID {
+            performHistory(.undo)
+            return
+        }
+        _ = updateStyleLayer(layerID, "Remove Last Stroke") { target in
+            _ = target.strokes.popLast()
+            if target.strokes.isEmpty {
+                target.brushTrack = nil
+            }
+        }
         viewerRedraw.send()
     }
 
@@ -389,15 +463,32 @@ extension Workspace {
     }
 
     /// Enters brush painting mode. Fresh brush layers start from the configured Settings defaults;
-    /// resuming an existing layer keeps the live session brush.
+    /// resuming an existing layer keeps the live session brush. Opens `styles.mask` once (never locked)
+    /// and auto-enables `.ruby` overlay when entering paint mode on an empty Adjustment Brush.
     func beginBrushing(fresh: Bool, erases: Bool = false) {
-        StylesBrushConflictNotice.shared.clear()
+        clearBrushTileGuardNotice()
         cancelPendingStickyStrokes(resetToPaint: fresh)
+        if smartMaskSession.clickMaskEditing {
+            smartMaskSession.clickMaskEditing = false
+            clearClickHoverPreview()
+        }
         if fresh {
             styleBrush.apply(LuttySettings.shared.brushDefaults)
         }
         styleBrush.erases = erases
         styleBrush.enabled = true
+        LuttySectionRegistry.open("styles.mask")
+        if let layer = selectedStyleLayerDecision,
+           layer.isAdjustmentLayer,
+           layer.mask == .brush,
+           layer.strokes.isEmpty,
+           !smartMaskSession.overlayChangedDuringBrush,
+           smartMaskSession.overlay == .off {
+            if smartMaskSession.overlayBeforeBrush == nil {
+                smartMaskSession.overlayBeforeBrush = .off
+            }
+            smartMaskSession.overlay = .ruby
+        }
         viewerRedraw.send()
     }
 
@@ -479,8 +570,9 @@ extension Workspace {
         guard let target = updateStyleLayer(id, "Fill Mask", { layer in
             layer.mask = .inverseBrush
             layer.strokes.removeAll()
+            layer.brushTrack = nil
         }) else { return }
-        styleBrush.erases = false
+        styleBrush.erases = true
         startBrushing(target)
     }
 
@@ -489,7 +581,10 @@ extension Workspace {
         let isSmart = (grade.styleLayers.first(where: { $0.id == id })
             ?? (id == originalStyleID ? legacyStyleLayer : nil))?.mask == .smart
         updateStyleLayer(id, isSmart ? "Clear Brush Strokes" : "Clear Mask") { layer in
-            if layer.mask.usesBrush { layer.mask = .brush }
+            if layer.mask.usesBrush {
+                layer.mask = .brush
+                layer.brushTrack = nil
+            }
             layer.strokes.removeAll()
         }
     }
@@ -547,9 +642,7 @@ extension Workspace {
         guard selection != nil else { return }
         StyleTileHoverController.shared.cancel(in: self)
         if brushEditing, mode == .only {
-            let notice = "Finish painting to change styles"
-            StylesBrushConflictNotice.shared.pulse(notice)
-            status = notice
+            notifyBrushTileBlocked()
             return
         }
         let previousCount = displayedStyleLayers.wrappedValue.count

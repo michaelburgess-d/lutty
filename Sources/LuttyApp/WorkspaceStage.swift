@@ -80,19 +80,26 @@ struct WorkspaceStage: View {
                 RetouchCanvas(workspace: workspace)
             }
             if !hideSingleOverlays, let mask = workspace.activeBrushMask {
-                let deliveredCrop = brushDeliveredCrop
                 GeometryReader { proxy in
                     StyleBrushCanvas(pictureFrame: workspace.fittedCanvasFrame(in: proxy.size,
                                                                                displayScale: displayScale),
                                      framing: workspace.currentFraming,
                                      transformStack: { workspace.currentBrushTransformStack },
+                                     viewportMapping: {
+                                         workspace.smartMaskTransformStack(in: proxy.size, displayScale: displayScale)
+                                     },
                                      stabilisationSession: workspace.stabilisationSession,
                                      redrawPublisher: workspace.viewerRedraw.eraseToAnyPublisher(),
                                      brush: workspace.styleBrush, mask: mask,
-                                     deliveredCropRect: deliveredCrop.rect,
-                                     deliveredCropLabel: deliveredCrop.label,
                                      pendingStickyStrokes: { workspace.pendingStickyStrokesForActiveLayer },
                                      onStrokeBegan: { workspace.pausePendingStickyCommit() },
+                                     onPanDelta: { delta in
+                                         guard workspace.zoom > 1 else { return }
+                                         workspace.pan.width += delta.width
+                                         workspace.pan.height -= delta.height
+                                         workspace.viewerRedraw.send()
+                                     },
+                                     canSpacePan: { workspace.zoom > 1 || !workspace.isVideo },
                                      onStroke: workspace.addStroke)
                 }
             }
@@ -125,20 +132,6 @@ struct WorkspaceStage: View {
         // The Info overlay, at the anchor the person chose. It hides while cropping, so it never covers the crop's
         // corner handles. The preview's controls are below the canvas, not over it.
         .previewOverlays(workspace)
-    }
-
-    /// Delivered crop outline and ratio label passed to `StyleBrushCanvas` while brushing on a cropped file (`UX-057`).
-    private var brushDeliveredCrop: (rect: CGRect?, label: String?) {
-        let rect = workspace.grade.normalizedCrop(for: workspace.sourceSize)
-        guard CropGeometry.isValid(rect), rect != CropGeometry.full else { return (nil, nil) }
-        let label: String = switch workspace.grade.crop {
-        case .original: "Crop"
-        case .custom:
-            workspace.grade.effectiveCropRatio.map { "\(FrameCrop.formatRatio($0)) crop" } ?? "Custom crop"
-        default:
-            "\(workspace.grade.crop.rawValue) crop"
-        }
-        return (rect, label)
     }
 
     /// The canvas before anything is selected inside an active project, the same on every stage tab and Batch:

@@ -45,9 +45,26 @@ enum StyleLayerCommands {
         case "style layers add-adjustment":
             let rawName = command["name"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let name = rawName.isEmpty ? "Adjustment Brush" : rawName
-            let maskRaw = try command.choice(command["mask"] ?? StyleMaskMode.brush.rawValue,
-                                             from: ["whole", "brush", "inverseBrush"], label: "mask")
-            let mask = StyleMaskMode(rawValue: maskRaw) ?? .brush
+            let rawMask = command["mask"] ?? StyleMaskMode.brush.rawValue
+            var smartConfig: SmartMaskConfig?
+            let mask: StyleMaskMode
+            if rawMask.hasPrefix("smart:") {
+                // `smart:object` needs a tracked seed keyframe; create it with `mask set --kind object`.
+                let kindName = try command.choice(
+                    String(rawMask.dropFirst("smart:".count)),
+                    from: ["subject", "person", "click", "depth",
+                           SmartMaskKind.cameraHair.rawValue,
+                           SmartMaskKind.cameraSkin.rawValue,
+                           SmartMaskKind.cameraSky.rawValue],
+                    label: "mask"
+                )
+                smartConfig = SmartMaskConfig(kind: SmartMaskKind(rawValue: kindName))
+                mask = .smart
+            } else {
+                let maskRaw = try command.choice(rawMask,
+                                                 from: ["whole", "brush", "inverseBrush"], label: "mask")
+                mask = StyleMaskMode(rawValue: maskRaw) ?? .brush
+            }
             let strength = try command.number(command["strength"] ?? "1", in: 0...1, label: "strength")
             let index = try command.integer(command["at"] ?? String(layers.count), in: 0...layers.count, label: "at")
             var adjustments = PictureAdjustments()
@@ -61,13 +78,18 @@ enum StyleLayerCommands {
                     throw CLIError.usage("Vignette applies to the whole cropped frame and cannot be set on an adjustment layer.")
                 }
             }
-            let layer = StyleLayerDecision.adjustmentBrush(
+            var layer = StyleLayerDecision.adjustmentBrush(
                 name: name,
                 adjustments: adjustments,
                 mask: mask,
                 strength: strength
             )
+            if let smartConfig {
+                SmartMaskEditing.apply(smartConfig, to: &layer)
+            }
             do { try layer.validateAdjustmentLayer() }
+            catch { throw CLIError.usage(error.localizedDescription) }
+            do { try SmartMaskEditing.validate(layer) }
             catch { throw CLIError.usage(error.localizedDescription) }
             layers.insert(layer, at: index)
             changedLayer = layer

@@ -158,6 +158,10 @@ extension Workspace {
                     endBrushing()
                     return true
                 }
+                if page == .looks, clickMaskEditing {
+                    setClickMaskEditing(false)
+                    return true
+                }
                 if clickMaskOverlayActive, smartMaskSession.hoverPreviewMatte != nil {
                     clearClickHoverPreview()
                     return true
@@ -180,8 +184,8 @@ extension Workspace {
                 }
             }
         }
-        // Style brush `[` and `]` size stepping works on both stills and videos while painting,
-        // without adding new ShortcutActions or letting video playback speed hijack the keys.
+        // Style brush `[` / `]` (size) and `⇧[` / `⇧]` (hardness) stepping works on both stills and videos
+        // while painting, without adding new ShortcutActions or letting video playback speed hijack the keys.
         if event.type == .keyDown, brushEditing,
            !LuttySettings.shared.isRecordingShortcut,
            let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
@@ -208,6 +212,16 @@ extension Workspace {
                 let larger = LuttySettings.shared.shortcuts.bindings(for: .largerRetouchBrush)
                 if chords.contains(where: { larger.contains($0) }) {
                     stepStyleBrushSize(by: 1)
+                    return true
+                }
+                let softer = LuttySettings.shared.shortcuts.bindings(for: .retouchSofterBrush)
+                if chords.contains(where: { softer.contains($0) }) {
+                    stepStyleBrushHardness(by: -1)
+                    return true
+                }
+                let harder = LuttySettings.shared.shortcuts.bindings(for: .retouchHarderBrush)
+                if chords.contains(where: { harder.contains($0) }) {
+                    stepStyleBrushHardness(by: 1)
                     return true
                 }
             }
@@ -430,8 +444,22 @@ extension Workspace {
         case .resetSegmentSpeed: speedTarget != nil
         case .detectShots: canDetectShots
         case .addMoment: canAddMoment
-        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .toggleMaskOverlay, .invertMask:
-            grade.styleLayers.contains { $0.id == selectedStyleLayer }
+        case .disableStyle, .moveStyleUp, .moveStyleDown:
+            selectedStyleLayer.flatMap(displayedStyleLayer(withID:)) != nil
+        case .toggleBrush:
+            selectedStyleLayer.flatMap(displayedStyleLayer(withID:)).map { $0.enabled && $0.hasActiveContent } ?? false
+        case .undoStroke:
+            if let layer = selectedStyleLayer.flatMap(displayedStyleLayer(withID:)) {
+                if layer.mask == .smart, layer.smartMask?.kind == .click, !styleBrush.enabled {
+                    !(layer.smartMask?.prompts.isEmpty ?? true)
+                } else {
+                    !layer.strokes.isEmpty
+                }
+            } else {
+                false
+            }
+        case .toggleMaskOverlay, .invertMask:
+            selectedStyleLayer.flatMap(displayedStyleLayer(withID:)).map { $0.mask != .whole } ?? false
         case .findObjects:
             selection != nil && selectedStyleLayerDecision != nil
         case .toggleStickyBrush:
@@ -467,8 +495,9 @@ extension Workspace {
         case .retouch: retouchEditing || canRetouch
         case .nextRetouchSource:
             selectedRetouchSpotValue != nil || selectedRetouchOperation != nil || retouchSession.activeDonorSource != nil
-        case .smallerRetouchBrush, .largerRetouchBrush: brushEditing || canRetouch
-        case .retouchSofterBrush, .retouchHarderBrush, .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool: canRetouch
+        case .smallerRetouchBrush, .largerRetouchBrush, .retouchSofterBrush, .retouchHarderBrush:
+            brushEditing || canRetouch
+        case .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool: canRetouch
         case .startRecording: record.canToggleRecording
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9:
@@ -700,8 +729,10 @@ extension Workspace {
             if brushEditing { stepStyleBrushSize(by: -1) } else { stepRetouchSize(by: -1) }
         case .largerRetouchBrush:
             if brushEditing { stepStyleBrushSize(by: 1) } else { stepRetouchSize(by: 1) }
-        case .retouchSofterBrush: stepRetouchHardness(by: -1)
-        case .retouchHarderBrush: stepRetouchHardness(by: 1)
+        case .retouchSofterBrush:
+            if brushEditing { stepStyleBrushHardness(by: -1) } else { stepRetouchHardness(by: -1) }
+        case .retouchHarderBrush:
+            if brushEditing { stepStyleBrushHardness(by: 1) } else { stepRetouchHardness(by: 1) }
         case .toggleRetouchAligned: toggleRetouchAligned()
         case .retouchFindDust: runFindDust()
         case .nextRetouchTool: selectNextRetouchTool()
@@ -729,35 +760,64 @@ extension Workspace {
             } else {
                 grade.picture = PictureAdjustments()
             }
-        case .disableStyle: changeSelectedLayer { $0.enabled = false }; endBrushing()
+        case .disableStyle:
+            if let id = selectedStyleLayer, displayedStyleLayer(withID: id) != nil {
+                _ = updateStyleLayer(id, "Disable Style Layer") { $0.enabled = false }
+            }
+            endBrushing()
+            setClickMaskEditing(false)
         case .toggleBrush:
-            if let layer = grade.styleLayers.first(where: { $0.id == selectedStyleLayer }),
+            if let id = selectedStyleLayer,
+               let layer = displayedStyleLayer(withID: id),
                layer.enabled && layer.hasActiveContent {
-                if !layer.mask.usesBrush && layer.mask != .smart {
-                    changeSelectedLayer { $0.mask = .brush }
-                    styleBrush.erases = false
-                }
-                if layer.mask == .smart {
-                    clearClickHoverPreview()
-                }
                 if styleBrush.enabled {
                     endBrushing()
                 } else {
+                    let targetID: UUID
+                    if !layer.mask.usesBrush && layer.mask != .smart {
+                        guard let updated = updateStyleLayer(id, "Set Mask to Brush", { $0.mask = .brush }) else { return }
+                        targetID = updated
+                        selectedStyleLayer = targetID
+                    } else if id == originalStyleID,
+                              let promoted = updateStyleLayer(id, "Brush on \(layer.name)", { _ in }) {
+                        targetID = promoted
+                        selectedStyleLayer = targetID
+                    } else {
+                        targetID = id
+                    }
+                    if layer.mask == .smart {
+                        setClickMaskEditing(false)
+                        clearClickHoverPreview()
+                        if depthSession.depthMaskPickLayerID != nil {
+                            endPickingDepthMask()
+                        }
+                        if smartMaskSession.objectPickLayerID != nil {
+                            smartMaskSession.objectPickLayerID = nil
+                            smartMaskSession.hoveredObjectIndex = nil
+                        }
+                        if smartMaskSession.objectCorrectionLayerID != nil {
+                            smartMaskSession.objectCorrectionLayerID = nil
+                        }
+                    }
+                    selectedStyleLayer = targetID
                     beginBrushing(fresh: false)
                 }
             }
         case .undoStroke:
             if let id = selectedStyleLayer,
-               let layer = grade.styleLayers.first(where: { $0.id == id }),
-               layer.mask == .smart,
-               layer.smartMask?.kind == .click,
-               !styleBrush.enabled {
-                undoLastSmartMaskPrompt(on: id)
-            } else {
-                changeSelectedLayer { _ = $0.strokes.popLast() }
+               let layer = displayedStyleLayer(withID: id) {
+                if layer.mask == .smart,
+                   layer.smartMask?.kind == .click,
+                   !styleBrush.enabled {
+                    undoLastSmartMaskPrompt(on: id)
+                } else {
+                    undoLastBrushStroke(for: id)
+                }
             }
-        case .moveStyleUp: moveSelectedLayer(by: 1)
-        case .moveStyleDown: moveSelectedLayer(by: -1)
+        case .moveStyleUp:
+            if let id = selectedStyleLayer { moveStyleLayer(id, by: 1) }
+        case .moveStyleDown:
+            if let id = selectedStyleLayer { moveStyleLayer(id, by: -1) }
         case .addTitle: addTextOverlay(.openingTitle)
         case .addText: addTextOverlay(.centeredCaption)
         case .addWatermark: addTextOverlay(.signature)
@@ -842,7 +902,9 @@ extension Workspace {
         if let projectReason = projectShortcutPaletteUnavailableReason(for: action) {
             return projectReason
         }
-        if brushEditing, action == .smallerRetouchBrush || action == .largerRetouchBrush {
+        if brushEditing,
+           action == .smallerRetouchBrush || action == .largerRetouchBrush
+               || action == .retouchSofterBrush || action == .retouchHarderBrush {
             return nil
         }
         if ShortcutContext.transportActions.contains(action) {
@@ -919,8 +981,20 @@ extension Workspace {
         case .previousMoment, .nextMoment: "Needs a clip with moments"
         case .keepMoment: "Needs a selected suggested moment"
         case .keepOnlyMoments: "Needs a video with moments to keep"
-        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .toggleMaskOverlay, .invertMask:
+        case .disableStyle, .moveStyleUp, .moveStyleDown:
             "Needs a selected style layer"
+        case .toggleBrush:
+            selectedStyleLayer.flatMap(displayedStyleLayer(withID:)) == nil
+                ? "Needs a selected style layer"
+                : "Needs an active style or adjustment layer"
+        case .undoStroke:
+            selectedStyleLayer.flatMap(displayedStyleLayer(withID:)) == nil
+                ? "Needs a selected style layer"
+                : "No strokes or points to undo"
+        case .toggleMaskOverlay, .invertMask:
+            selectedStyleLayer.flatMap(displayedStyleLayer(withID:)) == nil
+                ? "Needs a selected style layer"
+                : "Needs a masked style layer"
         case .findObjects:
             selection == nil ? "Needs selected media" : "Needs a selected style layer"
         case .toggleStickyBrush:
@@ -937,9 +1011,9 @@ extension Workspace {
         case .enhance: enhanceUnavailableReason ?? "Not available here"
         case .retouch: retouchUnavailableReason ?? "Open Picture"
         case .nextRetouchSource: "Select a retouch edit or pick a donor source"
-        case .smallerRetouchBrush, .largerRetouchBrush:
+        case .smallerRetouchBrush, .largerRetouchBrush, .retouchSofterBrush, .retouchHarderBrush:
             brushEditing ? nil : (retouchUnavailableReason ?? "Open Picture › Retouch or paint with a style brush")
-        case .retouchSofterBrush, .retouchHarderBrush, .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool:
+        case .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool:
             retouchUnavailableReason ?? "Open Picture › Retouch"
         case .startRecording: record.recordUnavailableReason ?? "Not available now"
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
@@ -1071,17 +1145,6 @@ extension Workspace {
         styleBrush.erases = false
         styleBrush.stickyObject = true
         viewerRedraw.send()
-    }
-
-    private func changeSelectedLayer(_ modify: (inout StyleLayerDecision) -> Void) {
-        guard let index = grade.styleLayers.firstIndex(where: { $0.id == selectedStyleLayer }) else { return }
-        modify(&grade.styleLayers[index])
-    }
-
-    private func moveSelectedLayer(by offset: Int) {
-        guard let index = grade.styleLayers.firstIndex(where: { $0.id == selectedStyleLayer }),
-              grade.styleLayers.indices.contains(index + offset) else { return }
-        grade.styleLayers.swapAt(index, index + offset)
     }
 
     private func zoomToActual() {

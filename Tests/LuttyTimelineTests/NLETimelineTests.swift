@@ -538,11 +538,11 @@ struct NLETimelineTests {
         #expect(snapshot.transitions.count == videos.count - 1)
         #expect(snapshot.transitions.allSatisfy { $0.kind == .cut && !$0.isEditable })
 
-        // Verify expected categories across activeEffectSummary
+        // Verify expected categories across activeEffectSummary (masks fold into their owning style layer badge)
         let categories = Set(snapshot.activeEffectSummary.map(\.category))
         #expect(categories.contains(.style))
         #expect(categories.contains(.colour))
-        #expect(categories.contains(.mask))
+        #expect(!categories.contains(.mask))
         #expect(categories.contains(.retouch))
         #expect(categories.contains(.depth))
         #expect(categories.contains(.framing))
@@ -984,13 +984,13 @@ struct NLETimelineTests {
         #expect(!badges.contains { $0.id == "style.look" }) // .natural look omitted
         #expect(!badges.contains { $0.sourceEntityID == zeroCreative.id }) // strength == 0 omitted for both style & mask
         #expect(!badges.contains { $0.sourceEntityID == emptyAdj.id }) // empty adjustment layer omitted
-        #expect(badges.contains { $0.id == "style.layer.\(validAdj.id.uuidString)" && $0.shortCode == "ADJ" })
-        #expect(badges.contains { $0.id == "mask.\(validAdj.id.uuidString)" && !$0.canToggleBypass })
-        #expect(badges.contains { $0.id == "style.layer.\(emptyBrushLayer.id.uuidString)" })
-        #expect(!badges.contains { $0.id == "mask.\(emptyBrushLayer.id.uuidString)" }) // empty brush strokes omitted
+        #expect(badges.contains { $0.id == "style.layer.\(validAdj.id.uuidString)" && $0.shortCode == "ADJ" && $0.detail.contains("Brush") })
+        #expect(!badges.contains { $0.id == "mask.\(validAdj.id.uuidString)" }) // mask state folded into style badge
+        #expect(badges.contains { $0.id == "style.layer.\(emptyBrushLayer.id.uuidString)" && !$0.isActive })
+        #expect(!badges.contains { $0.id == "mask.\(emptyBrushLayer.id.uuidString)" })
         #expect(!badges.contains { $0.sourceEntityID == noContentSmartMask.id }) // !hasActiveContent smart mask omitted
-        #expect(badges.contains { $0.id == "style.layer.\(bypassedWithMask.id.uuidString)" && $0.isBypassed && $0.canToggleBypass })
-        #expect(badges.contains { $0.id == "mask.\(bypassedWithMask.id.uuidString)" && $0.isBypassed && !$0.canToggleBypass })
+        #expect(badges.contains { $0.id == "style.layer.\(bypassedWithMask.id.uuidString)" && $0.isBypassed && $0.canToggleBypass && $0.detail.contains("Subject") })
+        #expect(!badges.contains { $0.id == "mask.\(bypassedWithMask.id.uuidString)" })
         #expect(badges.contains { $0.id == "framing.crop" && $0.label == "Crop" })
 
         // Zero-strength non-natural look is also omitted
@@ -1430,11 +1430,12 @@ struct NLETimelineTests {
         #expect(fileStyleLabels.contains("Ethereal"))
         #expect(fileStyleLabels.last == "Base Warm")
 
-        // Masks are named by owner ("Ethereal mask", "Exposure Lift mask") — never bare "Brush".
-        let maskLabels = snapshot.fileWideEffects.filter { $0.category == .mask }.map(\.label)
-        #expect(maskLabels.contains("Ethereal mask"))
-        #expect(maskLabels.contains("Exposure Lift mask"))
-        #expect(!maskLabels.contains("Brush"))
+        // Mask state is folded directly into each owning layer's badge detail (no separate mask.* badges).
+        #expect(snapshot.fileWideEffects.filter { $0.category == .mask }.isEmpty)
+        let etherealBadge = try #require(snapshot.fileWideEffects.first { $0.label == "Ethereal" })
+        #expect(etherealBadge.detail.contains("Brush"))
+        let exposureBadge = try #require(snapshot.fileWideEffects.first { $0.label == "Exposure Lift" })
+        #expect(exposureBadge.detail.contains("Brush"))
 
         // Shot 1 has time badge first + per-shot Silent audio badge; Shot 2 has Shot Grade badge.
         let videos = snapshot.videoItems

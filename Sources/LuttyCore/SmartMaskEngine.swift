@@ -30,7 +30,10 @@ package struct SmartMatteResult: Sendable {
             if value > maxVal { maxVal = value }
         }
         let coverage = Double(sum) / (Double(pixels.count) * 255.0)
-        return (coverage, maxVal == 0)
+        // Meaningful-foreground support check: near-zero SAM background bleed
+        // (`sigmoid(-5) * 255 ≈ 2`) must still report empty; only a real foreground
+        // peak (`>= 128`, i.e. a non-negative logit region) counts as non-empty.
+        return (coverage, maxVal < 128)
     }
 
     package static func makeGray8Image(pixels: [UInt8], width: Int, height: Int) -> CGImage? {
@@ -61,8 +64,32 @@ package struct SmartMatteResult: Sendable {
     }
 }
 
+/// Person-segmentation quality for stills (`.accurate`) vs video tracking (`.balanced`).
+package enum MatteQuality: String, Sendable {
+    case accurate
+    case balanced
+}
+
+/// One candidate person-instance L8 mask at analysis resolution (for cross-frame association).
+package struct PersonInstanceMask: Sendable {
+    package let index: Int
+    package let pixels: [UInt8]
+    package let width: Int
+    package let height: Int
+
+    package init(index: Int, pixels: [UInt8], width: Int, height: Int) {
+        self.index = index
+        self.pixels = pixels
+        self.width = width
+        self.height = height
+    }
+}
+
 package protocol SmartMatteProvider: Sendable {
     func matte(kind: SmartMaskKind, instances: [Int]?, image: CGImage) throws -> SmartMatteResult
+    func matte(kind: SmartMaskKind, instances: [Int]?, image: CGImage,
+               includeInstanceCount: Bool, quality: MatteQuality) throws -> SmartMatteResult
+    func personInstanceMasks(image: CGImage) throws -> [PersonInstanceMask]
     func modelID(kind: SmartMaskKind, instances: [Int]?) -> String
     func modelVersion(kind: SmartMaskKind, instances: [Int]?) -> String
 }
@@ -70,6 +97,16 @@ package protocol SmartMatteProvider: Sendable {
 extension SmartMatteProvider {
     package func modelVersion(kind: SmartMaskKind) -> String {
         modelVersion(kind: kind, instances: nil)
+    }
+
+    /// Default: quality / instance-count hints ignored (stubs and non-Vision providers).
+    package func matte(kind: SmartMaskKind, instances: [Int]?, image: CGImage,
+                       includeInstanceCount: Bool, quality: MatteQuality) throws -> SmartMatteResult {
+        try matte(kind: kind, instances: instances, image: image)
+    }
+
+    package func personInstanceMasks(image: CGImage) throws -> [PersonInstanceMask] {
+        []
     }
 }
 
@@ -108,6 +145,19 @@ package struct VisionMatteProvider: SmartMatteProvider {
     }
 
     package func matte(kind: SmartMaskKind, instances: [Int]?, image: CGImage) throws -> SmartMatteResult {
+        try matte(
+            kind: kind, instances: instances, image: image,
+            includeInstanceCount: true, quality: .accurate
+        )
+    }
+
+    package func matte(
+        kind: SmartMaskKind,
+        instances: [Int]?,
+        image: CGImage,
+        includeInstanceCount: Bool,
+        quality: MatteQuality
+    ) throws -> SmartMatteResult {
         let width = image.width
         let height = image.height
         guard width > 0, height > 0 else {
@@ -154,12 +204,24 @@ package struct VisionMatteProvider: SmartMatteProvider {
                 return try Self.result(from: buffer, targetWidth: width, targetHeight: height, instanceCount: all.count)
             } else {
                 let segmentationRequest = VNGeneratePersonSegmentationRequest()
-                segmentationRequest.qualityLevel = .accurate
+                segmentationRequest.qualityLevel = quality == .balanced ? .balanced : .accurate
                 segmentationRequest.outputPixelFormat = kCVPixelFormatType_OneComponent8
-                let instanceRequest = VNGeneratePersonInstanceMaskRequest()
-                try handler.perform([segmentationRequest, instanceRequest])
+                try handler.perform([segmentationRequest])
                 try Task.checkCancellation()
-                let instanceCount = instanceRequest.results?.first?.allInstances.count ?? 0
+                // Isolated: a >4-person (or otherwise failing) instance request must never
+                // abort the segmentation matte. Skipped entirely for video `All People`
+                // tracking, which discards the count (halves Vision work per frame).
+                var instanceCount = 0
+                if includeInstanceCount {
+                    let instanceRequest = VNGeneratePersonInstanceMaskRequest()
+                    do {
+                        try handler.perform([instanceRequest])
+                        instanceCount = instanceRequest.results?.first?.allInstances.count ?? 0
+                    } catch {
+                        instanceCount = 0
+                    }
+                    try Task.checkCancellation()
+                }
                 guard let observation = segmentationRequest.results?.first else {
                     return try SmartMatteResult.empty(width: width, height: height, instanceCount: instanceCount)
                 }
@@ -170,6 +232,84 @@ package struct VisionMatteProvider: SmartMatteProvider {
         default:
             return try SmartMatteResult.empty(width: width, height: height, instanceCount: 0)
         }
+    }
+
+    /// Extracts every `VNGeneratePersonInstanceMaskRequest` candidate as L8 pixels at
+    /// `image` resolution for cross-frame IoU association. Returns `[]` (never throws for
+    /// Vision instance failures such as >4-person scenes) so callers can fall back cleanly.
+    package func personInstanceMasks(image: CGImage) throws -> [PersonInstanceMask] {
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else { return [] }
+        try Task.checkCancellation()
+        let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+        let request = VNGeneratePersonInstanceMaskRequest()
+        do {
+            try handler.perform([request])
+        } catch {
+            return []
+        }
+        try Task.checkCancellation()
+        guard let observation = request.results?.first else { return [] }
+        var masks: [PersonInstanceMask] = []
+        for index in observation.allInstances.sorted() {
+            guard let buffer = try? observation.generateScaledMaskForImage(
+                forInstances: IndexSet(integer: index), from: handler
+            ), let result = try? Self.result(
+                from: buffer, targetWidth: width, targetHeight: height, instanceCount: observation.allInstances.count
+            ), let pixels = SmartMatteRefinement.extractGray8(from: result.image) else {
+                continue
+            }
+            masks.append(PersonInstanceMask(index: index, pixels: pixels, width: width, height: height))
+        }
+        return masks
+    }
+
+    /// Greedy best-IoU association of `candidates` against the backward-warped previous
+    /// person mask. Returns the winning candidate `index`, or `nil` when no candidate
+    /// overlaps meaningfully (person occluded/exited or Vision order already stable).
+    package static func bestMatchingPersonInstance(
+        previousWarped: [UInt8],
+        candidates: [PersonInstanceMask],
+        minimumIoU: Double = 0.05
+    ) -> Int? {
+        var bestIndex: Int?
+        var bestIoU = minimumIoU
+        for candidate in candidates {
+            let iou = Self.binaryIoU(previousWarped, candidate.pixels)
+            if iou > bestIoU {
+                bestIoU = iou
+                bestIndex = candidate.index
+            }
+        }
+        return bestIndex
+    }
+
+    /// Greedy multi-match: ranks candidates by IoU against `previousWarped` (descending),
+    /// keeping those at or above `minimumIoU`. Used when tracking a multi-person subset.
+    package static func rankedPersonInstances(
+        previousWarped: [UInt8],
+        candidates: [PersonInstanceMask],
+        minimumIoU: Double = 0.05
+    ) -> [(index: Int, iou: Double, pixels: [UInt8])] {
+        candidates
+            .map { (index: $0.index, iou: Self.binaryIoU(previousWarped, $0.pixels), pixels: $0.pixels) }
+            .filter { $0.iou >= minimumIoU }
+            .sorted { $0.iou > $1.iou }
+    }
+
+    package static func binaryIoU(_ a: [UInt8], _ b: [UInt8]) -> Double {
+        let count = min(a.count, b.count)
+        var inter = 0
+        var union = 0
+        for i in 0..<count {
+            let fa = a[i] >= 128
+            let fb = b[i] >= 128
+            if fa && fb { inter += 1 }
+            if fa || fb { union += 1 }
+        }
+        guard union > 0 else { return 1.0 }
+        return Double(inter) / Double(union)
     }
 
     private static let osVersion: String = {

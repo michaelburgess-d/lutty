@@ -83,26 +83,29 @@ extension Workspace {
 
     func canResetStyleLayerMask(_ layer: StyleLayerDecision) -> Bool {
         guard selection != nil else { return false }
-        return layer.mask != .whole || !layer.strokes.isEmpty || layer.smartMask != nil
+        return layer.mask != .whole || !layer.strokes.isEmpty || layer.smartMask != nil || layer.brushTrack != nil
     }
 
     func resetStyleLayerMask(_ id: UUID) {
         sliderEditing(false)
         guard selection != nil else { return }
         if selectedStyleLayer == id {
-            styleBrush.enabled = false
+            endBrushing()
+            setClickMaskEditing(false)
         }
         updateStyleLayer(id, "Reset Layer Mask") { layer in
             layer.mask = .whole
             layer.strokes = []
             layer.smartMask = nil
+            layer.brushTrack = nil
         }
         viewerRedraw.send()
     }
 
     func canResetSmartMaskRefinement(_ layer: StyleLayerDecision) -> Bool {
         guard selection != nil, layer.mask == .smart else { return false }
-        let refinement = layer.smartMask?.refinement ?? SmartMaskRefinement()
+        var refinement = layer.smartMask?.refinement ?? SmartMaskRefinement()
+        refinement.invert = false
         return refinement != SmartMaskRefinement() || !layer.strokes.isEmpty
     }
 
@@ -110,11 +113,12 @@ extension Workspace {
         sliderEditing(false)
         guard selection != nil else { return }
         if selectedStyleLayer == id {
-            styleBrush.enabled = false
+            endBrushing()
         }
         updateStyleLayer(id, "Reset Mask Refinement") { layer in
             guard var smart = layer.smartMask else { return }
-            smart.refinement = SmartMaskRefinement()
+            let wasInverted = smart.refinement.invert
+            smart.refinement = SmartMaskRefinement(invert: wasInverted)
             layer.smartMask = smart
             layer.strokes = []
         }
@@ -489,6 +493,7 @@ extension Workspace {
             && exportDirectory == nil
             && exportLocation == activeExportBaseTarget.defaultIncludeLocation
             && exportIncludeMetadata
+            && exportAutoTrackMasks
             && exportDPI == nil
             && deliveryBudget == DeliveryBudget()
             && exportFrameProcessing == ExportFrameProcessing()
@@ -528,6 +533,7 @@ extension Workspace {
         exportDirectory = nil
         exportLocation = defaultLocation
         exportIncludeMetadata = true
+        exportAutoTrackMasks = true
         exportDPI = nil
         deliveryBudget = DeliveryBudget()
         exportFrameProcessing = ExportFrameProcessing()

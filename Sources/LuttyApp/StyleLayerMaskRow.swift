@@ -15,6 +15,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
     @ObservedObject private var depthSession: DepthSession
     @ObservedObject private var models: ModelStoreController
     @ObservedObject private var settings = LuttySettings.shared
+    @EnvironmentObject private var workspace: Workspace
 
     init(
         layer: StyleLayerDecision,
@@ -50,9 +51,20 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
         context.pending(layer.id)
     }
 
+    /// Mask choice whose first-use model download card is open for this layer, so the picker keeps
+    /// naming the requested mask (`"Click (Download)"`) instead of snapping back to `Whole`.
+    private var downloadPromptChoice: StyleMaskChoice? {
+        if session.clickDownloadPromptLayerID == layer.id { return .click }
+        if session.depthDownloadPromptLayerID == layer.id { return .depth }
+        return nil
+    }
+
     private var activeTitle: String {
         if let pending = pendingChoice {
             return pending.title
+        }
+        if let downloadPromptChoice {
+            return "\(downloadPromptChoice.title) (Download)"
         }
         if isObjectPicking && !isObjectBound {
             return StyleMaskChoice.object.title
@@ -135,13 +147,23 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
     }
 
     private var detectedPersonCount: Int {
+        min(rawPersonCount, SmartMaskConfig.maximumInstances)
+    }
+
+    /// Uncapped detected person count, so crowds past the 4-instance cap are never silently truncated.
+    private var rawPersonCount: Int {
         guard layer.mask == .smart, layer.smartMask?.kind == .person,
               case .ready(let count, _, _, _, _) = status else { return 0 }
-        return min(count, SmartMaskConfig.maximumInstances)
+        return count
     }
 
     private var isCrowdFallback: Bool {
         context.isCrowdFallback(layer.id)
+    }
+
+    /// True when everyone is masked together: Vision's crowd fallback or more people than instance chips.
+    private var isCrowd: Bool {
+        isCrowdFallback || rawPersonCount > SmartMaskConfig.maximumInstances
     }
 
     private var extraCameraMattes: [SmartMaskKind] {
@@ -157,7 +179,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
         if isClickLayer, let prompts = layer.smartMask?.prompts, !prompts.isEmpty { return true }
         if context.cutBanner(layer.id) != nil, session.trackingProgress[layer.id] == nil { return true }
         if shouldShowVideoTrackingActions { return true }
-        if isCrowdFallback || detectedPersonCount >= 2 { return true }
+        if isCrowd || detectedPersonCount >= 2 { return true }
         return false
     }
 
@@ -165,8 +187,37 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
         if isDepthLayer { return "Depth Range" }
         if isObjectLayer { return "Objects" }
         if isClickLayer { return "Click Points" }
-        if isCrowdFallback || detectedPersonCount >= 2 { return "People" }
+        if isCrowd || detectedPersonCount >= 2 { return "People" }
         return "Tracking"
+    }
+
+    /// Explicit binding onto the Workspace Click input mode (`Point / Box` | `Smart Brush`).
+    private var clickInputModeBinding: Binding<SmartMaskClickInputMode> {
+        Binding(
+            get: { workspace.clickInputMode },
+            set: { workspace.clickInputMode = $0 }
+        )
+    }
+
+    /// Anchor frame for this Click mask's prompts when the playhead has moved more than one frame
+    /// away on video, or `nil` when the prompts are being viewed on their own frame.
+    private var clickAnchorTimeOffFrame: Double? {
+        guard context.isVideo, isClickLayer,
+              let config = layer.smartMask, !config.prompts.isEmpty,
+              let anchor = config.sourceTime,
+              let current = workspace.currentSmartMaskSourceTime else { return nil }
+        let fps = workspace.nativeSourceFPS.isFinite && workspace.nativeSourceFPS > 0
+            ? workspace.nativeSourceFPS : 30
+        return abs(current - anchor) > (1.0 / fps) ? anchor : nil
+    }
+
+    /// `MM:SS.hh` source timecode matching the tracking summaries, for anchor/static-frame labels.
+    private static func formatMaskTimecode(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "00:00.00" }
+        let mins = Int(seconds) / 60
+        let secs = Int(seconds) % 60
+        let hundredths = Int(((seconds - floor(seconds)) * 100).rounded()) % 100
+        return String(format: "%02d:%02d.%02d", mins, secs, hundredths)
     }
 
     var body: some View {
@@ -216,10 +267,18 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                         objectControls
                     }
 
+                    if isClickLayer, samReady {
+                        clickEditControls
+                    }
+
                     if isClickLayer, samReady, (layer.smartMask?.prompts.isEmpty ?? true),
                        session.trackingProgress[layer.id] == nil {
-                        LuttyRowNote("Click an object in the preview to mask it. ⌥-click to exclude, or drag a box.")
+                        LuttyRowNote(clickInstructionText)
                             .accessibilityLabel("Click mask instructions")
+                    }
+
+                    if let anchor = clickAnchorTimeOffFrame {
+                        clickAnchorBanner(anchor: anchor)
                     }
 
                     if isClickLayer, let prompts = layer.smartMask?.prompts, !prompts.isEmpty {
@@ -240,7 +299,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                         }
                     }
 
-                    if isCrowdFallback {
+                    if isCrowd {
                         crowdFallbackRow
                     } else if detectedPersonCount >= 2 {
                         personChips(count: detectedPersonCount)
@@ -278,7 +337,8 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             nil
         }
         let currentChoice: StyleMaskChoice? = currentCameraKind == nil
-            ? (pendingChoice?.choice ?? (isObjectPicking && !isObjectBound ? .object : layer.maskChoice))
+            ? (pendingChoice?.choice ?? downloadPromptChoice
+               ?? (isObjectPicking && !isObjectBound ? .object : layer.maskChoice))
             : nil
         let menuDetail = currentChoice == .object
             ? "Style one detected or brushed object and follow it through the video. Runs on this Mac."
@@ -287,7 +347,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
         let maskObjectsTarget: TutorialTarget? = showsFindObjectsButton ? nil : .maskObjects
         return LuttyTitleMenu(
             currentTitle,
-            isActive: layer.mask != .whole || isObjectPicking,
+            isActive: layer.mask != .whole || isObjectPicking || downloadPromptChoice != nil,
             fillsWidth: true,
             detail: menuDetail,
             accessibilityLabel: "Mask source: \(currentTitle)"
@@ -330,74 +390,39 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
     // MARK: - First-use Click Download Prompt
 
     private var clickDownloadCard: some View {
-        let state = models.availability(CoreMLSAM2Backend.manifestModelID)
-        let hidesExternalFallback: Bool = switch state {
-        case .active, .unsupported: true
-        default: false
-        }
-        return VStack(alignment: .leading, spacing: 6) {
-            InlineModelDownloadPrompt(
-                modelID: CoreMLSAM2Backend.manifestModelID,
-                controller: models,
-                dismiss: {
-                    context.dismissClickDownload(layer.id)
-                },
-                onInstalled: { [layerID = layer.id, context] in
-                    context.activateClick(layerID)
-                },
-                basicMode: { [layerID = layer.id, context] in
-                    context.dismissClickDownload(layerID)
-                    context.choose(layerID, .subject)
-                }
-            )
-            if !hidesExternalFallback {
-                Button {
-                    context.dismissClickDownload(layer.id)
-                    context.choose(layer.id, .subject)
-                } label: {
-                    Text("Use Quick Subject")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                }
-                .buttonStyle(LuttyButtonStyle())
-                .optionTooltip("Use Quick Subject", detail: "Mask the main subject immediately using Apple Vision with no download.")
-                .accessibilityLabel("Use Quick Subject")
+        InlineModelDownloadPrompt(
+            modelID: CoreMLSAM2Backend.manifestModelID,
+            controller: models,
+            dismiss: {
+                context.dismissClickDownload(layer.id)
+            },
+            onInstalled: { [layerID = layer.id, context] in
+                context.activateClick(layerID)
+            },
+            fallbackTitle: "Use Quick Subject",
+            onFallback: { [layerID = layer.id, context] in
+                context.dismissClickDownload(layerID)
+                context.choose(layerID, .subject)
             }
-        }
+        )
     }
 
     private var depthDownloadCard: some View {
-        let state = models.availability(CoreMLDepthBackend.manifestModelID)
-        let hidesExternalFallback: Bool = switch state {
-        case .active, .unsupported: true
-        default: false
-        }
-        return VStack(alignment: .leading, spacing: 6) {
-            InlineModelDownloadPrompt(
-                modelID: CoreMLDepthBackend.manifestModelID,
-                controller: models,
-                dismiss: {
-                    context.dismissDepthDownload(layer.id)
-                },
-                onInstalled: { [layerID = layer.id, context] in
-                    context.activateDepth(layerID)
-                },
-                basicMode: { [layerID = layer.id, context] in
-                    context.dismissDepthDownload(layerID)
-                    context.choose(layerID, .subject)
-                }
-            )
-            if !hidesExternalFallback {
-                Button {
-                    context.dismissDepthDownload(layer.id)
-                    context.choose(layer.id, .subject)
-                } label: {
-                    Text("Use Quick Subject")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                }
-                .buttonStyle(LuttyButtonStyle())
-                .optionTooltip("Use Quick Subject", detail: "Mask the main subject immediately using Apple Vision with no download.")
+        InlineModelDownloadPrompt(
+            modelID: CoreMLDepthBackend.manifestModelID,
+            controller: models,
+            dismiss: {
+                context.dismissDepthDownload(layer.id)
+            },
+            onInstalled: { [layerID = layer.id, context] in
+                context.activateDepth(layerID)
+            },
+            fallbackTitle: "Use Quick Subject",
+            onFallback: { [layerID = layer.id, context] in
+                context.dismissDepthDownload(layerID)
+                context.choose(layerID, .subject)
             }
-        }
+        )
     }
 
     // MARK: - Depth Mask Range Controls
@@ -444,34 +469,40 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Depth mask range presets")
 
-            LuttySlider(
+            LuttyInlineSliderRow(
                 title: "Near",
                 value: near,
                 range: 0...1,
-                readout: current.near.formatted(.percent.precision(.fractionLength(0))),
-                resetTo: 0.0,
+                resetTo: DepthMaskRange().near,
+                readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
+                labelWidth: 65,
+                readoutWidth: 44,
                 accessibilityTitle: "Depth mask near bound",
                 onEditingChanged: onEditingChanged
             )
             .optionTooltip("Near", detail: "Closest depth included in this style layer mask.")
 
-            LuttySlider(
+            LuttyInlineSliderRow(
                 title: "Far",
                 value: far,
                 range: 0...1,
-                readout: current.far.formatted(.percent.precision(.fractionLength(0))),
-                resetTo: 0.45,
+                resetTo: DepthMaskRange().far,
+                readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
+                labelWidth: 65,
+                readoutWidth: 44,
                 accessibilityTitle: "Depth mask far bound",
                 onEditingChanged: onEditingChanged
             )
             .optionTooltip("Far", detail: "Farthest depth included in this style layer mask.")
 
-            LuttySlider(
+            LuttyInlineSliderRow(
                 title: "Falloff",
                 value: falloff,
                 range: 0...1,
-                readout: current.falloff.formatted(.percent.precision(.fractionLength(0))),
-                resetTo: 0.18,
+                resetTo: DepthMaskRange().falloff,
+                readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
+                labelWidth: 65,
+                readoutWidth: 44,
                 accessibilityTitle: "Depth mask falloff",
                 onEditingChanged: onEditingChanged
             )
@@ -549,8 +580,8 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             return nil
         case .analysing:
             return AnalysisStatusInput(state: .analysing(fraction: nil), feature: "Smart Mask", subject: "mask",
-                                       analysingLabel: status.message, fromCamera: cameraOrigin)
-        case .ready(let instanceCount, _, let isVideo, _, let frameRemoved):
+                                       analysingLabel: Self.strippedDevicePrefix(status.message), fromCamera: cameraOrigin)
+        case .ready(let instanceCount, _, let isVideo, let statusSourceTime, let frameRemoved):
             let trackedSummary = isDepthLayer
                 ? context.depthTrackSummary().map(AnalysisStatusInput.depthSummaryDetail)
                 : context.trackedRangeSummary(layer.id)
@@ -564,7 +595,9 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             let boundObjectDetail: String? = (layer.smartMask?.kind == .object)
                 ? layer.smartMask?.objectTrack?.name
                 : nil
-            let detail = [singlePersonDetail, boundObjectDetail, trackedSummary ?? (isVideo ? "Current frame only" : nil)]
+            let detail = [singlePersonDetail, boundObjectDetail,
+                          trackedSummary ?? Self.staticFrameDetail(isVideo: isVideo,
+                                                                   sourceTime: statusSourceTime ?? layer.smartMask?.sourceTime)]
                 .compactMap { $0 }
                 .joined(separator: " · ")
             return AnalysisStatusInput(state: .ready(cached: false), feature: "Smart Mask", subject: "mask",
@@ -574,6 +607,22 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             return AnalysisStatusInput(state: .failed(message: reason), feature: "Smart Mask", subject: "mask",
                                        fromCamera: cameraOrigin)
         }
+    }
+
+    /// Untracked-video ready detail naming the single analysed frame, replacing "Current frame only".
+    private static func staticFrameDetail(isVideo: Bool, sourceTime: Double?) -> String? {
+        guard isVideo else { return nil }
+        guard let sourceTime else { return "Static frame · Track for motion" }
+        return "Static frame (\(formatMaskTimecode(sourceTime))) · Track for motion"
+    }
+
+    /// Drops a leading execution-location prefix from status text shown beside `OnDeviceBadge()`,
+    /// which already carries that marker on the same row.
+    private static func strippedDevicePrefix(_ message: String) -> String {
+        for prefix in ["On-device · ", "On-Device · "] where message.hasPrefix(prefix) {
+            return String(message.dropFirst(prefix.count))
+        }
+        return message
     }
 
     private func maskActions(for input: AnalysisStatusInput) -> AnalysisStatusActions {
@@ -591,7 +640,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
         let message: String = if case .empty(let kind) = status, kind == .object {
             "No objects found in this frame — try Sticky Object brush, Click, or another frame."
         } else {
-            status.message
+            Self.strippedDevicePrefix(status.message)
         }
         return LuttyEmptyState(message) {
             VStack(alignment: .leading, spacing: 6) {
@@ -600,11 +649,11 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                         Button {
                             context.choose(layer.id, .click)
                         } label: {
-                            Text("Try Click Selection")
+                            Text("Try Click")
                                 .font(LuttyTheme.secondaryFont.weight(.medium))
                         }
                         .buttonStyle(LuttyButtonStyle())
-                        .optionTooltip("Try Click Selection", detail: "Click the object directly in the preview.")
+                        .optionTooltip("Try Click", detail: "Click the object directly in the preview.")
                     }
                     Button {
                         context.choose(layer.id, .brush)
@@ -968,16 +1017,19 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                 .accessibilityValue(layer.maskInverted ? "On" : "Off")
                 .optionTooltip(
                     "Invert Mask",
-                    detail: invertAvailability.tooltip(whenEnabled: "Apply this layer outside the selected area.")
+                    detail: invertAvailability.tooltip(whenEnabled: "Apply this layer outside the selected area."),
+                    action: .invertMask
                 )
 
             Spacer(minLength: 4)
 
+            // Empty menu detail keeps `LuttyTitleMenu`'s own tooltip dormant so the shortcut-bearing
+            // tooltip below is the only one shown for this control.
             LuttyTitleMenu(
                 currentOverlay == .off ? "Overlay" : "Overlay: \(currentOverlay.title)",
                 systemImage: currentOverlay == .off ? "square.dashed" : "square.on.square.dashed",
                 isActive: currentOverlay != .off,
-                detail: overlayAvailability.tooltip(whenEnabled: "Show the mask area over the preview."),
+                detail: "",
                 accessibilityLabel: "Mask overlay mode"
             ) {
                 ForEach(MaskOverlayMode.allCases) { mode in
@@ -995,7 +1047,80 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             .disabled(overlayAvailability.isDisabled)
             .fixedSize()
             .accessibilityValue(currentOverlay.title)
+            .optionTooltip(
+                "Mask Overlay",
+                detail: overlayAvailability.tooltip(whenEnabled: "Show the mask area over the preview."),
+                action: .toggleMaskOverlay
+            )
         }
+    }
+
+    // MARK: - Click Edit Session & Anchor Banner
+
+    /// Instruction line for an empty Click mask, matching the live edit session and input mode.
+    private var clickInstructionText: String {
+        guard workspace.clickMaskEditing else {
+            return "Choose Edit Selection to place points on the preview."
+        }
+        if workspace.clickInputMode == .smartBrush {
+            return "Scribble over an object in the preview to mask it. ⌥-scribble to exclude."
+        }
+        return "Click an object in the preview to mask it. ⌥-click to exclude, or drag a box."
+    }
+
+    /// Edit Selection lifecycle plus the `Point / Box` | `Smart Brush` input toggle, mirroring the
+    /// Brush and Depth Pick session grammar so Click prompting is never ambiently armed.
+    private var clickEditControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                workspace.clickMaskEditing = !workspace.clickMaskEditing
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: workspace.clickMaskEditing ? "checkmark" : "cursorarrow.rays")
+                        .accessibilityHidden(true)
+                    Text(workspace.clickMaskEditing ? "Done" : "Edit Selection")
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(LuttyButtonStyle(prominent: workspace.clickMaskEditing))
+            .accessibilityLabel(workspace.clickMaskEditing ? "Done editing selection" : "Edit selection")
+            .optionTooltip(
+                workspace.clickMaskEditing ? "Done" : "Edit Selection",
+                detail: workspace.clickMaskEditing
+                    ? "Stops placing points and returns the preview to normal clicking. Points stay."
+                    : "Places, moves, or removes prompts directly on the preview."
+            )
+
+            LuttySegments(
+                title: "Click input",
+                selection: clickInputModeBinding,
+                choices: [.init(.pointOrBox, "Point / Box"), .init(.smartBrush, "Smart Brush")],
+                showsTitle: true,
+                detail: { inputMode in
+                    inputMode == .smartBrush
+                        ? "Scribble over an object to snap the selection to its edges."
+                        : "Click points, ⌥-click to exclude, or drag a box around the object."
+                }
+            )
+            .disabled(!workspace.clickMaskEditing)
+            .optionTooltip("Click Input", detail: "Point / Box places individual prompts. Smart Brush turns a rough scribble into prompts for one object.")
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func clickAnchorBanner(anchor: Double) -> some View {
+        LuttyStaleBanner(
+            message: "Prompts anchored at \(Self.formatMaskTimecode(anchor))",
+            actionTitle: "Jump to Frame",
+            actionDetail: "Moves the playhead to the frame these prompts were placed on.",
+            action: { workspace.jumpToSmartMaskAnchor(for: layer.id) },
+            secondaryTitle: "Re-anchor Here",
+            secondaryDetail: "Moves these prompts onto the current frame.",
+            secondaryAction: { workspace.reanchorSmartMaskHere(for: layer.id) }
+        )
     }
 
     // MARK: - Click Prompts Strip
@@ -1094,6 +1219,9 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             ) {
                 context.setInstances(layer.id, nil)
             }
+            .onHover { hovering in
+                if hovering { workspace.hoverPersonInstance(nil, for: layer.id) }
+            }
             .accessibilityLabel("Mask all people")
             .accessibilityValue(allSelected ? "Selected" : "Not selected")
 
@@ -1101,16 +1229,20 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                 let isSelected = selected.contains(index)
                 LuttyChip(
                     "Person \(index)",
-                    detail: "Include or exclude individual people detected in this frame.",
+                    detail: "Include or exclude individual people detected in this frame. Hover to highlight this person in the preview.",
                     isSelected: isSelected
                 ) {
                     togglePerson(index, count: count)
+                }
+                .onHover { hovering in
+                    workspace.hoverPersonInstance(hovering ? index : nil, for: layer.id)
                 }
                 .accessibilityLabel("Mask person \(index)")
                 .accessibilityValue(isSelected ? "Selected" : "Not selected")
             }
         }
         .disabled(busy)
+        .onDisappear { workspace.hoverPersonInstance(nil, for: layer.id) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Detected people")
     }
@@ -1140,51 +1272,87 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
     private var refineDisclosure: some View {
         let feather = context.refinement(layer.id, \.feather)
         let expand = context.refinement(layer.id, \.expand)
-        let featherReadout = feather.wrappedValue.formatted(.percent.precision(.fractionLength(0)))
-        let expandReadout = expand.wrappedValue.formatted(
-            .percent.sign(strategy: .always(includingZero: false)).precision(.fractionLength(0))
-        )
+        let cleanBlack = context.refinement(layer.id, \.cleanBlack)
+        let cleanWhite = context.refinement(layer.id, \.cleanWhite)
         let fineEdgesBinding = Binding(
             get: { layer.smartMask?.refinement.fineEdges ?? false },
             set: { context.setFineEdges(layer.id, $0) }
         )
         let brushBinding = context.brushRefinement(layer.id)
-        let canResetRefinement = (layer.smartMask?.refinement ?? SmartMaskRefinement()) != SmartMaskRefinement()
-            || !layer.strokes.isEmpty
+        // `invert` is excluded: Reset preserves it, so an inverted-but-otherwise-default mask
+        // must not advertise a reset that visibly does nothing.
+        let refinement = layer.smartMask?.refinement ?? SmartMaskRefinement()
+        var resetBaseline = SmartMaskRefinement()
+        resetBaseline.invert = refinement.invert
+        let canResetRefinement = refinement != resetBaseline || !layer.strokes.isEmpty
 
         let refineDetail: String? = {
             var count = 0
             if (layer.smartMask?.refinement.feather ?? 0) != 0 { count += 1 }
             if (layer.smartMask?.refinement.expand ?? 0) != 0 { count += 1 }
+            if (layer.smartMask?.refinement.cleanBlack ?? 0) != 0 { count += 1 }
+            if (layer.smartMask?.refinement.cleanWhite ?? 0) != 0 { count += 1 }
             if layer.smartMask?.refinement.fineEdges == true { count += 1 }
             if !layer.strokes.isEmpty { count += 1 }
             guard count > 0 else { return nil }
             return count == 1 ? "1 adjusted" : "\(count) adjusted"
         }()
 
+        // Never force this disclosure open from brush state (`IDEAS.md:7`): refining must not
+        // trap the inspector while painting.
         return LuttyDisclosure("Refine Mask", id: "styles.layer.maskRefine", detail: refineDetail,
-                               level: .group, defaultExpanded: false, revealed: brushBinding.wrappedValue) {
-            LuttySlider(
+                               level: .group, defaultExpanded: false) {
+            LuttyInlineSliderRow(
                 title: "Edge Feather",
                 value: feather,
                 range: SmartMaskRefinement.featherRange,
-                readout: featherReadout,
                 resetTo: 0,
+                readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
+                labelWidth: 65,
+                readoutWidth: 44,
                 accessibilityTitle: "Mask edge feather",
                 onEditingChanged: onEditingChanged
             )
             .optionTooltip("Edge Feather", detail: "Soften the transition at the mask edge.")
 
-            LuttySlider(
+            LuttyInlineSliderRow(
                 title: "Expand",
                 value: expand,
                 range: SmartMaskRefinement.expandRange,
-                readout: expandReadout,
                 resetTo: 0,
+                readout: { $0.formatted(.percent.sign(strategy: .always(includingZero: false)).precision(.fractionLength(0))) },
+                labelWidth: 65,
+                readoutWidth: 44,
                 accessibilityTitle: "Expand or contract mask",
                 onEditingChanged: onEditingChanged
             )
             .optionTooltip("Expand", detail: "Grow or shrink the mask boundary.")
+
+            LuttyInlineSliderRow(
+                title: "Clean Black",
+                value: cleanBlack,
+                range: SmartMaskRefinement.cleanBlackRange,
+                resetTo: 0,
+                readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
+                labelWidth: 65,
+                readoutWidth: 44,
+                accessibilityTitle: "Clean mask blacks",
+                onEditingChanged: onEditingChanged
+            )
+            .optionTooltip("Clean Black", detail: "Pushes faint mask haze outside the selection down to clean black.")
+
+            LuttyInlineSliderRow(
+                title: "Clean White",
+                value: cleanWhite,
+                range: SmartMaskRefinement.cleanWhiteRange,
+                resetTo: 0,
+                readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
+                labelWidth: 65,
+                readoutWidth: 44,
+                accessibilityTitle: "Clean mask whites",
+                onEditingChanged: onEditingChanged
+            )
+            .optionTooltip("Clean White", detail: "Pushes near-solid areas inside the selection up to clean white.")
 
             Toggle("Fine Edges", isOn: fineEdgesBinding)
                 .optionTooltip("Fine Edges", detail: "Refine hair, fur, and foliage edges against the image.")
@@ -1210,7 +1378,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             }
         }
         .resetAction(title: "Reset Mask Refinement",
-                     detail: "Reset edge feather, expand, fine edges and refinement brush strokes.",
+                     detail: "Reset edge feather, expand, clean black/white, fine edges and refinement brush strokes. Invert stays as set.",
                      disabled: !canResetRefinement) {
             context.resetRefinement(layer.id)
         }

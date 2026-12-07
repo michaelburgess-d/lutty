@@ -17,6 +17,12 @@ struct SmartMaskCutBanner: Equatable {
     let cutSourceSeconds: Double
 }
 
+/// Interactive input mode for `Click` smart masks (`Point / Box` pins vs `Smart Brush` scribbles).
+enum SmartMaskClickInputMode: String, CaseIterable, Equatable, Sendable {
+    case pointOrBox
+    case smartBrush
+}
+
 /// Edited-timeline coverage and cut markers rendered as a 4 pt band in `TimelineEditor`.
 struct SmartMaskTimelineCoverage: Equatable {
     struct Span: Equatable, Identifiable {
@@ -123,8 +129,15 @@ final class SmartMaskSession: ObservableObject {
     @Published var availableCameraMattes: [SmartMaskKind] = []
     @Published var clickDownloadPromptLayerID: UUID?
     @Published var depthDownloadPromptLayerID: UUID?
+    /// Explicit interactive prompt-editing session for `Click` smart masks (exited via Done, Esc, or tab switch).
+    @Published var clickMaskEditing: Bool = false
+    /// Active input mode while editing a `Click` smart mask (`Point / Box` or `Smart Brush`).
+    @Published var clickInputMode: SmartMaskClickInputMode = .pointOrBox
     @Published var hoverPreviewMatte: CGImage?
+    @Published var hoverPreviewLayerID: UUID?
     @Published var hoverPreviewRevision: UInt64 = 0
+    /// 1-based person instance index currently hovered in `StyleLayerMaskRow`, if any.
+    @Published var hoveredPersonInstance: Int?
     @Published var maskTrackRevision: UInt64 = 0
     @Published var trackingProgress: [UUID: SmartMaskTrackingProgress] = [:]
     @Published var dismissedCutBanners: [UUID: Set<Int64>] = [:]
@@ -188,7 +201,10 @@ final class SmartMaskSession: ObservableObject {
     func clearHover() -> Bool {
         hoverTask?.cancel()
         hoverTask = nil
-        guard hoverPreviewMatte != nil else { return false }
+        let hadHover = hoverPreviewMatte != nil || hoverPreviewLayerID != nil || hoveredPersonInstance != nil
+        hoverPreviewLayerID = nil
+        hoveredPersonInstance = nil
+        guard hoverPreviewMatte != nil else { return hadHover && false }
         hoverPreviewMatte = nil
         hoverPreviewRevision &+= 1
         return true
@@ -212,6 +228,8 @@ final class SmartMaskSession: ObservableObject {
         if !dismissedCutBanners.isEmpty { dismissedCutBanners.removeAll() }
         if clickDownloadPromptLayerID != nil { clickDownloadPromptLayerID = nil }
         if depthDownloadPromptLayerID != nil { depthDownloadPromptLayerID = nil }
+        if clickMaskEditing { clickMaskEditing = false }
+        if clickInputMode != .pointOrBox { clickInputMode = .pointOrBox }
         if !detectedObjects.isEmpty { detectedObjects.removeAll() }
         if objectDetectionSource != nil { objectDetectionSource = nil }
         if objectDetectionError != nil { objectDetectionError = nil }
@@ -423,7 +441,50 @@ extension Workspace {
         return grade.styleLayers.last ?? legacyStyleLayer
     }
 
-    /// True when the interactive `SmartMaskOverlay` should mount and accept pointer prompts in the viewer.
+    /// Whether the viewer is currently in interactive `Click` selection editing mode (`Edit Selection` / `Done`).
+    var clickMaskEditing: Bool {
+        get { smartMaskSession.clickMaskEditing }
+        set { setClickMaskEditing(newValue) }
+    }
+
+    /// Active input mode (`Point / Box` or `Smart Brush`) while editing a `Click` smart mask.
+    var clickInputMode: SmartMaskClickInputMode {
+        get { smartMaskSession.clickInputMode }
+        set {
+            guard smartMaskSession.clickInputMode != newValue else { return }
+            objectWillChange.send()
+            smartMaskSession.clickInputMode = newValue
+            if newValue == .smartBrush {
+                clearClickHoverPreview()
+            }
+            viewerRedraw.send()
+        }
+    }
+
+    /// Toggles the explicit `Click` mask editing session, ending conflicting brush/depth modes and clearing hover on exit.
+    func setClickMaskEditing(_ editing: Bool) {
+        let target = editing && activeClickMaskLayer != nil
+        if smartMaskSession.clickMaskEditing == target {
+            if !target { clearClickHoverPreview() }
+            return
+        }
+        objectWillChange.send()
+        smartMaskSession.clickMaskEditing = target
+        if target {
+            if styleBrush.enabled {
+                endBrushing()
+            }
+            if depthSession.depthMaskPickLayerID != nil {
+                endPickingDepthMask()
+            }
+        } else {
+            clearClickHoverPreview()
+        }
+        viewerRedraw.send()
+    }
+
+    /// True when `SmartMaskOverlay` may mount for the selected `Click` layer (interactive when `clickMaskEditing` is true,
+    /// or passive dimmed pins when an explicit mask overlay is shown).
     var clickMaskOverlayActive: Bool {
         guard page == .looks,
               selection != nil,
@@ -561,6 +622,7 @@ extension Workspace {
         ) else { return nil }
         let stack = FrameTransformStack(
             sourceExtent: sourceExtent,
+            stabilisation: currentStabilisationWarp(for: sourceExtent, bypassForCropOrCompare: true),
             pictureTransform: currentFraming,
             cropBounds: cropBounds,
             viewportFit: fit
@@ -588,12 +650,16 @@ extension Workspace {
         if brushEditing && !smartMaskSession.overlayChangedDuringBrush && smartMaskSession.overlay == .off {
             // Default to Ruby while painting (`UX-057`), returning to the user's chosen overlay on Done.
             effectiveMode = .ruby
-        } else if isClick && !smartMaskSession.overlayExplicitlySet && !brushEditing {
+        } else if isClick && smartMaskSession.clickMaskEditing && !smartMaskSession.overlayExplicitlySet && !brushEditing {
             effectiveMode = .outline
         } else {
             effectiveMode = smartMaskSession.overlay
         }
-        let hoverMatte = clickMaskOverlayActive ? smartMaskSession.hoverPreviewMatte : nil
+        let showsClickHover = clickMaskOverlayActive && smartMaskSession.clickMaskEditing
+        let showsPersonHover = layer.mask == .smart
+            && layer.smartMask?.kind == .person
+            && smartMaskSession.hoverPreviewLayerID == selectedID
+        let hoverMatte = (showsClickHover || showsPersonHover) ? smartMaskSession.hoverPreviewMatte : nil
         let hoverID = hoverMatte != nil ? smartMaskSession.hoverPreviewRevision : nil
 
         guard effectiveMode != .off || hoverMatte != nil else { return nil }
@@ -660,18 +726,25 @@ extension Workspace {
         var trackedEditedSeconds = 0.0
         var clipEditedSeconds = 0.0
         let tolerance = max(1e-3, 1.5 * track.nominalFrameDuration)
+        let sourceDurationCM = CMTime(seconds: sourceDuration, preferredTimescale: 600_000)
+        let timeMap = grade.timeline.timeMap(sourceDuration: sourceDurationCM)
 
         func projectedIntervals(from ranges: [MaskTrackRange], in seg: TimelineSegment) -> [(Double, Double)] {
-            let segDuration = seg.end - seg.start
-            let srcLen = max(1e-6, seg.sourceEnd - seg.sourceStart)
+            let segMap = TimelineTimeMap(segments: [seg], sourceDuration: sourceDurationCM)
             var clipped: [(Double, Double)] = []
             for range in ranges {
                 let lo = max(seg.sourceStart, range.start - tolerance)
                 let hi = min(seg.sourceEnd, range.end + tolerance)
-                if hi > lo + 1e-5 {
-                    let edStart = seg.start + ((lo - seg.sourceStart) / srcLen) * segDuration
-                    let edEnd = seg.start + ((hi - seg.sourceStart) / srcLen) * segDuration
-                    clipped.append((max(seg.start, edStart), min(seg.end, edEnd)))
+                guard hi > lo + 1e-5 else { continue }
+                let cmStart = CMTime(seconds: max(0, lo), preferredTimescale: 600_000)
+                let cmEnd = CMTime(seconds: max(0, hi), preferredTimescale: 600_000)
+                let cmRange = CMTimeRange(start: cmStart, duration: cmEnd - cmStart)
+                for fragment in segMap.visibleEditedRanges(forSourceRange: cmRange, includeFreezes: false) {
+                    let edStart = max(seg.start, fragment.start.seconds)
+                    let edEnd = min(seg.end, fragment.end.seconds)
+                    if edStart.isFinite, edEnd.isFinite, edEnd > edStart + 1e-5 {
+                        clipped.append((edStart, edEnd))
+                    }
                 }
             }
             clipped.sort { $0.0 < $1.0 }
@@ -728,9 +801,6 @@ extension Workspace {
                 }
             }
         }
-
-        let sourceDurationCM = CMTime(seconds: sourceDuration, preferredTimescale: 600_000)
-        let timeMap = grade.timeline.timeMap(sourceDuration: sourceDurationCM)
 
         func projectSourceTimes(_ sourceTimes: [Double]) -> [Double] {
             var edited: [Double] = []
@@ -845,8 +915,7 @@ extension Workspace {
             },
             cancelTracking: { [weak self] id in self?.cancelSmartMaskTracking(id) },
             dismissCutBanner: { [weak self] id, cutSeconds in
-                let key = Int64((cutSeconds * 1000.0).rounded())
-                self?.smartMaskSession.dismissedCutBanners[id, default: []].insert(key)
+                self?.dismissSmartMaskCutBanner(for: id, cutSourceSeconds: cutSeconds)
             },
             refinement: { [weak self] id, path in
                 self?.smartMaskRefinementBinding(for: id, path) ?? .constant(0)
@@ -884,7 +953,7 @@ extension Workspace {
         if brushEditing && !smartMaskSession.overlayChangedDuringBrush && smartMaskSession.overlay == .off {
             return .ruby
         }
-        if activeClickMaskLayer != nil, !smartMaskSession.overlayExplicitlySet, !brushEditing {
+        if activeClickMaskLayer != nil, smartMaskSession.clickMaskEditing, !smartMaskSession.overlayExplicitlySet, !brushEditing {
             return .outline
         }
         return smartMaskSession.overlay
@@ -1008,7 +1077,9 @@ extension Workspace {
     func setSmartMaskOverlay(_ mode: MaskOverlayMode) {
         if brushEditing {
             if !smartMaskSession.overlayChangedDuringBrush {
-                smartMaskSession.overlayBeforeBrush = smartMaskSession.overlay
+                if smartMaskSession.overlayBeforeBrush == nil {
+                    smartMaskSession.overlayBeforeBrush = smartMaskSession.overlay
+                }
                 smartMaskSession.overlayChangedDuringBrush = true
             }
         } else {
@@ -1077,19 +1148,50 @@ extension Workspace {
 
     // MARK: - Click Mode Interactive Hover & Prompts
 
+    /// Frame-matching tolerance (seconds) for associating video Click prompts with the displayed frame.
+    private var clickPromptFrameTolerance: Double {
+        guard isVideo else { return .infinity }
+        let frameDur = sourceFrameDuration?.seconds
+            ?? (videoFrameRate > 0 ? 1.0 / videoFrameRate : 1.0 / 30.0)
+        return max(0.02, frameDur * 1.5)
+    }
+
+    /// Returns the subset of `config.prompts` anchored at `sourceTime` on video, or all prompts on stills.
+    func clickPrompts(in config: SmartMaskConfig, at sourceTime: Double?) -> [SmartMaskPrompt] {
+        guard isVideo else { return config.prompts }
+        guard let current = sourceTime, current.isFinite else { return [] }
+        let tol = clickPromptFrameTolerance
+        return config.prompts.filter { prompt in
+            let t = prompt.sourceTime ?? config.sourceTime
+            guard let t, t.isFinite else { return false }
+            return abs(t - current) <= tol
+        }
+    }
+
     /// Runs 60 ms debounced SAM 2.1 hover preview at `normalizedPoint` (top-left `[0, 1]^2` source coordinates).
-    func updateClickHoverPreview(normalizedPoint: CGPoint) {
+    /// On video, always evaluates on the current displayed frame (never stale Shot 1 `config.sourceTime`).
+    func updateClickHoverPreview(normalizedPoint: CGPoint, positive: Bool = true) {
         guard clickMaskOverlayActive,
+              smartMaskSession.clickMaskEditing,
+              smartMaskSession.clickInputMode == .pointOrBox,
               let asset = selection,
               let layer = activeClickMaskLayer,
               let config = layer.smartMask else {
             clearClickHoverPreview()
             return
         }
+        let currentSourceTime = isVideo ? smartMaskSourceTime() : nil
+        if isVideo && currentSourceTime == nil {
+            clearClickHoverPreview()
+            return
+        }
+        let activePrompts = clickPrompts(in: config, at: currentSourceTime)
+        if !positive && activePrompts.isEmpty {
+            clearClickHoverPreview()
+            return
+        }
         let layerID = layer.id
-        let prompts = config.prompts
         let gradeSnapshot = grade
-        let sourceTime = prompts.isEmpty ? smartMaskSourceTime() : (config.sourceTime ?? smartMaskSourceTime())
 
         smartMaskSession.hoverTask?.cancel()
         smartMaskSession.hoverTask = Task { [weak self] in
@@ -1101,15 +1203,17 @@ extension Workspace {
             guard let self, !Task.isCancelled,
                   self.selection == asset,
                   self.clickMaskOverlayActive,
+                  self.smartMaskSession.clickMaskEditing,
                   self.selectedStyleLayer == layerID else { return }
 
             let work = Task.detached(priority: .userInitiated) {
                 try await SmartMaskResolver.live.previewClickMatte(
                     hoverPoint: normalizedPoint,
-                    existingPrompts: prompts,
+                    existingPrompts: activePrompts,
+                    positive: positive,
                     source: asset,
                     grade: gradeSnapshot,
-                    sourceTime: sourceTime
+                    sourceTime: currentSourceTime
                 )
             }
             let result: SmartMatteResult?
@@ -1124,8 +1228,10 @@ extension Workspace {
             guard !Task.isCancelled,
                   self.selection == asset,
                   self.clickMaskOverlayActive,
+                  self.smartMaskSession.clickMaskEditing,
                   self.selectedStyleLayer == layerID,
                   let result else { return }
+            self.smartMaskSession.hoverPreviewLayerID = layerID
             self.smartMaskSession.hoverPreviewMatte = result.image
             self.smartMaskSession.hoverPreviewRevision &+= 1
             self.viewerRedraw.send()
@@ -1150,23 +1256,177 @@ extension Workspace {
               var config = current.smartMask,
               config.kind == .click else { return }
         guard config.promptTokenCount + kind.tokenCount <= SmartMaskPrompt.maximumTokens else { return }
-        let wasEmpty = config.prompts.isEmpty
-        let promptTime = wasEmpty ? smartMaskSourceTime() : (config.sourceTime ?? smartMaskSourceTime())
+        let previousConfig = config
+        let promptTime = isVideo ? smartMaskSourceTime() : nil
+        let segID = currentTimelineSegmentID()
         let prompt = SmartMaskPrompt(
             kind: kind,
             sourceTime: promptTime,
-            segmentID: currentTimelineSegmentID()
+            segmentID: segID
         )
         config.prompts.append(prompt)
-        if wasEmpty || config.sourceTime == nil {
-            config.sourceTime = prompt.sourceTime
+        if let promptTime {
+            config.sourceTime = promptTime
         }
-        config.trackedSegments = []
+        if let segID {
+            config.trackedSegments.removeAll { $0 == segID }
+            config.excludedSegments.removeAll { $0 == segID }
+        } else {
+            config.trackedSegments = []
+        }
+        if let priorMatte = grade.smartMattes.matte(for: previousConfig),
+           priorMatte.track != nil,
+           !config.trackedSegments.isEmpty {
+            grade.smartMattes.insert(priorMatte, for: config.identity)
+        }
         let label: String = switch kind {
         case .point(_, _, true): "Add Mask Point"
         case .point(_, _, false): "Exclude Mask Point"
         case .box: "Add Mask Box"
         }
+        guard let targetID = updateStyleLayer(layerID, label, { layer in
+            SmartMaskEditing.apply(config, to: &layer)
+        }) else { return }
+        viewerRedraw.send()
+        let committedLayer = displayedStyleLayer(withID: targetID) ?? current
+        let autoTrackVideo = isVideo
+        runSmartMaskResolution(
+            layerID: targetID,
+            expectedLayer: committedLayer,
+            choice: .click,
+            config: config,
+            asset: asset,
+            label: label,
+            onCommitted: autoTrackVideo ? { [weak self] committedID, committedConfig in
+                guard let self,
+                      self.grade.smartMattes.matte(for: committedConfig)?.isEmpty == false else { return }
+                self.trackSmartMask(layerID: committedID, scope: .clip, anchorAtPlayhead: true)
+            } : nil
+        )
+    }
+
+    /// Repositions an existing Click prompt pin to `point` (normalized top-left `[0, 1]^2`) as one undoable edit.
+    func moveSmartMaskPrompt(id: UUID, to point: CGPoint, in layerID: UUID) {
+        guard point.x.isFinite, point.y.isFinite else { return }
+        clearClickHoverPreview()
+        cancelSmartMaskTracking(layerID)
+        smartMaskSession.dismissedCutBanners[layerID] = nil
+        guard let asset = selection,
+              let current = displayedStyleLayer(withID: layerID),
+              current.mask == .smart,
+              var config = current.smartMask,
+              config.kind == .click,
+              let promptIndex = config.prompts.firstIndex(where: { $0.id == id }) else { return }
+        let clampedX = min(1.0, max(0.0, Double(point.x)))
+        let clampedY = min(1.0, max(0.0, Double(point.y)))
+        let updatedKind: SmartMaskPrompt.Kind
+        switch config.prompts[promptIndex].kind {
+        case .point(_, _, let positive):
+            updatedKind = .point(x: clampedX, y: clampedY, positive: positive)
+        case .box(_, _, let width, let height):
+            let maxX = max(0.0, 1.0 - width)
+            let maxY = max(0.0, 1.0 - height)
+            updatedKind = .box(
+                x: min(maxX, max(0.0, clampedX - width * 0.5)),
+                y: min(maxY, max(0.0, clampedY - height * 0.5)),
+                width: width,
+                height: height
+            )
+        }
+        guard config.prompts[promptIndex].kind != updatedKind else { return }
+        config.prompts[promptIndex].kind = updatedKind
+        if let segID = config.prompts[promptIndex].segmentID ?? currentTimelineSegmentID() {
+            config.trackedSegments.removeAll { $0 == segID }
+        } else {
+            config.trackedSegments = []
+        }
+        guard let targetID = updateStyleLayer(layerID, "Move Mask Point", { layer in
+            SmartMaskEditing.apply(config, to: &layer)
+        }) else { return }
+        viewerRedraw.send()
+        let committedLayer = displayedStyleLayer(withID: targetID) ?? current
+        let autoTrackVideo = isVideo
+        runSmartMaskResolution(
+            layerID: targetID,
+            expectedLayer: committedLayer,
+            choice: .click,
+            config: config,
+            asset: asset,
+            label: "Move Mask Point",
+            onCommitted: autoTrackVideo ? { [weak self] committedID, committedConfig in
+                guard let self,
+                      self.grade.smartMattes.matte(for: committedConfig)?.isEmpty == false else { return }
+                self.trackSmartMask(layerID: committedID, scope: .clip, anchorAtPlayhead: true)
+            } : nil
+        )
+    }
+
+    /// Removes one Click prompt pin or box by `id` (undoable) and re-resolves the matte if prompts remain.
+    func removeSmartMaskPrompt(id: UUID, from layerID: UUID) {
+        clearClickHoverPreview()
+        cancelSmartMaskTracking(layerID)
+        smartMaskSession.dismissedCutBanners[layerID] = nil
+        guard let current = displayedStyleLayer(withID: layerID),
+              current.mask == .smart,
+              var config = current.smartMask,
+              config.kind == .click,
+              let promptIndex = config.prompts.firstIndex(where: { $0.id == id }) else { return }
+        let removed = config.prompts.remove(at: promptIndex)
+        if let segID = removed.segmentID ?? currentTimelineSegmentID() {
+            config.trackedSegments.removeAll { $0 == segID }
+        } else {
+            config.trackedSegments = []
+        }
+        if config.prompts.isEmpty {
+            config.sourceTime = nil
+            config.trackedSegments = []
+            smartMaskSession.cancelRequest()
+            _ = updateStyleLayer(layerID, "Remove Mask Point") { layer in
+                SmartMaskEditing.apply(config, to: &layer)
+            }
+            viewerRedraw.send()
+            return
+        }
+        if isVideo, let currentAnchor = config.sourceTime,
+           clickPrompts(in: config, at: currentAnchor).isEmpty {
+            config.sourceTime = config.prompts.last?.sourceTime
+        }
+        guard let targetID = updateStyleLayer(layerID, "Remove Mask Point", { layer in
+            SmartMaskEditing.apply(config, to: &layer)
+        }) else { return }
+        viewerRedraw.send()
+        if let asset = selection {
+            let committedLayer = displayedStyleLayer(withID: targetID) ?? current
+            runSmartMaskResolution(
+                layerID: targetID,
+                expectedLayer: committedLayer,
+                choice: .click,
+                config: config,
+                asset: asset,
+                label: "Remove Mask Point"
+            )
+        }
+    }
+
+    /// Toggles an existing Click point prompt between Include (`+`) and Exclude (`−`) as one undoable edit.
+    func toggleSmartMaskPromptPolarity(id: UUID, in layerID: UUID) {
+        clearClickHoverPreview()
+        cancelSmartMaskTracking(layerID)
+        smartMaskSession.dismissedCutBanners[layerID] = nil
+        guard let asset = selection,
+              let current = displayedStyleLayer(withID: layerID),
+              current.mask == .smart,
+              var config = current.smartMask,
+              config.kind == .click,
+              let promptIndex = config.prompts.firstIndex(where: { $0.id == id }),
+              case let .point(x, y, positive) = config.prompts[promptIndex].kind else { return }
+        config.prompts[promptIndex].kind = .point(x: x, y: y, positive: !positive)
+        if let segID = config.prompts[promptIndex].segmentID ?? currentTimelineSegmentID() {
+            config.trackedSegments.removeAll { $0 == segID }
+        } else {
+            config.trackedSegments = []
+        }
+        let label = positive ? "Switch Mask Point to Exclude" : "Switch Mask Point to Include"
         guard let targetID = updateStyleLayer(layerID, label, { layer in
             SmartMaskEditing.apply(config, to: &layer)
         }) else { return }
@@ -1182,6 +1442,596 @@ extension Workspace {
         )
     }
 
+    /// Converts a Smart Brush scribble (`normalizedPoints` in top-left `[0, 1]^2`) into SAM 2.1 prompts via
+    /// `SmartBrushPromptExtractor.extractPrompts(...)` and commits them as one undoable edit.
+    func commitSmartBrushStroke(normalizedPoints: [CGPoint], positive: Bool, to layerID: UUID) {
+        clearClickHoverPreview()
+        cancelSmartMaskTracking(layerID)
+        smartMaskSession.dismissedCutBanners[layerID] = nil
+        guard !normalizedPoints.isEmpty,
+              let asset = selection,
+              let current = displayedStyleLayer(withID: layerID),
+              current.mask == .smart,
+              var config = current.smartMask,
+              config.kind == .click else { return }
+        let remainingTokens = SmartMaskPrompt.maximumTokens - config.promptTokenCount
+        guard remainingTokens > 0 else { return }
+        let previousConfig = config
+        let promptTime = isVideo ? smartMaskSourceTime() : nil
+        let segID = currentTimelineSegmentID()
+        let extracted = SmartBrushPromptExtractor.extractPrompts(
+            fromNormalizedPoints: normalizedPoints,
+            positive: positive,
+            sourceTime: promptTime,
+            segmentID: segID,
+            maxPoints: min(remainingTokens, 5)
+        )
+        guard !extracted.isEmpty else { return }
+        var addedCount = 0
+        for prompt in extracted {
+            guard prompt.isValid,
+                  config.promptTokenCount + prompt.tokenCount <= SmartMaskPrompt.maximumTokens else { continue }
+            config.prompts.append(prompt)
+            addedCount += 1
+        }
+        guard addedCount > 0 else { return }
+        if let promptTime {
+            config.sourceTime = promptTime
+        }
+        if let segID {
+            config.trackedSegments.removeAll { $0 == segID }
+            config.excludedSegments.removeAll { $0 == segID }
+        } else {
+            config.trackedSegments = []
+        }
+        if let priorMatte = grade.smartMattes.matte(for: previousConfig),
+           priorMatte.track != nil,
+           !config.trackedSegments.isEmpty {
+            grade.smartMattes.insert(priorMatte, for: config.identity)
+        }
+        let label = positive ? "Smart Brush Include" : "Smart Brush Exclude"
+        guard let targetID = updateStyleLayer(layerID, label, { layer in
+            SmartMaskEditing.apply(config, to: &layer)
+        }) else { return }
+        viewerRedraw.send()
+        let committedLayer = displayedStyleLayer(withID: targetID) ?? current
+        let autoTrackVideo = isVideo
+        runSmartMaskResolution(
+            layerID: targetID,
+            expectedLayer: committedLayer,
+            choice: .click,
+            config: config,
+            asset: asset,
+            label: label,
+            onCommitted: autoTrackVideo ? { [weak self] committedID, committedConfig in
+                guard let self,
+                      self.grade.smartMattes.matte(for: committedConfig)?.isEmpty == false else { return }
+                self.trackSmartMask(layerID: committedID, scope: .clip, anchorAtPlayhead: true)
+            } : nil
+        )
+    }
+
+    /// All tracked-object layers (`Click` or `Object` smart masks) in stack order.
+    var trackedObjectLayers: [StyleLayerDecision] {
+        grade.styleLayers.filter { layer in
+            guard layer.mask == .smart, let kind = layer.smartMask?.kind else { return false }
+            return kind == .click || kind == .object
+        }
+    }
+
+    /// Currently selected tracked-object layer, or `nil` when Whole Image or a non-object layer is selected.
+    var selectedTrackedObjectLayer: StyleLayerDecision? {
+        guard let selected = selectedStyleLayerDecision,
+              selected.mask == .smart,
+              let kind = selected.smartMask?.kind,
+              kind == .click || kind == .object else { return nil }
+        return selected
+    }
+
+    /// Creates a brand-new Click object-mask layer, selects it, opens Object Tracking, and arms viewer picking.
+    func addTrackedObjectLayer() {
+        guard selection != nil else { return }
+        if styleBrush.enabled { endBrushing() }
+        if cropEditing { finishCrop() }
+        if retouchEditing { endRetouch() }
+
+        var settings = grade
+        promoteLegacyStyle(in: &settings)
+        let usedNames = Set(settings.styleLayers.map(\.name))
+        var name = "Object"
+        var index = 2
+        while usedNames.contains(name) {
+            name = "Object \(index)"
+            index += 1
+        }
+        var newLayer = StyleLayerDecision(
+            name: name,
+            styleKey: nil,
+            strength: 1.0,
+            enabled: true,
+            mask: .smart
+        )
+        newLayer.smartMask = SmartMaskConfig(kind: .click)
+        settings.styleLayers.append(newLayer)
+        selectedStyleLayer = newLayer.id
+        edit("Add Tracked Object", scope: .styles, grade: settings)
+        LuttySectionRegistry.open("styles.objectTracking")
+        if !models.isReady(CoreMLSAM2Backend.manifestModelID) {
+            smartMaskSession.clickDownloadPromptLayerID = newLayer.id
+            status = "Download Subject Masks (SAM 2.1) to select objects by clicking"
+            return
+        }
+        smartMaskSession.overlayExplicitlySet = false
+        setClickMaskEditing(true)
+        status = "Click an object in the preview to isolate & track it"
+    }
+
+    /// Selects `layerID` and toggles interactive preview picking for that tracked object.
+    func togglePickTrackedObject(_ layerID: UUID) {
+        guard selection != nil,
+              let layer = displayedStyleLayer(withID: layerID),
+              layer.mask == .smart,
+              let kind = layer.smartMask?.kind else { return }
+        if styleBrush.enabled { endBrushing() }
+        if cropEditing { finishCrop() }
+        if retouchEditing { endRetouch() }
+        if selectedStyleLayer != layerID {
+            selectStyleLayer(layerID)
+        }
+        if kind == .object {
+            correctObjectTrackHere(layerID)
+            return
+        }
+        if !models.isReady(CoreMLSAM2Backend.manifestModelID) {
+            smartMaskSession.clickDownloadPromptLayerID = layerID
+            status = "Download Subject Masks (SAM 2.1) to select objects by clicking"
+            return
+        }
+        let next = !smartMaskSession.clickMaskEditing
+        setClickMaskEditing(next)
+        if next {
+            status = "Click to include · ⌥-click to exclude · drag a box"
+        }
+    }
+
+    /// Assigns (or clears) a style key directly on a tracked-object layer with undo and smart auto-naming.
+    func applyStyleKey(_ styleKey: String?, toTrackedObject layerID: UUID) {
+        guard selection != nil else { return }
+        cancelStylePreview()
+        var settings = grade
+        promoteLegacyStyle(in: &settings)
+        guard let index = settings.styleLayers.firstIndex(where: { $0.id == layerID }) else { return }
+        guard settings.styleLayers[index].styleKey != styleKey else { return }
+
+        let priorKey = settings.styleLayers[index].styleKey
+        let priorTitle = priorKey.flatMap { titleForStyleKey($0) }
+        settings.styleLayers[index].styleKey = styleKey
+
+        let actionLabel: String
+        if let styleKey {
+            let newTitle = titleForStyleKey(styleKey) ?? URL(fileURLWithPath: styleKey).deletingPathExtension().lastPathComponent
+            settings.styleLayers[index].enabled = true
+            let currentName = settings.styleLayers[index].name
+            let isGenericName = currentName == "Object"
+                || currentName.hasPrefix("Object ")
+                || currentName == "Click"
+                || currentName == "Layer \(index + 1)"
+                || (priorTitle.map { currentName == $0 || currentName == "\($0) Object" || currentName == "\($0) · Click" } ?? false)
+            if isGenericName {
+                settings.styleLayers[index].name = "\(newTitle) Object"
+            }
+            if smartMaskSession.clickMaskEditing,
+               !(settings.styleLayers[index].smartMask?.prompts.isEmpty ?? true) {
+                setClickMaskEditing(false)
+            }
+            actionLabel = "Apply \(newTitle) to \(settings.styleLayers[index].name)"
+        } else {
+            actionLabel = "Clear Style on \(settings.styleLayers[index].name)"
+        }
+        edit(actionLabel, scope: .styles, grade: settings)
+    }
+
+    /// Resolves a human-readable title for a stock or imported style token.
+    func titleForStyleKey(_ key: String) -> String? {
+        if let stock = StockLook(rawValue: key) { return stock.title }
+        if let match = qualifiedStyleLayerChoices.first(where: { $0.id == key }) { return match.title }
+        return looks.first(where: { styleToken($0) == key })?.title
+    }
+
+    /// Removes every tracked-object layer in one undoable edit (`Object Tracking` header reset).
+    func removeAllTrackedObjectLayers() {
+        let trackedIDs = Set(trackedObjectLayers.map(\.id))
+        guard !trackedIDs.isEmpty else { return }
+        if smartMaskSession.clickMaskEditing {
+            setClickMaskEditing(false)
+        }
+        for id in trackedIDs {
+            cancelSmartMaskTracking(id)
+        }
+        var settings = grade
+        settings.styleLayers.removeAll { trackedIDs.contains($0.id) }
+        if let selected = selectedStyleLayer, trackedIDs.contains(selected) {
+            selectedStyleLayer = settings.styleLayers.last?.id
+        }
+        edit("Remove Tracked Objects", scope: .styles, grade: settings)
+    }
+
+    /// One-click entry: opens Object Tracking, creates (or re-activates) a Click object-mask layer,
+    /// and enters viewer Click selection immediately.
+    func beginSelectObjectForStyle() {
+        guard selection != nil else { return }
+        if let existing = selectedTrackedObjectLayer {
+            LuttySectionRegistry.open("styles.objectTracking")
+            togglePickTrackedObject(existing.id)
+            return
+        }
+        addTrackedObjectLayer()
+    }
+
+    /// Seeks the video playhead back to the frame where `layerID`'s smart mask is anchored.
+    func jumpToSmartMaskAnchor(for layerID: UUID) {
+        guard isVideo, duration > 0,
+              let layer = displayedStyleLayer(withID: layerID),
+              layer.mask == .smart,
+              let config = layer.smartMask else { return }
+        guard let anchorSource = config.sourceTime ?? grade.smartMattes.matte(for: config)?.frameTime,
+              anchorSource.isFinite else { return }
+        let editedTarget: Double
+        if sourceDuration > 0,
+           let mapped = grade.timeline.editedTime(forSourceTime: anchorSource, sourceDuration: sourceDuration) {
+            editedTarget = mapped
+        } else {
+            editedTarget = anchorSource
+        }
+        if playing {
+            stopTransport()
+        }
+        let clamped = min(duration, max(0, editedTarget))
+        scrub(to: clamped, precise: true)
+    }
+
+    /// Re-anchors `layerID`'s smart mask to the current video playhead frame.
+    /// For `Click` masks, preserves other tracked shots' prompts/segments and enters Click prompt-pick mode here.
+    func reanchorSmartMaskHere(for layerID: UUID) {
+        guard isVideo,
+              let asset = selection,
+              let current = displayedStyleLayer(withID: layerID),
+              current.mask == .smart,
+              var config = current.smartMask,
+              let currentSource = smartMaskSourceTime(),
+              currentSource.isFinite else { return }
+        clearClickHoverPreview()
+        cancelSmartMaskTracking(layerID)
+        smartMaskSession.dismissedCutBanners[layerID] = nil
+        let segID = currentTimelineSegmentID()
+
+        if config.kind == .click {
+            let previousConfig = config
+            let hasOtherTrackedSegments = !config.trackedSegments.filter({ $0 != segID }).isEmpty
+            if hasOtherTrackedSegments, let segID {
+                config.prompts.removeAll { $0.segmentID == segID }
+                config.trackedSegments.removeAll { $0 == segID }
+                config.excludedSegments.removeAll { $0 == segID }
+            } else {
+                config.prompts.removeAll()
+                config.trackedSegments = []
+                if let segID {
+                    config.excludedSegments.removeAll { $0 == segID }
+                }
+            }
+            config.sourceTime = currentSource
+            if let priorMatte = grade.smartMattes.matte(for: previousConfig),
+               priorMatte.track != nil,
+               !config.trackedSegments.isEmpty {
+                grade.smartMattes.insert(priorMatte, for: config.identity)
+            }
+            guard let target = updateStyleLayer(layerID, "Re-anchor Mask Here", { layer in
+                SmartMaskEditing.apply(config, to: &layer)
+            }) else { return }
+            selectedStyleLayer = target
+            setClickMaskEditing(true)
+            viewerRedraw.send()
+            return
+        }
+
+        config.sourceTime = currentSource
+        if let segID {
+            config.trackedSegments.removeAll { $0 == segID }
+            config.excludedSegments.removeAll { $0 == segID }
+        } else {
+            config.trackedSegments = []
+        }
+        runSmartMaskResolution(
+            layerID: layerID,
+            expectedLayer: current,
+            choice: Self.maskChoice(for: config.kind),
+            config: config,
+            asset: asset,
+            label: "Re-anchor \(config.kind.title) Mask"
+        )
+    }
+
+    /// Previews one detected Person instance (`1...4`) in the viewer when hovering its chip, or clears hover on `nil`.
+    func hoverPersonInstance(_ index: Int?, for layerID: UUID) {
+        guard let index, (1...SmartMaskConfig.maximumInstances).contains(index) else {
+            if smartMaskSession.hoveredPersonInstance != nil || smartMaskSession.hoverPreviewLayerID == layerID {
+                clearClickHoverPreview()
+            }
+            return
+        }
+        guard page == .looks,
+              let asset = selection,
+              let layer = displayedStyleLayer(withID: layerID),
+              layer.mask == .smart,
+              var config = layer.smartMask,
+              config.kind == .person else {
+            clearClickHoverPreview()
+            return
+        }
+        if smartMaskSession.hoveredPersonInstance == index,
+           smartMaskSession.hoverPreviewLayerID == layerID,
+           smartMaskSession.hoverPreviewMatte != nil {
+            return
+        }
+        smartMaskSession.hoveredPersonInstance = index
+        config.instances = [index]
+        config.refinement = SmartMaskRefinement()
+        config.trackedSegments = []
+
+        if let cached = grade.smartMattes.matte(for: config) {
+            smartMaskSession.hoverTask?.cancel()
+            smartMaskSession.hoverTask = nil
+            smartMaskSession.hoverPreviewLayerID = layerID
+            smartMaskSession.hoverPreviewMatte = cached.image
+            smartMaskSession.hoverPreviewRevision &+= 1
+            viewerRedraw.send()
+            return
+        }
+
+        let previewConfig = config
+        let gradeSnapshot = grade
+        smartMaskSession.hoverTask?.cancel()
+        smartMaskSession.hoverTask = Task { [weak self] in
+            let work = Task.detached(priority: .userInitiated) {
+                try await SmartMaskResolver.live.matte(for: previewConfig, source: asset, grade: gradeSnapshot)
+            }
+            let matte: SmartMatte?
+            do {
+                matte = try await withTaskCancellationHandler(
+                    operation: { try await work.value },
+                    onCancel: { work.cancel() }
+                )
+            } catch {
+                matte = nil
+            }
+            guard let self, !Task.isCancelled,
+                  self.selection == asset,
+                  self.page == .looks,
+                  self.smartMaskSession.hoveredPersonInstance == index,
+                  let matte, !matte.isEmpty else { return }
+            self.smartMaskSession.hoverPreviewLayerID = layerID
+            self.smartMaskSession.hoverPreviewMatte = matte.image
+            self.smartMaskSession.hoverPreviewRevision &+= 1
+            self.viewerRedraw.send()
+        }
+    }
+
+    /// Copies the smart mask (or brush mask) configuration cleanly from `sourceLayerID` onto `targetLayerID` as one undoable edit.
+    func reuseSmartMask(from sourceLayerID: UUID, to targetLayerID: UUID) {
+        guard sourceLayerID != targetLayerID,
+              let sourceLayer = displayedStyleLayer(withID: sourceLayerID),
+              let targetLayer = displayedStyleLayer(withID: targetLayerID),
+              sourceLayer.mask != .whole else { return }
+        clearClickHoverPreview()
+        cancelSmartMaskTracking(targetLayerID)
+        smartMaskSession.dismissedCutBanners[targetLayerID] = nil
+        if smartMaskSession.pending[targetLayerID] != nil {
+            smartMaskSession.cancelRequest()
+        }
+        if smartMaskSession.objectPickLayerID == targetLayerID {
+            smartMaskSession.objectPickLayerID = nil
+            smartMaskSession.hoveredObjectIndex = nil
+        }
+        if smartMaskSession.objectCorrectionLayerID == targetLayerID {
+            smartMaskSession.objectCorrectionLayerID = nil
+        }
+        let label = "Reuse Mask from \(sourceLayer.name)"
+        guard let updatedID = updateStyleLayer(targetLayerID, label, { layer in
+            switch sourceLayer.mask {
+            case .smart:
+                if let config = sourceLayer.smartMask {
+                    SmartMaskEditing.apply(config, to: &layer)
+                    layer.strokes = sourceLayer.strokes
+                    layer.brushTrack = nil
+                }
+            case .brush, .inverseBrush:
+                layer.mask = sourceLayer.mask
+                layer.smartMask = nil
+                layer.strokes = sourceLayer.strokes
+                layer.brushTrack = sourceLayer.brushTrack
+            case .whole:
+                break
+            }
+        }) else { return }
+        if selectedStyleLayer == updatedID {
+            endBrushing()
+            setClickMaskEditing(false)
+        }
+        smartMaskSession.status[targetLayerID] = nil
+        smartMaskSession.status[updatedID] = nil
+        smartMaskSession.maskTrackRevision &+= 1
+        viewerRedraw.send()
+        _ = targetLayer
+    }
+
+    /// Seeks the video playhead from an interactive timeline coverage bar click, optionally surfacing `Track Segment`.
+    func seekToSmartMaskTime(_ editedTime: Double, promptTrack: Bool = false) {
+        guard isVideo, duration > 0, editedTime.isFinite else { return }
+        if playing {
+            stopTransport()
+        }
+        let clamped = min(duration, max(0, editedTime))
+        scrub(to: clamped, precise: true)
+        if promptTrack {
+            if let layerID = selectedStyleLayer {
+                smartMaskSession.dismissedCutBanners[layerID] = nil
+            }
+            LuttySectionRegistry.open("styles.mask")
+            LuttySectionRegistry.open("styles.mask.controls")
+            status = "Playhead moved to untracked span — click Track Segment to extend the mask."
+        }
+    }
+
+    /// Persists `"Continue Without Mask"` into `config.excludedSegments` (undoable) in addition to dismissing the banner
+    /// so Export's auto-track respects the user's choice.
+    func dismissSmartMaskCutBanner(for layerID: UUID, cutSourceSeconds: Double) {
+        let key = Int64((cutSourceSeconds * 1000.0).rounded())
+        smartMaskSession.dismissedCutBanners[layerID, default: []].insert(key)
+        guard let segID = currentTimelineSegmentID(),
+              let current = displayedStyleLayer(withID: layerID),
+              current.mask == .smart,
+              var config = current.smartMask,
+              !config.excludedSegments.contains(segID) else { return }
+        config.excludedSegments.append(segID)
+        _ = updateStyleLayer(layerID, "Continue Without Mask") { layer in
+            SmartMaskEditing.apply(config, to: &layer)
+        }
+        viewerRedraw.send()
+    }
+
+    /// Tracks a video brush layer's strokes via `BrushMotionTracker.trackBrush(...)` with progress in the Jobs tray,
+    /// storing the resulting parametric `BrushMotionTrack` on `layer.brushTrack` as one undoable edit.
+    func trackBrushLayer(_ layerID: UUID, scope: MaskTrackScope = .segment) {
+        guard isVideo,
+              let asset = selection,
+              let current = displayedStyleLayer(withID: layerID),
+              current.mask.usesBrush,
+              !current.strokes.isEmpty else { return }
+
+        cancelSmartMaskTracking(layerID)
+        let anchorTime = current.strokes.compactMap(\.sourceTime).last ?? smartMaskSourceTime() ?? 0
+        let strokesSnapshot = current.strokes
+        let timelineSnapshot = grade.timeline
+        let layerName = current.name
+
+        let runID = UUID()
+        let initialStage = scope == .clip ? "Tracking brush across clip…" : "Tracking brush…"
+        smartMaskSession.trackingProgress[layerID] = SmartMaskTrackingProgress(
+            fraction: 0,
+            stage: initialStage,
+            scope: scope
+        )
+
+        let jobTitle = "Track Brush on \(layerName)"
+        let dedupKey = "brush-track:\(asset.standardizedFileURL.path):\(layerID.uuidString)"
+        let delayedJob = jobs.startDelayed(
+            after: .milliseconds(500),
+            jobTitle,
+            kind: .analysis,
+            detail: initialStage,
+            scope: asset.lastPathComponent,
+            resumable: false,
+            sourceDestination: .picture(file: asset, section: "styles.mask"),
+            deduplicationKey: dedupKey,
+            isStillValid: { [weak self] in
+                self?.smartMaskSession.trackingRuns[layerID]?.runID == runID
+            },
+            cancellation: { [weak self] in self?.cancelSmartMaskTracking(layerID) }
+        )
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            let progressCallback: @Sendable (Double) -> Void = { [weak self] fraction in
+                let clamped = fraction.isFinite ? min(1, max(0, fraction)) : 0
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          self.smartMaskSession.trackingRuns[layerID]?.runID == runID else { return }
+                    self.smartMaskSession.trackingProgress[layerID] = SmartMaskTrackingProgress(
+                        fraction: clamped,
+                        stage: initialStage,
+                        scope: scope
+                    )
+                    self.smartMaskSession.trackingRuns[layerID]?.delayedJob?.updateFraction(
+                        clamped,
+                        detail: initialStage
+                    )
+                }
+            }
+
+            let work = Task.detached(priority: .userInitiated) {
+                try await BrushMotionTracker.trackBrush(
+                    strokes: strokesSnapshot,
+                    anchorTime: anchorTime,
+                    source: asset,
+                    timeline: timelineSnapshot,
+                    scope: scope,
+                    onProgress: progressCallback
+                )
+            }
+
+            let outcome: Result<BrushMotionTrack, Error>
+            do {
+                outcome = .success(try await withTaskCancellationHandler(
+                    operation: { try await work.value },
+                    onCancel: { work.cancel() }
+                ))
+            } catch {
+                outcome = .failure(error)
+            }
+
+            guard self.smartMaskSession.trackingRuns[layerID]?.runID == runID else { return }
+            let run = self.smartMaskSession.trackingRuns.removeValue(forKey: layerID)
+            self.smartMaskSession.trackingProgress[layerID] = nil
+
+            if Task.isCancelled || self.selection != asset {
+                run?.delayedJob?.finish(state: .cancelled)
+                return
+            }
+
+            switch outcome {
+            case .failure(let error):
+                if error is CancellationError {
+                    run?.delayedJob?.finish(state: .cancelled)
+                    return
+                }
+                let reason = error.localizedDescription
+                run?.delayedJob?.finish(state: .failed, detail: reason)
+                self.status = reason
+                self.announceSmartMaskStatus(reason)
+
+            case .success(let brushTrack):
+                run?.delayedJob?.finish(state: .completed, detail: "Tracked \(brushTrack.keyframes.count) frames")
+                guard let live = self.displayedStyleLayer(withID: layerID),
+                      live.mask.usesBrush,
+                      !live.strokes.isEmpty else { return }
+                _ = self.updateStyleLayer(layerID, "Track Brush on \(live.name)") { layer in
+                    layer.brushTrack = brushTrack
+                }
+                self.smartMaskSession.maskTrackRevision &+= 1
+                self.viewerRedraw.send()
+                self.announceSmartMaskStatus("Brush tracked across \(brushTrack.keyframes.count) frames.")
+            }
+        }
+
+        smartMaskSession.trackingRuns[layerID] = SmartMaskSession.TrackingRun(
+            runID: runID,
+            task: task,
+            delayedJob: delayedJob
+        )
+    }
+
+    /// Clears a motion-tracked brush curve back to a fixed-in-frame brush mask (undoable).
+    func clearBrushTrack(for layerID: UUID) {
+        cancelSmartMaskTracking(layerID)
+        guard let current = displayedStyleLayer(withID: layerID),
+              current.brushTrack != nil else { return }
+        _ = updateStyleLayer(layerID, "Clear Brush Track") { layer in
+            layer.brushTrack = nil
+        }
+        smartMaskSession.maskTrackRevision &+= 1
+        viewerRedraw.send()
+    }
+
     /// Removes the last prompt from a `Click` layer (undoable) and re-resolves the matte.
     func undoLastSmartMaskPrompt(on layerID: UUID) {
         clearClickHoverPreview()
@@ -1192,16 +2042,28 @@ extension Workspace {
               var config = current.smartMask,
               config.kind == .click,
               !config.prompts.isEmpty else { return }
-        config.prompts.removeLast()
-        config.trackedSegments = []
+        let removed = config.prompts.removeLast()
+        if let segID = removed.segmentID ?? currentTimelineSegmentID() {
+            config.trackedSegments.removeAll { $0 == segID }
+        } else {
+            config.trackedSegments = []
+        }
         if config.prompts.isEmpty {
             config.sourceTime = nil
+            config.trackedSegments = []
             smartMaskSession.cancelRequest()
             _ = updateStyleLayer(layerID, "Undo Mask Point") { layer in
                 SmartMaskEditing.apply(config, to: &layer)
             }
+            if selectedStyleLayer == layerID {
+                smartMaskSession.clickMaskEditing = true
+            }
             viewerRedraw.send()
         } else {
+            if isVideo, let currentAnchor = config.sourceTime,
+               clickPrompts(in: config, at: currentAnchor).isEmpty {
+                config.sourceTime = config.prompts.last?.sourceTime
+            }
             guard let targetID = updateStyleLayer(layerID, "Undo Mask Point", { layer in
                 SmartMaskEditing.apply(config, to: &layer)
             }) else { return }
@@ -1236,6 +2098,9 @@ extension Workspace {
         config.trackedSegments = []
         _ = updateStyleLayer(layerID, "Clear Mask Points") { layer in
             SmartMaskEditing.apply(config, to: &layer)
+        }
+        if selectedStyleLayer == layerID {
+            smartMaskSession.clickMaskEditing = true
         }
         viewerRedraw.send()
     }
@@ -1272,11 +2137,41 @@ extension Workspace {
         }
         if config.kind == .click && config.prompts.isEmpty { return }
 
+        let currentSourceTime = smartMaskSourceTime()
+        let activeSegmentID = currentTimelineSegmentID()
+
+        // Multi-shot Click `Re-track Here`: when invoked after a cut on a frame with no prompts for this shot,
+        // enter prompt-pick mode at the playhead WITHOUT clearing Shot 1's tracked segments or prompts.
+        if config.kind == .click && anchorAtPlayhead && clickPrompts(in: config, at: currentSourceTime).isEmpty {
+            cancelSmartMaskTracking(layerID)
+            clearClickHoverPreview()
+            smartMaskSession.dismissedCutBanners[layerID] = nil
+            if let activeSegmentID, config.excludedSegments.contains(activeSegmentID) {
+                config.excludedSegments.removeAll { $0 == activeSegmentID }
+                _ = updateStyleLayer(layerID, "Re-track Segment") { layer in
+                    SmartMaskEditing.apply(config, to: &layer)
+                }
+            }
+            selectedStyleLayer = layerID
+            if styleBrush.enabled { endBrushing() }
+            setClickMaskEditing(true)
+            status = "Click or brush the object in this shot, then click Track Segment."
+            announceSmartMaskStatus("Select the object in this shot to re-track.")
+            viewerRedraw.send()
+            return
+        }
+
         cancelSmartMaskTracking(layerID)
         clearClickHoverPreview()
         smartMaskSession.dismissedCutBanners[layerID] = nil
 
-        let anchorTime: Double? = anchorAtPlayhead ? smartMaskSourceTime() : (config.sourceTime ?? smartMaskSourceTime())
+        if scope == .clip {
+            config.excludedSegments = []
+        } else if let activeSegmentID {
+            config.excludedSegments.removeAll { $0 == activeSegmentID }
+        }
+
+        let anchorTime: Double? = anchorAtPlayhead ? currentSourceTime : (config.sourceTime ?? currentSourceTime)
         if anchorAtPlayhead, let anchorTime {
             config.sourceTime = anchorTime
         }
@@ -1441,7 +2336,17 @@ extension Workspace {
                 if anchorAtPlayhead, let anchorTime {
                     updatedConfig.sourceTime = anchorTime
                 }
-                updatedConfig.trackedSegments = result.trackedSegmentIDs
+                if scope == .clip {
+                    updatedConfig.trackedSegments = result.trackedSegmentIDs
+                    updatedConfig.excludedSegments = []
+                } else {
+                    var mergedSegments = updatedConfig.trackedSegments
+                    for segID in result.trackedSegmentIDs where !mergedSegments.contains(segID) {
+                        mergedSegments.append(segID)
+                    }
+                    updatedConfig.trackedSegments = mergedSegments
+                    updatedConfig.excludedSegments.removeAll { result.trackedSegmentIDs.contains($0) }
+                }
 
                 let sourceDurCM: CMTime? = sourceDur > 0
                     ? CMTime(seconds: sourceDur, preferredTimescale: 600_000)
@@ -2008,8 +2913,9 @@ extension Workspace {
             var updated = grade.smartMattes
             var changed = false
             var trackChanged = false
-            for layer in grade.styleLayers where layer.enabled && layer.mask == .smart && layer.hasActiveContent {
+            for layer in grade.styleLayers where layer.enabled && layer.mask == .smart {
                 guard let config = layer.smartMask, config.kind.isSupported,
+                      layer.hasActiveContent || (config.kind == .click && !config.prompts.isEmpty),
                       activeSet.contains(config.identity),
                       let matte = resolved.smartMattes.matte(for: config) else { continue }
                 let existing = updated.matte(for: config)
@@ -2051,8 +2957,9 @@ extension Workspace {
             smartMaskSession.lastResolvedTaskKey = nil
             let reason = error.localizedDescription
             let activeSet = Set(SmartMatteSet.activeIdentities(in: grade.styleLayers))
-            for layer in grade.styleLayers where layer.enabled && layer.mask == .smart && layer.hasActiveContent {
+            for layer in grade.styleLayers where layer.enabled && layer.mask == .smart {
                 guard let config = layer.smartMask, config.kind.isSupported,
+                      layer.hasActiveContent || (config.kind == .click && !config.prompts.isEmpty),
                       activeSet.contains(config.identity),
                       grade.smartMattes.matte(for: config) == nil,
                       smartMaskSession.pending[layer.id] == nil else { continue }
@@ -2191,6 +3098,9 @@ extension Workspace {
         guard let current = displayedStyleLayer(withID: id) else { return }
 
         if choice != .click {
+            if smartMaskSession.clickMaskEditing {
+                smartMaskSession.clickMaskEditing = false
+            }
             clearClickHoverPreview()
             if smartMaskSession.clickDownloadPromptLayerID == id {
                 smartMaskSession.clickDownloadPromptLayerID = nil
@@ -2564,7 +3474,8 @@ extension Workspace {
             self.smartMaskSession.pending[anchorID] = nil
 
             guard self.selection == asset,
-                  self.displayedStyleLayer(withID: anchorID) == sourceLayer else {
+                  let liveSource = self.displayedStyleLayer(withID: anchorID),
+                  SmartMaskSession.LayerTag(layer: liveSource) == tag else {
                 if case .analysing = self.smartMaskSession.status[anchorID] {
                     self.smartMaskSession.status[anchorID] = nil
                 }
@@ -2988,7 +3899,8 @@ extension Workspace {
         }
         if current.mask == .smart, current.smartMask?.kind == .click {
             selectedStyleLayer = id
-            styleBrush.enabled = false
+            if styleBrush.enabled { endBrushing() }
+            smartMaskSession.clickMaskEditing = true
             viewerRedraw.send()
             return
         }
@@ -3008,7 +3920,8 @@ extension Workspace {
             SmartMaskEditing.apply(config, to: &layer)
         }) else { return }
         selectedStyleLayer = target
-        styleBrush.enabled = false
+        if styleBrush.enabled { endBrushing() }
+        smartMaskSession.clickMaskEditing = true
         viewerRedraw.send()
     }
 
@@ -3192,6 +4105,11 @@ extension Workspace {
               !track.coverageRanges.isEmpty,
               let currentSource = smartMaskSourceTime(),
               !track.covers(sourceSeconds: currentSource) else { return nil }
+        if let segID = currentTimelineSegmentID(),
+           let config = displayedStyleLayer(withID: id)?.smartMask,
+           config.excludedSegments.contains(segID) {
+            return nil
+        }
         // Find the nearest cut boundary (detected cut or edge of tracked range) between tracked coverage and playhead.
         let candidates: [Double] = track.cutsDetected
             + track.coverageRanges.flatMap { [$0.start, $0.end] }
@@ -3298,7 +4216,8 @@ extension Workspace {
         if let matte = grade.smartMattes.matte(for: config) {
             return status(for: config, matte: matte, isVideo: isVideo)
         }
-        if layer.enabled, layer.hasActiveContent,
+        if layer.enabled,
+           layer.hasActiveContent || (config.kind == .click && !config.prompts.isEmpty),
            Self.clampSmartMaskValue(layer.strength, to: 0...1) > 0,
            config.kind.isSupported,
            SmartMatteSet.activeIdentities(in: grade.styleLayers).contains(config.identity) {
@@ -3321,6 +4240,9 @@ extension Workspace {
                     return
                 }
                 if enabled {
+                    if smartMaskSession.clickMaskEditing {
+                        smartMaskSession.clickMaskEditing = false
+                    }
                     clearClickHoverPreview()
                     if depthSession.depthMaskPickLayerID != nil {
                         endPickingDepthMask()
@@ -3333,11 +4255,9 @@ extension Workspace {
                         smartMaskSession.objectCorrectionLayerID = nil
                     }
                     selectedStyleLayer = id
-                    styleBrush.erases = false
-                    styleBrush.enabled = true
+                    beginBrushing(fresh: false, erases: false)
                 } else {
-                    cancelPendingStickyStrokes(resetToPaint: true)
-                    styleBrush.enabled = false
+                    endBrushing()
                 }
                 viewerRedraw.send()
             }
@@ -3356,7 +4276,13 @@ extension Workspace {
                 guard let index = grade.styleLayers.firstIndex(where: { $0.id == id }),
                       grade.styleLayers[index].mask == .smart,
                       var config = grade.styleLayers[index].smartMask else { return }
-                let range = path == \.feather ? SmartMaskRefinement.featherRange : SmartMaskRefinement.expandRange
+                let range: ClosedRange<Double> = if path == \.feather {
+                    SmartMaskRefinement.featherRange
+                } else if path == \.expand {
+                    SmartMaskRefinement.expandRange
+                } else {
+                    0.0...1.0
+                }
                 let clamped = Self.clampSmartMaskValue(value, to: range)
                 guard config.refinement[keyPath: path] != clamped else { return }
                 config.refinement[keyPath: path] = clamped
@@ -3406,7 +4332,8 @@ extension Workspace {
             self.smartMaskSession.pending[layerID] = nil
 
             guard self.selection == asset,
-                  self.displayedStyleLayer(withID: layerID) == expectedLayer else {
+                  let liveLayer = self.displayedStyleLayer(withID: layerID),
+                  SmartMaskSession.LayerTag(layer: liveLayer) == tag else {
                 if case .analysing = self.smartMaskSession.status[layerID] {
                     self.smartMaskSession.status[layerID] = nil
                 }
@@ -3439,11 +4366,20 @@ extension Workspace {
                     self.depthSession.depthRevision &+= 1
                 }
                 let target: UUID
-                if expectedLayer.mask == .smart && expectedLayer.smartMask == config {
+                if liveLayer.mask == .smart,
+                   let liveConfig = liveLayer.smartMask,
+                   liveConfig.identity == config.identity,
+                   liveConfig.depthRange == config.depthRange,
+                   liveConfig.objectTrack == config.objectTrack {
                     target = layerID
                 } else {
+                    var configToCommit = config
+                    if liveLayer.mask == .smart, let liveConfig = liveLayer.smartMask,
+                       liveConfig.kind == config.kind {
+                        configToCommit.refinement = liveConfig.refinement
+                    }
                     guard let updated = self.updateStyleLayer(layerID, label, { layer in
-                        SmartMaskEditing.apply(config, to: &layer)
+                        SmartMaskEditing.apply(configToCommit, to: &layer)
                     }) else {
                         if case .analysing = self.smartMaskSession.status[layerID] {
                             self.smartMaskSession.status[layerID] = nil

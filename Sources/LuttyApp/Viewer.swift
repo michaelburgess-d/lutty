@@ -170,7 +170,8 @@ final class CanvasView: MTKView {
     private func isCanvasModalToolActive(_ workspace: Workspace) -> Bool {
         workspace.cropEditing || workspace.retouchEditing || workspace.brushEditing
             || workspace.depthFocusOverlayActive || workspace.depthMaskPickOverlayActive
-            || workspace.cinematicFocusOverlayActive || workspace.clickMaskOverlayActive
+            || workspace.cinematicFocusOverlayActive
+            || (workspace.clickMaskOverlayActive && workspace.clickMaskEditing)
             || workspace.hasInteractiveObjectBoxes
     }
 
@@ -894,13 +895,6 @@ final class Renderer: NSObject, MTKViewDelegate {
             grade.geometry = workspace.activeGeometry
             grade.crop = .original
             grade.cropRectangle = showsText && CropGeometry.isValid(textFrame) ? textFrame : nil
-        } else if !cleanExternalOutput, workspace.brushEditing {
-            let showsText = grade.textOverlays.contains { $0.isVisible(at: time) }
-            let textFrame = workspace.grade.normalizedCrop(for: workspace.sourceSize)
-            grade.crop = .original
-            grade.cropRectangle = showsText && CropGeometry.isValid(textFrame) ? textFrame : nil
-            zoom = 1
-            pan = .zero
         }
         if let exportPlan {
             grade.crop = .original
@@ -959,7 +953,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let canvasView, !cleanExternalOutput {
             let allowsTextInteraction = !workspace.cropEditing && !workspace.retouchEditing && !workspace.brushEditing
                 && !workspace.depthFocusOverlayActive && !workspace.depthMaskPickOverlayActive
-                && !workspace.cinematicFocusOverlayActive && !workspace.clickMaskOverlayActive
+                && !workspace.cinematicFocusOverlayActive && !(workspace.clickMaskOverlayActive && workspace.clickMaskEditing)
                 && !workspace.hasInteractiveObjectBoxes
                 && workspace.compareMode == nil && activeReferenceCompare == nil
             if allowsTextInteraction, (workspace.page == .text || !interactiveOverlays.isEmpty),
@@ -1007,7 +1001,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let depthOverlay = !cleanExternalOutput && exportPlan == nil && workspace.compareMode == nil && activeReferenceCompare == nil
             ? activeDepthOverlay : nil
         let interactiveDepth = exportPlan == nil && interactiveDepthNow
-        let showFullCanvas = !cleanExternalOutput && (workspace.cropEditing || workspace.brushEditing)
+        let showFullCanvas = !cleanExternalOutput && workspace.cropEditing
         let key = RenderKey(frame: workspace.frameRevision, size: bounds.size, zoom: zoom, pan: pan,
                             profile: grade.input, rendering: grade.rendering, usesLanczos: usesLanczos,
                             autoMode: grade.autoMode,

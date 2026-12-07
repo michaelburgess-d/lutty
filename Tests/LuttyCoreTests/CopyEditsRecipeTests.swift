@@ -36,10 +36,9 @@ struct CopyEditsRecipeTests {
         #expect(cut != nil)
 
         let pasted = prepared.applying(to: target, isVideo: true)
-        var styles = source.styleLayers
-        styles[0].mask = .whole
-        styles[0].strokes = []
-        #expect(pasted.styleLayers == styles)
+        // Local brush layers are omitted on Copy/Paste instead of being promoted to `.whole`.
+        let expectedStyles = [source.styleLayers[1]]
+        #expect(pasted.styleLayers == expectedStyles)
         #expect(pasted.picture == source.picture)
         #expect(pasted.autoMode == .tone)
         #expect(pasted.autoAdjustment == nil)

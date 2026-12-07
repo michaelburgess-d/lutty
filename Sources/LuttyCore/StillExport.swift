@@ -280,7 +280,7 @@ extension ProductionExport {
         let engine = GradeEngine()
         let preparedGrade = resolvingLoudness(try await engine.preparedGrade(for: source, with: grade), preset: preset)
         let smartMaskWarnings: [String] = preparedGrade.styleLayers.enumerated().compactMap { index, layer in
-            guard layer.enabled, layer.mask == .smart, layer.styleKey != nil,
+            guard layer.enabled, layer.mask == .smart, layer.hasActiveContent,
                   PictureAdjustments.clamp(layer.strength, to: 0...1) > 0,
                   let config = layer.smartMask else { return nil }
             if !config.kind.isSupported {

@@ -427,6 +427,21 @@ public struct GradeEngine: Sendable {
         let grade: Grade
         let framing: PictureFraming
         let resolvedDepthCI: CIImage?
+        let maskGuide: CIImage
+    }
+
+    /// Produces a consistent tone-mapped / neutral `[0, 1]` Rec.709 RGB guide image shared by
+    /// `sceneBloom`, `applyStyleLayers`, and `maskOverlay` so guided-filter `Fine Edges` snaps
+    /// identically across bloom and style layers without raw Log/RAW clipping or slider-drag edge drift.
+    package func maskGuideImage(_ sourceImage: CIImage, with grade: Grade) -> CIImage {
+        if grade.rendersScene {
+            var neutral = Grade()
+            neutral.input = grade.input
+            neutral.rendering = .neutral
+            neutral.autoMode = .off
+            return renderScene(sourceImage, with: neutral, auto: nil)
+        }
+        return normalize(sourceImage, with: grade)
     }
 
     /// Shared pre-style rendering stage (retouch, auto/shot-match/depth normalization, lens corrections,
@@ -435,12 +450,14 @@ public struct GradeEngine: Sendable {
         _ sourceImage: CIImage,
         with sourceGrade: Grade,
         at time: Double?,
+        sourceTime: CMTime?,
         sourceScale: CGFloat,
         pictureOwner: UUID?,
         sourceIsHDR: Bool,
         includeDepthOverlay: Bool,
         interactiveDepth: Bool,
         resolveLayerStyle: ((String) -> Cube?)?,
+        coverageMemo: StyleCoverageMemo? = nil,
         skipSpatialNoiseReduction: Bool = false
     ) -> PreStyleStageResult {
         let image = retouched(sourceImage, spots: sourceGrade.retouch,
@@ -484,6 +501,7 @@ public struct GradeEngine: Sendable {
         } else {
             nil
         }
+        let maskGuide = maskGuideImage(image, with: grade)
         if grade.rendersScene {
             // Auto, Shot Match EV/WB, and Picture exposure/warmth/tint scale scene light, and Contrast, Highlights
             // and Shadows shape the scene curve, ahead of the rendering. Atmospheric Haze and Lens Blur run in
@@ -508,15 +526,19 @@ public struct GradeEngine: Sendable {
                                 auto: auto,
                                 shotMatch: activeShotMatch,
                                 at: time,
+                                sourceTime: sourceTime,
                                 referenceBounds: deliveredCrop,
                                 precomputedSceneLight: encodedOptical,
+                                guideSource: maskGuide,
+                                coverageMemo: coverageMemo,
                                 resolve: resolve
                             )
                         }
                     )
                 } else {
                     let bloom = sceneBloom(image, with: grade, auto: auto, shotMatch: activeShotMatch,
-                                           at: time, referenceBounds: deliveredCrop, resolve: resolve)
+                                           at: time, sourceTime: sourceTime, referenceBounds: deliveredCrop,
+                                           guideSource: maskGuide, coverageMemo: coverageMemo, resolve: resolve)
                     result = renderScene(
                         image,
                         with: grade,
@@ -551,7 +573,7 @@ public struct GradeEngine: Sendable {
             picture.highlights = 0
             picture.shadows = 0
         } else {
-            result = normalize(image, with: grade)
+            result = maskGuide
             if let auto { result = auto.apply(to: result) }
             if let activeDepthSettings, let resolvedDepthCI {
                 let linear = DepthKernels.convertRec709(result, toLinear: true)
@@ -588,7 +610,9 @@ public struct GradeEngine: Sendable {
         if let look = grade.look, grade.lookStrength > 0 {
             result = look.apply(to: result, strength: grade.lookStrength, sceneExposureApplied: grade.sceneLookGain != nil)
         }
-        return PreStyleStageResult(image: result, grade: grade, framing: framing, resolvedDepthCI: resolvedDepthCI)
+        return PreStyleStageResult(
+            image: result, grade: grade, framing: framing, resolvedDepthCI: resolvedDepthCI, maskGuide: maskGuide
+        )
     }
 
     /// Renders the normalized and graded pre-style image (before style layers, geometry, and crop),
@@ -600,6 +624,7 @@ public struct GradeEngine: Sendable {
             sourceImage,
             with: sourceGrade,
             at: time,
+            sourceTime: nil,
             sourceScale: sourceScale,
             pictureOwner: pictureOwner,
             sourceIsHDR: sourceIsHDR,
@@ -619,16 +644,19 @@ public struct GradeEngine: Sendable {
                        sourceIsHDR: Bool = false,
                        skipSpatialNoiseReduction: Bool = false) -> RenderedPicture {
         let resolve: (String) -> Cube? = { key in sourceGrade.layerStyles[key] ?? StockLook.namedLayerStyles[key] }
+        let coverageMemo = StyleCoverageMemo()
         let stage = renderPreStyleStage(
             sourceImage,
             with: sourceGrade,
             at: time,
+            sourceTime: sourceTime,
             sourceScale: sourceScale,
             pictureOwner: pictureOwner,
             sourceIsHDR: sourceIsHDR,
             includeDepthOverlay: depthOverlay != nil && depthOverlay?.mode != .off,
             interactiveDepth: interactiveDepth,
             resolveLayerStyle: resolve,
+            coverageMemo: coverageMemo,
             skipSpatialNoiseReduction: skipSpatialNoiseReduction
         )
         let grade = stage.grade
@@ -637,24 +665,33 @@ public struct GradeEngine: Sendable {
         var result = stage.image
         let delivered = grade.cropBounds(in: result.extent)
         let crop = showFullCanvas ? framing.canvas : delivered
-        let preStyle = result
-        let layered = applyStyleLayers(result, layers: grade.styleLayers, at: time, cropBounds: crop,
-                                       bloomsFromSceneLight: grade.rendersScene, mattes: grade.smartMattes,
-                                       depthMap: grade.depthMap, timeline: grade.timeline, resolve: resolve)
+        let layered = applyStyleLayers(
+            result, layers: grade.styleLayers, at: time, sourceTime: sourceTime, cropBounds: crop,
+            bloomsFromSceneLight: grade.rendersScene, mattes: grade.smartMattes,
+            depthMap: grade.depthMap, timeline: grade.timeline,
+            guideSource: stage.maskGuide, coverageMemo: coverageMemo, resolve: resolve
+        )
         result = layered.image
         var grain = layered.grain
         if let maskOverlay {
             if maskOverlay.mode != .off,
                let targetLayer = grade.styleLayers.first(where: { $0.id == maskOverlay.layerID }) {
-                switch Self.coverage(of: targetLayer, extent: result.extent, mattes: grade.smartMattes,
-                                     depthMap: grade.depthMap, at: time, timeline: grade.timeline, guideSource: preStyle) {
+                let cov = coverageMemo[targetLayer.id] ?? Self.coverage(
+                    of: targetLayer, extent: result.extent, mattes: grade.smartMattes,
+                    depthMap: grade.depthMap, at: time, sourceTime: sourceTime,
+                    timeline: grade.timeline, guideSource: stage.maskGuide
+                )
+                switch cov {
                 case .mask(let mask):
                     result = SmartMaskOverlayRenderer.apply(maskOverlay.mode, mask: mask, to: result)
                 case .whole:
                     let full = CIImage(color: .white).cropped(to: result.extent)
                     result = SmartMaskOverlayRenderer.apply(maskOverlay.mode, mask: full, to: result)
                 case .none:
-                    break
+                    if targetLayer.mask != .whole {
+                        let zero = CIImage(color: .black).cropped(to: result.extent)
+                        result = SmartMaskOverlayRenderer.apply(maskOverlay.mode, mask: zero, to: result)
+                    }
                 }
             }
             if let previewMatte = maskOverlay.previewMatte,

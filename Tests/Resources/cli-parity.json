@@ -7193,6 +7193,16 @@
       "inCLIdoc": true
     },
     {
+      "id": "mask duplicate-inverted",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "mask track-brush",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "mask clear",
       "inCapabilities": true,
       "inCLIdoc": true

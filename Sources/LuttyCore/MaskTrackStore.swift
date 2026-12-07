@@ -1,6 +1,7 @@
 import Compression
 import CoreGraphics
 import CoreMedia
+import CryptoKit
 import Foundation
 import os
 
@@ -95,6 +96,11 @@ public final class MaskTrackFrameCache: @unchecked Sendable {
                 maxTotalBytes: Int = defaultMaxTotalBytes) {
         self.maxFramesPerTrack = max(1, maxFramesPerTrack)
         self.maxTotalBytes = max(1024, maxTotalBytes)
+        // Decoded `.lmask` frames (up to 64 MB) must yield immediately under pressure.
+        ModelRuntime.addMemoryPressureObserver { [weak self] event in
+            guard event.contains(.warning) || event.contains(.critical) else { return }
+            self?.removeAll()
+        }
     }
 
     public func image(trackKey: String, frameIndex: Int) -> CGImage? {
@@ -177,6 +183,10 @@ public final class MaskTrackFrameCache: @unchecked Sendable {
 /// (when backed by `AnalysisArtifactStore`) so eviction cannot delete the pack while in use.
 public final class MaskTrackHandle: @unchecked Sendable, Equatable {
     public let key: String
+    /// Immutable pack content identity (`ArtifactLease.sha256` prefix, or SHA-256 of the
+    /// pack bytes for standalone files). Folded into every `frameWithTag` cache tag so
+    /// merging/re-tracking a pack can never poison downstream refinement caches.
+    public let contentDigest: String
     public let width: Int
     public let height: Int
     public let records: [MaskTrackFrameRecord]
@@ -193,6 +203,7 @@ public final class MaskTrackHandle: @unchecked Sendable, Equatable {
 
     internal init(
         key: String,
+        contentDigest: String,
         width: Int,
         height: Int,
         records: [MaskTrackFrameRecord],
@@ -205,6 +216,7 @@ public final class MaskTrackHandle: @unchecked Sendable, Equatable {
         frameCache: MaskTrackFrameCache
     ) {
         self.key = key
+        self.contentDigest = contentDigest
         self.width = width
         self.height = height
         self.records = records
@@ -218,7 +230,8 @@ public final class MaskTrackHandle: @unchecked Sendable, Equatable {
     }
 
     public static func == (lhs: MaskTrackHandle, rhs: MaskTrackHandle) -> Bool {
-        lhs.key == rhs.key && lhs.frameCount == rhs.frameCount && lhs.byteSize == rhs.byteSize
+        lhs.key == rhs.key && lhs.contentDigest == rhs.contentDigest &&
+            lhs.frameCount == rhs.frameCount && lhs.byteSize == rhs.byteSize
     }
 
     /// Returns true if `seconds` falls within any tracked coverage range.
@@ -282,20 +295,54 @@ public final class MaskTrackHandle: @unchecked Sendable, Equatable {
     }
 
     /// Decodes the nearest tracked frame and returns a stable per-frame cache tag for downstream refinement caching.
+    /// The tag embeds the immutable pack `contentDigest` plus the frame's rational PTS —
+    /// never the mutable array index — so prepending/merging segments cannot alias tags.
     public func frameWithTag(atSourceTime sourceTime: CMTime) -> (image: CGImage, cacheTag: String)? {
         guard sourceTime.isNumeric, !records.isEmpty else { return nil }
         let targetSeconds = sourceTime.seconds
         guard targetSeconds.isFinite else { return nil }
-        let tolerance = max(1e-3, 1.5 * nominalFrameDuration)
-        guard coverageRanges.isEmpty || coverageRanges.contains(where: { $0.contains(targetSeconds, tolerance: tolerance) }) else {
+        let tolerance = localTolerance(atSeconds: targetSeconds)
+        let coverageTolerance = max(1e-3, 1.5 * nominalFrameDuration, tolerance)
+        guard coverageRanges.isEmpty || coverageRanges.contains(where: { $0.contains(targetSeconds, tolerance: coverageTolerance) }) else {
             return nil
         }
-
         guard let index = nearestRecordIndex(to: targetSeconds, maxDistance: tolerance),
               let cgImage = decodeFrame(at: index) else {
             return nil
         }
-        return (cgImage, "\(key)#\(index)")
+        let record = records[index]
+        return (cgImage, "\(key)@\(contentDigest)#\(record.ptsValue)/\(record.ptsScale)")
+    }
+
+    /// VFR-safe lookup tolerance from the local bracketing interval inside one `shotIndex`
+    /// (a clip ramping 60 fps → 15 fps must not inherit the opening frames' tight spacing).
+    private func localTolerance(atSeconds seconds: Double) -> Double {
+        let fallback = max(1e-3, 1.5 * nominalFrameDuration)
+        guard records.count >= 2 else { return fallback }
+        var lo = 0
+        var hi = records.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if records[mid].seconds < seconds {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        // Prefer the interval that brackets `seconds`; otherwise the nearest same-shot gap.
+        var localDt: Double?
+        if lo > 0, lo < records.count,
+           records[lo].shotIndex == records[lo - 1].shotIndex {
+            localDt = records[lo].seconds - records[lo - 1].seconds
+        } else if lo >= 2, lo - 1 < records.count,
+                  records[lo - 1].shotIndex == records[lo - 2].shotIndex {
+            localDt = records[lo - 1].seconds - records[lo - 2].seconds
+        } else if lo + 1 < records.count,
+                  records[lo + 1].shotIndex == records[lo].shotIndex {
+            localDt = records[lo + 1].seconds - records[lo].seconds
+        }
+        guard let localDt, localDt.isFinite, localDt > 1e-5, localDt < 2.0 else { return fallback }
+        return max(1e-3, 1.5 * localDt)
     }
 
     /// Decodes the raw L8 bytes for a specific frame index (used by tests and verification).
@@ -450,68 +497,102 @@ public enum MaskTrackStore {
             throw LuttyError.message("Mask track pack frame size exceeds allowed bounds.")
         }
         let sortedFrames = frames.sorted { $0.pts < $1.pts }
-
-        var payload = Data()
-        let estimatedDataBytes = sortedFrames.reduce(0) { $0 + $1.payload.count }
-        payload.reserveCapacity(headerBytes + estimatedDataBytes + sortedFrames.count * recordBytes + cuts.count * 8 + coverage.count * 16)
-        payload.append(Data(repeating: 0, count: headerBytes))
-
-        var records: [MaskTrackFrameRecord] = []
-        records.reserveCapacity(sortedFrames.count)
-
-        for frame in sortedFrames {
-            guard !frame.payload.isEmpty, let storedSize = UInt32(exactly: frame.payload.count) else {
-                throw LuttyError.message("Mask track frame payload size is invalid.")
-            }
-            let chunkOffset = UInt64(payload.count)
-            payload.append(frame.payload)
-            let pts = frame.pts.isNumeric ? frame.pts : .zero
-            records.append(MaskTrackFrameRecord(
-                ptsValue: pts.value,
-                ptsScale: max(1, pts.timescale),
-                shotIndex: frame.shotIndex,
-                chunkOffset: chunkOffset,
-                compressedSize: storedSize,
-                flags: frame.flags
-            ))
-        }
-
-        let indexOffset = UInt64(payload.count)
-
-        for record in records {
-            appendLE(record.ptsValue, to: &payload)
-            appendLE(record.ptsScale, to: &payload)
-            appendLE(record.shotIndex, to: &payload)
-            appendLE(record.chunkOffset, to: &payload)
-            appendLE(record.compressedSize, to: &payload)
-            appendLE(record.flags, to: &payload)
-        }
-
         let sortedCuts = cuts.filter(\.isFinite).sorted()
-        for cut in sortedCuts {
-            appendLE(cut.bitPattern, to: &payload)
-        }
-
         let validRanges = coverage.filter { $0.start.isFinite && $0.end.isFinite && $0.start <= $0.end }
-        for range in validRanges {
-            appendLE(range.start.bitPattern, to: &payload)
-            appendLE(range.end.bitPattern, to: &payload)
+
+        // Fail before writing a byte when the finished pack cannot fit the artifact cap,
+        // instead of discovering it after a multi-minute track.
+        let payloadBytes = sortedFrames.reduce(Int64(0)) { $0 + Int64($1.payload.count) }
+        let estimatedTotal = Int64(headerBytes) + payloadBytes
+            + Int64(sortedFrames.count * recordBytes)
+            + Int64(sortedCuts.count * 8) + Int64(validRanges.count * 16)
+        guard estimatedTotal <= AnalysisCache.maximumArtifactBytes else {
+            throw LuttyError.message(
+                "Mask track pack (\(estimatedTotal) bytes) exceeds the \(AnalysisCache.maximumArtifactBytes)-byte artifact limit."
+            )
         }
 
-        var header = Data()
-        header.reserveCapacity(headerBytes)
-        header.append(contentsOf: magic)
-        appendLE(formatVersion, to: &header)
-        appendLE(UInt32(width), to: &header)
-        appendLE(UInt32(height), to: &header)
-        appendLE(UInt32(records.count), to: &header)
-        appendLE(UInt32(sortedCuts.count), to: &header)
-        appendLE(UInt32(validRanges.count), to: &header)
-        appendLE(UInt32(0), to: &header)
-        appendLE(indexOffset, to: &header)
-        payload.replaceSubrange(0..<headerBytes, with: header)
+        // Stream chunks to a staged file so peak RAM holds only the pre-compressed frames,
+        // never a second full-pack `Data` copy on top of them.
+        let stagedURL = url.deletingLastPathComponent()
+            .appending(path: ".lutty-lmask-\(UUID().uuidString).tmp")
+        guard FileManager.default.createFile(atPath: stagedURL.path, contents: nil) else {
+            throw LuttyError.message("Could not create staged mask track pack.")
+        }
+        do {
+            let handle = try FileHandle(forWritingTo: stagedURL)
+            defer { try? handle.close() }
+            try handle.write(contentsOf: Data(repeating: 0, count: headerBytes))
+            var written = Int64(headerBytes)
 
-        try payload.write(to: url, options: .atomic)
+            var records: [MaskTrackFrameRecord] = []
+            records.reserveCapacity(sortedFrames.count)
+            for frame in sortedFrames {
+                guard !frame.payload.isEmpty, let storedSize = UInt32(exactly: frame.payload.count) else {
+                    throw LuttyError.message("Mask track frame payload size is invalid.")
+                }
+                written += Int64(frame.payload.count)
+                guard written <= AnalysisCache.maximumArtifactBytes else {
+                    throw LuttyError.message("Mask track pack exceeds the artifact size limit.")
+                }
+                let chunkOffset = try handle.offset()
+                try handle.write(contentsOf: frame.payload)
+                let pts = frame.pts.isNumeric ? frame.pts : .zero
+                records.append(MaskTrackFrameRecord(
+                    ptsValue: pts.value,
+                    ptsScale: max(1, pts.timescale),
+                    shotIndex: frame.shotIndex,
+                    chunkOffset: chunkOffset,
+                    compressedSize: storedSize,
+                    flags: frame.flags
+                ))
+            }
+
+            let indexOffset = try handle.offset()
+            var indexData = Data()
+            indexData.reserveCapacity(records.count * recordBytes + sortedCuts.count * 8 + validRanges.count * 16)
+            for record in records {
+                appendLE(record.ptsValue, to: &indexData)
+                appendLE(record.ptsScale, to: &indexData)
+                appendLE(record.shotIndex, to: &indexData)
+                appendLE(record.chunkOffset, to: &indexData)
+                appendLE(record.compressedSize, to: &indexData)
+                appendLE(record.flags, to: &indexData)
+            }
+            for cut in sortedCuts {
+                appendLE(cut.bitPattern, to: &indexData)
+            }
+            for range in validRanges {
+                appendLE(range.start.bitPattern, to: &indexData)
+                appendLE(range.end.bitPattern, to: &indexData)
+            }
+            try handle.write(contentsOf: indexData)
+
+            var header = Data()
+            header.reserveCapacity(headerBytes)
+            header.append(contentsOf: magic)
+            appendLE(formatVersion, to: &header)
+            appendLE(UInt32(width), to: &header)
+            appendLE(UInt32(height), to: &header)
+            appendLE(UInt32(records.count), to: &header)
+            appendLE(UInt32(sortedCuts.count), to: &header)
+            appendLE(UInt32(validRanges.count), to: &header)
+            appendLE(UInt32(0), to: &header)
+            appendLE(indexOffset, to: &header)
+            try handle.seek(toOffset: 0)
+            try handle.write(contentsOf: header)
+            try handle.synchronize()
+        } catch {
+            try? FileManager.default.removeItem(at: stagedURL)
+            throw error
+        }
+
+        // Publish atomically over `url`.
+        if FileManager.default.fileExists(atPath: url.path) {
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: stagedURL)
+        } else {
+            try FileManager.default.moveItem(at: stagedURL, to: url)
+        }
     }
 
     /// Writes a `.lmask` v1 pack atomically to `url`.
@@ -769,8 +850,15 @@ public enum MaskTrackStore {
             nominalDuration = 1.0 / 30.0
         }
 
+        let contentDigest: String = if let lease {
+            String(lease.sha256.prefix(16))
+        } else {
+            String(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined().prefix(16))
+        }
+
         return MaskTrackHandle(
             key: key,
+            contentDigest: contentDigest,
             width: width,
             height: height,
             records: records,

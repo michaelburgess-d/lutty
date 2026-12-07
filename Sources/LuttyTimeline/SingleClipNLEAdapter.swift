@@ -525,7 +525,9 @@ public enum SingleClipNLEAdapter {
             )
         }
 
-        // .style — style layers ordered top-first to match Style Layers (`UX-084`, `UX-058`)
+        // .style — style layers ordered top-first to match Style Layers (`UX-084`, `UX-058`).
+        // Mask state is folded into the layer's own badge (Plan 15 C3) instead of separate
+        // anonymous mask pills: one badge per layer, dimmed while a brush layer is unpainted.
         for layer in grade.styleLayers.reversed() where layer.hasActiveContent {
             if layer.enabled {
                 if layer.isAdjustmentLayer {
@@ -538,16 +540,26 @@ public enum SingleClipNLEAdapter {
             let trimmed = layer.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let label = trimmed.isEmpty ? (layer.isAdjustmentLayer ? "Adjustment Layer" : "Style Layer") : trimmed
             let pct = Int((PictureAdjustments.clamp(layer.strength, to: 0...1) * 100).rounded())
+            let maskPhrase = Self.maskBadgePhrase(for: layer)
+            let unpaintedBrush = layer.mask == .brush && layer.strokes.isEmpty
+            let detail: String
+            if bypassed {
+                detail = maskPhrase.map { "\(label) (Bypassed) · \($0)" } ?? "\(label) (Bypassed)"
+            } else if let maskPhrase {
+                detail = "\(label) (\(pct)%) · \(maskPhrase)"
+            } else {
+                detail = "\(label) (\(pct)%)"
+            }
             badges.append(
                 NLEEffectBadge(
                     id: "style.layer.\(layer.id.uuidString)",
                     category: .style,
                     label: label,
                     shortCode: layer.isAdjustmentLayer ? "ADJ" : "STY",
-                    detail: bypassed ? "\(label) (Bypassed)" : "\(label) (\(pct)%)",
+                    detail: detail,
                     targetInspectorSection: "styles.layers",
                     targetPaletteDestination: "styleLayers",
-                    isActive: !bypassed,
+                    isActive: !bypassed && !unpaintedBrush,
                     isBypassed: bypassed,
                     canToggleBypass: true,
                     sourceEntityID: layer.id,
@@ -685,34 +697,6 @@ public enum SingleClipNLEAdapter {
                     canToggleBypass: false,
                     sourceEntityID: segment.sectionID,
                     scope: .shot
-                )
-            )
-        }
-
-        // .mask — smart mask or non-empty brush mask named by owning layer (`UX-084`), top-first
-        for layer in grade.styleLayers.reversed()
-            where layer.hasActiveContent
-            && (!layer.enabled || (layer.strength.isFinite && layer.strength > 0))
-            && (layer.mask == .smart || (layer.mask.usesBrush && !layer.strokes.isEmpty)) {
-            let bypassed = !layer.enabled
-            let owner = Self.ownerMaskName(for: layer)
-            let kindDetail = layer.mask == .smart
-                ? (layer.smartMask?.kind.title ?? "Smart Mask")
-                : layer.mask.title
-            badges.append(
-                NLEEffectBadge(
-                    id: "mask.\(layer.id.uuidString)",
-                    category: .mask,
-                    label: owner,
-                    shortCode: "MSK",
-                    detail: "\(owner) (\(kindDetail))",
-                    targetInspectorSection: "styles.layers",
-                    targetPaletteDestination: "styleLayers",
-                    isActive: !bypassed,
-                    isBypassed: bypassed,
-                    canToggleBypass: false,
-                    sourceEntityID: layer.id,
-                    scope: .file
                 )
             )
         }
@@ -910,19 +894,32 @@ public enum SingleClipNLEAdapter {
         return badges
     }
 
-    /// Names a layer's mask by its owner (`"Ethereal mask"`, `"Adjustment mask"`) so multiple brush
-    /// layers never render duplicate `"Brush"` pills (`UX-084`).
-    private static func ownerMaskName(for layer: StyleLayerDecision) -> String {
-        let trimmed = layer.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if layer.isAdjustmentLayer {
-            if trimmed.isEmpty || trimmed.caseInsensitiveCompare("Adjustment") == .orderedSame
-                || trimmed.caseInsensitiveCompare("Adjustment Layer") == .orderedSame {
-                return "Adjustment mask"
+    /// Mask summary folded into a layer's own timeline badge (`"Subject mask"`, `"Brush, 2 strokes"`,
+    /// `"Inverse Brush, fills frame"`); `nil` for whole-frame layers. A filled 0-stroke inverse brush
+    /// still covers the frame, while an unpainted 0-stroke brush paints nothing yet (Plan 15 C3).
+    private static func maskBadgePhrase(for layer: StyleLayerDecision) -> String? {
+        switch layer.mask {
+        case .whole:
+            return nil
+        case .brush:
+            let count = layer.strokes.count
+            if count == 0 { return "Brush, not painted" }
+            return count == 1 ? "Brush, 1 stroke" : "Brush, \(count) strokes"
+        case .inverseBrush:
+            let count = layer.strokes.count
+            if count == 0 { return "Inverse Brush, fills frame" }
+            return count == 1 ? "Inverse Brush, 1 stroke" : "Inverse Brush, \(count) strokes"
+        case .smart:
+            guard let config = layer.smartMask else { return "Smart Mask" }
+            var phrase = "\(config.kind.title) mask"
+            if config.refinement.invert { phrase += ", inverted" }
+            if !layer.strokes.isEmpty {
+                phrase += layer.strokes.count == 1
+                    ? ", 1 refine stroke"
+                    : ", \(layer.strokes.count) refine strokes"
             }
-            return trimmed.lowercased().hasSuffix("mask") ? trimmed : "\(trimmed) mask"
+            return phrase
         }
-        let base = trimmed.isEmpty ? "Style" : trimmed
-        return base.lowercased().hasSuffix("mask") ? base : "\(base) mask"
     }
 
     private static func primaryPictureDestination(for picture: PictureAdjustments) -> (destination: String, detail: String) {

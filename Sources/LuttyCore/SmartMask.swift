@@ -3,6 +3,10 @@ import CoreImage
 import CoreMedia
 import Foundation
 
+/// Cross-workstream aliases matching Plan 15 shared API contracts while preserving existing `MaskTrack*` types.
+public typealias SmartMaskTimeRange = MaskTrackRange
+public typealias SmartMaskTrackScope = MaskTrackScope
+
 /// Where a smart matte came from: on-device ML model (Vision / SAM 2.1) or camera-embedded ImageIO auxiliary matte.
 public enum SmartMaskOrigin: String, Codable, Hashable, Sendable {
     case model
@@ -172,30 +176,55 @@ public struct SmartMaskPrompt: Codable, Hashable, Sendable, Identifiable {
     public var canonical: Canonical { Canonical(from: kind) }
 }
 
-/// CPU-only post-processing applied to a cached smart matte at matte resolution.
+/// Matte post-processing applied to a cached smart matte at matte resolution.
 /// Not part of the cache key so slider drags never re-run Vision or SAM 2.1.
 public struct SmartMaskRefinement: Codable, Hashable, Sendable {
     public static let featherRange: ClosedRange<Double> = 0.0...1.0
     public static let expandRange: ClosedRange<Double> = -0.5...0.5
-    public static let algorithmVersion = 2
+    public static let cleanBlackRange: ClosedRange<Double> = 0.0...1.0
+    public static let cleanWhiteRange: ClosedRange<Double> = 0.0...1.0
+    public static let temporalSmoothingRange: ClosedRange<Double> = 0.0...1.0
+    public static let cutFadeFramesRange: ClosedRange<Int> = 0...30
+    public static let algorithmVersion = 3
 
     public var invert: Bool
     /// 0...1 -> Gaussian blur sigma = feather * 0.03 * matte short edge.
     public var feather: Double
-    /// -0.5...0.5 -> dilate/erode radius = |expand| * 0.2 * matte short edge.
+    /// -0.5...0.5 -> circular dilate/erode radius = |expand| * 0.2 * matte short edge.
     public var expand: Double
-    /// Guided-filter edge snapping against source luminance (hair, fur, foliage).
+    /// 3-channel RGB guided-filter edge snapping against source color (hair, fur, foliage).
     public var fineEdges: Bool
+    /// 0...1 -> matte black-point choke clipping faint background veil to 0.
+    public var cleanBlack: Double
+    /// 0...1 -> matte white-point choke pushing near-foreground holes to 1.
+    public var cleanWhite: Double
+    /// 0...1 -> temporal deflicker / smoothing weight for tracked video masks.
+    public var temporalSmoothing: Double
+    /// 0...30 -> smooth fade-in / fade-out ramp in frames at tracked range boundaries and cuts.
+    public var cutFadeFrames: Int
 
-    public init(invert: Bool = false, feather: Double = 0.0, expand: Double = 0.0, fineEdges: Bool = false) {
+    public init(
+        invert: Bool = false,
+        feather: Double = 0.0,
+        expand: Double = 0.0,
+        fineEdges: Bool = false,
+        cleanBlack: Double = 0.0,
+        cleanWhite: Double = 0.0,
+        temporalSmoothing: Double = 0.0,
+        cutFadeFrames: Int = 0
+    ) {
         self.invert = invert
         self.feather = feather
         self.expand = expand
         self.fineEdges = fineEdges
+        self.cleanBlack = cleanBlack
+        self.cleanWhite = cleanWhite
+        self.temporalSmoothing = temporalSmoothing
+        self.cutFadeFrames = cutFadeFrames
     }
 
     private enum CodingKeys: String, CodingKey {
-        case invert, feather, expand, fineEdges
+        case invert, feather, expand, fineEdges, cleanBlack, cleanWhite, temporalSmoothing, cutFadeFrames
     }
 
     public init(from decoder: Decoder) throws {
@@ -204,6 +233,10 @@ public struct SmartMaskRefinement: Codable, Hashable, Sendable {
         feather = try values.decodeIfPresent(Double.self, forKey: .feather) ?? 0.0
         expand = try values.decodeIfPresent(Double.self, forKey: .expand) ?? 0.0
         fineEdges = try values.decodeIfPresent(Bool.self, forKey: .fineEdges) ?? false
+        cleanBlack = try values.decodeIfPresent(Double.self, forKey: .cleanBlack) ?? 0.0
+        cleanWhite = try values.decodeIfPresent(Double.self, forKey: .cleanWhite) ?? 0.0
+        temporalSmoothing = try values.decodeIfPresent(Double.self, forKey: .temporalSmoothing) ?? 0.0
+        cutFadeFrames = try values.decodeIfPresent(Int.self, forKey: .cutFadeFrames) ?? 0
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -214,19 +247,41 @@ public struct SmartMaskRefinement: Codable, Hashable, Sendable {
         if fineEdges {
             try container.encode(true, forKey: .fineEdges)
         }
+        if cleanBlack != 0 {
+            try container.encode(cleanBlack, forKey: .cleanBlack)
+        }
+        if cleanWhite != 0 {
+            try container.encode(cleanWhite, forKey: .cleanWhite)
+        }
+        if temporalSmoothing != 0 {
+            try container.encode(temporalSmoothing, forKey: .temporalSmoothing)
+        }
+        if cutFadeFrames != 0 {
+            try container.encode(cutFadeFrames, forKey: .cutFadeFrames)
+        }
     }
 
     public var isIdentity: Bool {
-        !invert && feather == 0 && expand == 0 && !fineEdges
+        !invert && feather == 0 && expand == 0 && !fineEdges &&
+            cleanBlack == 0 && cleanWhite == 0 && temporalSmoothing == 0 && cutFadeFrames == 0
+    }
+
+    /// True when no spatial/tonal per-pixel filter (expand, fineEdges, cleanBlack/White, feather) is active.
+    package var isSpatialIdentity: Bool {
+        feather == 0 && expand == 0 && !fineEdges && cleanBlack == 0 && cleanWhite == 0
     }
 
     public var isValid: Bool {
         feather.isFinite && Self.featherRange.contains(feather) &&
-            expand.isFinite && Self.expandRange.contains(expand)
+            expand.isFinite && Self.expandRange.contains(expand) &&
+            cleanBlack.isFinite && Self.cleanBlackRange.contains(cleanBlack) &&
+            cleanWhite.isFinite && Self.cleanWhiteRange.contains(cleanWhite) &&
+            temporalSmoothing.isFinite && Self.temporalSmoothingRange.contains(temporalSmoothing) &&
+            Self.cutFadeFramesRange.contains(cutFadeFrames)
     }
 
     var cacheFragment: String {
-        "\(invert ? 1 : 0):\(feather.bitPattern):\(expand.bitPattern):\(fineEdges ? 1 : 0)"
+        "\(invert ? 1 : 0):\(feather.bitPattern):\(expand.bitPattern):\(fineEdges ? 1 : 0):\(cleanBlack.bitPattern):\(cleanWhite.bitPattern):\(temporalSmoothing.bitPattern):\(cutFadeFrames)"
     }
 }
 
@@ -244,6 +299,8 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
     public var prompts: [SmartMaskPrompt]
     /// Video `TimelineSegment` IDs that have tracked mask coverage.
     public var trackedSegments: [UUID]
+    /// Video `TimelineSegment` IDs explicitly opted out of mask coverage ("Continue Without Mask").
+    public var excludedSegments: [UUID]
     /// Optional model version stamp recorded when analyzed.
     public var modelVersion: String?
     /// Depth selection window used when `kind == .depth` (excluded from `Identity` so range drags reuse cached depth).
@@ -275,20 +332,22 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
                 trackedSegments: [UUID] = [],
                 modelVersion: String? = nil,
                 depthRange: DepthMaskRange? = nil,
-                objectTrack: ObjectTrackRef? = nil) {
+                objectTrack: ObjectTrackRef? = nil,
+                excludedSegments: [UUID] = []) {
         self.kind = kind
         self.instances = instances
         self.sourceTime = sourceTime
         self.refinement = refinement
         self.prompts = prompts
         self.trackedSegments = trackedSegments
+        self.excludedSegments = excludedSegments
         self.modelVersion = modelVersion
         self.depthRange = depthRange
         self.objectTrack = objectTrack
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, instances, sourceTime, refinement, prompts, trackedSegments, modelVersion, depthRange, objectTrack
+        case kind, instances, sourceTime, refinement, prompts, trackedSegments, excludedSegments, modelVersion, depthRange, objectTrack
     }
 
     public init(from decoder: Decoder) throws {
@@ -299,6 +358,7 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
         refinement = try values.decodeIfPresent(SmartMaskRefinement.self, forKey: .refinement) ?? SmartMaskRefinement()
         prompts = try values.decodeIfPresent([SmartMaskPrompt].self, forKey: .prompts) ?? []
         trackedSegments = try values.decodeIfPresent([UUID].self, forKey: .trackedSegments) ?? []
+        excludedSegments = try values.decodeIfPresent([UUID].self, forKey: .excludedSegments) ?? []
         modelVersion = try values.decodeIfPresent(String.self, forKey: .modelVersion)
         depthRange = try values.decodeIfPresent(DepthMaskRange.self, forKey: .depthRange)
         objectTrack = try values.decodeIfPresent(ObjectTrackRef.self, forKey: .objectTrack)
@@ -315,6 +375,9 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
         }
         if !trackedSegments.isEmpty {
             try container.encode(trackedSegments, forKey: .trackedSegments)
+        }
+        if !excludedSegments.isEmpty {
+            try container.encode(excludedSegments, forKey: .excludedSegments)
         }
         try container.encodeIfPresent(modelVersion, forKey: .modelVersion)
         try container.encodeIfPresent(depthRange, forKey: .depthRange)
@@ -493,14 +556,17 @@ public enum SmartMaskEditing {
         }
     }
 
-    /// Strips source-specific instance indices, video frame time, and tracked segments for Automation and portable recipes.
-    /// Object-track seed keyframes stay intact because seeds are the portable representation of an object mask.
+    /// Strips source-specific instance indices, video frame time, tracked/excluded segments, and clip brush tracks
+    /// for Automation and portable recipes. Object-track seed keyframes stay intact because seeds are the portable
+    /// representation of an object mask.
     public static func portable(_ layer: StyleLayerDecision) -> StyleLayerDecision {
         var copy = layer
+        copy.brushTrack = nil
         if copy.mask == .smart, var config = copy.smartMask {
             config.instances = nil
             config.sourceTime = nil
             config.trackedSegments = []
+            config.excludedSegments = []
             config.prompts = config.prompts.map { prompt in
                 var p = prompt
                 p.sourceTime = nil
@@ -550,6 +616,9 @@ public enum SmartMaskEditing {
             guard config.trackedSegments.count <= 4_096 else {
                 throw LuttyError.message("Smart mask tracked segment list exceeds the allowed limit.")
             }
+            guard config.excludedSegments.count <= 4_096 else {
+                throw LuttyError.message("Smart mask excluded segment list exceeds the allowed limit.")
+            }
             if let modelVersion = config.modelVersion {
                 guard modelVersion.utf8.count <= 128 else {
                     throw LuttyError.message("Smart mask modelVersion is too long.")
@@ -588,6 +657,26 @@ public enum SmartMaskEditing {
         expandProbe.smartMask?.refinement.expand = newConfig.refinement.expand
         if expandProbe == new && oldConfig.refinement.expand != newConfig.refinement.expand {
             return "mask-expand.\(new.id.uuidString)"
+        }
+        var cleanBlackProbe = old
+        cleanBlackProbe.smartMask?.refinement.cleanBlack = newConfig.refinement.cleanBlack
+        if cleanBlackProbe == new && oldConfig.refinement.cleanBlack != newConfig.refinement.cleanBlack {
+            return "mask-clean-black.\(new.id.uuidString)"
+        }
+        var cleanWhiteProbe = old
+        cleanWhiteProbe.smartMask?.refinement.cleanWhite = newConfig.refinement.cleanWhite
+        if cleanWhiteProbe == new && oldConfig.refinement.cleanWhite != newConfig.refinement.cleanWhite {
+            return "mask-clean-white.\(new.id.uuidString)"
+        }
+        var temporalProbe = old
+        temporalProbe.smartMask?.refinement.temporalSmoothing = newConfig.refinement.temporalSmoothing
+        if temporalProbe == new && oldConfig.refinement.temporalSmoothing != newConfig.refinement.temporalSmoothing {
+            return "mask-temporal-smoothing.\(new.id.uuidString)"
+        }
+        var cutFadeProbe = old
+        cutFadeProbe.smartMask?.refinement.cutFadeFrames = newConfig.refinement.cutFadeFrames
+        if cutFadeProbe == new && oldConfig.refinement.cutFadeFrames != newConfig.refinement.cutFadeFrames {
+            return "mask-cut-fade.\(new.id.uuidString)"
         }
         var depthRangeProbe = old
         depthRangeProbe.smartMask?.depthRange = newConfig.depthRange
@@ -636,21 +725,58 @@ public final class SmartMatte: @unchecked Sendable, Equatable {
         self.sourceDuration = sourceDuration
     }
 
-    /// Resolves the raw matte image for a still or video frame.
-    /// For tracked video masks, maps `editedTime` through `timeline` into source time via `TimelineTimeMap`
-    /// and decodes the matching frame from `track` (returning `nil` outside covered ranges or in gaps).
-    public func resolvedImage(atEditedTime editedTime: Double?, timeline: TimelineEdits) -> (image: CGImage, cacheTag: String)? {
+    /// Resolves the raw matte image for a still or video frame, preferring exact decoded `sourceTime`.
+    /// When `sourceTime` is explicitly non-numeric (e.g. `.invalid` on a timeline gap), returns `nil`.
+    /// When `sourceTime` is `nil`, falls back to mapping `editedTime` through `TimelineTimeMap`.
+    public func resolvedImage(
+        atEditedTime editedTime: Double?,
+        sourceTime: CMTime?,
+        timeline: TimelineEdits
+    ) -> (image: CGImage, cacheTag: String)? {
         guard let track else {
+            if let sourceTime, !sourceTime.isNumeric {
+                return nil
+            }
             return isEmpty ? nil : (image, key)
         }
-        guard let editedTime, editedTime.isFinite else {
-            if !isEmpty { return (image, key) }
-            if let first = track.decodeFrame(at: 0) {
-                return (first, "\(track.key)#0")
+        guard let resolvedCMTime = resolvedSourceTime(atEditedTime: editedTime, sourceTime: sourceTime, timeline: timeline) else {
+            // If neither sourceTime nor editedTime was supplied (e.g. thumbnail / static probe), fall back cleanly.
+            if sourceTime == nil && editedTime == nil {
+                if !isEmpty { return (image, key) }
+                if let firstRecord = track.records.first,
+                   let first = track.frameWithTag(atSourceTime: firstRecord.pts) {
+                    return first
+                }
+                if let first = track.decodeFrame(at: 0) {
+                    return (first, "\(track.key)#0")
+                }
             }
             return nil
         }
-        let sourceCMTime: CMTime
+        guard let matched = track.frameWithTag(atSourceTime: resolvedCMTime) else {
+            return nil
+        }
+        return matched
+    }
+
+    /// Backwards-compatible overload forwarding with `sourceTime: nil`.
+    public func resolvedImage(atEditedTime editedTime: Double?, timeline: TimelineEdits) -> (image: CGImage, cacheTag: String)? {
+        resolvedImage(atEditedTime: editedTime, sourceTime: nil, timeline: timeline)
+    }
+
+    /// Resolves the rational source timestamp corresponding to `(editedTime, sourceTime)` on this matte.
+    internal func resolvedSourceTime(
+        atEditedTime editedTime: Double?,
+        sourceTime: CMTime?,
+        timeline: TimelineEdits
+    ) -> CMTime? {
+        if let sourceTime {
+            guard sourceTime.isNumeric, TimelineTimeMath.isTimelineTime(sourceTime) else {
+                return nil
+            }
+            return sourceTime
+        }
+        guard let editedTime, editedTime.isFinite else { return nil }
         if timeline.changesPlayback, let sourceDuration, sourceDuration.isNumeric, sourceDuration > .zero {
             let map = timeline.timeMap(sourceDuration: sourceDuration)
             let editedCM = CMTime(seconds: max(0, editedTime), preferredTimescale: 600_000)
@@ -659,14 +785,46 @@ public final class SmartMatte: @unchecked Sendable, Equatable {
                   TimelineTimeMath.isTimelineTime(sample.sourceTime) else {
                 return nil
             }
-            sourceCMTime = sample.sourceTime
-        } else {
-            sourceCMTime = CMTime(seconds: max(0, editedTime), preferredTimescale: 600_000)
+            return sample.sourceTime
         }
-        guard let matched = track.frameWithTag(atSourceTime: sourceCMTime) else {
-            return nil
+        return CMTime(seconds: max(0, editedTime), preferredTimescale: 600_000)
+    }
+
+    /// Computes smooth `[0, 1]` fade-in / fade-out attenuation near tracked range boundaries / cuts.
+    internal func cutFadeOpacity(
+        atEditedTime editedTime: Double?,
+        sourceTime: CMTime?,
+        timeline: TimelineEdits,
+        cutFadeFrames: Int
+    ) -> Double {
+        guard cutFadeFrames > 0, let track,
+              let resolved = resolvedSourceTime(atEditedTime: editedTime, sourceTime: sourceTime, timeline: timeline) else {
+            return 1.0
         }
-        return matched
+        let t = resolved.seconds
+        guard t.isFinite else { return 1.0 }
+        let frameDur = max(1.0 / 240.0, track.nominalFrameDuration)
+        let fadeSpan = Double(cutFadeFrames) * frameDur
+        guard fadeSpan > 0 else { return 1.0 }
+        let tolerance = max(1e-3, 1.5 * frameDur)
+        guard let range = track.coverageRanges.first(where: { $0.contains(t, tolerance: tolerance) }) else {
+            return 1.0
+        }
+        let clipEnd = (sourceDuration?.isNumeric == true && (sourceDuration?.seconds ?? 0) > 0)
+            ? sourceDuration!.seconds : nil
+        var factor = 1.0
+        // Only fade at internal cut / track-start edges (skip t ≈ 0 clip start).
+        if range.start > frameDur * 1.5 {
+            let distStart = max(0.0, t - range.start)
+            factor = min(factor, min(1.0, distStart / fadeSpan))
+        }
+        // Only fade at internal cut / track-end edges (skip clip end if known).
+        let isClipEnd = clipEnd.map { range.end >= $0 - frameDur * 1.5 } ?? false
+        if !isClipEnd {
+            let distEnd = max(0.0, range.end - t)
+            factor = min(factor, min(1.0, distEnd / fadeSpan))
+        }
+        return max(0.0, min(1.0, factor))
     }
 
     public static func == (lhs: SmartMatte, rhs: SmartMatte) -> Bool {
@@ -692,12 +850,16 @@ public struct SmartMatteSet: Equatable, Sendable {
     public var keys: [String] { entries.map(\.matte.key) }
 
     /// Unique active smart-mask identities in layer order, capped to `capacity` so preview and export resolve the same set.
+    /// Includes prompted `.click` layers even before a style is chosen so "Select Object → click bee → pick B&W style"
+    /// resolves and tracks immediately on click.
     public static func activeIdentities(in layers: [StyleLayerDecision]) -> [SmartMaskConfig.Identity] {
         var seen: Set<SmartMaskConfig.Identity> = []
         var result: [SmartMaskConfig.Identity] = []
-        for layer in layers where layer.enabled && layer.mask == .smart && layer.hasActiveContent {
+        for layer in layers where layer.enabled && layer.mask == .smart {
             let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
             guard strength > 0, let config = layer.smartMask, config.kind.isSupported else { continue }
+            let isPromptedClick = config.kind == .click && !config.prompts.isEmpty
+            guard layer.hasActiveContent || isPromptedClick else { continue }
             if seen.insert(config.identity).inserted {
                 result.append(config.identity)
                 if result.count == capacity { break }
@@ -720,6 +882,16 @@ public struct SmartMatteSet: Equatable, Sendable {
         if entries.count > Self.capacity {
             entries.removeFirst(entries.count - Self.capacity)
         }
+    }
+
+    /// Removes superseded matte identities that are no longer referenced by any active layer.
+    public mutating func prune(keeping active: Set<SmartMaskConfig.Identity>) {
+        entries.removeAll { !active.contains($0.id) }
+    }
+
+    /// Convenience pruning against the current style-layer stack.
+    public mutating func prune(for layers: [StyleLayerDecision]) {
+        prune(keeping: Set(Self.activeIdentities(in: layers)))
     }
 
     public mutating func removeAll() {
@@ -781,4 +953,255 @@ enum SmartMaskOverlayRenderer {
             return vec4(m, m, m, 1.0);
         }
         """)
+}
+
+// MARK: - Motion-Tracked Brush Data Model
+
+/// One tracked similarity transform sample for a motion-tracked brush layer in normalized
+/// `[0, 1]^2` bottom-left oriented source coordinates (matching `StyleMaskPoint`).
+public struct BrushTrackKeyframe: Codable, Hashable, Sendable {
+    public var sourceTime: Double
+    /// Normalized translation delta `(dx, dy)` relative to `BrushMotionTrack.anchorBounds` center.
+    public var tx: Double
+    public var ty: Double
+    /// Uniform scale multiplier relative to the anchor frame (`1.0` = unchanged).
+    public var scale: Double
+    /// Counter-clockwise rotation in radians relative to the anchor frame.
+    public var rotation: Double
+    /// Tracking confidence in `[0, 1]`.
+    public var confidence: Double
+    /// False during occlusion coasting where the brush should hide cleanly.
+    public var visible: Bool
+
+    public init(
+        sourceTime: Double,
+        tx: Double = 0,
+        ty: Double = 0,
+        scale: Double = 1,
+        rotation: Double = 0,
+        confidence: Double = 1,
+        visible: Bool = true
+    ) {
+        self.sourceTime = sourceTime
+        self.tx = tx
+        self.ty = ty
+        self.scale = scale
+        self.rotation = rotation
+        self.confidence = confidence
+        self.visible = visible
+    }
+}
+
+/// Parametric motion track attached to a brush layer (`StyleLayerDecision.brushTrack`).
+/// Transforming vector brush strokes keeps 16-bit lossless resolution-independent rendering
+/// across preview and 4K export with ~32 bytes per tracked frame.
+public struct BrushMotionTrack: Codable, Hashable, Sendable {
+    public struct TransformSample: Equatable, Hashable, Sendable {
+        public let tx: Double
+        public let ty: Double
+        public let scale: Double
+        public let rotation: Double
+        public let confidence: Double
+        public let visible: Bool
+
+        public init(
+            tx: Double = 0,
+            ty: Double = 0,
+            scale: Double = 1,
+            rotation: Double = 0,
+            confidence: Double = 1,
+            visible: Bool = true
+        ) {
+            self.tx = tx
+            self.ty = ty
+            self.scale = scale
+            self.rotation = rotation
+            self.confidence = confidence
+            self.visible = visible
+        }
+
+        /// `sqrt(|det(W)|)` for the similarity transform `W = S(scale) * R(rotation)`.
+        public var radiusScale: Double {
+            guard scale.isFinite else { return 1.0 }
+            return max(1e-4, abs(scale))
+        }
+
+        /// Applies this similarity transform around `anchorCenter` in normalized bottom-left coordinates.
+        /// `aspectRatio` (`width / height`) keeps rotated strokes circular on non-square frames.
+        public func apply(
+            to point: StyleMaskPoint,
+            around anchorCenter: CGPoint,
+            aspectRatio: Double = 1.0
+        ) -> StyleMaskPoint {
+            let safeAspect = (aspectRatio.isFinite && aspectRatio > 1e-4) ? aspectRatio : 1.0
+            let dx = (point.x - Double(anchorCenter.x)) * safeAspect
+            let dy = point.y - Double(anchorCenter.y)
+            let s = (scale.isFinite && scale > 0) ? scale : 1.0
+            let cosR = cos(rotation)
+            let sinR = sin(rotation)
+            let rx = (dx * cosR - dy * sinR) * s
+            let ry = (dx * sinR + dy * cosR) * s
+            return StyleMaskPoint(
+                x: Double(anchorCenter.x) + rx / safeAspect + tx,
+                y: Double(anchorCenter.y) + ry + ty
+            )
+        }
+    }
+
+    public var anchorTime: Double
+    /// Normalized `[0, 1]^2` bottom-left bounding box of the strokes at `anchorTime`.
+    public var anchorBounds: CGRect
+    /// Keyframes sorted by ascending `sourceTime`.
+    public var keyframes: [BrushTrackKeyframe]
+    /// Continuous covered source-time spans (stopping cleanly at cuts).
+    public var trackedRanges: [SmartMaskTimeRange]
+
+    public init(
+        anchorTime: Double,
+        anchorBounds: CGRect,
+        keyframes: [BrushTrackKeyframe] = [],
+        trackedRanges: [SmartMaskTimeRange] = []
+    ) {
+        self.anchorTime = anchorTime
+        self.anchorBounds = anchorBounds
+        self.keyframes = keyframes.sorted { $0.sourceTime < $1.sourceTime }
+        self.trackedRanges = trackedRanges
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(anchorTime)
+        hasher.combine(Double(anchorBounds.origin.x))
+        hasher.combine(Double(anchorBounds.origin.y))
+        hasher.combine(Double(anchorBounds.size.width))
+        hasher.combine(Double(anchorBounds.size.height))
+        hasher.combine(keyframes)
+        hasher.combine(trackedRanges)
+    }
+
+    /// Returns true if `sourceTime` lies inside any tracked range within `tolerance` seconds.
+    public func covers(_ sourceTime: Double, tolerance: Double = 0.05) -> Bool {
+        guard sourceTime.isFinite else { return false }
+        if trackedRanges.isEmpty {
+            guard let first = keyframes.first, let last = keyframes.last else { return false }
+            return sourceTime >= first.sourceTime - tolerance && sourceTime <= last.sourceTime + tolerance
+        }
+        return trackedRanges.contains { $0.contains(sourceTime, tolerance: tolerance) }
+    }
+
+    /// Evaluates the interpolated similarity transform `W(sourceTime)`, or `nil` outside tracked coverage.
+    public func transform(atSourceTime sourceTime: Double, tolerance: Double = 0.05) -> TransformSample? {
+        guard sourceTime.isFinite, !keyframes.isEmpty else { return nil }
+        guard covers(sourceTime, tolerance: tolerance) else { return nil }
+
+        let sorted: [BrushTrackKeyframe]
+        if isSortedByTime(keyframes) {
+            sorted = keyframes
+        } else {
+            sorted = keyframes.sorted { $0.sourceTime < $1.sourceTime }
+        }
+
+        if sorted.count == 1 {
+            let kf = sorted[0]
+            guard abs(kf.sourceTime - sourceTime) <= tolerance else { return nil }
+            return TransformSample(
+                tx: kf.tx, ty: kf.ty, scale: kf.scale, rotation: kf.rotation,
+                confidence: kf.confidence, visible: kf.visible
+            )
+        }
+
+        // Binary search for first keyframe with `sourceTime >= target`.
+        var lo = 0
+        var hi = sorted.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if sorted[mid].sourceTime < sourceTime {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+
+        if lo == 0 {
+            let kf = sorted[0]
+            guard abs(kf.sourceTime - sourceTime) <= tolerance else { return nil }
+            return TransformSample(
+                tx: kf.tx, ty: kf.ty, scale: kf.scale, rotation: kf.rotation,
+                confidence: kf.confidence, visible: kf.visible
+            )
+        }
+        if lo >= sorted.count {
+            let kf = sorted[sorted.count - 1]
+            guard abs(kf.sourceTime - sourceTime) <= tolerance else { return nil }
+            return TransformSample(
+                tx: kf.tx, ty: kf.ty, scale: kf.scale, rotation: kf.rotation,
+                confidence: kf.confidence, visible: kf.visible
+            )
+        }
+
+        let prev = sorted[lo - 1]
+        let next = sorted[lo]
+        let span = next.sourceTime - prev.sourceTime
+        if span <= 1e-6 {
+            return TransformSample(
+                tx: next.tx, ty: next.ty, scale: next.scale, rotation: next.rotation,
+                confidence: next.confidence, visible: next.visible
+            )
+        }
+        let u = min(1.0, max(0.0, (sourceTime - prev.sourceTime) / span))
+        if !prev.visible && !next.visible {
+            return TransformSample(tx: prev.tx, ty: prev.ty, scale: prev.scale, rotation: prev.rotation,
+                                   confidence: 0, visible: false)
+        }
+        if !prev.visible || !next.visible {
+            let chosen = u < 0.5 ? prev : next
+            return TransformSample(
+                tx: chosen.tx, ty: chosen.ty, scale: chosen.scale, rotation: chosen.rotation,
+                confidence: chosen.confidence, visible: chosen.visible
+            )
+        }
+        let rotDelta = Self.shortestAngleDelta(from: prev.rotation, to: next.rotation)
+        return TransformSample(
+            tx: prev.tx + (next.tx - prev.tx) * u,
+            ty: prev.ty + (next.ty - prev.ty) * u,
+            scale: prev.scale + (next.scale - prev.scale) * u,
+            rotation: prev.rotation + rotDelta * u,
+            confidence: prev.confidence + (next.confidence - prev.confidence) * u,
+            visible: true
+        )
+    }
+
+    /// Transforms `strokes` to `sourceTime` using `W(sourceTime)`, scaling each stroke's radius by `sqrt(|det(W)|)`.
+    /// Returns `strokes` unchanged if `keyframes` is empty (untracked fallback); returns `nil` outside tracked
+    /// coverage or during invisible occlusion frames.
+    public func transformedStrokes(
+        _ strokes: [StyleBrushStroke],
+        atSourceTime sourceTime: Double,
+        aspectRatio: Double = 1.0
+    ) -> [StyleBrushStroke]? {
+        guard !keyframes.isEmpty else { return strokes }
+        guard let sample = transform(atSourceTime: sourceTime), sample.visible else { return nil }
+        let center = CGPoint(x: anchorBounds.midX, y: anchorBounds.midY)
+        let rScale = sample.radiusScale
+        return strokes.map { stroke in
+            var copy = stroke
+            copy.points = stroke.points.map { sample.apply(to: $0, around: center, aspectRatio: aspectRatio) }
+            copy.radius = PictureAdjustments.clamp(stroke.radius * rScale, to: 1e-4...0.5)
+            return copy
+        }
+    }
+
+    private func isSortedByTime(_ list: [BrushTrackKeyframe]) -> Bool {
+        guard list.count > 1 else { return true }
+        for i in 1..<list.count where list[i].sourceTime < list[i - 1].sourceTime {
+            return false
+        }
+        return true
+    }
+
+    private static func shortestAngleDelta(from a: Double, to b: Double) -> Double {
+        var delta = (b - a).truncatingRemainder(dividingBy: 2.0 * .pi)
+        if delta > .pi { delta -= 2.0 * .pi }
+        if delta < -.pi { delta += 2.0 * .pi }
+        return delta
+    }
 }

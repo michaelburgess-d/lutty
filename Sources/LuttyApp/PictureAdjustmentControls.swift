@@ -82,13 +82,15 @@ struct PictureAdjustmentControls: View {
             }
 
             LuttyDisclosure("Light", id: "styles.controls.light", detail: lightDetail, level: .group) {
-                slider((isShotDelta || isVideo) ? "Exposure" : "Exposure / ISO", value: $adjustments.exposure,
+                // Adjustment layers render display-referred (Rec.709), so their Exposure reads in EV
+                // only — a camera ISO equivalent would misdescribe a local adjustment.
+                slider((isShotDelta || isVideo || mode == .adjustmentLayer) ? "Exposure" : "Exposure / ISO", value: $adjustments.exposure,
                        control: .exposure, scale: .exposure, step: 0.05, keyStep: 0.1,
                        readout: exposureReadout, auto: .exposure,
                        palette: .exposure,
                        detail: isShotDelta
                            ? "Shot offset in stops (0 keeps the clip value). Adjusts exposure on top of the clip."
-                           : isVideo
+                           : (isVideo || mode == .adjustmentLayer)
                                ? "Adjusts digital exposure in stops."
                                : "Adjusts digital exposure in stops. ISO is an equivalent relative to ISO 100.")
                 slider("Brilliance", value: $adjustments.brilliance, control: .brilliance, auto: .brilliance,
@@ -292,7 +294,9 @@ struct PictureAdjustmentControls: View {
     private var exposureReadout: String {
         let stops = adjustments.exposure.formatted(.number.sign(strategy: .always(includingZero: false))
             .precision(.fractionLength(1...2)))
-        return (isShotDelta || isVideo) ? "\(stops) EV" : "\(stops) EV · ISO \(adjustments.isoEquivalent)"
+        return (isShotDelta || isVideo || mode == .adjustmentLayer)
+            ? "\(stops) EV"
+            : "\(stops) EV · ISO \(adjustments.isoEquivalent)"
     }
 
     /// Resolves the active slider scale for a control. Shot offsets centre 0–1 amounts on `.bipolar` (-1...1, never

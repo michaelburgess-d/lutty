@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreImage
+import CoreMedia
 import Foundation
 import simd
 
@@ -39,14 +40,53 @@ public struct StyleBrushStroke: Codable, Hashable, Sendable {
     public var hardness: Double
     public var erases: Bool
     public var feather: Double?
+    /// Optional source-timeline seconds where this stroke was authored on video.
+    public var sourceTime: Double?
+    /// Optional video timeline segment ID where this stroke was authored.
+    public var segmentID: UUID?
 
-    public init(points: [StyleMaskPoint], radius: Double, hardness: Double = 0.8, erases: Bool = false,
-                feather: Double? = nil) {
+    public init(
+        points: [StyleMaskPoint],
+        radius: Double,
+        hardness: Double = 0.8,
+        erases: Bool = false,
+        feather: Double? = nil,
+        sourceTime: Double? = nil,
+        segmentID: UUID? = nil
+    ) {
         self.points = points
         self.radius = radius
         self.hardness = hardness
         self.erases = erases
         self.feather = feather
+        self.sourceTime = sourceTime
+        self.segmentID = segmentID
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case points, radius, hardness, erases, feather, sourceTime, segmentID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        points = try values.decode([StyleMaskPoint].self, forKey: .points)
+        radius = try values.decode(Double.self, forKey: .radius)
+        hardness = try values.decodeIfPresent(Double.self, forKey: .hardness) ?? 0.8
+        erases = try values.decodeIfPresent(Bool.self, forKey: .erases) ?? false
+        feather = try values.decodeIfPresent(Double.self, forKey: .feather)
+        sourceTime = try values.decodeIfPresent(Double.self, forKey: .sourceTime)
+        segmentID = try values.decodeIfPresent(UUID.self, forKey: .segmentID)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(points, forKey: .points)
+        try container.encode(radius, forKey: .radius)
+        try container.encode(hardness, forKey: .hardness)
+        try container.encode(erases, forKey: .erases)
+        try container.encodeIfPresent(feather, forKey: .feather)
+        try container.encodeIfPresent(sourceTime, forKey: .sourceTime)
+        try container.encodeIfPresent(segmentID, forKey: .segmentID)
     }
 }
 
@@ -61,11 +101,14 @@ public struct StyleLayerDecision: Codable, Equatable, Identifiable, Sendable {
     public var texture: StyleTexture?
     public var smartMask: SmartMaskConfig?
     public var adjustments: PictureAdjustments?
+    /// Optional parametric motion track attached to a `.brush` / `.inverseBrush` layer on video.
+    public var brushTrack: BrushMotionTrack?
 
     public init(id: UUID = UUID(), name: String = "Style layer", styleKey: String? = nil, strength: Double = 1,
                 enabled: Bool = true, mask: StyleMaskMode = .whole, strokes: [StyleBrushStroke] = [],
                 texture: StyleTexture? = nil, smartMask: SmartMaskConfig? = nil,
-                adjustments: PictureAdjustments? = nil) {
+                adjustments: PictureAdjustments? = nil,
+                brushTrack: BrushMotionTrack? = nil) {
         self.id = id
         self.name = name
         self.styleKey = styleKey
@@ -76,6 +119,7 @@ public struct StyleLayerDecision: Codable, Equatable, Identifiable, Sendable {
         self.texture = texture
         self.smartMask = smartMask
         self.adjustments = adjustments
+        self.brushTrack = brushTrack
     }
 
     public var isAdjustmentLayer: Bool { adjustments != nil }
@@ -158,6 +202,17 @@ enum StyleLayerCoverage {
     case mask(CIImage)
 }
 
+/// Per-frame memoization table avoiding redundant mask evaluation across `sceneBloom`, `applyStyleLayers`,
+/// and `maskOverlay` within a single `GradeEngine.renderPicture` pass.
+final class StyleCoverageMemo {
+    private var storage: [UUID: StyleLayerCoverage] = [:]
+
+    subscript(_ id: UUID) -> StyleLayerCoverage? {
+        get { storage[id] }
+        set { storage[id] = newValue }
+    }
+}
+
 extension GradeEngine {
     static func coverage(
         of layer: StyleLayerDecision,
@@ -165,6 +220,7 @@ extension GradeEngine {
         mattes: SmartMatteSet,
         depthMap: DepthMap? = nil,
         at time: Double? = nil,
+        sourceTime: CMTime? = nil,
         timeline: TimelineEdits = TimelineEdits(),
         guideSource: CIImage? = nil
     ) -> StyleLayerCoverage {
@@ -172,80 +228,88 @@ extension GradeEngine {
         case .whole:
             return .whole
         case .brush:
-            guard !layer.strokes.isEmpty,
-                  let raster = StyleMaskCache.shared.mask(for: layer, extent: extent) else { return .none }
+            guard let strokes = resolvedBrushStrokes(for: layer, extent: extent, at: time, sourceTime: sourceTime),
+                  !strokes.isEmpty,
+                  let raster = StyleMaskCache.shared.mask(for: layer.id, strokes: strokes, extent: extent) else {
+                return .none
+            }
             return .mask(raster)
         case .inverseBrush:
-            guard !layer.strokes.isEmpty else { return .whole }
-            guard let raster = StyleMaskCache.shared.mask(for: layer, extent: extent) else { return .none }
-            return .mask(raster.applyingFilter("CIColorInvert"))
-        case .smart:
-            guard let config = layer.smartMask, config.kind.isSupported else { return .none }
-            let resolved: (image: CGImage, cacheTag: String)?
-            let fallbackWidth: Int
-            let fallbackHeight: Int
-            if config.kind == .depth {
-                let effectiveDepth = depthMap ?? mattes.matte(for: config)?.depthMap
-                guard let effectiveDepth,
-                      let depthFrame = effectiveDepth.resolvedImage(atEditedTime: time, timeline: timeline) else {
+            if let track = layer.brushTrack, !track.keyframes.isEmpty {
+                guard let strokes = resolvedBrushStrokes(for: layer, extent: extent, at: time, sourceTime: sourceTime) else {
                     return .none
                 }
-                fallbackWidth = depthFrame.image.width
-                fallbackHeight = depthFrame.image.height
-                resolved = DepthKernels.evaluateDepthRangeMask(
-                    depthImage: depthFrame.image,
-                    cacheTag: depthFrame.cacheTag,
-                    range: config.depthRange ?? DepthMaskRange()
-                )
-            } else {
-                guard let matte = mattes.matte(for: config) else { return .none }
-                fallbackWidth = matte.image.width
-                fallbackHeight = matte.image.height
-                if matte.track != nil {
-                    resolved = matte.resolvedImage(atEditedTime: time, timeline: timeline)
-                } else if !matte.isEmpty {
-                    resolved = matte.resolvedImage(atEditedTime: time, timeline: timeline)
-                } else {
-                    resolved = nil
+                guard !strokes.isEmpty else { return .whole }
+                guard let raster = StyleMaskCache.shared.mask(for: layer.id, strokes: strokes, extent: extent) else {
+                    return .none
                 }
+                let inverted = MaskEdgeRefinement.invertMaskKernel.apply(extent: extent, arguments: [raster])
+                    ?? raster.applyingFilter("CIColorInvert")
+                return .mask(inverted)
             }
-            guard let resolved else {
-                guard !layer.strokes.isEmpty,
-                      let zeroBase = SmartMatteResult.makeGray8Image(
-                          pixels: [UInt8](repeating: 0, count: fallbackWidth * fallbackHeight),
-                          width: fallbackWidth,
-                          height: fallbackHeight
-                      ) else { return .none }
-                let strokeKey = "\(layer.id.uuidString)|empty|\(fallbackWidth)x\(fallbackHeight)"
-                guard let composited = MaskEdgeRefinement.compositeBrushStrokes(
-                    layer.strokes, over: zeroBase, cacheKey: strokeKey
-                ), let placed = StyleMaskCache.place(composited, in: extent) else { return .none }
-                return .mask(placed)
+            guard !layer.strokes.isEmpty else { return .whole }
+            guard let raster = StyleMaskCache.shared.mask(for: layer, extent: extent) else { return .none }
+            let inverted = MaskEdgeRefinement.invertMaskKernel.apply(extent: extent, arguments: [raster])
+                ?? raster.applyingFilter("CIColorInvert")
+            return .mask(inverted)
+        case .smart:
+            guard let placed = SmartMaskEvaluator.evaluateCIImage(
+                layer: layer,
+                extent: extent,
+                mattes: mattes,
+                depthMap: depthMap,
+                editedTime: time,
+                sourceTime: sourceTime,
+                timeline: timeline,
+                guideSource: guideSource
+            ) else {
+                return .none
             }
-            let guide: CGImage? = if config.refinement.fineEdges, let guideSource {
-                MaskEdgeRefinement.makeGuideImage(from: guideSource, width: resolved.image.width, height: resolved.image.height)
-            } else {
-                nil
-            }
-            guard let refined = MaskEdgeRefinement.refinedWithTag(
-                resolved.image,
-                cacheKey: resolved.cacheTag,
-                refinement: config.refinement,
-                guide: guide
-            ) else { return .none }
-            let finalMatte: CGImage
-            if !layer.strokes.isEmpty {
-                let strokeKey = "\(layer.id.uuidString)|\(refined.cacheTag)"
-                guard let composited = MaskEdgeRefinement.compositeBrushStrokes(
-                    layer.strokes, over: refined.image, cacheKey: strokeKey
-                ) else { return .none }
-                finalMatte = composited
-            } else {
-                finalMatte = refined.image
-            }
-            guard let placed = StyleMaskCache.place(finalMatte, in: extent) else { return .none }
             return .mask(placed)
         }
+    }
+
+    private static func resolvedBrushStrokes(
+        for layer: StyleLayerDecision,
+        extent: CGRect,
+        at time: Double?,
+        sourceTime: CMTime?
+    ) -> [StyleBrushStroke]? {
+        guard let track = layer.brushTrack, !track.keyframes.isEmpty else {
+            return layer.strokes
+        }
+        let targetSeconds: Double
+        if let sourceTime {
+            guard sourceTime.isNumeric else { return nil }
+            targetSeconds = sourceTime.seconds
+        } else if let time, time.isFinite {
+            targetSeconds = time
+        } else {
+            targetSeconds = track.anchorTime
+        }
+        let aspect = (extent.height > 0 && extent.width.isFinite && extent.height.isFinite)
+            ? Double(extent.width / extent.height) : 1.0
+        return track.transformedStrokes(layer.strokes, atSourceTime: targetSeconds, aspectRatio: aspect)
+    }
+
+    /// True when two adjacent active layers share the same underlying smart-mask identity, depth range,
+    /// strokes, and pre-invert refinement settings with opposite `invert` flags (`m` and `1 - m`),
+    /// allowing paired parallel blending `m * L1(I0) + (1 - m) * L2(I0)` with zero feathered seam fringing.
+    static func areComplementarySmartPair(_ first: StyleLayerDecision, _ second: StyleLayerDecision) -> Bool {
+        guard first.mask == .smart, second.mask == .smart,
+              let c1 = first.smartMask, let c2 = second.smartMask,
+              c1.kind.isSupported,
+              c1.identity == c2.identity,
+              c1.depthRange == c2.depthRange,
+              c1.refinement.invert != c2.refinement.invert,
+              first.strokes == second.strokes else {
+            return false
+        }
+        var r1 = c1.refinement
+        var r2 = c2.refinement
+        r1.invert = false
+        r2.invert = false
+        return r1 == r2
     }
 
     public func applyStyleLayers(
@@ -256,11 +320,15 @@ extension GradeEngine {
         mattes: SmartMatteSet = .init(),
         depthMap: DepthMap? = nil,
         timeline: TimelineEdits = TimelineEdits(),
+        sourceTime: CMTime? = nil,
         resolve: (String) -> Cube?
     ) -> CIImage {
-        let result = applyStyleLayers(source, layers: layers, at: time, cropBounds: cropBounds,
-                                      bloomsFromSceneLight: false, mattes: mattes, depthMap: depthMap,
-                                      timeline: timeline, resolve: resolve)
+        let memo = StyleCoverageMemo()
+        let result = applyStyleLayers(
+            source, layers: layers, at: time, sourceTime: sourceTime, cropBounds: cropBounds,
+            bloomsFromSceneLight: false, mattes: mattes, depthMap: depthMap,
+            timeline: timeline, guideSource: source, coverageMemo: memo, resolve: resolve
+        )
         guard let grain = result.grain else { return result.image }
         return StyleTexture.applyGrain(to: result.image, amount: grain,
                                        reference: StyleTexture.valid(cropBounds) ?? result.image.extent, at: time)
@@ -273,64 +341,152 @@ extension GradeEngine {
         _ source: CIImage,
         layers: [StyleLayerDecision],
         at time: Double? = nil,
+        sourceTime: CMTime? = nil,
         cropBounds: CGRect? = nil,
         bloomsFromSceneLight: Bool,
         mattes: SmartMatteSet = .init(),
         depthMap: DepthMap? = nil,
         timeline: TimelineEdits = TimelineEdits(),
+        guideSource: CIImage? = nil,
+        coverageMemo: StyleCoverageMemo? = nil,
         resolve: (String) -> Cube?
     ) -> (image: CIImage, grain: CIImage?) {
-        var image = source
-        var grain: CIImage?
-        for layer in layers where layer.enabled {
+        let effectiveGuide = guideSource ?? source
+        let memo = coverageMemo ?? StyleCoverageMemo()
+
+        enum LayerEffect {
+            case adjustments(PictureAdjustments)
+            case style(Cube, StyleTexture?)
+        }
+        struct ActiveEntry {
+            let layer: StyleLayerDecision
+            let strength: Double
+            let effect: LayerEffect
+        }
+
+        let active: [ActiveEntry] = layers.compactMap { layer in
+            guard layer.enabled else { return nil }
             let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
-            guard strength > 0 else { continue }
+            guard strength > 0 else { return nil }
             if let adjustments = layer.adjustments {
                 let local = adjustments.withoutVignette
-                guard local != PictureAdjustments() else { continue }
-                let mask: CIImage?
-                switch Self.coverage(of: layer, extent: image.extent, mattes: mattes, depthMap: depthMap, at: time, timeline: timeline, guideSource: source) {
-                case .none: continue
-                case .whole: mask = nil
-                case .mask(let raster): mask = raster
+                guard local != PictureAdjustments() else { return nil }
+                return ActiveEntry(layer: layer, strength: strength, effect: .adjustments(local))
+            }
+            guard let styleKey = layer.styleKey, let style = resolve(styleKey) else { return nil }
+            return ActiveEntry(layer: layer, strength: strength, effect: .style(style, layer.texture))
+        }
+
+        func evaluateEffect(
+            _ entry: ActiveEntry,
+            on base: CIImage,
+            mask: CIImage?,
+            accumulatedGrain: inout CIImage?
+        ) -> CIImage {
+            switch entry.effect {
+            case .adjustments(let local):
+                let adjusted = adjustPicture(base, with: local, includeVignette: false)
+                if entry.strength >= 1 {
+                    return adjusted
                 }
+                return StyleKernels.apply(StyleKernels.blend, to: base, arguments: [adjusted, entry.strength])
+            case .style(let style, let texture):
+                var styled = style.apply(to: base, strength: entry.strength)
+                if let texture {
+                    if !bloomsFromSceneLight {
+                        styled = texture.applyBloom(to: styled, strength: entry.strength, referenceBounds: cropBounds)
+                    }
+                    let amount = StyleTexture.unit(texture.grain) * entry.strength
+                    if amount > 0 {
+                        let field = StyleTexture.constant(amount, extent: base.extent)
+                        let masked = mask.map { StyleTexture.scaled(field, by: $0) } ?? field
+                        accumulatedGrain = accumulatedGrain.map { StyleTexture.sum($0, masked) } ?? masked
+                    }
+                }
+                return styled
+            }
+        }
+
+        func lookupCoverage(for layer: StyleLayerDecision, extent: CGRect) -> StyleLayerCoverage {
+            if let cached = memo[layer.id] {
+                return cached
+            }
+            let computed = Self.coverage(
+                of: layer,
+                extent: extent,
+                mattes: mattes,
+                depthMap: depthMap,
+                at: time,
+                sourceTime: sourceTime,
+                timeline: timeline,
+                guideSource: effectiveGuide
+            )
+            memo[layer.id] = computed
+            return computed
+        }
+
+        var image = source
+        var grain: CIImage?
+        var index = 0
+        while index < active.count {
+            let entry = active[index]
+
+            // Paired parallel blending for adjacent complementary inverted smart-mask layers:
+            // `out = m * L1(I0) + (1 - m) * L2(I0)`, eliminating feathered seam cross-contamination.
+            if index + 1 < active.count,
+               Self.areComplementarySmartPair(entry.layer, active[index + 1].layer) {
+                let partner = active[index + 1]
+                let cov1 = lookupCoverage(for: entry.layer, extent: image.extent)
+                switch cov1 {
+                case .none:
+                    memo[partner.layer.id] = StyleLayerCoverage.none
+                    index += 2
+                    continue
+                case .mask(let mask1):
+                    let mask2 = MaskEdgeRefinement.invertMaskKernel.apply(extent: image.extent, arguments: [mask1])
+                        ?? mask1.applyingFilter("CIColorInvert")
+                    memo[partner.layer.id] = .mask(mask2)
+                    let out1 = evaluateEffect(entry, on: image, mask: mask1, accumulatedGrain: &grain)
+                    let out2 = evaluateEffect(partner, on: image, mask: mask2, accumulatedGrain: &grain)
+                    image = StyleKernels.apply(Self.maskedBlendKernel, to: out2, arguments: [out1, mask1, 1.0])
+                    index += 2
+                    continue
+                case .whole:
+                    break
+                }
+            }
+
+            let mask: CIImage?
+            switch lookupCoverage(for: entry.layer, extent: image.extent) {
+            case .none:
+                index += 1
+                continue
+            case .whole:
+                mask = nil
+            case .mask(let raster):
+                mask = raster
+            }
+
+            switch entry.effect {
+            case .adjustments(let local):
                 let adjusted = adjustPicture(image, with: local, includeVignette: false)
                 if let mask {
-                    image = StyleKernels.apply(Self.maskedBlendKernel, to: image, arguments: [adjusted, mask, strength])
-                } else if strength >= 1 {
+                    image = StyleKernels.apply(Self.maskedBlendKernel, to: image, arguments: [adjusted, mask, entry.strength])
+                } else if entry.strength >= 1 {
                     image = adjusted
                 } else {
-                    image = StyleKernels.apply(StyleKernels.blend, to: image, arguments: [adjusted, strength])
+                    image = StyleKernels.apply(StyleKernels.blend, to: image, arguments: [adjusted, entry.strength])
                 }
-                continue
-            }
-            guard let styleKey = layer.styleKey, let style = resolve(styleKey) else { continue }
-            let mask: CIImage?
-            switch Self.coverage(of: layer, extent: image.extent, mattes: mattes, depthMap: depthMap, at: time, timeline: timeline, guideSource: source) {
-            case .none: continue
-            case .whole: mask = nil
-            case .mask(let raster): mask = raster
-            }
-            var styled = style.apply(to: image, strength: strength)
-            if let texture = layer.texture {
-                if !bloomsFromSceneLight {
-                    styled = texture.applyBloom(to: styled, strength: strength, referenceBounds: cropBounds)
-                }
-                let amount = StyleTexture.unit(texture.grain) * strength
-                if amount > 0 {
-                    let field = StyleTexture.constant(amount, extent: image.extent)
-                    let masked = mask.map { StyleTexture.scaled(field, by: $0) } ?? field
-                    grain = grain.map { StyleTexture.sum($0, masked) } ?? masked
+            case .style:
+                let styled = evaluateEffect(entry, on: image, mask: mask, accumulatedGrain: &grain)
+                if let mask {
+                    // Extended-range-safe masked blend preserving HDR (> 1) and wide-gamut P3 values.
+                    image = StyleKernels.apply(Self.maskedBlendKernel, to: image, arguments: [styled, mask, 1.0])
+                } else {
+                    image = styled
                 }
             }
-            if let mask {
-                image = styled.applyingFilter("CIBlendWithMask", parameters: [
-                    "inputBackgroundImage": image,
-                    "inputMaskImage": mask
-                ]).cropped(to: image.extent)
-            } else {
-                image = styled
-            }
+            index += 1
         }
         return (image, grain)
     }
@@ -352,19 +508,23 @@ final class StyleMaskCache: Sendable {
     private let storage = Storage()
 
     func mask(for layer: StyleLayerDecision, extent: CGRect) -> CIImage? {
-        guard !layer.strokes.isEmpty, !extent.isInfinite, !extent.isEmpty,
+        mask(for: layer.id, strokes: layer.strokes, extent: extent)
+    }
+
+    func mask(for layerID: UUID, strokes: [StyleBrushStroke], extent: CGRect) -> CIImage? {
+        guard !strokes.isEmpty, !extent.isInfinite, !extent.isEmpty,
               extent.width.isFinite, extent.height.isFinite else { return nil }
         let scale = min(1, 1024 / max(extent.width, extent.height))
         let width = max(1, Int((extent.width * scale).rounded()))
         let height = max(1, Int((extent.height * scale).rounded()))
-        let key = "\(layer.id.uuidString)/\(width)x\(height)" as NSString
+        let key = "\(layerID.uuidString)/\(width)x\(height)" as NSString
         let bitmap: CGImage
-        if let cached = storage.cache.object(forKey: key), cached.strokes == layer.strokes {
+        if let cached = storage.cache.object(forKey: key), cached.strokes == strokes {
             bitmap = cached.bitmap
         } else {
-            guard let newBitmap = Self.draw(layer.strokes, width: width, height: height) else { return nil }
-            let entry = Entry(strokes: layer.strokes, bitmap: newBitmap)
-            let pointCount = layer.strokes.reduce(0) { $0 + $1.points.count }
+            guard let newBitmap = Self.draw(strokes, width: width, height: height) else { return nil }
+            let entry = Entry(strokes: strokes, bitmap: newBitmap)
+            let pointCount = strokes.reduce(0) { $0 + $1.points.count }
             storage.cache.setObject(
                 entry, forKey: key,
                 cost: width * height * MemoryLayout<UInt16>.stride + pointCount * MemoryLayout<StyleMaskPoint>.stride
@@ -426,6 +586,9 @@ final class StyleMaskCache: Sendable {
         init() {
             cache.totalCostLimit = 12 * 1024 * 1024
             cache.countLimit = 32
+            ModelRuntime.addMemoryPressureObserver { [weak self] _ in
+                self?.cache.removeAllObjects()
+            }
         }
     }
 
