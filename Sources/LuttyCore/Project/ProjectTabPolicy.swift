@@ -31,7 +31,7 @@ public enum ProjectTab: String, Codable, CaseIterable, Hashable, Identifiable, S
         case .cull: "Cull"
         case .generation: "AI"
         case .styles: "Styles"
-        case .picture: "Picture"
+        case .picture: "Frame"
         case .audio: "Audio"
         case .text: "Text"
         case .recordCapture: "Capture"
@@ -71,8 +71,7 @@ public enum ProjectTab: String, Codable, CaseIterable, Hashable, Identifiable, S
     public var railPageName: String {
         switch self {
         case .media, .cull, .generation: "media"
-        case .styles: "looks"
-        case .picture: "picture"
+        case .styles, .picture: "looks"
         case .audio: "audio"
         case .text: "text"
         case .recordCapture, .recordStream: "record"
@@ -188,7 +187,7 @@ public struct ProjectTabPolicy: Equatable, Hashable, Sendable {
     /// Ordered rail page names to render: edit group, make group, then the pinned app group
     /// (`settings`, `help`). A rail page appears when any of its tabs is visible.
     public var visibleRailPages: [String] {
-        let order = ["media", "looks", "picture", "audio", "text", "record",
+        let order = ["media", "looks", "audio", "text", "record",
                      "unify", "batch", "export", "settings", "help"]
         let visible = Set(visibleTabs.map(\.railPageName))
         return order.filter { visible.contains($0) }
@@ -203,6 +202,7 @@ public struct ProjectTabPolicy: Equatable, Hashable, Sendable {
     /// names (`record`, `unify`, `batch`) and subtab automation names (`generation`, `automation`).
     public func isPageAllowed(_ automationName: String) -> Bool {
         switch automationName {
+        case "looks", "touchup", "picture": return isVisible(.styles) || isVisible(.picture)
         case "record": return isVisible(.recordCapture) || isVisible(.recordStream)
         case "unify": return isVisible(.unify) || isVisible(.composite)
         case "batch": return isVisible(.batch) || isVisible(.workflows)
@@ -247,10 +247,12 @@ public struct ProjectTabPolicy: Equatable, Hashable, Sendable {
     }
 
     /// One-line preview of the primary visible tabs for Hub cards, e.g.
-    /// `"Media · Styles · Picture · Audio · Text · Batch · Export"`.
+    /// `"Media · Styles · Audio · Text · Batch · Export"`.
     public var visibleTabsSummary: String {
         var parts: [String] = []
-        for tab in [ProjectTab.media, .styles, .picture, .audio, .text] where isVisible(tab) {
+        if isVisible(.media) { parts.append(ProjectTab.media.displayTitle) }
+        if isVisible(.styles) || isVisible(.picture) { parts.append(ProjectTab.styles.displayTitle) }
+        for tab in [ProjectTab.audio, .text] where isVisible(tab) {
             parts.append(tab.displayTitle)
         }
         if isVisible(.recordCapture) || isVisible(.recordStream) { parts.append(recordRailLabel) }

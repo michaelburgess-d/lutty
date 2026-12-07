@@ -10,20 +10,22 @@ public enum StyleStackEditing {
     /// - A style the stack already holds as a whole-frame layer is shown through that layer (enabled if it was
     ///   hidden) rather than added a second time.
     /// - Any other style is shown as a whole-frame layer on top of the stack.
-    /// - While a layer is being painted or refined with the brush (`brushTarget`) — a brush layer or a
-    ///   smart-mask layer under `Refine with Brush` — the style is auditioned inside that layer's mask,
-    ///   matching the mask semantics of the layer under the brush.
-    /// - While an adjustment layer is being painted, style tiles do not apply, so the stack is unchanged.
-    /// - The Original tile (`key == nil`) previews the stack without styles, or, while painting, the stack
-    ///   without the painted layer.
+    /// - While a layer is being painted or refined with the brush (`brushTarget`) — a brush layer, adjustment
+    ///   brush layer, or smart-mask layer — the style is auditioned inside that layer's mask, preserving any
+    ///   existing local adjustments (hybrid preview).
+    /// - The Original tile (`key == nil`) previews the stack without styles, or, while painting a local mask,
+    ///   previews the mask without its creative style (keeping local adjustments if present, or hiding a pure
+    ///   style mask layer).
     public static func audition(key: String?, name: String, previewID: UUID, brushTarget: UUID? = nil,
                                 in layers: [StyleLayerDecision]) -> [StyleLayerDecision] {
         var result = layers
         if let brushTarget, let index = result.firstIndex(where: { $0.id == brushTarget }) {
-            if result[index].isAdjustmentLayer { return result }
             if let key {
                 result[index].styleKey = key
                 result[index].enabled = true
+            } else if result[index].isAdjustmentLayer {
+                result[index].styleKey = nil
+                result[index].texture = nil
             } else {
                 result[index].enabled = false
             }
@@ -36,6 +38,40 @@ public enum StyleStackEditing {
         }
         result.append(StyleLayerDecision(id: previewID, name: name, styleKey: key))
         return result
+    }
+
+    /// Whole-frame base look layers (`mask == .whole`), in bottom-to-top render order.
+    public static func baseLookLayers(in layers: [StyleLayerDecision]) -> [StyleLayerDecision] {
+        layers.filter { $0.mask == .whole }
+    }
+
+    /// Local masked layers (`mask != .whole`), in bottom-to-top render order.
+    public static func localMaskLayers(in layers: [StyleLayerDecision]) -> [StyleLayerDecision] {
+        layers.filter { $0.mask != .whole }
+    }
+
+    /// Explicitly stacks (or re-enables if already present whole-frame) a whole-frame LUT in the
+    /// base-look band below Local Masks. Returns the layer's identifier.
+    @discardableResult
+    public static func stackBaseLook(
+        key: String,
+        name: String,
+        strength: Double = 1.0,
+        in layers: inout [StyleLayerDecision]
+    ) -> UUID {
+        let clampedStrength = PictureAdjustments.clamp(strength, to: 0...1)
+        if let existing = layers.firstIndex(where: { $0.styleKey == key && $0.mask == .whole }) {
+            layers[existing].enabled = true
+            layers[existing].strength = clampedStrength
+            return layers[existing].id
+        }
+        let added = StyleLayerDecision(name: name, styleKey: key, strength: clampedStrength)
+        if let firstLocalMask = layers.firstIndex(where: { $0.mask != .whole }) {
+            layers.insert(added, at: firstLocalMask)
+        } else {
+            layers.append(added)
+        }
+        return added.id
     }
 
     /// Adds a brush layer for the style on top of the stack and returns its identifier. The mask starts empty:
@@ -62,20 +98,30 @@ public enum StyleStackEditing {
         return layer.id
     }
 
-    /// Gives one layer a different style. Its mask, strokes, strength and texture stay. A layer still carrying a
-    /// generated name takes the new style's name. Returns false when the layer does not exist.
+    /// Gives one layer a creative style, turning an adjustment layer into a hybrid layer if it also carries
+    /// adjustments. Its mask, strokes, strength, adjustments, and texture stay. A non-adjustment layer still
+    /// carrying a generated name takes the new style's name. Returns false when the layer does not exist.
     @discardableResult
     public static func assign(key: String, name: String, toLayer id: UUID,
                               in layers: inout [StyleLayerDecision]) -> Bool {
-        guard let index = layers.firstIndex(where: { $0.id == id }),
-              !layers[index].isAdjustmentLayer else { return false }
+        guard let index = layers.firstIndex(where: { $0.id == id }) else { return false }
         var layer = layers[index]
         layer.styleKey = key
         layer.enabled = true
-        if isGeneratedName(layer.name) {
+        if isGeneratedName(layer.name) && !layer.isAdjustmentLayer {
             layer.name = layer.mask.usesBrush ? brushLayerName(name, inverse: layer.mask == .inverseBrush) : name
         }
         layers[index] = layer
+        return true
+    }
+
+    /// Clears `styleKey` and `texture` on a layer while preserving its mask, strokes, `smartMask`,
+    /// `brushTrack`, and `adjustments`. Returns false when the layer does not exist.
+    @discardableResult
+    public static func clearStyle(onLayer id: UUID, in layers: inout [StyleLayerDecision]) -> Bool {
+        guard let index = layers.firstIndex(where: { $0.id == id }) else { return false }
+        layers[index].styleKey = nil
+        layers[index].texture = nil
         return true
     }
 
@@ -166,10 +212,12 @@ extension StyleStackEditing {
     /// it has been painted. For example "75%", "Hidden" or "100%, Brush, 2 strokes".
     public static func summary(_ layer: StyleLayerDecision) -> String {
         var parts = [layer.enabled ? percent(layer.strength) : "Hidden"]
-        if layer.isAdjustmentLayer {
+        if layer.isHybrid {
+            parts.append("Style + Adjustments")
+        } else if layer.isAdjustmentLayer {
             parts.append("Adjustment")
             if !layer.hasEffectiveAdjustments { parts.append("neutral") }
-        } else if layer.styleKey == nil {
+        } else if layer.styleKey == nil && layer.texture?.isActive != true {
             parts.append("No style")
         }
         if layer.mask.usesBrush {

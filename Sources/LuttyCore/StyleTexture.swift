@@ -36,6 +36,7 @@ public struct StyleTexture: Codable, Equatable, Sendable {
     static func unit(_ value: Double) -> Double { value.isFinite ? min(1, max(0, value)) : 0 }
 
     var blooms: Bool { Self.unit(glow) > 0 || Self.unit(halation) > 0 }
+    public var isActive: Bool { blooms || Self.unit(grain) > 0 }
 
     // Display sources bloom in display-linear light above 0.65 with a 0.25 knee.
     static let displayThreshold = CIVector(x: 0.65, y: 0.25)
@@ -303,8 +304,7 @@ extension GradeEngine {
         let effectiveGuide = guideSource ?? maskGuideImage(image, with: grade)
         let activeLayers: [(layer: StyleLayerDecision, coverage: StyleLayerCoverage)] = grade.styleLayers.compactMap { layer in
             guard layer.enabled, layer.texture?.blooms == true,
-                  PictureAdjustments.clamp(layer.strength, to: 0...1) > 0,
-                  layer.styleKey.flatMap(resolve) != nil else { return nil }
+                  PictureAdjustments.clamp(layer.strength, to: 0...1) > 0 else { return nil }
             let coverage: StyleLayerCoverage
             if let cached = coverageMemo?[layer.id] {
                 coverage = cached

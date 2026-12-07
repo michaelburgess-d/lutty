@@ -1893,11 +1893,10 @@ extension Grade {
         return styleLayers.contains { layer in
             guard layer.enabled, layer.texture?.blooms == true,
                   PictureAdjustments.clamp(layer.strength, to: 0...1) > 0,
-                  !(layer.mask == .brush && layer.strokes.isEmpty),
-                  let key = layer.styleKey else {
+                  !(layer.mask == .brush && layer.strokes.isEmpty) else {
                 return false
             }
-            return layerStyles[key] != nil || StockLook(rawValue: key) != nil
+            return true
         }
     }
 }
@@ -2437,7 +2436,7 @@ public enum ShotMatchReferenceDiagnostics: Sendable {
             let key = look.stockLook?.rawValue ?? look.title.lowercased()
             found[key] = look.title
         }
-        for layer in grade.styleLayers where layer.enabled && layer.strength > 0 && !layer.isAdjustmentLayer {
+        for layer in grade.styleLayers where layer.enabled && layer.strength > 0 {
             if let key = layer.styleKey {
                 found[key] = layer.name
             }

@@ -439,7 +439,7 @@ package extension ShortcutAction {
         case .importStyles: ["look", "LUT", "cube"]
         case .mediaTab: ["library", "browser", "files tab"]
         case .stylesTab: ["looks", "color grade", "adjustments"]
-        case .pictureTab: ["framing", "geometry", "crop tab"]
+        case .pictureTab: ["picture", "go to picture", "framing", "geometry", "crop tab", "crop", "touchup", "retouch"]
         case .audioTab: ["sound", "equalizer", "loudness"]
         case .textTab: ["titles", "captions", "overlays"]
         case .exportTab: ["render", "deliver", "save output"]

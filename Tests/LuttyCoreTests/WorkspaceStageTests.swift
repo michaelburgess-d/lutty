@@ -8,7 +8,7 @@ struct WorkspaceStageTests {
     @Test func everyPageHasExactlyOneSurface() {
         let pages = WorkspaceSurface.allPages
         #expect(Set(pages).count == pages.count)
-        #expect(pages.count == 14)
+        #expect(pages.count == 15)
         // Workflows and Repeat are one page, named `automation`; the CLI accepts `workflows` as an alias for it.
         #expect(WorkspaceSurface.previewPages.contains("generation"))
         #expect(WorkspaceSurface.previewPages.contains("automation"))
@@ -17,7 +17,10 @@ struct WorkspaceStageTests {
         #expect(WorkspaceSurface.previewPages.count + WorkspaceSurface.storyboardPages.count == pages.count)
         #expect(WorkspaceSurface(page: "workflows") == nil)
         #expect(WorkspaceSurface(page: "changelog") == nil)
-        #expect(WorkspaceSurface.stagePages == ["media", "looks", "picture", "audio", "text", "export"])
+        #expect(WorkspaceSurface.stagePages == ["media", "looks", "touchup", "picture", "audio", "text", "export"])
+        #expect(WorkspaceSurface(page: "touchup") == .stage)
+        #expect(WorkspaceSurface.keepsPlayback(for: "touchup"))
+        #expect(WorkspaceSurface.historyDocument(page: "touchup") == .edits)
         for page in WorkspaceSurface.previewPages { #expect(WorkspaceSurface(page: page) == .stage) }
         #expect(WorkspaceSurface(page: "batch") == .stage)
         #expect(WorkspaceSurface(page: "generation") == .stage)
@@ -196,6 +199,7 @@ struct WorkspaceStageTests {
                              hasStyleShelf: Bool, showsPreviewControls: Bool)] = [
             ("media", .stage, .choose, .clip, .none, true, true),
             ("looks", .stage, .choose, .clip, .none, true, true),
+            ("touchup", .stage, .choose, .clip, .none, false, true),
             ("picture", .stage, .choose, .clip, .none, false, true),
             ("audio", .stage, .choose, .clip, .none, false, true),
             ("text", .stage, .choose, .clip, .none, false, true),

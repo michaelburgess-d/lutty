@@ -147,14 +147,15 @@ struct MaskPortabilityAndExportTests {
         #expect(refined.count == 1)
         #expect(refined[0].styleKey == "cool" && refined[0].mask == .smart && refined[0].enabled)
 
-        // Painting an adjustment layer leaves the stack untouched: style tiles do not apply.
+        // Painting an adjustment layer auditions the hovered style inside the mask while preserving adjustments (hybrid).
         var adjustments = PictureAdjustments()
         adjustments.exposure = 0.5
         let adjustment = StyleLayerDecision.adjustmentBrush(name: "Lift", adjustments: adjustments, mask: .brush)
-        let untouched = StyleStackEditing.audition(
+        let hybridAudition = StyleStackEditing.audition(
             key: "cool", name: "Cool", previewID: UUID(), brushTarget: adjustment.id, in: [adjustment]
         )
-        #expect(untouched == [adjustment])
+        #expect(hybridAudition.count == 1)
+        #expect(hybridAudition[0].styleKey == "cool" && hybridAudition[0].adjustments == adjustments && hybridAudition[0].isHybrid)
 
         // Painting a brush style layer still previews Original as the stack without that layer.
         let brush = StyleLayerDecision(name: "Warm Brush", styleKey: "warm", mask: .brush, strokes: [Self.stroke])

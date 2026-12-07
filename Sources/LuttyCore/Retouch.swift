@@ -159,6 +159,15 @@ public enum RetouchToolKind: String, CaseIterable, Codable, Equatable, Hashable,
 
     /// True for local adjustment/detail/red-eye brushes that paint directly without a donor.
     public var isDirectBrush: Bool { !usesDonor }
+
+    /// True for tonal and detail brushes migrated to non-destructive Local Mask presets (`LocalMaskBrushPreset`)
+    /// while retained here for full backward compatibility with saved retouch strokes.
+    public var isMigratedTonalBrush: Bool {
+        switch self {
+        case .dodge, .burn, .sponge, .clarity, .sharpen, .blur: true
+        case .spotHeal, .heal, .clone, .patch, .smooth, .redEye: false
+        }
+    }
 }
 
 /// Luminance band targeted by Dodge and Burn brushes.

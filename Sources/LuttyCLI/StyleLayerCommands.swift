@@ -43,8 +43,25 @@ enum StyleLayerCommands {
             layers.insert(layer, at: index)
             changedLayer = layer
         case "style layers add-adjustment":
+            let preset: LocalMaskBrushPreset?
+            if let rawPreset = command["preset"] {
+                guard let parsed = LocalMaskBrushPreset(rawValue: rawPreset) else {
+                    let allowed = LocalMaskBrushPreset.allCases.map(\.rawValue).joined(separator: ", ")
+                    throw CLIError.usage("Unknown brush preset '\(rawPreset)'. Choose from \(allowed).")
+                }
+                preset = parsed
+            } else {
+                preset = nil
+            }
             let rawName = command["name"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let name = rawName.isEmpty ? "Adjustment Brush" : rawName
+            let name: String
+            if !rawName.isEmpty {
+                name = rawName
+            } else if let preset {
+                name = StyleStackEditing.uniqueLayerName(base: "\(preset.title) Mask", in: layers)
+            } else {
+                name = "Adjustment Brush"
+            }
             let rawMask = command["mask"] ?? StyleMaskMode.brush.rawValue
             var smartConfig: SmartMaskConfig?
             let mask: StyleMaskMode
@@ -67,15 +84,18 @@ enum StyleLayerCommands {
             }
             let strength = try command.number(command["strength"] ?? "1", in: 0...1, label: "strength")
             let index = try command.integer(command["at"] ?? String(layers.count), in: 0...layers.count, label: "at")
-            var adjustments = PictureAdjustments()
+            var adjustments = preset?.adjustments ?? PictureAdjustments()
             if let rawAdjustments = command["adjustments"] {
                 let data = Data(rawAdjustments.utf8)
                 guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                     throw CLIError.usage("Adjustments must be a JSON object.")
                 }
-                adjustments = try EditRecipe.updatingPicture(PictureAdjustments(), with: object)
+                adjustments = try EditRecipe.updatingPicture(adjustments, with: object)
                 guard adjustments.vignette == 0 else {
                     throw CLIError.usage("Vignette applies to the whole cropped frame and cannot be set on an adjustment layer.")
+                }
+                guard !adjustments.hasDepthEffects else {
+                    throw CLIError.usage("Depth effects apply to the whole frame and cannot be set on an adjustment layer.")
                 }
             }
             var layer = StyleLayerDecision.adjustmentBrush(

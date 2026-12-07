@@ -306,8 +306,8 @@ struct AdjustmentBrushTests {
         #expect(!StyleStackEditing.summary(neutralLayer).contains("No style"))
 
         let previewID = UUID()
-        // While actively brushing an adjustment layer, hovering a style tile is a no-op so it never
-        // contradicts the brush guard or wipes the adjustment layer.
+        // While actively brushing an adjustment layer, hovering a style tile auditions that style
+        // inside the mask while preserving existing local adjustments (hybrid preview).
         let auditionedWhileBrushing = StyleStackEditing.audition(
             key: StockLook.warm.rawValue,
             name: "Warm",
@@ -315,7 +315,22 @@ struct AdjustmentBrushTests {
             brushTarget: brushLayer.id,
             in: [brushLayer]
         )
-        #expect(auditionedWhileBrushing == [brushLayer])
+        #expect(auditionedWhileBrushing.count == 1)
+        #expect(auditionedWhileBrushing[0].styleKey == StockLook.warm.rawValue)
+        #expect(auditionedWhileBrushing[0].adjustments == brushLayer.adjustments)
+        #expect(auditionedWhileBrushing[0].isHybrid)
+
+        // Hovering Original while brushing a hybrid adjustment layer clears its style/texture while keeping adjustments.
+        let originalWhileBrushing = StyleStackEditing.audition(
+            key: nil,
+            name: "Original",
+            previewID: previewID,
+            brushTarget: brushLayer.id,
+            in: auditionedWhileBrushing
+        )
+        #expect(originalWhileBrushing.count == 1)
+        #expect(originalWhileBrushing[0].styleKey == nil && originalWhileBrushing[0].texture == nil)
+        #expect(originalWhileBrushing[0].adjustments == brushLayer.adjustments && originalWhileBrushing[0].enabled)
 
         // When not actively brushing (`brushTarget: nil`), auditioning still preserves the adjustment layer.
         let auditioned = StyleStackEditing.audition(
@@ -791,32 +806,46 @@ struct AdjustmentBrushTests {
         #expect(promoted.styleLayers.count == 2)
         #expect(promoted.styleLayers[1].styleKey == customKey)
 
-        // 8e. StyleStackEditing.assign refuses to turn an adjustment layer into a hybrid layer.
+        // 8e. StyleStackEditing.assign upgrades an adjustment layer into a hybrid layer while preserving adjustments.
         var stack = [StyleLayerDecision.adjustmentBrush(name: "Adj", adjustments: PictureAdjustments())]
         let assigned = StyleStackEditing.assign(key: StockLook.warm.rawValue, name: "Warm", toLayer: stack[0].id, in: &stack)
-        #expect(!assigned)
-        #expect(stack[0].styleKey == nil && stack[0].isAdjustmentLayer)
+        #expect(assigned)
+        #expect(stack[0].styleKey == StockLook.warm.rawValue && stack[0].isAdjustmentLayer && stack[0].isHybrid)
+        #expect(stack[0].name == "Adj")
     }
 
-    @Test(.fastTest) func rejectsHybridAdjustmentLayersAndOutOfBoundsScalarsInRecipesAndWorkflows() throws {
+    @Test(.fastTest) func allowsHybridLayersAndRejectsOutOfBoundsVignetteAndDepthInRecipesAndWorkflows() throws {
+        var validAdj = PictureAdjustments()
+        validAdj.exposure = 0.35
+
         var hybridStyleGrade = Grade()
         hybridStyleGrade.styleLayers = [
-            StyleLayerDecision(name: "Hybrid", styleKey: StockLook.warm.rawValue, adjustments: PictureAdjustments())
+            StyleLayerDecision(name: "Hybrid", styleKey: StockLook.warm.rawValue, adjustments: validAdj)
         ]
         #expect(hybridStyleGrade.styleLayers[0].isHybrid)
-        #expect(throws: LuttyError.self) {
-            _ = try PortableEditRecipe(name: "Hybrid", grade: hybridStyleGrade, groups: [.styles])
-        }
+        try hybridStyleGrade.styleLayers[0].validateAdjustmentLayer()
+        let hybridRecipe = try PortableEditRecipe(name: "Hybrid", grade: hybridStyleGrade, groups: [.styles])
+        let decodedHybridRecipe = try JSONDecoder().decode(
+            PortableEditRecipe.self,
+            from: JSONEncoder().encode(hybridRecipe)
+        )
+        let appliedHybrid = try decodedHybridRecipe.applying(to: Grade(), groups: [.styles], availableStyles: [:])
+        #expect(appliedHybrid.styleLayers.count == 1)
+        #expect(appliedHybrid.styleLayers[0].styleKey == StockLook.warm.rawValue)
+        #expect(appliedHybrid.styleLayers[0].adjustments == validAdj)
 
         var hybridTextureGrade = Grade()
         hybridTextureGrade.styleLayers = [
-            StyleLayerDecision(name: "HybridTex", texture: StyleTexture(glow: 0.4), adjustments: PictureAdjustments())
+            StyleLayerDecision(name: "HybridTex", texture: StyleTexture(glow: 0.4), adjustments: validAdj)
         ]
         #expect(hybridTextureGrade.styleLayers[0].isHybrid)
-        #expect(throws: LuttyError.self) {
-            _ = try PortableEditRecipe(name: "HybridTex", grade: hybridTextureGrade, groups: [.styles])
-        }
+        try hybridTextureGrade.styleLayers[0].validateAdjustmentLayer()
+        let hybridTexRecipe = try PortableEditRecipe(name: "HybridTex", grade: hybridTextureGrade, groups: [.styles])
+        let appliedHybridTex = try hybridTexRecipe.applying(to: Grade(), groups: [.styles], availableStyles: [:])
+        #expect(appliedHybridTex.styleLayers[0].texture == StyleTexture(glow: 0.4))
+        #expect(appliedHybridTex.styleLayers[0].adjustments == validAdj)
 
+        // Out-of-bounds scalars, non-zero vignette, and depth effects on adjustment layers are still rejected.
         var outOfBoundsAdj = PictureAdjustments()
         outOfBoundsAdj.exposure = 6.0
         #expect(!outOfBoundsAdj.hasValidBounds)
@@ -828,12 +857,17 @@ struct AdjustmentBrushTests {
             _ = try PortableEditRecipe(name: "OOB", grade: outOfBoundsGrade, groups: [.styles])
         }
 
-        // Decode-level hybrid & out-of-bounds rejection in AutomationWorkflow.validate().
+        var depthAdj = PictureAdjustments()
+        depthAdj.depth = DepthAdjustments(blur: LensBlurSettings(amount: 0.5))
+        let depthLayer = StyleLayerDecision(name: "DepthAdj", styleKey: StockLook.warm.rawValue, adjustments: depthAdj)
+        #expect(throws: LuttyError.self) { try depthLayer.validateAdjustmentLayer() }
+
+        // Hybrid layer validates and replays cleanly in AutomationWorkflow.
         let hybridWorkflowJSON = """
         {
           "id": "\(UUID().uuidString)",
           "version": 12,
-          "name": "Bad Hybrid",
+          "name": "Valid Hybrid",
           "steps": [{
             "id": "\(UUID().uuidString)",
             "title": "Hybrid",
@@ -841,12 +875,13 @@ struct AdjustmentBrushTests {
             "styles": {
               "upserts": [{
                 "id": "\(UUID().uuidString)",
-                "name": "Bad",
+                "name": "Hybrid",
                 "styleKey": "warm",
-                "strength": 1,
+                "strength": 0.8,
                 "enabled": true,
                 "mask": "whole",
                 "strokes": [],
+                "texture": {"glow": 0.25, "grain": 0.2},
                 "adjustments": {"exposure": 0.2}
               }],
               "removes": []
@@ -855,7 +890,13 @@ struct AdjustmentBrushTests {
         }
         """
         let hybridWorkflow = try JSONDecoder().decode(AutomationWorkflow.self, from: Data(hybridWorkflowJSON.utf8))
-        #expect(throws: LuttyError.self) { try hybridWorkflow.validate() }
+        try hybridWorkflow.validate()
+        let replayedHybrid = try hybridWorkflow.prepared(availableStyles: [:]).apply(to: Grade(), isVideo: false)
+        #expect(replayedHybrid.styleLayers.count == 1)
+        #expect(replayedHybrid.styleLayers[0].isHybrid)
+        #expect(replayedHybrid.styleLayers[0].styleKey == "warm")
+        #expect(replayedHybrid.styleLayers[0].adjustments?.exposure == 0.2)
+        #expect(replayedHybrid.styleLayers[0].texture?.glow == 0.25)
 
         let oobWorkflowJSON = """
         {
@@ -883,6 +924,179 @@ struct AdjustmentBrushTests {
         """
         let oobWorkflow = try JSONDecoder().decode(AutomationWorkflow.self, from: Data(oobWorkflowJSON.utf8))
         #expect(throws: LuttyError.self) { try oobWorkflow.validate() }
+    }
+
+    @Test(.fastTest) func hybridLocalMaskRenderingStrengthSmartPairSceneBloomAndExportParity() async throws {
+        let engine = GradeEngine()
+        let width = 64
+        let height = 36
+        let base = SIMD3<Float>(0.42, 0.40, 0.38)
+        let source = makeUniformImage(base, width: width, height: height)
+        let resolve: (String) -> Cube? = { StockLook(rawValue: $0).map(Cube.init(stock:)) }
+
+        var localAdj = PictureAdjustments()
+        localAdj.exposure = 0.6
+        localAdj.saturation = 0.25
+
+        // 1. Whole-frame hybrid combines adjustments + style + texture and scales smoothly with strength.
+        let adjOnly = StyleLayerDecision(name: "Adj", adjustments: localAdj)
+        let styleOnly = StyleLayerDecision(name: "Warm", styleKey: StockLook.warm.rawValue)
+        let hybridFull = StyleLayerDecision(
+            name: "Hybrid",
+            styleKey: StockLook.warm.rawValue,
+            strength: 1.0,
+            texture: StyleTexture(grain: 0.4),
+            adjustments: localAdj
+        )
+        let hybridHalf = StyleLayerDecision(
+            name: "HybridHalf",
+            styleKey: StockLook.warm.rawValue,
+            strength: 0.5,
+            texture: StyleTexture(grain: 0.4),
+            adjustments: localAdj
+        )
+        let hybridZero = StyleLayerDecision(
+            name: "HybridZero",
+            styleKey: StockLook.warm.rawValue,
+            strength: 0.0,
+            texture: StyleTexture(grain: 0.4),
+            adjustments: localAdj
+        )
+
+        let pAdjOnly = readFloatPixel(engine.applyStyleLayers(source, layers: [adjOnly], resolve: resolve), x: 32, y: 18, engine: engine)
+        let pStyleOnly = readFloatPixel(engine.applyStyleLayers(source, layers: [styleOnly], resolve: resolve), x: 32, y: 18, engine: engine)
+        let fullResult = engine.applyStyleLayers(source, layers: [hybridFull], bloomsFromSceneLight: false, resolve: resolve)
+        let halfResult = engine.applyStyleLayers(source, layers: [hybridHalf], bloomsFromSceneLight: false, resolve: resolve)
+        let zeroResult = engine.applyStyleLayers(source, layers: [hybridZero], bloomsFromSceneLight: false, resolve: resolve)
+        let pHybridFull = readFloatPixel(fullResult.image, x: 32, y: 18, engine: engine)
+        let pHybridHalf = readFloatPixel(halfResult.image, x: 32, y: 18, engine: engine)
+        let pHybridZero = readFloatPixel(zeroResult.image, x: 32, y: 18, engine: engine)
+
+        #expect(simd_reduce_max(simd_abs(pHybridFull - pAdjOnly)) > 0.02)
+        #expect(simd_reduce_max(simd_abs(pHybridFull - pStyleOnly)) > 0.05)
+        #expect(simd_reduce_max(simd_abs(pHybridZero - base)) < 1e-5)
+        let expectedHalf = base + (pHybridFull - base) * 0.5
+        #expect(simd_reduce_max(simd_abs(pHybridHalf - expectedHalf)) < 0.002)
+        #expect(fullResult.grain != nil && halfResult.grain != nil && zeroResult.grain == nil)
+
+        // 2. Brush-masked hybrid edits inside the stroke and leaves outside untouched (0 diff).
+        let stroke = StyleBrushStroke(points: [StyleMaskPoint(x: 0.25, y: 0.25)], radius: 0.24, hardness: 1.0)
+        let brushedHybrid = StyleLayerDecision(
+            name: "Brushed Hybrid",
+            styleKey: StockLook.warm.rawValue,
+            strength: 0.85,
+            mask: .brush,
+            strokes: [stroke],
+            adjustments: localAdj
+        )
+        let brushedRendered = engine.applyStyleLayers(source, layers: [brushedHybrid], resolve: resolve)
+        let brushedInside = readFloatPixel(brushedRendered, x: 16, y: 9, engine: engine)
+        let brushedOutside = readFloatPixel(brushedRendered, x: 52, y: 28, engine: engine)
+        #expect(simd_reduce_max(simd_abs(brushedInside - base)) > 0.1)
+        #expect(simd_reduce_max(simd_abs(brushedOutside - base)) == 0)
+
+        // 3. Complementary inverted smart-mask pair with hybrid layers.
+        var mattePixels = [UInt8](repeating: 0, count: width * height)
+        for y in 0..<height {
+            for x in 0..<(width / 2) {
+                mattePixels[y * width + x] = 255
+            }
+        }
+        let matteImage = try #require(SmartMatteResult.makeGray8Image(pixels: mattePixels, width: width, height: height))
+        let subjectConfig = SmartMaskConfig(kind: .subject)
+        let bgConfig = SmartMaskConfig(kind: .subject, refinement: SmartMaskRefinement(invert: true))
+        var mattes = SmartMatteSet()
+        mattes.insert(SmartMatte(key: "half", image: matteImage, instanceCount: 1, coverage: 0.5), for: subjectConfig.identity)
+
+        var bgAdj = PictureAdjustments()
+        bgAdj.exposure = -0.5
+        let fgHybrid = StyleLayerDecision(
+            name: "FG Hybrid",
+            styleKey: StockLook.warm.rawValue,
+            strength: 0.9,
+            mask: .smart,
+            smartMask: subjectConfig,
+            adjustments: localAdj
+        )
+        let bgHybrid = StyleLayerDecision(
+            name: "BG Hybrid",
+            styleKey: StockLook.cool.rawValue,
+            strength: 0.8,
+            mask: .smart,
+            smartMask: bgConfig,
+            adjustments: bgAdj
+        )
+        #expect(GradeEngine.areComplementarySmartPair(fgHybrid, bgHybrid))
+        let paired = engine.applyStyleLayers(source, layers: [fgHybrid, bgHybrid], mattes: mattes, resolve: resolve)
+        let soloFG = engine.applyStyleLayers(source, layers: [fgHybrid], mattes: mattes, resolve: resolve)
+        let soloBG = engine.applyStyleLayers(source, layers: [bgHybrid], mattes: mattes, resolve: resolve)
+        #expect(simd_reduce_max(simd_abs(
+            readFloatPixel(paired, x: 10, y: 18, engine: engine) -
+            readFloatPixel(soloFG, x: 10, y: 18, engine: engine)
+        )) < 0.002)
+        #expect(simd_reduce_max(simd_abs(
+            readFloatPixel(paired, x: 54, y: 18, engine: engine) -
+            readFloatPixel(soloBG, x: 54, y: 18, engine: engine)
+        )) < 0.002)
+
+        // 4. sceneBloom evaluates on a hybrid layer with adjustments + texture even when styleKey is nil.
+        var bloomGrade = Grade()
+        bloomGrade.input = .slog3Cine
+        bloomGrade.autoMode = .off
+        bloomGrade.styleLayers = [
+            StyleLayerDecision(
+                name: "Glow Adj",
+                styleKey: nil,
+                strength: 0.9,
+                texture: StyleTexture(glow: 0.8),
+                adjustments: localAdj
+            )
+        ]
+        let brightScene = makeUniformImage(SIMD3(0.95, 0.95, 0.95), width: width, height: height)
+        let sceneBloom = engine.sceneBloom(
+            brightScene,
+            with: bloomGrade,
+            auto: nil,
+            at: nil,
+            referenceBounds: brightScene.extent,
+            resolve: resolve
+        )
+        #expect(sceneBloom != nil)
+        #expect(bloomGrade.hasActiveSceneBloom)
+
+        // 5. Preview vs Export parity on a 64×36 still with a brushed hybrid layer.
+        let dir = FileManager.default.temporaryDirectory.appending(path: "lutty-hybrid-still-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sourceURL = dir.appending(path: "source.png")
+        try writeSyntheticPNG(to: sourceURL, image: source, engine: engine)
+
+        var exportGrade = Grade()
+        exportGrade.autoMode = .off
+        exportGrade.styleLayers = [brushedHybrid]
+
+        let opened = try engine.openStill(sourceURL)
+        let preview = engine.render(opened, with: exportGrade)
+        let exportedURL = dir.appending(path: "exported.png")
+        try await ProductionExport.run(
+            source: sourceURL,
+            grade: exportGrade,
+            destination: exportedURL,
+            preset: "custom",
+            aspect: "keep",
+            includeLocation: false,
+            settings: ["format": "png"]
+        )
+        let exported = try engine.openStill(exportedURL)
+        #expect(simd_reduce_max(simd_abs(
+            readFloatPixel(preview, x: 16, y: 9, engine: engine) -
+            readFloatPixel(exported, x: 16, y: 9, engine: engine)
+        )) < 0.015)
+        #expect(simd_reduce_max(simd_abs(
+            readFloatPixel(preview, x: 52, y: 28, engine: engine) -
+            readFloatPixel(exported, x: 52, y: 28, engine: engine)
+        )) < 0.015)
     }
 
     @Test(.fastTest) func negativeP3TonalRGBIsMonotoneInKForGPUAndReference() {

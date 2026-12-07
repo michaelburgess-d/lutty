@@ -1593,30 +1593,29 @@ def adjustment_brushes(cli, root):
         expected=("E_USAGE", 2),
     )
 
-    # Hybrid layer rejection: LUT layer cannot receive adjustments; adjustment layer cannot receive styleKey or texture.
+    # Hybrid layers (Plan 105): a single layer can hold adjustments, styleKey, and texture together,
+    # and add-adjustment accepts migrated Local Mask Brush Presets (--preset).
     lut_added = cli.call("style", "layers", "add", "warm")
     lut_layer_id = lut_added["layer"]["id"]
-    cli.call(
+    hybrid_from_lut = cli.call(
         "style", "layers", "set", lut_layer_id,
         json.dumps({"adjustments": {"exposure": 0.2}}),
-        expected=("E_USAGE", 2),
     )
+    assert hybrid_from_lut["layer"]["styleKey"] == "warm"
+    assert abs(hybrid_from_lut["layer"]["adjustments"]["exposure"] - 0.2) < 1e-6
+
+    preset_added = cli.call("style", "layers", "add-adjustment", "--preset", "dodge")
+    preset_layer = preset_added["layer"]
+    assert preset_layer["name"] == "Dodge Mask"
+    assert preset_layer["adjustments"]["exposure"] > 0
+    cli.call("style", "layers", "add-adjustment", "--preset", "unknown-preset", expected=("E_USAGE", 2))
+
     adj_added = cli.call(
         "style", "layers", "add-adjustment",
         "--name", "Undoable Adj",
         "--adjustments", json.dumps({"exposure": 0.3}),
     )
     adj_layer_id = adj_added["layer"]["id"]
-    cli.call(
-        "style", "layers", "set", adj_layer_id,
-        json.dumps({"styleKey": "warm"}),
-        expected=("E_USAGE", 2),
-    )
-    cli.call(
-        "style", "layers", "set", adj_layer_id,
-        json.dumps({"texture": {"glow": 0.3}}),
-        expected=("E_USAGE", 2),
-    )
 
     # add-adjustment undo/redo.
     cli.call("history", "undo")
@@ -1625,6 +1624,21 @@ def adjustment_brushes(cli, root):
     cli.call("history", "redo")
     after_adj_redo = cli.call("style", "layers", "list")["layers"]
     assert any(l["id"] == adj_layer_id for l in after_adj_redo)
+
+    # Adjustment layer can also receive styleKey and texture (hybrid), then clear styleKey while keeping adjustments.
+    hybrid_adj = cli.call(
+        "style", "layers", "set", adj_layer_id,
+        json.dumps({"styleKey": "warm", "texture": {"glow": 0.3}}),
+    )
+    assert hybrid_adj["layer"]["styleKey"] == "warm"
+    assert abs(hybrid_adj["layer"]["texture"]["glow"] - 0.3) < 1e-6
+    assert abs(hybrid_adj["layer"]["adjustments"]["exposure"] - 0.3) < 1e-6
+    cleared_style = cli.call(
+        "style", "layers", "set", adj_layer_id,
+        json.dumps({"styleKey": None}),
+    )
+    assert cleared_style["layer"].get("styleKey") is None
+    assert abs(cleared_style["layer"]["adjustments"]["exposure"] - 0.3) < 1e-6
 
 
 def retouch_brushes(cli, root):

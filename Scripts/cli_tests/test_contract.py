@@ -676,7 +676,7 @@ def models_store(cli, root):
 
 def command_palette(cli, root):
     actions = cli.call("palette", "search", "Go to Picture", "--limit", "1", without_workspace=True)
-    assert actions == [{"id": "action:pictureTab", "kind": "action", "title": "Go to Picture",
+    assert actions == [{"id": "action:pictureTab", "kind": "action", "title": "Go to Styles › Frame",
                         "action": "Run", "enabled": True, "shortcut": "⌘3"}]
     assert cli.call("palette", "search", "", "--limit", "0", without_workspace=True) == []
     controls = cli.call("palette", "search", "warmth", "--limit", "1", without_workspace=True)

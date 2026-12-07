@@ -124,15 +124,16 @@ public struct StyleLayerDecision: Codable, Equatable, Identifiable, Sendable {
 
     public var isAdjustmentLayer: Bool { adjustments != nil }
     public var isHybrid: Bool { adjustments != nil && (styleKey != nil || texture != nil) }
-    public var hasActiveContent: Bool { styleKey != nil || isAdjustmentLayer }
+    public var isLocalMask: Bool { mask != .whole }
+    public var isWholeFrameLook: Bool { mask == .whole }
+    public var hasActiveContent: Bool {
+        styleKey != nil || hasEffectiveAdjustments || isAdjustmentLayer || texture != nil
+    }
     public var hasEffectiveAdjustments: Bool {
         adjustments.map { $0.withoutVignette != PictureAdjustments() } ?? false
     }
 
     public func validateAdjustmentLayer() throws {
-        guard !isHybrid else {
-            throw LuttyError.message("An adjustment layer cannot also carry a creative style or texture.")
-        }
         if let adjustments {
             guard adjustments.hasValidBounds else {
                 throw LuttyError.message("Adjustment layer values are out of range.")
@@ -176,14 +177,15 @@ public enum StyleTileSelection {
     @discardableResult
     public func apply(key: String?, name: String, to layers: inout [StyleLayerDecision]) -> UUID? {
         guard let key else {
-            if self == .only { layers.removeAll() }
+            if self == .only { layers.removeAll { $0.mask == .whole } }
             return nil
         }
         let existing = layers.firstIndex { $0.styleKey == key && $0.mask == .whole }
         if self == .only {
+            let localMasks = layers.filter { $0.mask != .whole }
             var chosen = existing.map { layers[$0] } ?? StyleLayerDecision(name: name, styleKey: key)
             chosen.enabled = true
-            layers = [chosen]
+            layers = [chosen] + localMasks
             return chosen.id
         }
         if let existing {
@@ -191,7 +193,11 @@ public enum StyleTileSelection {
             return layers[existing].id
         }
         let added = StyleLayerDecision(name: name, styleKey: key)
-        layers.append(added)
+        if let firstLocalMask = layers.firstIndex(where: { $0.mask != .whole }) {
+            layers.insert(added, at: firstLocalMask)
+        } else {
+            layers.append(added)
+        }
         return added.id
     }
 }
@@ -354,9 +360,15 @@ extension GradeEngine {
         let effectiveGuide = guideSource ?? source
         let memo = coverageMemo ?? StyleCoverageMemo()
 
-        enum LayerEffect {
-            case adjustments(PictureAdjustments)
-            case style(Cube, StyleTexture?)
+        struct LayerEffect {
+            let adjustments: PictureAdjustments?
+            let style: Cube?
+            let texture: StyleTexture?
+
+            var hasStyleOrTexture: Bool { style != nil || texture != nil }
+            var isStyleOnly: Bool { adjustments == nil && hasStyleOrTexture }
+            var isAdjustmentsOnly: Bool { adjustments != nil && !hasStyleOrTexture }
+            var isHybrid: Bool { adjustments != nil && hasStyleOrTexture }
         }
         struct ActiveEntry {
             let layer: StyleLayerDecision
@@ -368,13 +380,53 @@ extension GradeEngine {
             guard layer.enabled else { return nil }
             let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
             guard strength > 0 else { return nil }
-            if let adjustments = layer.adjustments {
-                let local = adjustments.withoutVignette
-                guard local != PictureAdjustments() else { return nil }
-                return ActiveEntry(layer: layer, strength: strength, effect: .adjustments(local))
+            let local: PictureAdjustments? = layer.adjustments.flatMap { adj in
+                let stripped = adj.withoutVignette
+                return stripped != PictureAdjustments() ? stripped : nil
             }
-            guard let styleKey = layer.styleKey, let style = resolve(styleKey) else { return nil }
-            return ActiveEntry(layer: layer, strength: strength, effect: .style(style, layer.texture))
+            let resolvedStyle = layer.styleKey.flatMap(resolve)
+            let activeTexture: StyleTexture? = (layer.texture?.isActive == true) ? layer.texture : nil
+            guard local != nil || resolvedStyle != nil || activeTexture != nil else { return nil }
+            return ActiveEntry(
+                layer: layer,
+                strength: strength,
+                effect: LayerEffect(adjustments: local, style: resolvedStyle, texture: activeTexture)
+            )
+        }
+
+        func accumulateGrain(
+            _ texture: StyleTexture,
+            strength: Double,
+            extent: CGRect,
+            mask: CIImage?,
+            accumulatedGrain: inout CIImage?
+        ) {
+            let amount = StyleTexture.unit(texture.grain) * strength
+            guard amount > 0 else { return }
+            let field = StyleTexture.constant(amount, extent: extent)
+            let masked = mask.map { StyleTexture.scaled(field, by: $0) } ?? field
+            accumulatedGrain = accumulatedGrain.map { StyleTexture.sum($0, masked) } ?? masked
+        }
+
+        func evaluateHybridOutput(
+            _ entry: ActiveEntry,
+            local: PictureAdjustments,
+            on base: CIImage,
+            mask: CIImage?,
+            accumulatedGrain: inout CIImage?
+        ) -> CIImage {
+            var working = adjustPicture(base, with: local, includeVignette: false)
+            if let style = entry.effect.style {
+                working = style.apply(to: working, strength: 1.0)
+            }
+            if let texture = entry.effect.texture {
+                if !bloomsFromSceneLight {
+                    working = texture.applyBloom(to: working, strength: 1.0, referenceBounds: cropBounds)
+                }
+                accumulateGrain(texture, strength: entry.strength, extent: base.extent, mask: mask,
+                                accumulatedGrain: &accumulatedGrain)
+            }
+            return working
         }
 
         func evaluateEffect(
@@ -383,28 +435,33 @@ extension GradeEngine {
             mask: CIImage?,
             accumulatedGrain: inout CIImage?
         ) -> CIImage {
-            switch entry.effect {
-            case .adjustments(let local):
+            if entry.effect.isStyleOnly {
+                var styled = entry.effect.style?.apply(to: base, strength: entry.strength) ?? base
+                if let texture = entry.effect.texture {
+                    if !bloomsFromSceneLight {
+                        styled = texture.applyBloom(to: styled, strength: entry.strength, referenceBounds: cropBounds)
+                    }
+                    accumulateGrain(texture, strength: entry.strength, extent: base.extent, mask: mask,
+                                    accumulatedGrain: &accumulatedGrain)
+                }
+                return styled
+            }
+            if entry.effect.isAdjustmentsOnly, let local = entry.effect.adjustments {
                 let adjusted = adjustPicture(base, with: local, includeVignette: false)
                 if entry.strength >= 1 {
                     return adjusted
                 }
                 return StyleKernels.apply(StyleKernels.blend, to: base, arguments: [adjusted, entry.strength])
-            case .style(let style, let texture):
-                var styled = style.apply(to: base, strength: entry.strength)
-                if let texture {
-                    if !bloomsFromSceneLight {
-                        styled = texture.applyBloom(to: styled, strength: entry.strength, referenceBounds: cropBounds)
-                    }
-                    let amount = StyleTexture.unit(texture.grain) * entry.strength
-                    if amount > 0 {
-                        let field = StyleTexture.constant(amount, extent: base.extent)
-                        let masked = mask.map { StyleTexture.scaled(field, by: $0) } ?? field
-                        accumulatedGrain = accumulatedGrain.map { StyleTexture.sum($0, masked) } ?? masked
-                    }
-                }
-                return styled
             }
+            if let local = entry.effect.adjustments {
+                let working = evaluateHybridOutput(entry, local: local, on: base, mask: mask,
+                                                   accumulatedGrain: &accumulatedGrain)
+                if entry.strength >= 1 {
+                    return working
+                }
+                return StyleKernels.apply(StyleKernels.blend, to: base, arguments: [working, entry.strength])
+            }
+            return base
         }
 
         func lookupCoverage(for layer: StyleLayerDecision, extent: CGRect) -> StyleLayerCoverage {
@@ -467,8 +524,15 @@ extension GradeEngine {
                 mask = raster
             }
 
-            switch entry.effect {
-            case .adjustments(let local):
+            if entry.effect.isStyleOnly {
+                let styled = evaluateEffect(entry, on: image, mask: mask, accumulatedGrain: &grain)
+                if let mask {
+                    // Extended-range-safe masked blend preserving HDR (> 1) and wide-gamut P3 values.
+                    image = StyleKernels.apply(Self.maskedBlendKernel, to: image, arguments: [styled, mask, 1.0])
+                } else {
+                    image = styled
+                }
+            } else if entry.effect.isAdjustmentsOnly, let local = entry.effect.adjustments {
                 let adjusted = adjustPicture(image, with: local, includeVignette: false)
                 if let mask {
                     image = StyleKernels.apply(Self.maskedBlendKernel, to: image, arguments: [adjusted, mask, entry.strength])
@@ -477,13 +541,15 @@ extension GradeEngine {
                 } else {
                     image = StyleKernels.apply(StyleKernels.blend, to: image, arguments: [adjusted, entry.strength])
                 }
-            case .style:
-                let styled = evaluateEffect(entry, on: image, mask: mask, accumulatedGrain: &grain)
+            } else if let local = entry.effect.adjustments {
+                let working = evaluateHybridOutput(entry, local: local, on: image, mask: mask,
+                                                   accumulatedGrain: &grain)
                 if let mask {
-                    // Extended-range-safe masked blend preserving HDR (> 1) and wide-gamut P3 values.
-                    image = StyleKernels.apply(Self.maskedBlendKernel, to: image, arguments: [styled, mask, 1.0])
+                    image = StyleKernels.apply(Self.maskedBlendKernel, to: image, arguments: [working, mask, entry.strength])
+                } else if entry.strength >= 1 {
+                    image = working
                 } else {
-                    image = styled
+                    image = StyleKernels.apply(StyleKernels.blend, to: image, arguments: [working, entry.strength])
                 }
             }
             index += 1

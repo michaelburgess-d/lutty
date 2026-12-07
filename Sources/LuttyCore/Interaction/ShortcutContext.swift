@@ -154,7 +154,7 @@ public struct ShortcutContext: Equatable, Sendable {
 
     /// Editing tabs (plus Batch) that carry `.asset` when media is selected.
     public static let editingTabPages: Set<String> = [
-        "media", "looks", "picture", "audio", "text", "export", "batch",
+        "media", "looks", "touchup", "picture", "audio", "text", "export", "batch",
     ]
 
     /// Cull mode shortcuts (plan 51).
@@ -231,7 +231,7 @@ public struct ShortcutContext: Equatable, Sendable {
             scopes.insert(.media)
         case "looks":
             scopes.insert(.styles)
-        case "picture":
+        case "picture", "touchup":
             scopes.insert(.picture)
         case "audio":
             scopes.insert(.audio)

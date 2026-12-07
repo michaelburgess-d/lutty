@@ -249,7 +249,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .importStyles: "Import Styles"
         case .mediaTab: "Go to Media"
         case .stylesTab: "Go to Styles"
-        case .pictureTab: "Go to Picture"
+        case .pictureTab: "Go to Styles › Frame"
         case .audioTab: "Go to Audio"
         case .textTab: "Go to Text"
         case .exportTab: "Go to Export"

@@ -174,7 +174,7 @@ struct ProjectModelAndExportTests {
         #expect(!minimalPhoto.isVisible(.generation))
         #expect(!minimalPhoto.isVisible(.batch))
         #expect(!minimalPhoto.isVisible(.workflows))
-        #expect(minimalPhoto.visibleRailPages == ["media", "looks", "picture", "export", "settings", "help"])
+        #expect(minimalPhoto.visibleRailPages == ["media", "looks", "export", "settings", "help"])
 
         let reelWorkflows = ProjectTabPolicy(kind: .reel, overrides: ProjectTabOverrides(enabled: [.workflows]))
         #expect(reelWorkflows.isVisible(.workflows))
@@ -193,16 +193,19 @@ struct ProjectModelAndExportTests {
     @Test func railPagesSubtabsAndPageGuardsFollowPolicy() {
         let mediaEdit = ProjectTabPolicy(kind: .mediaEdit)
         #expect(mediaEdit.visibleRailPages == [
-            "media", "looks", "picture", "audio", "text", "batch", "export", "settings", "help",
+            "media", "looks", "audio", "text", "batch", "export", "settings", "help",
         ])
         #expect(mediaEdit.visibleSubtabs(forRailPage: "media") == [.media, .cull, .generation])
+        #expect(mediaEdit.visibleSubtabs(forRailPage: "looks") == [.styles, .picture])
         #expect(mediaEdit.visibleSubtabs(forRailPage: "batch") == [.batch, .workflows])
         #expect(mediaEdit.visibleSubtabs(forRailPage: "help") == [.help, .updates])
         #expect(mediaEdit.visibleSubtabs(forRailPage: "unify").isEmpty)
-        #expect(mediaEdit.visibleTabsSummary == "Media · Styles · Picture · Audio · Text · Batch · Export")
+        #expect(mediaEdit.visibleTabsSummary == "Media · Styles · Audio · Text · Batch · Export")
         #expect(mediaEdit.composeRailLabel == "Compose")
         #expect(mediaEdit.allowedWorkflowRunScopes == ["current", "selected", "shown"])
         #expect(mediaEdit.isPageAllowed("looks"))
+        #expect(mediaEdit.isPageAllowed("touchup"))
+        #expect(mediaEdit.isPageAllowed("picture"))
         #expect(!mediaEdit.isPageAllowed("record"))
         #expect(!mediaEdit.isPageAllowed("unify"))
         #expect(mediaEdit.fallbackPage(for: "record") == "media")
@@ -210,18 +213,19 @@ struct ProjectModelAndExportTests {
 
         let reel = ProjectTabPolicy(kind: .reel)
         #expect(reel.visibleRailPages == [
-            "media", "looks", "picture", "audio", "text", "unify", "export", "settings", "help",
+            "media", "looks", "audio", "text", "unify", "export", "settings", "help",
         ])
         #expect(reel.visibleSubtabs(forRailPage: "unify") == [.unify])
         #expect(reel.composeRailLabel == "Reel")
         #expect(reel.allowedWorkflowRunScopes == ["unifyReel", "current", "selected"])
         #expect(reel.isPageAllowed("unify"))
+        #expect(reel.isPageAllowed("touchup"))
         #expect(reel.fallbackPage(for: "batch") == "unify")
-        #expect(reel.visibleTabsSummary == "Media · Styles · Picture · Audio · Text · Reel · Export")
+        #expect(reel.visibleTabsSummary == "Media · Styles · Audio · Text · Reel · Export")
 
         let composite = ProjectTabPolicy(kind: .composite)
         #expect(composite.visibleRailPages == [
-            "media", "looks", "picture", "audio", "record", "unify", "export", "settings", "help",
+            "media", "looks", "audio", "record", "unify", "export", "settings", "help",
         ])
         #expect(composite.visibleSubtabs(forRailPage: "record") == [.recordCapture])
         #expect(composite.visibleSubtabs(forRailPage: "unify") == [.composite])
@@ -230,7 +234,8 @@ struct ProjectModelAndExportTests {
         #expect(composite.recordSectionForKind == .capture)
         #expect(composite.allowedWorkflowRunScopes == ["compositeProject", "current", "selected"])
         #expect(composite.isPageAllowed("record"))
-        #expect(composite.visibleTabsSummary == "Media · Styles · Picture · Audio · Record · Composite · Export")
+        #expect(composite.isPageAllowed("touchup"))
+        #expect(composite.visibleTabsSummary == "Media · Styles · Audio · Record · Composite · Export")
 
         let stream = ProjectTabPolicy(kind: .stream)
         #expect(stream.visibleRailPages == ["media", "record", "settings", "help"])
@@ -238,6 +243,7 @@ struct ProjectModelAndExportTests {
         #expect(stream.recordSectionForKind == .stream)
         #expect(stream.allowedWorkflowRunScopes.isEmpty)
         #expect(!stream.isPageAllowed("export"))
+        #expect(!stream.isPageAllowed("touchup"))
         #expect(stream.fallbackPage(for: "export") == "record")
         #expect(stream.recordRailLabel == "Stream")
         #expect(stream.visibleTabsSummary == "Media · Stream")
@@ -246,6 +252,9 @@ struct ProjectModelAndExportTests {
     @Test func projectTabNamesMatchWorkspaceSurfaceNaming() {
         #expect(ProjectTab.styles.automationPageName == "looks")
         #expect(ProjectTab.styles.railPageName == "looks")
+        #expect(ProjectTab.picture.automationPageName == "picture")
+        #expect(ProjectTab.picture.railPageName == "looks")
+        #expect(ProjectTab.picture.displayTitle == "Frame")
         #expect(ProjectTab.recordCapture.automationPageName == "record")
         #expect(ProjectTab.recordStream.railPageName == "record")
         #expect(ProjectTab.composite.automationPageName == "unify")
@@ -254,7 +263,7 @@ struct ProjectModelAndExportTests {
         #expect(ProjectTab.updates.railPageName == "help")
         for tab in ProjectTab.allCases {
             #expect(!tab.displayTitle.isEmpty)
-            #expect(["media", "looks", "picture", "audio", "text", "record", "unify",
+            #expect(["media", "looks", "audio", "text", "record", "unify",
                      "batch", "export", "settings", "help"].contains(tab.railPageName))
         }
     }

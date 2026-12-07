@@ -572,7 +572,7 @@ struct WorkspaceState: Codable {
     func multiPreview(in size: CGSize, singleCanvasToolActive: Bool = false) -> (MultiPreviewLayout, [String])? {
         let preferences = view.layoutPreferences
         let files = multiPreviewFiles
-        let pictureEditing = view.page == "picture" && current != nil
+        let pictureEditing = (view.page == "picture" || view.page == "touchup") && current != nil
         guard WorkspaceSurface.resolved(page: view.page) == .stage,
               MultiPreviewLayout.isEffective(arrangement: preferences.arrangement, fileCount: files.count,
                                              singleCanvasToolActive: singleCanvasToolActive || pictureEditing,

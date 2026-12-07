@@ -271,6 +271,10 @@ struct PaletteIndexTests {
         #expect(index.search("privacy settings").first?.id == "setting:privacySettings")
         #expect(PaletteDestination.privacySettings.pageName == "settings")
         #expect(PaletteDestination.privacySettings.unavailableReason(hasSelection: false, isVideo: false, hasFolder: false) == nil)
+        #expect(PaletteDestination.retouch.pageName == "touchup")
+        #expect(PaletteDestination.cropPresets.pageName == "picture")
+        #expect(PaletteDestination.stabilisation.pageName == "picture")
+        #expect(ShortcutAction.pictureTab.title == "Go to Styles › Frame")
     }
 
     @Test func sharedIndexHasUniqueIDsAcrossAllRegistryKindsAndSearchSettingsParity() throws {

@@ -69,4 +69,43 @@ struct StyleStackUXTests {
         #expect(stack[0].name == "Custom Saved Name")
         #expect(stack.first(where: { $0.id == brushID })?.name == "Cool Brush")
     }
+
+    @Test func baseLookAndLocalMaskHelpersClearStyleAndHybridSummary() {
+        var adj = PictureAdjustments()
+        adj.exposure = 0.4
+        let base1 = StyleLayerDecision(name: "Warm", styleKey: "warm")
+        var smart = StyleLayerDecision(
+            name: "Subject Hybrid",
+            styleKey: "cool",
+            strength: 0.8,
+            mask: .smart,
+            texture: StyleTexture(glow: 0.3),
+            smartMask: SmartMaskConfig(kind: .subject),
+            adjustments: adj
+        )
+        let stroke = StyleBrushStroke(points: [StyleMaskPoint(x: 0.5, y: 0.5)], radius: 0.1)
+        let brush = StyleLayerDecision(
+            name: "Dodge Mask",
+            styleKey: nil,
+            mask: .brush,
+            strokes: [stroke],
+            adjustments: adj
+        )
+        var stack = [base1, smart, brush]
+
+        #expect(StyleStackEditing.baseLookLayers(in: stack).map(\.id) == [base1.id])
+        #expect(StyleStackEditing.localMaskLayers(in: stack).map(\.id) == [smart.id, brush.id])
+        #expect(StyleStackEditing.summary(smart) == "80%, Style + Adjustments, Subject")
+
+        // Assigning a style to an adjustment brush makes it hybrid while preserving adjustments & strokes.
+        #expect(StyleStackEditing.assign(key: "warm", name: "Warm", toLayer: brush.id, in: &stack))
+        #expect(stack[2].isHybrid && stack[2].styleKey == "warm" && stack[2].adjustments == adj && stack[2].strokes == [stroke])
+
+        // clearStyle removes styleKey and texture while keeping mask, smartMask, strokes, and adjustments.
+        #expect(StyleStackEditing.clearStyle(onLayer: smart.id, in: &stack))
+        smart = stack[1]
+        #expect(smart.styleKey == nil && smart.texture == nil)
+        #expect(smart.mask == .smart && smart.smartMask?.kind == .subject && smart.adjustments == adj)
+        #expect(!StyleStackEditing.clearStyle(onLayer: UUID(), in: &stack))
+    }
 }
