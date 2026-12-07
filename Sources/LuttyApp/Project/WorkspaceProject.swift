@@ -578,12 +578,13 @@ extension Workspace {
     }
 
     private func batchApplyKind(fromProjectValue value: String) -> BatchApplyKind {
-        if let parsed = BatchApplyKind(rawValue: value) { return parsed }
+        if let parsed = BatchApplyKind(rawValue: value), parsed != .workflow { return parsed }
         switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "enhance": return .enhance
         case "copiededits", "copied edits", "copied-edits": return .copiedEdits
         case "recipe": return .recipe
-        case "workflow": return .workflow
+        case "match": return .match
+        case "workflow": return .enhance
         default: return .enhance
         }
     }
@@ -593,7 +594,8 @@ extension Workspace {
         case .enhance: "enhance"
         case .copiedEdits: "copiedEdits"
         case .recipe: "recipe"
-        case .workflow: "workflow"
+        case .match: "match"
+        case .workflow: "enhance"
         }
     }
 
@@ -1532,6 +1534,7 @@ extension Workspace {
         batchPhotoIncludeMetadata = settings.includeMetadata
         batchPhotoStripGPS = settings.stripGPS
         exportLocation = !settings.stripGPS
+        batchCarouselOptions.includeLocation = !settings.stripGPS
         exportDPI = settings.dpi
         batchPhotoDPI = settings.dpi
         if let frame = CarouselFrame(rawValue: settings.carouselFrame) {
@@ -1577,7 +1580,7 @@ extension Workspace {
         configuration.mediaEdit.aspect = exportAspect.rawValue
         configuration.mediaEdit.fillMode = exportFill.rawValue
         configuration.mediaEdit.includeMetadata = exportIncludeMetadata
-        configuration.mediaEdit.stripGPS = batchPhotoStripGPS
+        configuration.mediaEdit.stripGPS = !exportLocation
         configuration.mediaEdit.dpi = exportDPI ?? batchPhotoDPI
         configuration.mediaEdit.carouselFrame = batchCarouselOptions.frame.rawValue
         configuration.mediaEdit.carouselUseGridOrder = batchCarouselUseGridOrder

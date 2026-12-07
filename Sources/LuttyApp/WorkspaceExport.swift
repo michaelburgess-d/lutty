@@ -2139,6 +2139,8 @@ extension Workspace {
                 statusForModel: statusLookup,
                 isOffline: models.isOffline
             )
+        case .match:
+            return .ready
         case .workflow:
             guard let wf = automation.batchWorkflow else { return .ready }
             return ModelPreflight.evaluateWorkflow(

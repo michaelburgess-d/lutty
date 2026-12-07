@@ -1578,8 +1578,15 @@ final class Workspace: ObservableObject {
             }
         }
     }
-    /// What Batch's Apply section commits to the selection. Choosing a Batch workflow elsewhere shows Workflow.
+    /// What Batch's Apply section commits to the target scope (Plan 116).
     @Published var batchApplyKind = BatchApplyKind.enhance
+    @Published var batchTargetScope: BatchTargetScope = .selected
+    @Published var batchCopiedEditGroups: Set<RecipeGroup> = PortableEditRecipe.defaultCopyGroups
+    @Published var batchMatchSubMode: BatchMatchSubMode = .colour
+    /// Explicit user override for `Export › Carousel` (`Split Panorama` vs `Multi-Slide`); nil auto-adapts to scope.
+    @Published var carouselDeliveryModeOverride: CarouselDeliveryMode? = nil
+    /// Source frame used by `poster-frame` preset when `grade.reelCover != nil` (Plan 117).
+    @Published var posterFrameSource: PosterFrameSource = .playhead
     var batchWorkflowWatch: AnyCancellable?
     var workflowGraphWatch: AnyCancellable?
     var workflowDryRunTask: Task<Void, Never>? {
@@ -2391,12 +2398,8 @@ final class Workspace: ObservableObject {
                     self.requestViewerRedraw()
                 }
             }
-        // Workflows' "Use in Batch" sets the Batch workflow, so Batch's Apply picker shows Workflow.
-        batchWorkflowWatch = automation.$batchWorkflowID.dropFirst().removeDuplicates()
-            .sink { [weak self] id in
-                guard id != nil else { return }
-                MainActor.assumeIsolated { self?.batchApplyKind = .workflow }
-            }
+        // Plan 116: Workflows no longer hijacks Batch's Apply picker.
+        batchWorkflowWatch = nil
         workflowGraphWatch = Publishers.MergeMany([
             automation.$viewMode.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             automation.$batchViewMode.dropFirst().map { _ in () }.eraseToAnyPublisher(),

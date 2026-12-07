@@ -372,6 +372,9 @@ extension Workspace {
             }
             return BatchApplyTargetSummary(eligible: targets, skippedCount: 0, skipSummary: nil, tooltipNote: nil, hiddenCount: hidden)
 
+        case .match:
+            return BatchApplyTargetSummary(eligible: targets, skippedCount: 0, skipSummary: nil, tooltipNote: nil, hiddenCount: hidden)
+
         case .workflow:
             if let wf = automation.batchWorkflow, !wf.hasBranchingGraph && wf.requiresVideo {
                 let eligible = targets.filter(GradeEngine.isVideo)
@@ -406,6 +409,8 @@ extension Workspace {
                 autoFocusDepthForeground: workflow.batchAutoFocusDepth,
                 objectMaskHandling: workflow.batchObjectMaskHandling
             )
+        case .match:
+            break
         case .workflow:
             guard let wf = automation.batchWorkflow else { return }
             BatchApplySessionStore.shared.recordBatchWorkflowRunStarted(workflowID: wf.id, workflowName: wf.name)

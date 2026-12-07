@@ -10,14 +10,19 @@ enum BatchApplyKind: String, CaseIterable {
     case copiedEdits = "Copied Edits"
     /// A saved recipe through `applySavedRecipe`. CLI: `edit recipe --recipe-file PATH --scope selection [--groups]`.
     case recipe = "Recipe"
-    /// A saved workflow through `runAutomation`. CLI: `automation preview|apply WORKFLOW --saved --scope selection`.
+    /// Match Colour (Shot Match) or Audio (Match Audio) across target files (Plan 116).
+    case match = "Match"
+    /// Legacy case retained temporarily during Wave 2 split; removed in Wave 3.
     case workflow = "Workflow"
+
+    static let visibleCases: [BatchApplyKind] = [.enhance, .copiedEdits, .recipe, .match]
 
     var tooltipDetail: String {
         switch self {
         case .enhance: "Enhance — auto-correct each file on its own."
         case .copiedEdits: "Copied Edits — paste the edits you copied from one file."
         case .recipe: "Recipe — apply a saved edit snapshot."
+        case .match: "Match — match colour (Shot Match) or audio levels across target files."
         case .workflow: "Workflow — run recorded steps."
         }
     }
@@ -50,6 +55,8 @@ private enum BatchApplyHelper {
             workspace.workflow.batchRecipe == nil
                 ? "Choose a recipe, or save one from the current file."
                 : (workspace.workflow.batchRecipeGroups.isEmpty ? "Tick at least one group." : nil)
+        case .match:
+            nil
         case .workflow:
             workspace.automation.batchWorkflow == nil
                 ? "Choose a saved workflow."
@@ -61,6 +68,7 @@ private enum BatchApplyHelper {
         case .copiedEdits: "Select another file besides the copy source to paste onto."
         case .enhance: "No selected files have Enhance steps enabled in Settings."
         case .recipe: "No selected files are compatible with the ticked recipe groups."
+        case .match: "Select files to match."
         case .workflow: "No selected files are compatible with this workflow."
         }
         return .firstBlocker([
@@ -129,6 +137,7 @@ struct BatchPrimaryActionHeader: View {
         case .enhance: "Enhance"
         case .copiedEdits: "Copied Edits"
         case .recipe: workspace.workflow.batchRecipe.map { "Recipe: \($0.name)" } ?? "Recipe"
+        case .match: "Match"
         case .workflow: automation.batchWorkflow.map { "Workflow: \($0.name)" } ?? "Workflow"
         }
         var line = "\(what) on \(eligible) \(fileWord)"
@@ -295,6 +304,7 @@ struct BatchPanel: View {
         case .enhance: "Enhance"
         case .copiedEdits: "Copied Edits"
         case .recipe: workspace.workflow.batchRecipe.map { "Recipe: \($0.name)" } ?? "Recipe"
+        case .match: "Match"
         case .workflow: automation.batchWorkflow.map { "Workflow: \($0.name)" } ?? "Workflow"
         }
     }
@@ -668,6 +678,7 @@ struct BatchPanel: View {
                     }
                 }
             }
+        case .match: EmptyView()
         case .workflow: workflowControls
         }
 
