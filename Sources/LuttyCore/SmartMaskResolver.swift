@@ -20,6 +20,7 @@ public actor SmartMaskResolver {
     private let provider: any SmartMatteProvider
     private let samProvider: SAM2MatteProvider
     private let imageIOProvider: ImageIOMatteProvider
+    private let objectDetectionEngine: ObjectDetectionEngine
     private let cache: AnalysisCache?
     private let scheduler: AnalysisScheduler
     private let memoryCache: NSCache<NSString, SmartMatte>
@@ -30,11 +31,13 @@ public actor SmartMaskResolver {
         samProvider: SAM2MatteProvider = .live,
         imageIOProvider: ImageIOMatteProvider = ImageIOMatteProvider(),
         cache: AnalysisCache? = .shared,
-        scheduler: AnalysisScheduler = .shared
+        scheduler: AnalysisScheduler = .shared,
+        objectDetectionEngine: ObjectDetectionEngine = .live
     ) {
         self.provider = provider
         self.samProvider = samProvider
         self.imageIOProvider = imageIOProvider
+        self.objectDetectionEngine = objectDetectionEngine
         self.cache = cache
         self.scheduler = scheduler
         let mem = NSCache<NSString, SmartMatte>()
@@ -157,6 +160,12 @@ public actor SmartMaskResolver {
         if config.kind == .click && config.prompts.isEmpty {
             throw LuttyError.message("Click mask requires at least one point or box prompt.")
         }
+        if config.kind == .object {
+            guard let objectTrack = config.objectTrack, !objectTrack.keyframes.isEmpty else {
+                throw LuttyError.message("Object mask requires an objectTrack with at least one keyframe.")
+            }
+            try objectTrack.validate()
+        }
         let prepared = try await buildCacheKey(for: config, source: source, grade: grade)
         let digest = prepared.key.digest
 
@@ -203,6 +212,7 @@ public actor SmartMaskResolver {
         let provider = self.provider
         let samProvider = self.samProvider
         let imageIOProvider = self.imageIOProvider
+        let objectDetectionEngine = self.objectDetectionEngine
         let scheduler = self.scheduler
         let preparedKey = prepared.key
         let inputProfile = prepared.input
@@ -213,6 +223,7 @@ public actor SmartMaskResolver {
         let normalizedInstances = prepared.instances
         let kind = config.kind
         let prompts = config.prompts
+        let objectTrack = config.objectTrack
         let useCameraAuxiliary = prepared.useCameraAuxiliary
         let fingerprintDesc = prepared.fingerprint.map { String(describing: $0) } ?? source.standardizedFileURL.path
 
@@ -259,6 +270,57 @@ public actor SmartMaskResolver {
                     try await context.checkpoint()
                     return try await samProvider.matte(prompts: prompts, image: input.image, imageCacheKey: imageKey)
                 }
+            } else if kind == .object, let objectTrack {
+                guard let keyframe = Self.selectKeyframe(
+                    from: objectTrack,
+                    forSourceTime: input.frameTime ?? frameTime,
+                    isVideo: isVideo
+                ) else {
+                    throw LuttyError.message("Object mask requires an objectTrack with at least one keyframe.")
+                }
+                let objectPrompts = Self.objectPrompts(for: keyframe)
+                let timeTag = input.frameTime.map { String(Int64(($0 * 1000.0).rounded())) } ?? "still"
+                let imageKey = "\(fingerprintDesc)|\(inputProfile.rawValue)|\(lensCorrection ? 1 : 0)|\(timeTag)"
+                let objectRequest = AnalysisJobRequest(
+                    cacheKey: preparedKey,
+                    title: "Object Mask",
+                    featureID: kind.featureID,
+                    sourceURL: source,
+                    modelID: samProvider.modelID,
+                    weightClass: .heavy,
+                    priority: .interactive
+                )
+                do {
+                    guard !objectPrompts.isEmpty else {
+                        throw LuttyError.message("Object mask keyframe has no valid prompts.")
+                    }
+                    result = try await scheduler.submit(objectRequest) { context in
+                        try await context.checkpoint()
+                        return try await samProvider.matte(prompts: objectPrompts, image: input.image, imageCacheKey: imageKey)
+                    }
+                    resolvedModelID = samProvider.modelID
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    let validFrameTime = input.frameTime.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+                    let reconstructed = DetectedObject(
+                        label: objectTrack.label,
+                        confidence: ObjectDetectionEngine.foregroundInstanceConfidenceHint,
+                        bounds: keyframe.bounds,
+                        sourceTime: validFrameTime,
+                        instanceIndex: nil
+                    )
+                    resolvedModelID = ObjectDetectionEngine.fallbackModelID
+                    do {
+                        result = try await objectDetectionEngine.segment(object: reconstructed, in: input.image)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        try Task.checkCancellation()
+                        result = try SmartMatteResult.empty(width: input.image.width, height: input.image.height, instanceCount: 0)
+                    }
+                }
             } else {
                 result = try provider.matte(kind: kind, instances: normalizedInstances, image: input.image)
             }
@@ -274,7 +336,11 @@ public actor SmartMaskResolver {
             )
             // Persist before releasing coalesced waiters so a following caller never misses
             // memory/disk cache and late cancellation cannot drop the computed result.
-            await self?.recordComputedMatte(computed, prepared: prepared, source: source, generation: snapshotGeneration)
+            // Skip persisting SAM-unavailable Vision fallbacks under the SAM cache key so
+            // subsequent runs retry SAM once available and never mis-label cached modelIDs.
+            if !(kind == .object && resolvedModelID != modelID) {
+                await self?.recordComputedMatte(computed, prepared: prepared, source: source, generation: snapshotGeneration)
+            }
             return computed
         }
 
@@ -351,6 +417,7 @@ public actor SmartMaskResolver {
         }
         guard config.kind.isSupported,
               !(config.kind == .click && config.prompts.isEmpty),
+              !(config.kind == .object && (config.objectTrack == nil || config.objectTrack?.keyframes.isEmpty == true)),
               let prepared = try? await buildCacheKey(for: config, source: source, grade: grade) else {
             return nil
         }
@@ -423,6 +490,7 @@ public actor SmartMaskResolver {
             let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
             guard strength > 0, let config = layer.smartMask, config.kind.isSupported else { continue }
             if config.kind == .click && config.prompts.isEmpty { continue }
+            if config.kind == .object && (config.objectTrack == nil || config.objectTrack?.keyframes.isEmpty == true) { continue }
             let identity = config.identity
             guard active.contains(identity), resolvedIdentities.insert(identity).inserted else { continue }
             if config.kind == .depth {
@@ -472,6 +540,7 @@ public actor SmartMaskResolver {
         let kind: String
         let instances: [Int]?
         let prompts: [SmartMaskPrompt.Canonical]?
+        let objectTrack: String?
         let frameMilliseconds: Int64?
         let input: String
         let rawLensCorrection: Bool?
@@ -502,6 +571,10 @@ public actor SmartMaskResolver {
             sourceDuration = info.map { CMTime(seconds: max(0, $0.duration), preferredTimescale: 600_000) }
             if let explicit = config.sourceTime, explicit.isFinite, explicit >= 0 {
                 frameTime = explicit
+            } else if config.kind == .object,
+                      let seedTime = config.objectTrack?.keyframes.first?.sourceTime,
+                      seedTime.isFinite, seedTime >= 0 {
+                frameTime = seedTime
             } else if grade.timeline.changesPlayback, let info {
                 let segments = grade.timeline.segments(sourceDuration: info.duration)
                 frameTime = segments.first(where: { !$0.isGap })?.sourceStart ?? 0
@@ -525,7 +598,7 @@ public actor SmartMaskResolver {
         if useCameraAuxiliary || config.kind.isCameraAuxiliary {
             modelID = ImageIOMatteProvider.modelID(for: config.kind)
             modelVersion = "imageio-aux-v1"
-        } else if config.kind == .click {
+        } else if config.kind == .click || config.kind == .object {
             modelID = samProvider.modelID
             modelVersion = await samProvider.modelVersion()
         } else {
@@ -534,10 +607,16 @@ public actor SmartMaskResolver {
         }
 
         let canonicalPrompts = config.identity.prompts
+        let objectTrackFragment: String? = if config.kind == .object {
+            Self.objectTrackCacheFragment(for: config.identity.objectTrack)
+        } else {
+            nil
+        }
         let parameters = CacheParameters(
             kind: config.kind.rawValue,
             instances: instances,
             prompts: canonicalPrompts.isEmpty ? nil : canonicalPrompts,
+            objectTrack: objectTrackFragment,
             frameMilliseconds: frameMilliseconds,
             input: input.rawValue,
             rawLensCorrection: isVideo ? nil : grade.geometry.rawLensCorrection,
@@ -570,6 +649,78 @@ public actor SmartMaskResolver {
 
     package static func cacheKeyDigest(for config: SmartMaskConfig, source: URL, grade: Grade) async throws -> String {
         try await (Self.override ?? .live).buildCacheKey(for: config, source: source, grade: grade).key.digest
+    }
+
+    // MARK: - Object Track Seed Helpers
+
+    /// Chooses the keyframe nearest `sourceTime` for video, or the first keyframe for stills.
+    package static func selectKeyframe(
+        from track: ObjectTrackRef,
+        forSourceTime sourceTime: Double?,
+        isVideo: Bool
+    ) -> ObjectKeyframe? {
+        guard !track.keyframes.isEmpty else { return nil }
+        guard isVideo, let target = sourceTime, target.isFinite else {
+            return track.keyframes.first
+        }
+        return track.keyframes.min { lhs, rhs in
+            let dl = abs(lhs.sourceTime - target)
+            let dr = abs(rhs.sourceTime - target)
+            if dl != dr { return dl < dr }
+            return lhs.sourceTime < rhs.sourceTime
+        }
+    }
+
+    /// Builds SAM prompts (capped to `SmartMaskPrompt.maximumTokens`) from a keyframe:
+    /// uses `keyframe.prompts` when non-empty, otherwise a `.box` prompt from `keyframe.bounds`
+    /// plus a positive centre `.point` prompt when within the 14-token budget.
+    package static func objectPrompts(for keyframe: ObjectKeyframe) -> [SmartMaskPrompt] {
+        if !keyframe.prompts.isEmpty {
+            var kept: [SmartMaskPrompt] = []
+            var tokens = 0
+            for prompt in keyframe.prompts where prompt.isValid {
+                if tokens + prompt.tokenCount <= SmartMaskPrompt.maximumTokens {
+                    kept.append(prompt)
+                    tokens += prompt.tokenCount
+                }
+            }
+            if !kept.isEmpty {
+                return kept
+            }
+        }
+        let box = keyframe.bounds
+        guard box.isValid else { return [] }
+        let boxPrompt = SmartMaskPrompt(
+            kind: .box(x: box.x, y: box.y, width: box.width, height: box.height),
+            sourceTime: keyframe.sourceTime
+        )
+        var prompts = [boxPrompt]
+        let centerX = min(1.0, max(0.0, box.x + box.width * 0.5))
+        let centerY = min(1.0, max(0.0, box.y + box.height * 0.5))
+        let centerPrompt = SmartMaskPrompt(
+            kind: .point(x: centerX, y: centerY, positive: true),
+            sourceTime: keyframe.sourceTime
+        )
+        let usedTokens = prompts.reduce(0) { $0 + $1.tokenCount }
+        if centerPrompt.isValid, usedTokens + centerPrompt.tokenCount <= SmartMaskPrompt.maximumTokens {
+            prompts.append(centerPrompt)
+        }
+        return prompts
+    }
+
+    private static func objectTrackCacheFragment(for identity: ObjectTrackRef.Identity?) -> String {
+        guard let identity else { return "obj:v1:none" }
+        let keyframesDesc = identity.keyframes.map { kf -> String in
+            let box = "\(kf.box.x),\(kf.box.y),\(kf.box.width),\(kf.box.height)"
+            let prompts = kf.prompts.map { p in
+                "\(p.type):\(p.a),\(p.b),\(p.c),\(p.d):\(p.positive ? 1 : 0)"
+            }.joined(separator: ",")
+            let sticky = kf.stickyStrokeBounds.map {
+                "\($0.x),\($0.y),\($0.width),\($0.height)"
+            } ?? "none"
+            return "\(kf.sourceTimeMilliseconds)|\(kf.seed.rawValue)|\(box)|[\(prompts)]|\(kf.stickyStrokeCount)|\(sticky)"
+        }.joined(separator: ";")
+        return "obj:v1:\(identity.trackID.uuidString):[\(keyframesDesc)]"
     }
 
     /// Canonical analysis image: oriented, uncropped, neutral display rendering, at most 1024 px long edge,

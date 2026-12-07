@@ -491,4 +491,307 @@ struct ObjectTrackTests {
         #expect(states[3] != states[4])
         #expect(states[4] != states[5])
     }
+
+    // MARK: (g) ObjectDetectionEngine boundingBox & Vision coordinate conversion
+
+    @Test func boundingBoxOfGray8ComputesExactBoxHandlesZeroAndRespectsThreshold() throws {
+        let width = 100
+        let height = 50
+
+        // All-zero buffer returns nil.
+        let zeros = [UInt8](repeating: 0, count: width * height)
+        #expect(ObjectDetectionEngine.boundingBox(ofGray8: zeros, width: width, height: height) == nil)
+        #expect(ObjectDetectionEngine.boundingBox(ofGray8: zeros, width: width, height: height, threshold: 0) == nil)
+        #expect(ObjectDetectionEngine.boundingBox(ofGray8: zeros, width: 0, height: height) == nil)
+        #expect(ObjectDetectionEngine.boundingBox(ofGray8: [255], width: width, height: height) == nil)
+
+        // Exact tight box for a synthetic rectangle x: 10..<40, y: 5..<25.
+        var rectPixels = [UInt8](repeating: 0, count: width * height)
+        for y in 5..<25 {
+            for x in 10..<40 {
+                rectPixels[y * width + x] = 200
+            }
+        }
+        let exact = try #require(ObjectDetectionEngine.boundingBox(ofGray8: rectPixels, width: width, height: height, threshold: 1))
+        #expect(abs(exact.x - 0.1) < 1e-12)
+        #expect(abs(exact.y - 0.1) < 1e-12)
+        #expect(abs(exact.width - 0.3) < 1e-12)
+        #expect(abs(exact.height - 0.4) < 1e-12)
+        #expect(exact.isValid)
+
+        // Threshold respected: dim outer background (50) vs bright inner rectangle (200) at x: 20..<60, y: 10..<30.
+        var layered = [UInt8](repeating: 50, count: width * height)
+        for y in 10..<30 {
+            for x in 20..<60 {
+                layered[y * width + x] = 200
+            }
+        }
+        let lowThreshold = try #require(ObjectDetectionEngine.boundingBox(ofGray8: layered, width: width, height: height, threshold: 50))
+        #expect(abs(lowThreshold.x - 0.0) < 1e-12)
+        #expect(abs(lowThreshold.y - 0.0) < 1e-12)
+        #expect(abs(lowThreshold.width - 1.0) < 1e-12)
+        #expect(abs(lowThreshold.height - 1.0) < 1e-12)
+
+        let highThreshold = try #require(ObjectDetectionEngine.boundingBox(ofGray8: layered, width: width, height: height, threshold: 128))
+        #expect(abs(highThreshold.x - 0.2) < 1e-12)
+        #expect(abs(highThreshold.y - 0.2) < 1e-12)
+        #expect(abs(highThreshold.width - 0.4) < 1e-12)
+        #expect(abs(highThreshold.height - 0.4) < 1e-12)
+
+        #expect(ObjectDetectionEngine.boundingBox(ofGray8: layered, width: width, height: height, threshold: 201) == nil)
+
+        // Vision bottom-left -> top-left coordinate conversion (y' = 1 - y - height).
+        let converted = try #require(ObjectDetectionEngine.topLeftBox(
+            fromVisionBoundingBox: CGRect(x: 0.1, y: 0.75, width: 0.2, height: 0.2)
+        ))
+        #expect(abs(converted.x - 0.1) < 1e-12)
+        #expect(abs(converted.y - 0.05) < 1e-12)
+        #expect(abs(converted.width - 0.2) < 1e-12)
+        #expect(abs(converted.height - 0.2) < 1e-12)
+    }
+
+    // MARK: (h) ObjectDetectionEngine detect() and segment() on synthetic 64x36 CGImage
+
+    @Test func detectAndSegmentOnSyntheticImageReturnValidBoundedResults() async throws {
+        let image = try Self.makeSyntheticImage(width: 64, height: 36)
+        let engine = ObjectDetectionEngine()
+
+        // Vision behaviour on synthetic images is environment-dependent: assert only no throw, validity, and cap.
+        let detections = try await engine.detect(in: image, at: 0.5)
+        #expect(detections.count <= ObjectDetectionEngine.maximumDetections)
+        #expect(detections.allSatisfy(\.isValid))
+
+        let probeObject = DetectedObject(
+            label: "Object 1",
+            confidence: ObjectDetectionEngine.foregroundInstanceConfidenceHint,
+            bounds: ObjectBox(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
+            sourceTime: 0.5,
+            instanceIndex: nil
+        )
+        let segmented = try await engine.segment(object: probeObject, in: image)
+        #expect(segmented.image.width == 64)
+        #expect(segmented.image.height == 36)
+    }
+
+    // MARK: (i) SmartMaskResolver .object guards, cache digests, and single-frame resolution
+
+    @Test func resolverObjectMaskGuardsCacheDigestAndSingleFrameResolution() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-object-resolver-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let image = try Self.makeSyntheticImage(width: 64, height: 36)
+        let fileURL = dir.appending(path: "still.png")
+        try SmartMaskResolver.encodePNG(image).write(to: fileURL)
+
+        let stubBackend = StubObjectSAM2Backend(modelID: "stub.sam2.1", shouldThrow: false)
+        let resolver = SmartMaskResolver(
+            samProvider: SAM2MatteProvider(backend: stubBackend),
+            cache: nil
+        )
+
+        // 1. Missing objectTrack throws LuttyError in matteStatus, returns nil from cachedMatte, and is skipped by resolve.
+        let missingTrackConfig = SmartMaskConfig(kind: .object, objectTrack: nil)
+        do {
+            _ = try await resolver.matteStatus(for: missingTrackConfig, source: fileURL, grade: Grade())
+            Issue.record("Expected matteStatus to throw LuttyError when kind == .object and objectTrack == nil.")
+        } catch is LuttyError {
+            // Expected.
+        }
+        let cachedMissing = await resolver.cachedMatte(for: missingTrackConfig, source: fileURL, grade: Grade())
+        #expect(cachedMissing == nil)
+
+        var missingGrade = Grade()
+        var missingLayer = StyleLayerDecision(name: "Unbound Object", styleKey: "warm", strength: 1.0)
+        SmartMaskEditing.apply(missingTrackConfig, to: &missingLayer)
+        missingGrade.styleLayers = [missingLayer]
+        let resolvedMissing = try await resolver.resolve(missingGrade, source: fileURL)
+        #expect(resolvedMissing.smartMattes.isEmpty)
+
+        // 2. Cache key digests distinguish object configs differing only by keyframe box,
+        // while keeping identical digests across name/refinement changes.
+        let sharedTrackID = UUID()
+        let trackA = Self.makeMinimalTrack(
+            trackID: sharedTrackID,
+            name: "Car",
+            label: "Car",
+            box: ObjectBox(x: 0.1, y: 0.2, width: 0.4, height: 0.3)
+        )
+        let trackMovedBox = Self.makeMinimalTrack(
+            trackID: sharedTrackID,
+            name: "Car",
+            label: "Car",
+            box: ObjectBox(x: 0.25, y: 0.2, width: 0.4, height: 0.3)
+        )
+        let trackRenamed = Self.makeMinimalTrack(
+            trackID: sharedTrackID,
+            name: "Red Car",
+            label: "Vehicle",
+            box: ObjectBox(x: 0.1, y: 0.2, width: 0.4, height: 0.3)
+        )
+
+        let configA = SmartMaskConfig(kind: .object, objectTrack: trackA)
+        let configMoved = SmartMaskConfig(kind: .object, objectTrack: trackMovedBox)
+        let configRenamed = SmartMaskConfig(
+            kind: .object,
+            refinement: SmartMaskRefinement(invert: true, feather: 0.2, expand: 0.05),
+            objectTrack: trackRenamed
+        )
+
+        let (digestA, digestMoved, digestRenamed, digestSubject) = try await SmartMaskResolver.$override.withValue(resolver) {
+            let a = try await SmartMaskResolver.cacheKeyDigest(for: configA, source: fileURL, grade: Grade())
+            let moved = try await SmartMaskResolver.cacheKeyDigest(for: configMoved, source: fileURL, grade: Grade())
+            let renamed = try await SmartMaskResolver.cacheKeyDigest(for: configRenamed, source: fileURL, grade: Grade())
+            let subject = try await SmartMaskResolver.cacheKeyDigest(for: SmartMaskConfig(kind: .subject), source: fileURL, grade: Grade())
+            return (a, moved, renamed, subject)
+        }
+        #expect(digestA != digestMoved)
+        #expect(digestA == digestRenamed)
+        #expect(digestA != digestSubject)
+
+        // 3. Keyframe selection and prompt derivation helpers.
+        let multiKeyframeTrack = ObjectTrackRef(
+            name: "Car",
+            label: "Car",
+            keyframes: [
+                ObjectKeyframe(sourceTime: 1.0, seed: .detectedBox, bounds: ObjectBox(x: 0.1, y: 0.1, width: 0.3, height: 0.3)),
+                ObjectKeyframe(sourceTime: 4.0, seed: .correction, bounds: ObjectBox(x: 0.4, y: 0.2, width: 0.3, height: 0.3)),
+            ]
+        )
+        #expect(SmartMaskResolver.selectKeyframe(from: multiKeyframeTrack, forSourceTime: 3.8, isVideo: true)?.sourceTime == 4.0)
+        #expect(SmartMaskResolver.selectKeyframe(from: multiKeyframeTrack, forSourceTime: 3.8, isVideo: false)?.sourceTime == 1.0)
+
+        let derivedPrompts = SmartMaskResolver.objectPrompts(for: trackA.keyframes[0])
+        #expect(derivedPrompts.count == 2)
+        #expect(derivedPrompts.reduce(0) { $0 + $1.tokenCount } == 3)
+        #expect(derivedPrompts.reduce(0) { $0 + $1.tokenCount } <= SmartMaskPrompt.maximumTokens)
+
+        // 4. Single-frame resolution through SAM stub, memory cache hit, and Grade.resolve attachment.
+        let first = try await resolver.matteStatus(for: configA, source: fileURL, grade: Grade())
+        #expect(first.cacheHit == false)
+        #expect(!first.matte.isEmpty)
+        #expect(first.matte.modelID == "stub.sam2.1")
+        #expect(first.matte.key == digestA)
+        let afterFirst = await stubBackend.stats()
+        #expect(afterFirst.encodes == 1)
+        #expect(afterFirst.decodes == 1)
+        #expect(afterFirst.lastTokens.count == 3) // box (2 tokens) + centre point (1 token)
+
+        let second = try await resolver.matteStatus(for: configA, source: fileURL, grade: Grade())
+        #expect(second.cacheHit == true)
+        #expect(second.matte.key == first.matte.key)
+        let afterSecond = await stubBackend.stats()
+        #expect(afterSecond.decodes == 1)
+
+        var objectGrade = Grade()
+        var objectLayer = StyleLayerDecision(name: "Car Look", styleKey: "warm", strength: 0.9)
+        SmartMaskEditing.apply(configA, to: &objectLayer)
+        objectGrade.styleLayers = [objectLayer]
+        let resolvedObjectGrade = try await resolver.resolve(objectGrade, source: fileURL)
+        #expect(resolvedObjectGrade.smartMattes.matte(for: configA)?.key == digestA)
+
+        // 5. SAM failure falls back cleanly to ObjectDetectionEngine without crashing.
+        let failingResolver = SmartMaskResolver(
+            samProvider: SAM2MatteProvider(backend: StubObjectSAM2Backend(modelID: "stub.sam2.1", shouldThrow: true)),
+            cache: nil
+        )
+        let fallback = try await failingResolver.matteStatus(for: configA, source: fileURL, grade: Grade())
+        #expect(fallback.cacheHit == false)
+        #expect(fallback.matte.modelID == ObjectDetectionEngine.fallbackModelID)
+        #expect(fallback.matte.image.width == 64)
+        #expect(fallback.matte.image.height == 36)
+    }
+
+    // MARK: - Synthetic Test Fixtures
+
+    private static func makeSyntheticImage(width: Int = 64, height: Int = 36) throws -> CGImage {
+        let bytesPerRow = width * 4
+        var rgba = [UInt8](repeating: 0, count: height * bytesPerRow)
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = y * bytesPerRow + x * 4
+                let inRect = x >= 16 && x < 48 && y >= 8 && y < 28
+                rgba[offset] = inRect ? 220 : UInt8((x * 255) / max(1, width - 1))
+                rgba[offset + 1] = inRect ? 90 : UInt8((y * 255) / max(1, height - 1))
+                rgba[offset + 2] = inRect ? 60 : 128
+                rgba[offset + 3] = 255
+            }
+        }
+        let cgImage = rgba.withUnsafeMutableBytes { ptr -> CGImage? in
+            guard let context = CGContext(
+                data: ptr.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            return context.makeImage()
+        }
+        return try #require(cgImage)
+    }
+}
+
+private actor StubObjectSAM2Backend: SAM2InferenceBackend {
+    nonisolated let modelID: String
+    private let shouldThrow: Bool
+    private var encodeCount = 0
+    private var decodeCount = 0
+    private var lastTokens: [SAM2PromptToken] = []
+
+    init(modelID: String = "stub.sam2.1", shouldThrow: Bool = false) {
+        self.modelID = modelID
+        self.shouldThrow = shouldThrow
+    }
+
+    func currentModelVersion() async -> String {
+        "stub-v1"
+    }
+
+    func encodeImage(_ image: CGImage) async throws -> SAM2EncodedImage {
+        if shouldThrow {
+            throw LuttyError.message("Stub SAM 2.1 model unavailable.")
+        }
+        encodeCount += 1
+        return SAM2EncodedImage(
+            imageWidth: image.width,
+            imageHeight: image.height,
+            modelVersion: "stub-v1"
+        )
+    }
+
+    func decodeMask(
+        encoding: SAM2EncodedImage,
+        tokens: [SAM2PromptToken],
+        targetWidth: Int,
+        targetHeight: Int
+    ) async throws -> SmartMatteResult {
+        if shouldThrow {
+            throw LuttyError.message("Stub SAM 2.1 model unavailable.")
+        }
+        decodeCount += 1
+        lastTokens = tokens
+        var pixels = [UInt8](repeating: 0, count: targetWidth * targetHeight)
+        for y in (targetHeight / 4)..<(targetHeight * 3 / 4) {
+            for x in (targetWidth / 4)..<(targetWidth * 3 / 4) {
+                pixels[y * targetWidth + x] = 255
+            }
+        }
+        let stats = SmartMatteResult.measure(gray8: pixels)
+        guard let image = SmartMatteResult.makeGray8Image(pixels: pixels, width: targetWidth, height: targetHeight) else {
+            throw LuttyError.message("Could not build stub SAM matte.")
+        }
+        return SmartMatteResult(
+            image: image,
+            instanceCount: 1,
+            coverage: stats.coverage,
+            isEmpty: stats.isEmpty
+        )
+    }
+
+    func stats() -> (encodes: Int, decodes: Int, lastTokens: [SAM2PromptToken]) {
+        (encodeCount, decodeCount, lastTokens)
+    }
 }
