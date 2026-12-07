@@ -48,7 +48,7 @@ These have no natural home in another plan and are specified below:
 
 ### Conditional on a newer macOS
 
-Used behind availability checks; each could replace a model download in [plan 20](20-captions-and-transcript-editing-LATER.md).
+Used behind availability checks; each could replace a model download in [plan 20](20-captions-and-transcript-editing-NEXT.md).
 
 | System feature | Used for | Believed to need |
 |---|---|---|

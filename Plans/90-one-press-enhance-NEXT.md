@@ -46,7 +46,7 @@ Each chip has an arrow that opens the tab and control that owns the setting.
 | Audio clean-up | Video with audio | Existing loudness normalise and denoise | Loudness within 1 LU of target and noise floor low |
 | Stabilise | Video | [Plan 41](41-stabilisation-NEXT.md) | Measured shake below a threshold |
 | Moments | Video over 60 s | [Plan 54](54-moments-NEXT.md) | Already analysed |
-| Captions | Video with speech | [Plan 20](20-captions-and-transcript-editing-LATER.md) | Off by default; needs a model |
+| Captions | Video with speech | [Plan 20](20-captions-and-transcript-editing-NEXT.md) | Off by default; needs a model |
 
 The first three exist today and make up stage 1. The others join as their plans land.
 
