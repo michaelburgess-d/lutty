@@ -1,14 +1,18 @@
 import Foundation
 
 /// One addressable tab or masthead subtab in a project window. Rail tabs group subtabs: `media` groups
-/// `cull` and `generation`, `recordCapture`/`recordStream` share the Record rail tab, `unify`/`composite`
-/// share the Compose rail tab, `batch` groups `workflows`, and `help` groups `updates` (Plan 102 §3).
+/// `cull` and `generation`, `styles` groups `picture` (`Look | TouchUp | Frame`), `video` groups
+/// `videoEffects` and `audio` (`Edit | Effects | Audio`), `recordCapture`/`recordStream` share the
+/// Record rail tab, `unify`/`composite` share the Compose rail tab, `batch` groups `workflows`, and
+/// `help` groups `updates` (Plan 102 §3, Plan 106, Plan 109).
 public enum ProjectTab: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
     case media
     case cull
     case generation
     case styles
     case picture
+    case video
+    case videoEffects
     case audio
     case text
     case recordCapture
@@ -32,6 +36,8 @@ public enum ProjectTab: String, Codable, CaseIterable, Hashable, Identifiable, S
         case .generation: "AI"
         case .styles: "Styles"
         case .picture: "Frame"
+        case .video: "Video"
+        case .videoEffects: "Effects"
         case .audio: "Audio"
         case .text: "Text"
         case .recordCapture: "Capture"
@@ -54,6 +60,8 @@ public enum ProjectTab: String, Codable, CaseIterable, Hashable, Identifiable, S
         case .generation: "generation"
         case .styles: "looks"
         case .picture: "picture"
+        case .video: "video"
+        case .videoEffects: "video-effects"
         case .audio: "audio"
         case .text: "text"
         case .recordCapture, .recordStream: "record"
@@ -72,7 +80,7 @@ public enum ProjectTab: String, Codable, CaseIterable, Hashable, Identifiable, S
         switch self {
         case .media, .cull, .generation: "media"
         case .styles, .picture: "looks"
-        case .audio: "audio"
+        case .video, .videoEffects, .audio: "video"
         case .text: "text"
         case .recordCapture, .recordStream: "record"
         case .unify, .composite: "unify"
@@ -127,29 +135,30 @@ public struct ProjectTabPolicy: Equatable, Hashable, Sendable {
         self.overrides = overrides
     }
 
-    /// Tabs shown by default for `kind`, before user overrides (Plan 102 §3.1 matrix).
+    /// Tabs shown by default for `kind`, before user overrides (Plan 102 §3.1, Plan 109 Option A).
     public static func defaultTabs(for kind: ProjectKind) -> Set<ProjectTab> {
         switch kind {
         case .mediaEdit:
-            [.media, .cull, .generation, .styles, .picture, .audio, .text,
+            [.media, .cull, .generation, .styles, .picture, .video, .videoEffects, .audio, .text,
              .batch, .workflows, .export, .settings, .help, .updates]
         case .reel:
-            [.media, .cull, .generation, .styles, .picture, .audio, .text,
+            [.media, .cull, .generation, .styles, .picture, .video, .videoEffects, .audio, .text,
              .unify, .export, .settings, .help, .updates]
         case .composite:
-            [.media, .generation, .styles, .picture, .audio, .recordCapture,
+            [.media, .generation, .styles, .picture, .video, .videoEffects, .audio, .recordCapture,
              .composite, .export, .settings, .help, .updates]
         case .stream:
             [.media, .recordStream, .settings, .help, .updates]
         }
     }
 
-    /// Optional tabs the user may show or hide in Project Settings for `kind` (Plan 102 §4.2), in
-    /// settings display order. Every other default tab is required and cannot be hidden.
+    /// Optional tabs the user may show or hide in Project Settings for `kind` (Plan 102 §4.2, Plan 109), in
+    /// settings display order. Toggling `.video` hides or shows the entire `Video (Edit | Effects | Audio)`
+    /// rail tab in one switch for photo-only workflows.
     public static func toggleableOptionalTabs(for kind: ProjectKind) -> [ProjectTab] {
         switch kind {
-        case .mediaEdit: [.audio, .text, .cull, .generation, .batch, .workflows]
-        case .reel: [.cull, .generation, .text, .workflows]
+        case .mediaEdit: [.video, .text, .cull, .generation, .batch, .workflows]
+        case .reel: [.video, .cull, .generation, .text, .workflows]
         case .composite: [.generation, .text, .workflows]
         case .stream: [.generation]
         }
@@ -168,9 +177,19 @@ public struct ProjectTabPolicy: Equatable, Hashable, Sendable {
     /// including `media`, `settings`, `help`, `updates` and the kind's own deliverable tabs) are always
     /// visible; conflicting deliverable tabs are never visible; toggleable tabs follow the overrides,
     /// with `disabled` winning over `enabled` when a tab appears in both.
+    ///
+    /// Plan 109 Option A: `.videoEffects` and `.audio` follow the `.video` toggle (while still honoring
+    /// legacy persisted `overrides.disabled.contains(.audio)` for `.audio` alone so pre-Plan-109 projects
+    /// continue behaving cleanly).
     public func isVisible(_ tab: ProjectTab) -> Bool {
         if Self.neverVisibleTabs(for: kind).contains(tab) { return false }
         let toggleable = Self.toggleableOptionalTabs(for: kind)
+        if (tab == .videoEffects || tab == .audio), toggleable.contains(.video) {
+            if overrides.disabled.contains(.video) { return false }
+            if tab == .audio && overrides.disabled.contains(.audio) { return false }
+            if overrides.enabled.contains(.video) { return true }
+            return Self.defaultTabs(for: kind).contains(tab)
+        }
         guard toggleable.contains(tab) else {
             return Self.defaultTabs(for: kind).contains(tab)
         }
@@ -187,7 +206,7 @@ public struct ProjectTabPolicy: Equatable, Hashable, Sendable {
     /// Ordered rail page names to render: edit group, make group, then the pinned app group
     /// (`settings`, `help`). A rail page appears when any of its tabs is visible.
     public var visibleRailPages: [String] {
-        let order = ["media", "looks", "audio", "text", "record",
+        let order = ["media", "looks", "video", "text", "record",
                      "unify", "batch", "export", "settings", "help"]
         let visible = Set(visibleTabs.map(\.railPageName))
         return order.filter { visible.contains($0) }
@@ -199,10 +218,12 @@ public struct ProjectTabPolicy: Equatable, Hashable, Sendable {
     }
 
     /// Whether navigating to an Automation page name is allowed in this project. Accepts both rail page
-    /// names (`record`, `unify`, `batch`) and subtab automation names (`generation`, `automation`).
+    /// names (`record`, `unify`, `batch`, `video`) and subtab automation names (`generation`, `automation`, `video-effects`, `audio`).
     public func isPageAllowed(_ automationName: String) -> Bool {
         switch automationName {
         case "looks", "touchup", "picture": return isVisible(.styles) || isVisible(.picture)
+        case "video", "video-effects", "motion": return isVisible(.video) || isVisible(.videoEffects)
+        case "audio": return isVisible(.audio) || isVisible(.video)
         case "record": return isVisible(.recordCapture) || isVisible(.recordStream)
         case "unify": return isVisible(.unify) || isVisible(.composite)
         case "batch": return isVisible(.batch) || isVisible(.workflows)
@@ -247,14 +268,15 @@ public struct ProjectTabPolicy: Equatable, Hashable, Sendable {
     }
 
     /// One-line preview of the primary visible tabs for Hub cards, e.g.
-    /// `"Media · Styles · Audio · Text · Batch · Export"`.
+    /// `"Media · Styles · Video · Text · Batch · Export"`.
     public var visibleTabsSummary: String {
         var parts: [String] = []
         if isVisible(.media) { parts.append(ProjectTab.media.displayTitle) }
         if isVisible(.styles) || isVisible(.picture) { parts.append(ProjectTab.styles.displayTitle) }
-        for tab in [ProjectTab.audio, .text] where isVisible(tab) {
-            parts.append(tab.displayTitle)
+        if isVisible(.video) || isVisible(.videoEffects) || isVisible(.audio) {
+            parts.append(ProjectTab.video.displayTitle)
         }
+        if isVisible(.text) { parts.append(ProjectTab.text.displayTitle) }
         if isVisible(.recordCapture) || isVisible(.recordStream) { parts.append(recordRailLabel) }
         if isVisible(.unify) || isVisible(.composite) { parts.append(composeRailLabel) }
         if isVisible(.batch) {

@@ -90,6 +90,35 @@ public struct StyleBrushStroke: Codable, Hashable, Sendable {
     }
 }
 
+/// Compositing blend mode for `StyleLayerDecision` (especially useful on time-ranged Look/Adjustment spans).
+public enum StyleLayerBlendMode: String, Codable, CaseIterable, Hashable, Sendable {
+    case normal
+    case screen
+    case overlay
+    case softLight
+    case add
+
+    public var displayName: String {
+        switch self {
+        case .normal: "Normal"
+        case .screen: "Screen"
+        case .overlay: "Overlay"
+        case .softLight: "Soft Light"
+        case .add: "Add"
+        }
+    }
+
+    var kernelIndex: Double {
+        switch self {
+        case .normal: 0
+        case .screen: 1
+        case .overlay: 2
+        case .softLight: 3
+        case .add: 4
+        }
+    }
+}
+
 public struct StyleLayerDecision: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var name: String
@@ -103,12 +132,27 @@ public struct StyleLayerDecision: Codable, Equatable, Identifiable, Sendable {
     public var adjustments: PictureAdjustments?
     /// Optional parametric motion track attached to a `.brush` / `.inverseBrush` layer on video.
     public var brushTrack: BrushMotionTrack?
+    /// Optional time-range start in seconds (`nil` applies from clip start).
+    public var startTime: Double?
+    /// Optional time-range end in seconds (`nil` applies through clip end).
+    public var endTime: Double?
+    /// Smoothstep fade-in duration in seconds at `startTime` (default `0`).
+    public var fadeIn: Double
+    /// Smoothstep fade-out duration in seconds before `endTime` (default `0`).
+    public var fadeOut: Double
+    /// Blend mode used to composite this layer over the image (default `.normal`).
+    public var blendMode: StyleLayerBlendMode
 
     public init(id: UUID = UUID(), name: String = "Style layer", styleKey: String? = nil, strength: Double = 1,
                 enabled: Bool = true, mask: StyleMaskMode = .whole, strokes: [StyleBrushStroke] = [],
                 texture: StyleTexture? = nil, smartMask: SmartMaskConfig? = nil,
                 adjustments: PictureAdjustments? = nil,
-                brushTrack: BrushMotionTrack? = nil) {
+                brushTrack: BrushMotionTrack? = nil,
+                startTime: Double? = nil,
+                endTime: Double? = nil,
+                fadeIn: Double = 0,
+                fadeOut: Double = 0,
+                blendMode: StyleLayerBlendMode = .normal) {
         self.id = id
         self.name = name
         self.styleKey = styleKey
@@ -120,6 +164,96 @@ public struct StyleLayerDecision: Codable, Equatable, Identifiable, Sendable {
         self.smartMask = smartMask
         self.adjustments = adjustments
         self.brushTrack = brushTrack
+        self.startTime = startTime
+        self.endTime = endTime
+        self.fadeIn = fadeIn
+        self.fadeOut = fadeOut
+        self.blendMode = blendMode
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, styleKey, strength, enabled, mask, strokes, texture, smartMask, adjustments, brushTrack
+        case startTime, endTime, fadeIn, fadeOut, blendMode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        styleKey = try values.decodeIfPresent(String.self, forKey: .styleKey)
+        strength = try values.decode(Double.self, forKey: .strength)
+        enabled = try values.decode(Bool.self, forKey: .enabled)
+        mask = try values.decode(StyleMaskMode.self, forKey: .mask)
+        strokes = try values.decode([StyleBrushStroke].self, forKey: .strokes)
+        texture = try values.decodeIfPresent(StyleTexture.self, forKey: .texture)
+        smartMask = try values.decodeIfPresent(SmartMaskConfig.self, forKey: .smartMask)
+        adjustments = try values.decodeIfPresent(PictureAdjustments.self, forKey: .adjustments)
+        brushTrack = try values.decodeIfPresent(BrushMotionTrack.self, forKey: .brushTrack)
+        startTime = try values.decodeIfPresent(Double.self, forKey: .startTime)
+        endTime = try values.decodeIfPresent(Double.self, forKey: .endTime)
+        fadeIn = try values.decodeIfPresent(Double.self, forKey: .fadeIn) ?? 0
+        fadeOut = try values.decodeIfPresent(Double.self, forKey: .fadeOut) ?? 0
+        blendMode = try values.decodeIfPresent(StyleLayerBlendMode.self, forKey: .blendMode) ?? .normal
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encodeIfPresent(styleKey, forKey: .styleKey)
+        try container.encode(strength, forKey: .strength)
+        try container.encode(enabled, forKey: .enabled)
+        try container.encode(mask, forKey: .mask)
+        try container.encode(strokes, forKey: .strokes)
+        try container.encodeIfPresent(texture, forKey: .texture)
+        try container.encodeIfPresent(smartMask, forKey: .smartMask)
+        try container.encodeIfPresent(adjustments, forKey: .adjustments)
+        try container.encodeIfPresent(brushTrack, forKey: .brushTrack)
+        // Omit new time-span and blend fields when at default values so legacy recipes remain byte-compatible.
+        try container.encodeIfPresent(startTime, forKey: .startTime)
+        try container.encodeIfPresent(endTime, forKey: .endTime)
+        if fadeIn != 0 { try container.encode(fadeIn, forKey: .fadeIn) }
+        if fadeOut != 0 { try container.encode(fadeOut, forKey: .fadeOut) }
+        if blendMode != .normal { try container.encode(blendMode, forKey: .blendMode) }
+    }
+
+    public var isTimeRanged: Bool { startTime != nil || endTime != nil }
+
+    /// Evaluates the smoothstep `[startTime, endTime)` envelope multiplier in `0...1`.
+    /// Returns `1.0` when untimed or when `time == nil` (stills).
+    public func timeEnvelope(at time: Double?) -> Double {
+        guard let time, time.isFinite else { return 1.0 }
+        let start = startTime.flatMap { $0.isFinite ? $0 : nil }
+        let end = endTime.flatMap { $0.isFinite ? $0 : nil }
+        guard start != nil || end != nil else { return 1.0 }
+
+        if let start, time < start { return 0.0 }
+        if let end, time >= end { return 0.0 }
+        if let start, let end, end <= start { return 0.0 }
+
+        var effFadeIn = (start != nil && fadeIn.isFinite) ? max(0.0, fadeIn) : 0.0
+        var effFadeOut = (end != nil && fadeOut.isFinite) ? max(0.0, fadeOut) : 0.0
+
+        if let start, let end {
+            let span = end - start
+            let total = effFadeIn + effFadeOut
+            if total > span && total > 1e-9 {
+                let ratio = span / total
+                effFadeIn *= ratio
+                effFadeOut *= ratio
+            }
+        }
+
+        var envelope = 1.0
+        if let start, effFadeIn > 1e-9 {
+            let u = min(1.0, max(0.0, (time - start) / effFadeIn))
+            envelope *= u * u * (3.0 - 2.0 * u)
+        }
+        if let end, effFadeOut > 1e-9 {
+            let u = min(1.0, max(0.0, (end - time) / effFadeOut))
+            envelope *= u * u * (3.0 - 2.0 * u)
+        }
+        return envelope
     }
 
     public var isAdjustmentLayer: Bool { adjustments != nil }
@@ -303,6 +437,9 @@ extension GradeEngine {
     /// allowing paired parallel blending `m * L1(I0) + (1 - m) * L2(I0)` with zero feathered seam fringing.
     static func areComplementarySmartPair(_ first: StyleLayerDecision, _ second: StyleLayerDecision) -> Bool {
         guard first.mask == .smart, second.mask == .smart,
+              first.blendMode == .normal, second.blendMode == .normal,
+              first.startTime == second.startTime, first.endTime == second.endTime,
+              first.fadeIn == second.fadeIn, first.fadeOut == second.fadeOut,
               let c1 = first.smartMask, let c2 = second.smartMask,
               c1.kind.isSupported,
               c1.identity == c2.identity,
@@ -378,7 +515,8 @@ extension GradeEngine {
 
         let active: [ActiveEntry] = layers.compactMap { layer in
             guard layer.enabled else { return nil }
-            let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
+            let envelope = layer.timeEnvelope(at: time)
+            let strength = PictureAdjustments.clamp(layer.strength, to: 0...1) * envelope
             guard strength > 0 else { return nil }
             let local: PictureAdjustments? = layer.adjustments.flatMap { adj in
                 let stripped = adj.withoutVignette
@@ -524,7 +662,26 @@ extension GradeEngine {
                 mask = raster
             }
 
-            if entry.effect.isStyleOnly {
+            if entry.layer.blendMode != .normal {
+                let fullEntry = ActiveEntry(layer: entry.layer, strength: 1.0, effect: entry.effect)
+                let layerOutput: CIImage
+                if entry.effect.isStyleOnly {
+                    layerOutput = evaluateEffect(fullEntry, on: image, mask: mask, accumulatedGrain: &grain)
+                } else if entry.effect.isAdjustmentsOnly, let local = entry.effect.adjustments {
+                    layerOutput = adjustPicture(image, with: local, includeVignette: false)
+                } else if let local = entry.effect.adjustments {
+                    layerOutput = evaluateHybridOutput(fullEntry, local: local, on: image, mask: mask,
+                                                       accumulatedGrain: &grain)
+                } else {
+                    layerOutput = image
+                }
+                let maskImage = mask ?? CIImage(color: .white).cropped(to: image.extent)
+                image = StyleKernels.apply(
+                    Self.blendModeKernel,
+                    to: image,
+                    arguments: [layerOutput, maskImage, entry.strength, entry.layer.blendMode.kernelIndex]
+                )
+            } else if entry.effect.isStyleOnly {
                 let styled = evaluateEffect(entry, on: image, mask: mask, accumulatedGrain: &grain)
                 if let mask {
                     // Extended-range-safe masked blend preserving HDR (> 1) and wide-gamut P3 values.
@@ -564,6 +721,38 @@ extension GradeEngine {
             vec4 fg = unpremultiply(foreground);
             float t = clamp(mask.r * strength, 0.0, 1.0);
             return premultiply(vec4(mix(bg.rgb, fg.rgb, t), bg.a));
+        }
+        """)!
+
+    /// Blend-mode compositing kernel for StyleLayerBlendMode (0=normal, 1=screen, 2=overlay, 3=softLight, 4=add).
+    private static let blendModeKernel = CIColorKernel(source: """
+        kernel vec4 styleLayerBlendMode(__sample background, __sample foreground, __sample mask, float strength, float mode) {
+            vec4 bg = unpremultiply(background);
+            vec4 fg = unpremultiply(foreground);
+            vec3 b = bg.rgb;
+            vec3 f = fg.rgb;
+            vec3 blended = f;
+            if (mode > 0.5 && mode < 1.5) {
+                // Screen
+                blended = vec3(1.0) - (vec3(1.0) - clamp(b, 0.0, 1.0)) * (vec3(1.0) - clamp(f, 0.0, 1.0));
+            } else if (mode >= 1.5 && mode < 2.5) {
+                // Overlay
+                vec3 bc = clamp(b, 0.0, 1.0);
+                vec3 fc = clamp(f, 0.0, 1.0);
+                vec3 lo = 2.0 * bc * fc;
+                vec3 hi = vec3(1.0) - 2.0 * (vec3(1.0) - bc) * (vec3(1.0) - fc);
+                blended = mix(lo, hi, step(vec3(0.5), bc));
+            } else if (mode >= 2.5 && mode < 3.5) {
+                // Soft Light (Pegtop)
+                vec3 bc = clamp(b, 0.0, 1.0);
+                vec3 fc = clamp(f, 0.0, 1.0);
+                blended = (vec3(1.0) - 2.0 * fc) * bc * bc + 2.0 * fc * bc;
+            } else if (mode >= 3.5) {
+                // Add
+                blended = b + max(vec3(0.0), f);
+            }
+            float t = clamp(mask.r * strength, 0.0, 1.0);
+            return premultiply(vec4(mix(b, blended, t), bg.a));
         }
         """)!
 }

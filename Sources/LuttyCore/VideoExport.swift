@@ -29,6 +29,7 @@ struct ExportVideoSource {
 
     private let retimedSegments: [TimelineSegment]?
     private let ownerSegments: [TimelineSegment]
+    private let originalDuration: CMTime
     private let originalVideoRange: CMTimeRange
     private let originalVideoGaps: [CMTimeRange]
     /// Keeps the prepared MKV remux in use for this export.
@@ -92,6 +93,7 @@ struct ExportVideoSource {
         self.prepared = prepared
         self.retimedSegments = retimedSegments
         self.ownerSegments = snappedSegments
+        self.originalDuration = originalDuration
         self.originalVideoRange = originalTimes
         self.originalVideoGaps = if useNativeRetiming {
             try await originalTrack.load(.segments).filter(\.isEmpty).map(\.timeMapping.target).filter { !$0.isEmpty }
@@ -248,6 +250,25 @@ struct ExportVideoSource {
         }
         defer { videoReader.cancel() }
 
+        let resolvedTransitions = grade.timeline.resolvedTransitions(
+            segments: ownerSegments,
+            sourceDuration: originalDuration
+        )
+        let activeVideoTransitions = resolvedTransitions.filter { $0.effectiveDuration > 0 }
+        let transitionTimeMap: TimelineTimeMap? = activeVideoTransitions.isEmpty
+            ? nil
+            : TimelineTimeMap(segments: ownerSegments, sourceDuration: originalDuration, transitions: activeVideoTransitions)
+        let transitionSamplerBox: UncheckedBox<TransitionExportBranchSampler?> = UncheckedBox(
+            activeVideoTransitions.isEmpty
+                ? nil
+                : TransitionExportBranchSampler(
+                    asset: original,
+                    track: sourceTrack,
+                    decodeSettings: decodeSettings,
+                    frameDuration: sourceFrameDuration
+                )
+        )
+
         var sound: [AudioPipe] = []
         var warnings: [String] = []
         if configuration.id != "prototype", plan.audioMode != .none {
@@ -276,7 +297,7 @@ struct ExportVideoSource {
                 } else {
                     retimedInput = nil
                     boundaries = if trackPlan.processedDelivery != nil {
-                        try await audioCalibration.boundaries(for: audioTrack)
+                        try await audioCalibration.boundaries(for: audioTrack, transitions: resolvedTransitions)
                     } else { .empty }
                     // Each audio track has its own reader across composition edit boundaries.
                     let audioReader = try AVAssetReader(asset: asset)
@@ -581,6 +602,7 @@ struct ExportVideoSource {
                        blendPhase: sample.blendPhase, slowMotionMethod: sample.slowMotionMethod,
                        isDiscontinuity: sample.isDiscontinuity, opticalFlow: opticalFlowBox.value,
                        frameFX: frameFXBox.value, frameProcessingQuality: frameProcessingQuality,
+                       transitionTimeMap: transitionTimeMap, transitionSampler: transitionSamplerBox.value,
                        at: sample.editedTime, sourceTime: sample.sourceTime, pictureOwner: sample.pictureOwner,
                        frameIndex: frameIndex, isEightBit: isEightBit, plan: plan, grade: grade, engine: engine,
                        picture: picture, writer: writer)
@@ -725,6 +747,8 @@ struct ExportVideoSource {
                         opticalFlow: OpticalFlowSession,
                         frameFX: VTFrameProcessorPipeline,
                         frameProcessingQuality: FrameProcessingQuality,
+                        transitionTimeMap: TimelineTimeMap?,
+                        transitionSampler: TransitionExportBranchSampler?,
                         at time: CMTime, sourceTime: CMTime?, pictureOwner: UUID?, frameIndex: Int,
                         isEightBit: Bool, plan: ProductionExport.Plan, grade: Grade,
                         engine: GradeEngine, picture: AVAssetWriterInputPixelBufferAdaptor,
@@ -741,6 +765,14 @@ struct ExportVideoSource {
         var presentedNextCI: CIImage?
         var presentedBlurPrevCI: CIImage?
         var temporalApplied = false
+        let motionBlurStrength = PictureAdjustments.clamp(grade.picture.motionBlur, to: 0...1)
+        let combinedOpticalFRCAndBlur = pixels != nil
+            && plan.frameProcessing?.frameRateMode == .opticalFlow
+            && nextPixels != nil && blendPhase > 1e-4 && blendPhase < 1.0 - 1e-4
+            && previousTime != nil && nextTime != nil
+            && motionBlurStrength > 0
+            && slowMotionMethod == .nearest
+        var motionBlurAppliedInCombinedPass = false
         if let pixels {
             // The viewer places frames through the same geometry, so both show the clean aperture at natural size.
             var currentCI = geometry.present(pixels, using: engine, input: grade.input)
@@ -776,7 +808,32 @@ struct ExportVideoSource {
                 currentCI = denoised.image
                 temporalApplied = denoised.applied
             }
-            if let nextPixels, blendPhase > 1e-4, blendPhase < 1.0 - 1e-4, slowMotionMethod != .nearest {
+            if combinedOpticalFRCAndBlur, let nextPixels, let previousTime, let nextTime {
+                let prevNeighbor: (image: CIImage, time: CMTime)?
+                if let blurPreviousPixels, let blurPreviousTime {
+                    let prevCI = presentedBlurPrevCI ?? geometry.present(blurPreviousPixels, using: engine, input: grade.input)
+                    presentedBlurPrevCI = prevCI
+                    prevNeighbor = (image: prevCI, time: blurPreviousTime)
+                } else {
+                    prevNeighbor = nil
+                }
+                let nextCI = presentedNextCI ?? geometry.present(nextPixels, using: engine, input: grade.input)
+                presentedNextCI = nextCI
+                let combined = frameFX.processFrameRateAndMotionBlur(
+                    current: currentCI,
+                    currentTime: previousTime,
+                    previous: prevNeighbor,
+                    next: (image: nextCI, time: nextTime),
+                    interpolationPhase: blendPhase,
+                    frameRateMode: .opticalFlow,
+                    motionBlurStrength: motionBlurStrength,
+                    isDiscontinuity: isDiscontinuity,
+                    quality: frameProcessingQuality,
+                    context: engine.context
+                )
+                image = combined.image
+                motionBlurAppliedInCombinedPass = true
+            } else if let nextPixels, blendPhase > 1e-4, blendPhase < 1.0 - 1e-4, slowMotionMethod != .nearest {
                 let prevCI = currentCI
                 let nextCI = presentedNextCI ?? geometry.present(nextPixels, using: engine, input: grade.input)
                 presentedNextCI = nextCI
@@ -815,7 +872,7 @@ struct ExportVideoSource {
         } else {
             image = CIImage(color: .black).cropped(to: bounds)
         }
-        if pixels != nil, PictureAdjustments.clamp(grade.picture.motionBlur, to: 0...1) > 0 {
+        if pixels != nil, motionBlurStrength > 0, !motionBlurAppliedInCombinedPass {
             let prevNeighbor: (image: CIImage, time: CMTime)?
             if let blurPreviousPixels, let blurPreviousTime {
                 let prevCI = presentedBlurPrevCI ?? geometry.present(blurPreviousPixels, using: engine, input: grade.input)
@@ -852,13 +909,58 @@ struct ExportVideoSource {
         } else {
             srEnhance = nil
         }
-        let rendered = ProductionExport.render(image, plan: plan, grade: grade, engine: engine, opaque: true,
+        let rendered: CIImage
+        if pixels != nil,
+           let transitionTimeMap,
+           let transitionSampler,
+           let active = transitionTimeMap.activeTransition(atEditedTime: time) {
+            let branches = transitionTimeMap.samples(atEditedTime: time)
+            if branches.count >= 2,
+               let outSample = branches.first(where: { $0.segmentID == active.resolved.outgoingSectionID }) ?? branches.first,
+               let inSample = branches.first(where: { $0.segmentID == active.resolved.incomingSectionID }) ?? branches.last,
+               let outPixels = transitionSampler.pixelBuffer(at: outSample.sourceTime),
+               let inPixels = transitionSampler.pixelBuffer(at: inSample.sourceTime) {
+                let outCI = geometry.present(outPixels, using: engine, input: grade.input)
+                let inCI = geometry.present(inPixels, using: engine, input: grade.input)
+                rendered = ProductionExport.renderTransition(
+                    outgoing: outCI,
+                    incoming: inCI,
+                    outgoingOwner: active.resolved.outgoingSectionID,
+                    incomingOwner: active.resolved.incomingSectionID,
+                    outgoingSourceTime: outSample.sourceTime,
+                    incomingSourceTime: inSample.sourceTime,
+                    transition: active.resolved.transition,
+                    progress: active.progress,
+                    plan: plan,
+                    grade: grade,
+                    engine: engine,
+                    opaque: true,
+                    time: time.seconds,
+                    sourceIsHDR: sourceIsHDR,
+                    skipSpatialNoiseReduction: temporalApplied,
+                    clipDuration: duration.seconds,
+                    enhanceGraded: srEnhance
+                )
+            } else {
+                rendered = ProductionExport.render(image, plan: plan, grade: grade, engine: engine, opaque: true,
+                                                   time: time.seconds, pictureUnavailable: false,
+                                                   pictureOwner: pictureOwner,
+                                                   sourceTime: sourceTime,
+                                                   sourceIsHDR: sourceIsHDR,
+                                                   skipSpatialNoiseReduction: temporalApplied,
+                                                   clipDuration: duration.seconds,
+                                                   enhanceGraded: srEnhance)
+            }
+        } else {
+            rendered = ProductionExport.render(image, plan: plan, grade: grade, engine: engine, opaque: true,
                                                time: time.seconds, pictureUnavailable: pixels == nil,
                                                pictureOwner: pixels == nil ? nil : pictureOwner,
                                                sourceTime: pixels == nil ? nil : sourceTime,
                                                sourceIsHDR: sourceIsHDR,
                                                skipSpatialNoiseReduction: temporalApplied,
+                                               clipDuration: duration.seconds,
                                                enhanceGraded: srEnhance)
+        }
         let quantized: CIImage
         switch plan.dynamicRange {
         case .hlg:
@@ -1859,6 +1961,86 @@ final class ExportPumpState: @unchecked Sendable {
             if let immediate {
                 continuation.resume(with: immediate)
             }
+        }
+    }
+}
+
+/// Decodes source frames within short transition handle windows on demand using the exact same
+/// `AVAssetReader` track settings as `ExportPictureReader`, preserving HDR/10-bit pixel format parity
+/// while adding zero overhead when `timeline.transitions` is empty.
+private final class TransitionExportBranchSampler {
+    private let asset: AVURLAsset
+    private let track: AVAssetTrack
+    private let decodeSettings: [String: Any]
+    private let frameDuration: CMTime
+    private var cache: [(time: CMTime, buffer: CVPixelBuffer)] = []
+    private var cachedWindow: CMTimeRange?
+    private let maxCachedFrames = 180
+
+    init(asset: AVURLAsset, track: AVAssetTrack, decodeSettings: [String: Any], frameDuration: CMTime) {
+        self.asset = asset
+        self.track = track
+        self.decodeSettings = decodeSettings
+        self.frameDuration = frameDuration.isNumeric && frameDuration > .zero
+            ? frameDuration
+            : CMTime(value: 1, timescale: 30)
+    }
+
+    func pixelBuffer(at sourceTime: CMTime) -> CVPixelBuffer? {
+        guard sourceTime.isNumeric else { return nil }
+        if let hit = nearestCached(to: sourceTime) {
+            return hit
+        }
+        decodeWindow(around: sourceTime)
+        return nearestCached(to: sourceTime)
+    }
+
+    private func nearestCached(to target: CMTime) -> CVPixelBuffer? {
+        guard let cachedWindow,
+              target >= cachedWindow.start - frameDuration,
+              target <= cachedWindow.end + frameDuration,
+              !cache.isEmpty else {
+            return nil
+        }
+        var best: (delta: Double, buffer: CVPixelBuffer)?
+        for entry in cache {
+            let delta = abs((entry.time - target).seconds)
+            if delta < (best?.delta ?? .infinity) {
+                best = (delta, entry.buffer)
+            }
+        }
+        let tolerance = max(0.08, frameDuration.seconds * 2.5)
+        if let best, best.delta <= tolerance { return best.buffer }
+        return cache.last?.buffer
+    }
+
+    private func decodeWindow(around center: CMTime) {
+        let startSeconds = max(0, center.seconds - 0.15)
+        let start = CMTime(seconds: startSeconds, preferredTimescale: TimelineEdits.timeScale)
+        let span = CMTime(seconds: 1.6, preferredTimescale: TimelineEdits.timeScale)
+        let range = CMTimeRange(start: start, duration: span)
+        guard let reader = try? AVAssetReader(asset: asset) else { return }
+        reader.timeRange = range
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: decodeSettings)
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { return }
+        reader.add(output)
+        guard reader.startReading() else { return }
+        var decoded: [(time: CMTime, buffer: CVPixelBuffer)] = []
+        while let sample = output.copyNextSampleBuffer() {
+            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+            if pts.isNumeric {
+                decoded.append((pts, pixelBuffer))
+                if decoded.count >= maxCachedFrames { break }
+            }
+        }
+        reader.cancelReading()
+        if !decoded.isEmpty {
+            cache = decoded
+            let first = decoded.first!.time
+            let last = decoded.last!.time
+            cachedWindow = CMTimeRange(start: first, end: max(first, last))
         }
     }
 }

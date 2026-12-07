@@ -353,7 +353,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sections, rippleDelete, conformedFrameRate
+        case sections, rippleDelete, conformedFrameRate, transitions
     }
 
     private static let firstSectionID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
@@ -363,6 +363,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
     private var sections = [Section(id: firstSectionID, start: 0, disposition: .keep)]
     public var rippleDelete = true
     public var conformedFrameRate: FrameRate?
+    public var transitions: [TimelineTransition] = []
 
     public init() {}
 
@@ -371,6 +372,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         sections = try fields.decode([Section].self, forKey: .sections)
         rippleDelete = try fields.decode(Bool.self, forKey: .rippleDelete)
         conformedFrameRate = try? fields.decodeIfPresent(FrameRate.self, forKey: .conformedFrameRate)
+        transitions = (try? fields.decodeIfPresent([TimelineTransition].self, forKey: .transitions)) ?? []
         var ids = Set(sections.map(\.id))
         var owners: Set<UUID> = []
         for index in sections.indices {
@@ -385,6 +387,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                 sections[index].hold = nil
             }
         }
+        pruneOrphanedTransitions()
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -392,6 +395,9 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         try fields.encode(sections, forKey: .sections)
         try fields.encode(rippleDelete, forKey: .rippleDelete)
         try fields.encodeIfPresent(conformedFrameRate, forKey: .conformedFrameRate)
+        if !transitions.isEmpty {
+            try fields.encode(transitions, forKey: .transitions)
+        }
     }
 
     package struct CanonicalCacheSection: Codable, Equatable, Sendable {
@@ -425,10 +431,119 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         sections.contains(where: \.isRetimed) || conformedFrameRate != nil
     }
 
-    public var hasEdits: Bool { sections.count > 1 || hasRetimeEdits }
+    public var hasTransitions: Bool {
+        transitions.contains(where: \.isActive)
+    }
+
+    public var hasEdits: Bool { sections.count > 1 || hasRetimeEdits || hasTransitions }
 
     public var changesPlayback: Bool {
-        sections.contains { $0.disposition != .keep || $0.isRetimed } || conformedFrameRate != nil
+        sections.contains { $0.disposition != .keep || $0.isRetimed } || conformedFrameRate != nil || hasTransitions
+    }
+
+    public func transition(forIncomingSectionID id: UUID) -> TimelineTransition? {
+        transitions.first { $0.incomingSectionID == id && $0.isActive }
+    }
+
+    public mutating func setTransition(_ transition: TimelineTransition) {
+        guard transition.isActive, validTransitionIncomingSectionIDs().contains(transition.incomingSectionID) else {
+            clearTransition(forIncomingSectionID: transition.incomingSectionID)
+            return
+        }
+        if let index = transitions.firstIndex(where: { $0.incomingSectionID == transition.incomingSectionID }) {
+            transitions[index] = transition
+        } else {
+            transitions.append(transition)
+        }
+        pruneOrphanedTransitions()
+    }
+
+    public mutating func clearTransition(forIncomingSectionID id: UUID) {
+        transitions.removeAll { $0.incomingSectionID == id }
+    }
+
+    public mutating func setAudioSplitOffset(_ offset: Double, forIncomingSectionID id: UUID) {
+        let clamped = TimelineTransition.clampAudioSplitOffset(offset)
+        if let index = transitions.firstIndex(where: { $0.incomingSectionID == id }) {
+            transitions[index].audioSplitOffset = clamped
+            if !transitions[index].isActive {
+                transitions.remove(at: index)
+            } else {
+                pruneOrphanedTransitions()
+            }
+            return
+        }
+        guard abs(clamped) > TimelineTransition.activeSplitThreshold,
+              validTransitionIncomingSectionIDs().contains(id) else { return }
+        transitions.append(TimelineTransition(
+            incomingSectionID: id,
+            kind: .dissolve,
+            duration: 0.0,
+            audioSplitOffset: clamped
+        ))
+        pruneOrphanedTransitions()
+    }
+
+    /// Resolves all active cut transitions against handle availability for `sourceDuration`.
+    public func resolvedTransitions(sourceDuration: Double) -> [ResolvedTransitionSpan] {
+        guard hasTransitions, sourceDuration.isFinite, sourceDuration > 0 else { return [] }
+        return ResolvedTransitionSpan.resolve(
+            transitions: transitions,
+            segments: segments(sourceDuration: sourceDuration),
+            sourceDurationSeconds: sourceDuration
+        )
+    }
+
+    /// Resolves all active cut transitions against handle availability for `sourceDuration`.
+    public func resolvedTransitions(sourceDuration: CMTime) -> [ResolvedTransitionSpan] {
+        guard hasTransitions, TimelineTimeMath.isTimelineTime(sourceDuration), sourceDuration > .zero else { return [] }
+        return resolvedTransitions(segments: segments(sourceDuration: sourceDuration), sourceDuration: sourceDuration)
+    }
+
+    /// Resolves all active cut transitions against precomputed `segments` and `sourceDuration`.
+    public func resolvedTransitions(segments: [TimelineSegment], sourceDuration: CMTime) -> [ResolvedTransitionSpan] {
+        guard hasTransitions else { return [] }
+        return ResolvedTransitionSpan.resolve(
+            transitions: transitions,
+            segments: segments,
+            sourceDuration: sourceDuration
+        )
+    }
+
+    private func validTransitionIncomingSectionIDs() -> Set<UUID> {
+        var valid: Set<UUID> = []
+        var previousWasKeep = false
+        for section in sections where section.disposition != .remove {
+            if section.disposition == .keep {
+                if previousWasKeep {
+                    valid.insert(section.id)
+                }
+                previousWasKeep = true
+            } else {
+                previousWasKeep = false
+            }
+        }
+        return valid
+    }
+
+    private mutating func pruneOrphanedTransitions() {
+        guard !transitions.isEmpty else { return }
+        let validIDs = validTransitionIncomingSectionIDs()
+        var orderByID: [UUID: Int] = [:]
+        for (index, section) in sections.enumerated() {
+            orderByID[section.id] = index
+        }
+        var seen: Set<UUID> = []
+        var kept: [TimelineTransition] = []
+        kept.reserveCapacity(transitions.count)
+        for transition in transitions {
+            guard transition.isActive,
+                  validIDs.contains(transition.incomingSectionID),
+                  seen.insert(transition.incomingSectionID).inserted else { continue }
+            kept.append(transition)
+        }
+        kept.sort { (orderByID[$0.incomingSectionID] ?? .max) < (orderByID[$1.incomingSectionID] ?? .max) }
+        transitions = kept
     }
 
     package var keptSectionIDs: Set<UUID> {
@@ -492,9 +607,12 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
 
     /// Produces a unified rational time map (`edited CMTime <-> source CMTime`) for this timeline.
     public func timeMap(sourceDuration: CMTime, conformedFrameRate: FrameRate? = nil) -> TimelineTimeMap {
-        TimelineTimeMap(segments: segments(sourceDuration: sourceDuration),
-                        sourceDuration: sourceDuration,
-                        conformedFrameRate: conformedFrameRate ?? self.conformedFrameRate)
+        let resolvedSegments = segments(sourceDuration: sourceDuration)
+        let resolved = resolvedTransitions(segments: resolvedSegments, sourceDuration: sourceDuration)
+        return TimelineTimeMap(segments: resolvedSegments,
+                               sourceDuration: sourceDuration,
+                               conformedFrameRate: conformedFrameRate ?? self.conformedFrameRate,
+                               transitions: resolved)
     }
 
     private func segments(sourceDuration: CMTime, snappedBoundaries: [CMTime]) -> [TimelineSegment] {
@@ -1102,12 +1220,14 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             guard visible.filter({ $0.kind == .clip }).count > 1 else { return false }
         }
         sections[index].setDisposition(rippleDelete ? .remove : .gap)
+        pruneOrphanedTransitions()
         return true
     }
 
     public mutating func reset() {
         sections = [Section(id: Self.firstSectionID, start: 0, disposition: .keep)]
         conformedFrameRate = nil
+        transitions = []
     }
 
     /// Selects which moments `keepOnlyMoments` retains.
@@ -1297,6 +1417,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         }
 
         next.sections = rebuilt
+        next.pruneOrphanedTransitions()
         let resolvedBefore = segments(sourceDuration: sourceDuration)
         let resolvedAfter = next.segments(sourceDuration: sourceDuration)
         guard resolvedAfter.contains(where: { $0.kind == .clip }) else { return false }
@@ -1460,12 +1581,51 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             }
         }
 
+        package enum TransitionOperation: Codable, Equatable, Sendable {
+            case setTransition(TimelineTransition)
+            case clearTransition
+            case setAudioSplitOffset(Double)
+
+            var isValid: Bool {
+                switch self {
+                case let .setTransition(transition):
+                    return transition.isActive
+                case .clearTransition:
+                    return true
+                case let .setAudioSplitOffset(offset):
+                    return offset.isFinite && TimelineTransition.audioSplitOffsetRange.contains(offset)
+                }
+            }
+        }
+
+        fileprivate struct TransitionChange: Codable, Sendable {
+            let incomingStart: RecordedTime
+            let operation: TransitionOperation
+
+            var isValid: Bool {
+                incomingStart.isValid && incomingStart.value > 0 && operation.isValid
+            }
+        }
+
         fileprivate let reset: Bool
         fileprivate let rippleDelete: Bool?
         fileprivate let addedBoundaries: [Double]
         fileprivate let removedBoundaries: [Double]
         fileprivate let dispositions: [DispositionChange]
         fileprivate let retime: RetimeEdits?
+        fileprivate let transitionChanges: [TransitionChange]?
+
+        fileprivate init(reset: Bool, rippleDelete: Bool?, addedBoundaries: [Double], removedBoundaries: [Double],
+                         dispositions: [DispositionChange], retime: RetimeEdits?,
+                         transitionChanges: [TransitionChange]? = nil) {
+            self.reset = reset
+            self.rippleDelete = rippleDelete
+            self.addedBoundaries = addedBoundaries
+            self.removedBoundaries = removedBoundaries
+            self.dispositions = dispositions
+            self.retime = retime
+            self.transitionChanges = transitionChanges
+        }
 
         var resetsCuts: Bool { reset }
 
@@ -1473,8 +1633,10 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
 
         var usesSpeedRampOrConform: Bool { retime?.usesV14Features == true }
 
+        var usesTransitions: Bool { !(transitionChanges?.isEmpty ?? true) }
+
         var requiresSourceDuration: Bool {
-            usesExactTimes || !addedBoundaries.isEmpty || !removedBoundaries.isEmpty || !dispositions.isEmpty
+            usesExactTimes || usesTransitions || !addedBoundaries.isEmpty || !removedBoundaries.isEmpty || !dispositions.isEmpty
         }
 
         fileprivate var isEmpty: Bool { !reset && rippleDelete == nil && !requiresSourceDuration }
@@ -1489,6 +1651,14 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                   Set(removedBoundaries).count == removedBoundaries.count,
                   Set(dispositions.map(\.start)).count == dispositions.count, !isEmpty else {
                 throw LuttyError.message("Invalid timeline change in the workflow.")
+            }
+            if let transitionChanges {
+                guard !transitionChanges.isEmpty,
+                      transitionChanges.count <= 4_096,
+                      transitionChanges.allSatisfy(\.isValid),
+                      Set(transitionChanges.map { $0.incomingStart.time.seconds }).count == transitionChanges.count else {
+                    throw LuttyError.message("Invalid timeline transition change in the workflow.")
+                }
             }
             guard let retime else { return }
             let structuralTimes = Set(boundaries + dispositions.compactMap(\.end))
@@ -1527,9 +1697,10 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
     }
 
     func automationChange(from original: Self, resetCuts: Bool) -> AutomationChange? {
-        let resetsCuts = resetCuts && !hasEdits && (original.sections.count > 1 || original.hasRetimeEdits)
+        let resetsCuts = resetCuts && !hasEdits && (original.sections.count > 1 || original.hasRetimeEdits || original.hasTransitions)
         let startingSections = resetsCuts ? Self().sections : original.sections
         let startingConform = resetsCuts ? nil : original.conformedFrameRate
+        let startingTransitions = resetsCuts ? [] : original.transitions
         let earlier = Dictionary(startingSections.map { ($0.start, $0) }, uniquingKeysWith: { left, _ in left })
         let later = Set(sections.map(\.start))
         let added = sections.filter { earlier[$0.start] == nil }.map(\.start)
@@ -1619,14 +1790,65 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         } else {
             retime = nil
         }
+        var startingTransitionsByStart: [Double: (time: CMTime, transition: TimelineTransition)] = [:]
+        for transition in startingTransitions {
+            if let section = startingSections.first(where: { $0.id == transition.incomingSectionID }) {
+                startingTransitionsByStart[section.start] = (section.time(), transition)
+            }
+        }
+        var currentTransitionsByStart: [Double: (time: CMTime, transition: TimelineTransition)] = [:]
+        for transition in transitions {
+            if let section = sections.first(where: { $0.id == transition.incomingSectionID }) {
+                currentTransitionsByStart[section.start] = (section.time(), transition)
+            }
+        }
+        let validAfterIDs = validTransitionIncomingSectionIDs()
+        let validAfterStarts = Set(sections.filter { validAfterIDs.contains($0.id) }.map(\.start))
+        let allTransitionStarts = Set(startingTransitionsByStart.keys).union(currentTransitionsByStart.keys).sorted()
+        var recordedTransitionChanges: [AutomationChange.TransitionChange] = []
+        for start in allTransitionStarts {
+            let before = startingTransitionsByStart[start]?.transition
+            let afterEntry = currentTransitionsByStart[start]
+            let after = afterEntry?.transition
+            let sameContent = before != nil && after != nil
+                && before?.kind == after?.kind
+                && before?.duration == after?.duration
+                && before?.direction == after?.direction
+                && before?.feather == after?.feather
+                && before?.audioCrossfadeDuration == after?.audioCrossfadeDuration
+                && before?.audioSplitOffset == after?.audioSplitOffset
+            if sameContent { continue }
+            if let afterEntry, let after {
+                let onlySplitChanged: Bool
+                if let before {
+                    onlySplitChanged = before.kind == after.kind
+                        && before.duration == after.duration
+                        && before.direction == after.direction
+                        && before.feather == after.feather
+                        && before.audioCrossfadeDuration == after.audioCrossfadeDuration
+                        && before.audioSplitOffset != after.audioSplitOffset
+                } else {
+                    onlySplitChanged = after.duration == 0
+                        && abs(after.audioSplitOffset) > TimelineTransition.activeSplitThreshold
+                }
+                let operation: AutomationChange.TransitionOperation = onlySplitChanged
+                    ? .setAudioSplitOffset(after.audioSplitOffset)
+                    : .setTransition(after)
+                recordedTransitionChanges.append(.init(incomingStart: .init(afterEntry.time), operation: operation))
+            } else if let beforeEntry = startingTransitionsByStart[start], validAfterStarts.contains(start) {
+                recordedTransitionChanges.append(.init(incomingStart: .init(beforeEntry.time), operation: .clearTransition))
+            }
+        }
+
         let patch = AutomationChange(reset: resetsCuts, rippleDelete: original.rippleDelete != rippleDelete ? rippleDelete : nil,
                                      addedBoundaries: added, removedBoundaries: removed, dispositions: dispositions,
-                                     retime: retime)
+                                     retime: retime,
+                                     transitionChanges: recordedTransitionChanges.isEmpty ? nil : recordedTransitionChanges)
         return patch.isEmpty ? nil : patch
     }
 
     mutating func applyAutomationChange(_ change: AutomationChange, sourceDuration: Double?) throws {
-        if change.usesExactTimes { try change.validate() }
+        if change.usesExactTimes || change.usesTransitions { try change.validate() }
         var next = self
         if change.reset { next.reset() }
         if let ripple = change.rippleDelete { next.rippleDelete = ripple }
@@ -1789,6 +2011,27 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                     next.sections[index].isConformed = false
                 }
             }
+            for transitionChange in change.transitionChanges ?? [] {
+                try Task.checkCancellation()
+                let time = transitionChange.incomingStart.time
+                guard time.seconds < sourceDuration,
+                      let match = exactIndex(at: time),
+                      next.sections[match].disposition == .keep else {
+                    throw LuttyError.message("The recorded transition at \(time.seconds) s needs a matching playable cut boundary.")
+                }
+                let targetID = next.sections[match].id
+                switch transitionChange.operation {
+                case let .setTransition(recorded):
+                    var remapped = recorded
+                    remapped.incomingSectionID = targetID
+                    next.setTransition(remapped)
+                case .clearTransition:
+                    next.clearTransition(forIncomingSectionID: targetID)
+                case let .setAudioSplitOffset(offset):
+                    next.setAudioSplitOffset(offset, forIncomingSectionID: targetID)
+                }
+            }
+            next.pruneOrphanedTransitions()
             let resolved = next.segments(sourceDuration: sourceDuration)
             guard resolved.contains(where: { $0.kind == .clip }) else {
                 throw LuttyError.message("The workflow must leave at least one playable section.")

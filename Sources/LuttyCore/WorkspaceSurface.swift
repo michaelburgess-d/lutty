@@ -14,7 +14,7 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
     case page
 
     /// Editing tabs. Only these offer full-screen preview and tab-specific canvas tools.
-    public static let stagePages = ["media", "looks", "touchup", "picture", "audio", "text", "export"]
+    public static let stagePages = ["media", "looks", "touchup", "picture", "video", "video-effects", "audio", "text", "export"]
     public static let storyboardPages = ["unify"]
     /// Tabs whose primary content is the shared canvas: the editing tabs, Batch, AI Generation, Workflows, Settings
     /// and Help. Each keeps every control in its inspector, so its left-hand column shows the current media (or the
@@ -236,7 +236,7 @@ public enum TraySelectorRole: String, Codable, CaseIterable, Sendable {
     public init(page: String, recordSection: RecordSection? = nil) {
         switch page {
         case "unify":
-            self = .storyboardMembership
+            self = (recordSection == .composite) ? .compositeSources : .storyboardMembership
         case "record":
             self = (recordSection == .composite) ? .compositeSources : .recordAttachments
         default:

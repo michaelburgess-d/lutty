@@ -9,6 +9,7 @@ public enum TextPreset: String, CaseIterable, Sendable, Identifiable {
     case endCard = "end-card"
     case lowerThird = "lower-third"
     case centeredCaption = "centered-caption"
+    case socialCaption = "social-caption"
     case cornerNote = "corner-note"
     case subtitle
     case dateStamp = "date-stamp"
@@ -23,7 +24,7 @@ public enum TextPreset: String, CaseIterable, Sendable, Identifiable {
     public var kind: TextOverlay.Kind {
         switch self {
         case .openingTitle, .blackCard, .colorCard, .editorialTitle, .chapterTitle, .endCard: .title
-        case .lowerThird, .centeredCaption, .cornerNote, .subtitle, .dateStamp: .text
+        case .lowerThird, .centeredCaption, .socialCaption, .cornerNote, .subtitle, .dateStamp: .text
         case .signature, .copyright, .stamp, .proofMark, .studioMark: .watermark
         }
     }
@@ -38,6 +39,7 @@ public enum TextPreset: String, CaseIterable, Sendable, Identifiable {
         case .endCard: "End Card"
         case .lowerThird: "Lower Third"
         case .centeredCaption: "Caption"
+        case .socialCaption: "Social Caption"
         case .cornerNote: "Corner Note"
         case .subtitle: "Subtitle"
         case .dateStamp: "Date"
@@ -59,6 +61,7 @@ public enum TextPreset: String, CaseIterable, Sendable, Identifiable {
         case .endCard: "flag.checkered"
         case .lowerThird: "rectangle.bottomthird.inset.filled"
         case .centeredCaption: "captions.bubble"
+        case .socialCaption: "text.bubble.fill"
         case .cornerNote: "rectangle.topthird.inset.filled"
         case .subtitle: "captions.bubble.fill"
         case .dateStamp: "calendar"
@@ -67,6 +70,19 @@ public enum TextPreset: String, CaseIterable, Sendable, Identifiable {
         case .stamp: "seal"
         case .proofMark: "eye.slash"
         case .studioMark: "camera.aperture"
+        }
+    }
+
+    /// True when adding this preset to a video clip should default to a timed segment at the playhead
+    /// rather than spanning the full clip ("Throughout"). Watermarks and date stamps stay throughout.
+    public var defaultsToTimedOnVideo: Bool {
+        switch self {
+        case .openingTitle, .blackCard, .colorCard, .editorialTitle, .chapterTitle, .endCard,
+             .lowerThird, .subtitle, .socialCaption:
+            true
+        case .centeredCaption, .cornerNote, .dateStamp,
+             .signature, .copyright, .stamp, .proofMark, .studioMark:
+            false
         }
     }
 
@@ -101,10 +117,25 @@ public enum TextPreset: String, CaseIterable, Sendable, Identifiable {
             text.fontName = "HelveticaNeue-Medium"
             text.fontScale = 0.055
             text.position = CGPoint(x: 0.18, y: 0.15)
+            text.backingStyle = .lowerThirdBar
+            text.backingOpacity = 0.80
+            text.enterAnimation = .slideUp
+            text.exitAnimation = .fade
         case .centeredCaption:
             text.content = "Caption"
             text.fontScale = 0.045
             text.position = CGPoint(x: 0.5, y: 0.13)
+        case .socialCaption:
+            text.content = "Social Caption"
+            text.fontName = "HelveticaNeue-Bold"
+            text.fontScale = 0.056
+            text.position = CGPoint(x: 0.5, y: 0.22)
+            text.alignment = .center
+            text.backingStyle = .pill
+            text.backingColor = "#14141A"
+            text.backingOpacity = 0.84
+            text.enterAnimation = .pop
+            text.exitAnimation = .fade
         case .cornerNote:
             text.content = "Location"
             text.alignment = .left
@@ -115,6 +146,8 @@ public enum TextPreset: String, CaseIterable, Sendable, Identifiable {
             text.fontName = "HelveticaNeue-Medium"
             text.fontScale = 0.047
             text.position = CGPoint(x: 0.5, y: 0.075)
+            text.backingStyle = .pill
+            text.backingOpacity = 0.72
         case .dateStamp:
             text.content = "YYYY-MM-DD"
             text.fontName = "Menlo-Regular"

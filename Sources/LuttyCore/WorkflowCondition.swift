@@ -1867,6 +1867,8 @@ public enum WorkflowPredicate: Codable, Equatable, Sendable {
             !grade.styleLayers.isEmpty ||
             !grade.textOverlays.isEmpty ||
             !grade.stabilisation.isDefault ||
+            !grade.clipMotion.isNeutral ||
+            !grade.videoFX.isEmpty ||
             !grade.shotGrades.isEmpty ||
             grade.reelCover != nil
     }

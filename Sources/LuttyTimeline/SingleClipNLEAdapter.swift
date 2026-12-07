@@ -26,6 +26,8 @@ public struct SingleClipNLEInput: Sendable {
     public var playheadTime: Double
     public var segments: [TimelineSegment]?
     public var selectedSegmentID: UUID?
+    public var selectedTransitionSectionID: UUID?
+    public var selectedVideoFXID: UUID?
     public var moments: [Moment]
     public var selectedMomentID: UUID?
     public var selectedTextOverlayID: UUID?
@@ -47,6 +49,8 @@ public struct SingleClipNLEInput: Sendable {
         playheadTime: Double = 0,
         segments: [TimelineSegment]? = nil,
         selectedSegmentID: UUID? = nil,
+        selectedTransitionSectionID: UUID? = nil,
+        selectedVideoFXID: UUID? = nil,
         moments: [Moment] = [],
         selectedMomentID: UUID? = nil,
         selectedTextOverlayID: UUID? = nil,
@@ -67,6 +71,8 @@ public struct SingleClipNLEInput: Sendable {
         self.playheadTime = playheadTime
         self.segments = segments
         self.selectedSegmentID = selectedSegmentID
+        self.selectedTransitionSectionID = selectedTransitionSectionID
+        self.selectedVideoFXID = selectedVideoFXID
         self.moments = moments
         self.selectedMomentID = selectedMomentID
         self.selectedTextOverlayID = selectedTextOverlayID
@@ -212,7 +218,15 @@ public enum SingleClipNLEAdapter {
             }
 
             videoItems = items
-            transitions = Self.cutTransitions(between: items)
+            let resolvedTransitions = grade.timeline.resolvedTransitions(
+                segments: resolvedSegments,
+                sourceDuration: CMTime(seconds: max(0, input.sourceDuration), preferredTimescale: TimelineEdits.timeScale)
+            )
+            transitions = Self.cutTransitions(
+                between: items,
+                resolvedTransitions: resolvedTransitions,
+                selectedTransitionSectionID: input.selectedTransitionSectionID
+            )
         } else {
             resolvedSegments = []
             totalDuration = (input.sourceDuration.isFinite && input.sourceDuration > 0)
@@ -298,25 +312,41 @@ public enum SingleClipNLEAdapter {
             }
         }
 
-        // 3. Keyframes lane (omitted unless depth focus keyframes exist).
+        // 3. FX & Keyframes lane (emitted when creative Video FX spans, clip motion keyframes,
+        //    or depth focus keyframes exist).
+        var fxAndKeyframeItems: [NLEOverlayItem] = []
+        if input.isVideo && !grade.videoFX.isEmpty {
+            fxAndKeyframeItems.append(contentsOf: Self.projectVideoFXSpans(
+                grade.videoFX,
+                totalDuration: totalDuration,
+                selectedVideoFXID: input.selectedVideoFXID
+            ))
+        }
+        if input.isVideo && grade.clipMotion.hasKeyframes {
+            fxAndKeyframeItems.append(contentsOf: Self.projectMotionKeyframes(
+                grade.clipMotion,
+                totalDuration: totalDuration
+            ))
+        }
         if !input.depthFocusKeyframes.isEmpty {
-            let keyframeItems = Self.projectFocusKeyframes(
+            fxAndKeyframeItems.append(contentsOf: Self.projectFocusKeyframes(
                 input.depthFocusKeyframes,
                 totalDuration: totalDuration
-            )
-            if !keyframeItems.isEmpty {
-                lanes.append(
-                    NLELane(
-                        id: "lane.keyframes",
-                        kind: .keyframes,
-                        title: "Focus",
-                        heightClass: input.heightClass,
-                        items: keyframeItems.map { .overlay($0) },
-                        joins: [],
-                        isVisible: true
-                    )
+            ))
+        }
+        if !fxAndKeyframeItems.isEmpty {
+            let laneTitle = !grade.videoFX.isEmpty ? "FX / KF" : (grade.clipMotion.hasKeyframes ? "Motion" : "Focus")
+            lanes.append(
+                NLELane(
+                    id: "lane.keyframes",
+                    kind: .keyframes,
+                    title: laneTitle,
+                    heightClass: input.heightClass,
+                    items: fxAndKeyframeItems.map { .overlay($0) },
+                    joins: [],
+                    isVisible: true
                 )
-            }
+            )
         }
 
         // 4. Video / Still lane (always present).
@@ -390,29 +420,82 @@ public enum SingleClipNLEAdapter {
 
     // MARK: - Transitions
 
-    private static func cutTransitions(between items: [NLEVideoItem]) -> [NLETransitionItem] {
+    private static func cutTransitions(
+        between items: [NLEVideoItem],
+        resolvedTransitions: [ResolvedTransitionSpan] = [],
+        selectedTransitionSectionID: UUID? = nil
+    ) -> [NLETransitionItem] {
         guard items.count >= 2 else { return [] }
+        let byIncoming = Dictionary(uniqueKeysWithValues: resolvedTransitions.map { ($0.incomingSectionID, $0) })
         var joins: [NLETransitionItem] = []
         joins.reserveCapacity(items.count - 1)
         for index in 0..<(items.count - 1) {
             let left = items[index]
             let right = items[index + 1]
-            joins.append(
-                NLETransitionItem(
-                    id: "join:\(left.id):\(right.id)",
-                    afterItemID: left.id,
-                    beforeItemID: right.id,
-                    joinTime: left.timeRange.end,
-                    duration: 0,
-                    kind: .cut,
-                    kindTitle: "Cut",
-                    icon: "scissors",
-                    isEditable: false,
-                    isSelected: false
+            let incomingID = right.sectionUUID
+            let canEdit = left.kind != .gap && right.kind != .gap && incomingID != nil
+            if let incomingID, let resolved = byIncoming[incomingID] {
+                let mapped = Self.mapTransitionKind(resolved.transition.kind, duration: resolved.effectiveDuration)
+                let title: String
+                if resolved.effectiveDuration > 0 {
+                    title = resolved.transition.kind.displayName
+                } else if abs(resolved.effectiveAudioSplitOffset) > 0.001 {
+                    title = resolved.effectiveAudioSplitOffset < 0 ? "J-Cut" : "L-Cut"
+                } else {
+                    title = "Cut"
+                }
+                joins.append(
+                    NLETransitionItem(
+                        id: "join:\(left.id):\(right.id)",
+                        afterItemID: left.id,
+                        beforeItemID: right.id,
+                        joinTime: left.timeRange.end,
+                        duration: resolved.effectiveDuration,
+                        kind: mapped.kind,
+                        kindTitle: title,
+                        icon: mapped.icon,
+                        isEditable: canEdit,
+                        isSelected: selectedTransitionSectionID == incomingID,
+                        incomingSectionID: incomingID,
+                        audioCrossfadeDuration: resolved.effectiveAudioCrossfade,
+                        audioSplitOffset: resolved.effectiveAudioSplitOffset,
+                        wasClampedByHandles: resolved.wasClampedByHandles
+                    )
                 )
-            )
+            } else {
+                joins.append(
+                    NLETransitionItem(
+                        id: "join:\(left.id):\(right.id)",
+                        afterItemID: left.id,
+                        beforeItemID: right.id,
+                        joinTime: left.timeRange.end,
+                        duration: 0,
+                        kind: .cut,
+                        kindTitle: "Cut",
+                        icon: "scissors",
+                        isEditable: canEdit,
+                        isSelected: incomingID != nil && selectedTransitionSectionID == incomingID,
+                        incomingSectionID: incomingID
+                    )
+                )
+            }
         }
         return joins
+    }
+
+    private static func mapTransitionKind(_ kind: TimelineTransitionKind, duration: Double) -> (kind: NLETransitionItem.Kind, icon: String) {
+        guard duration > 0 else { return (.cut, "waveform.path.ecg") }
+        switch kind {
+        case .dissolve: return (.dissolve, "rectangle.on.rectangle")
+        case .dipBlack: return (.dipToBlack, "circle.lefthalf.filled")
+        case .dipWhite: return (.dipToWhite, "sun.max")
+        case .slide: return (.slide, "arrow.right.square")
+        case .wipe: return (.wipe, "rectangle.lefthalf.inset.filled")
+        case .whipBlur: return (.whipBlur, "wind")
+        case .zoomCut: return (.zoomCut, "plus.magnifyingglass")
+        case .flash: return (.flash, "bolt.fill")
+        case .filmBurn: return (.filmBurn, "flame.fill")
+        }
     }
 
     // MARK: - Speed Summary
@@ -633,8 +716,13 @@ public enum SingleClipNLEAdapter {
             }
         }
 
-        // .colour — clip Picture adjustments (excluding depth, file-wide)
-        let pictureWithoutDepth = grade.picture.withoutDepth
+        // .colour — clip Picture adjustments (excluding depth, motionBlur & temporalNoiseReduction, file-wide)
+        var pictureWithoutDepth = grade.picture.withoutDepth
+        let motionBlurActive = PictureAdjustments.clamp(grade.picture.motionBlur, to: 0...1) > 0
+        let temporalDenoiseActive = grade.picture.temporalNoiseReduction
+            && PictureAdjustments.clamp(grade.picture.noiseReduction, to: 0...1) > 0
+        pictureWithoutDepth.motionBlur = 0
+        pictureWithoutDepth.temporalNoiseReduction = false
         if pictureWithoutDepth != PictureAdjustments() {
             var withoutRGB = pictureWithoutDepth
             withoutRGB.rgb = TonalRGBAdjustments()
@@ -840,6 +928,80 @@ public enum SingleClipNLEAdapter {
                     isActive: true,
                     isBypassed: false,
                     canToggleBypass: true,
+                    scope: .file
+                )
+            )
+        }
+
+        // .motion — Motion Blur, Temporal Denoise, Clip Motion & Video FX (file-wide)
+        if motionBlurActive {
+            let pct = Int((PictureAdjustments.clamp(grade.picture.motionBlur, to: 0...1) * 100).rounded())
+            badges.append(
+                NLEEffectBadge(
+                    id: "motion.blur",
+                    category: .motion,
+                    label: "Motion Blur",
+                    shortCode: "MBL",
+                    detail: "Motion blur (\(pct)%)",
+                    targetInspectorSection: "styles.controls.motion",
+                    targetPaletteDestination: nil,
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false,
+                    scope: .file
+                )
+            )
+        }
+        if temporalDenoiseActive {
+            badges.append(
+                NLEEffectBadge(
+                    id: "motion.temporalDenoise",
+                    category: .motion,
+                    label: "Temporal Denoise",
+                    shortCode: "TDN",
+                    detail: "Multi-frame temporal noise reduction",
+                    targetInspectorSection: "video.frameProcessing",
+                    targetPaletteDestination: nil,
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false,
+                    scope: .file
+                )
+            )
+        }
+        if !grade.clipMotion.isNeutral {
+            let label = grade.clipMotion.preset != .none ? grade.clipMotion.preset.displayName : "Clip Motion"
+            badges.append(
+                NLEEffectBadge(
+                    id: "motion.clipMotion",
+                    category: .motion,
+                    label: label,
+                    shortCode: "MOT",
+                    detail: label,
+                    targetInspectorSection: "video.motion",
+                    targetPaletteDestination: nil,
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false,
+                    scope: .file
+                )
+            )
+        }
+        let activeVideoFX = grade.videoFX.filter(\.enabled)
+        if !activeVideoFX.isEmpty {
+            let label = activeVideoFX.count == 1 ? activeVideoFX[0].kind.displayName : "\(activeVideoFX.count) Video FX"
+            badges.append(
+                NLEEffectBadge(
+                    id: "motion.videoFX",
+                    category: .motion,
+                    label: label,
+                    shortCode: "VFX",
+                    detail: activeVideoFX.map(\.kind.displayName).joined(separator: ", "),
+                    targetInspectorSection: "video.fx",
+                    targetPaletteDestination: nil,
+                    isActive: true,
+                    isBypassed: false,
+                    canToggleBypass: false,
                     scope: .file
                 )
             )
@@ -1199,6 +1361,63 @@ public enum SingleClipNLEAdapter {
                 isSuggested: false,
                 isClipped: false,
                 isEnabled: overlay.enabled
+            )
+        }
+    }
+
+    private static func projectVideoFXSpans(
+        _ spans: [VideoFXSpan],
+        totalDuration: Double,
+        selectedVideoFXID: UUID?
+    ) -> [NLEOverlayItem] {
+        let bounds = NLETimeRange(start: 0, end: totalDuration)
+        return spans.map { span in
+            let range: NLETimeRange
+            if span.startTime == nil && span.endTime == nil {
+                range = bounds
+            } else {
+                let start = span.startTime ?? 0
+                let end = span.endTime ?? totalDuration
+                range = NLETimeRange(start: start, end: end).clamped(to: bounds)
+            }
+            let pct = Int((min(1, max(0, span.intensity)) * 100).rounded())
+            return NLEOverlayItem(
+                id: "vfx:\(span.id.uuidString)",
+                entityUUID: span.id,
+                title: span.kind.displayName,
+                detail: "\(pct)%",
+                timeRange: range,
+                anchorTime: nil,
+                category: .fxSpan,
+                isSelected: selectedVideoFXID == span.id,
+                isSuggested: false,
+                isClipped: false,
+                isEnabled: span.enabled
+            )
+        }
+    }
+
+    private static func projectMotionKeyframes(
+        _ motion: ClipMotion,
+        totalDuration: Double
+    ) -> [NLEOverlayItem] {
+        let posix = Locale(identifier: "en_US_POSIX")
+        return motion.allKeyframeTimes.enumerated().map { index, time in
+            let t = min(totalDuration, max(0, time))
+            let sample = motion.sample(at: t)
+            let detail = String(format: "%.2f×", locale: posix, sample.scale)
+            return NLEOverlayItem(
+                id: "mkf:\(index):\(Int((t * 1000).rounded()))",
+                entityUUID: nil,
+                title: motion.preset != .none ? motion.preset.displayName : "Motion",
+                detail: detail,
+                timeRange: NLETimeRange(start: t, end: t),
+                anchorTime: t,
+                category: .motionKeyframe,
+                isSelected: false,
+                isSuggested: false,
+                isClipped: false,
+                isEnabled: true
             )
         }
     }

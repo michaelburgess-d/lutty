@@ -19,6 +19,30 @@ public struct OverlayColor: Codable, Hashable, Sendable {
     public static let white = Self(red: 1, green: 1, blue: 1)
     public static let black = Self(red: 0, green: 0, blue: 0)
 
+    /// Parses CSS hex strings (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, with or without leading `#`).
+    public init?(hex: String) {
+        let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+        let digits: String
+        switch raw.count {
+        case 3:
+            digits = raw.map { "\($0)\($0)" }.joined() + "FF"
+        case 4:
+            digits = raw.map { "\($0)\($0)" }.joined()
+        case 6:
+            digits = raw + "FF"
+        case 8:
+            digits = raw
+        default:
+            return nil
+        }
+        guard let value = UInt64(digits, radix: 16) else { return nil }
+        self.red = Double((value >> 24) & 0xFF) / 255.0
+        self.green = Double((value >> 16) & 0xFF) / 255.0
+        self.blue = Double((value >> 8) & 0xFF) / 255.0
+        self.alpha = Double(value & 0xFF) / 255.0
+    }
+
     var cgColor: CGColor {
         CGColor(colorSpace: GradeEngine.sRGB, components: [red, green, blue, alpha].map {
             $0.isFinite ? min(1, max(0, $0)) : 0
@@ -58,6 +82,17 @@ public struct TextOverlay: Codable, Equatable, Identifiable, Sendable {
     public var opacity = 1.0
     public var start: Double?
     public var end: Double?
+    public var backingStyle: TextBackingStyle = .none
+    public var backingColor: String?
+    public var backingOpacity = 0.78
+    public var accentColor: String?
+    public var strokeColor: String?
+    public var strokeWidth = 0.0
+    public var shadowOpacity = 0.0
+    public var enterAnimation: TextAnimationKind = .none
+    public var exitAnimation: TextAnimationKind = .none
+    public var enterDuration = 0.35
+    public var exitDuration = 0.30
 
     public init(kind: Kind = .text) {
         self.kind = kind
@@ -68,6 +103,82 @@ public struct TextOverlay: Codable, Equatable, Identifiable, Sendable {
             alignment = .right
             opacity = 0.7
         }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, content, enabled, fontName, fontScale, scaleX, scaleY, presetID
+        case color, background, position, alignment, opacity, start, end
+        case backingStyle, backingColor, backingOpacity, accentColor
+        case strokeColor, strokeWidth, shadowOpacity
+        case enterAnimation, exitAnimation, enterDuration, exitDuration
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        kind = try container.decode(Kind.self, forKey: .kind)
+        content = try container.decode(String.self, forKey: .content)
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        fontName = try container.decodeIfPresent(String.self, forKey: .fontName) ?? "Helvetica Neue"
+        fontScale = try container.decodeIfPresent(Double.self, forKey: .fontScale) ?? 0.075
+        scaleX = try container.decodeIfPresent(Double.self, forKey: .scaleX)
+        scaleY = try container.decodeIfPresent(Double.self, forKey: .scaleY)
+        presetID = try container.decodeIfPresent(String.self, forKey: .presetID)
+        color = try container.decodeIfPresent(OverlayColor.self, forKey: .color) ?? .white
+        background = try container.decodeIfPresent(OverlayColor.self, forKey: .background)
+        position = try container.decodeIfPresent(CGPoint.self, forKey: .position) ?? CGPoint(x: 0.5, y: 0.5)
+        alignment = try container.decodeIfPresent(Alignment.self, forKey: .alignment) ?? .center
+        opacity = try container.decodeIfPresent(Double.self, forKey: .opacity) ?? 1.0
+        start = try container.decodeIfPresent(Double.self, forKey: .start)
+        end = try container.decodeIfPresent(Double.self, forKey: .end)
+        backingStyle = try container.decodeIfPresent(TextBackingStyle.self, forKey: .backingStyle) ?? .none
+        backingColor = try container.decodeIfPresent(String.self, forKey: .backingColor)
+        backingOpacity = try container.decodeIfPresent(Double.self, forKey: .backingOpacity) ?? 0.78
+        accentColor = try container.decodeIfPresent(String.self, forKey: .accentColor)
+        strokeColor = try container.decodeIfPresent(String.self, forKey: .strokeColor)
+        strokeWidth = try container.decodeIfPresent(Double.self, forKey: .strokeWidth) ?? 0.0
+        shadowOpacity = try container.decodeIfPresent(Double.self, forKey: .shadowOpacity) ?? 0.0
+        enterAnimation = try container.decodeIfPresent(TextAnimationKind.self, forKey: .enterAnimation) ?? .none
+        exitAnimation = try container.decodeIfPresent(TextAnimationKind.self, forKey: .exitAnimation) ?? .none
+        enterDuration = try container.decodeIfPresent(Double.self, forKey: .enterDuration) ?? 0.35
+        exitDuration = try container.decodeIfPresent(Double.self, forKey: .exitDuration) ?? 0.30
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(content, forKey: .content)
+        try container.encode(enabled, forKey: .enabled)
+        try container.encode(fontName, forKey: .fontName)
+        try container.encode(fontScale, forKey: .fontScale)
+        try container.encodeIfPresent(scaleX, forKey: .scaleX)
+        try container.encodeIfPresent(scaleY, forKey: .scaleY)
+        try container.encodeIfPresent(presetID, forKey: .presetID)
+        try container.encode(color, forKey: .color)
+        try container.encodeIfPresent(background, forKey: .background)
+        try container.encode(position, forKey: .position)
+        try container.encode(alignment, forKey: .alignment)
+        try container.encode(opacity, forKey: .opacity)
+        try container.encodeIfPresent(start, forKey: .start)
+        try container.encodeIfPresent(end, forKey: .end)
+        // Omit new backing/stroke/shadow/animation keys when at defaults for legacy compatibility.
+        if backingStyle != .none { try container.encode(backingStyle, forKey: .backingStyle) }
+        try container.encodeIfPresent(backingColor, forKey: .backingColor)
+        if backingOpacity != 0.78 { try container.encode(backingOpacity, forKey: .backingOpacity) }
+        try container.encodeIfPresent(accentColor, forKey: .accentColor)
+        try container.encodeIfPresent(strokeColor, forKey: .strokeColor)
+        if strokeWidth != 0.0 { try container.encode(strokeWidth, forKey: .strokeWidth) }
+        if shadowOpacity != 0.0 { try container.encode(shadowOpacity, forKey: .shadowOpacity) }
+        if enterAnimation != .none { try container.encode(enterAnimation, forKey: .enterAnimation) }
+        if exitAnimation != .none { try container.encode(exitAnimation, forKey: .exitAnimation) }
+        if enterDuration != 0.35 { try container.encode(enterDuration, forKey: .enterDuration) }
+        if exitDuration != 0.30 { try container.encode(exitDuration, forKey: .exitDuration) }
+    }
+
+    /// True when this enabled overlay uses an enter or exit animation (signals live playback rendering).
+    public var hasAnimation: Bool {
+        enabled && (enterAnimation != .none || exitAnimation != .none)
     }
 
     public func isVisible(at time: Double?) -> Bool {
@@ -117,54 +228,178 @@ public struct TextOverlay: Codable, Equatable, Identifiable, Sendable {
         glyphLayout(in: bounds, context: context)?.layout
     }
 
-    fileprivate func glyphLayout(in bounds: CGRect, context: TextTokenContext? = nil) -> (image: CGImage, layout: TextOverlayLayout)? {
+    fileprivate func glyphLayout(
+        in bounds: CGRect,
+        context: TextTokenContext? = nil,
+        visibleCharacterFraction: Double = 1.0
+    ) -> (image: CGImage?, layout: TextOverlayLayout)? {
         guard enabled, !content.isEmpty, opacity.isFinite, opacity > 0,
               position.x.isFinite, position.y.isFinite, fontScale.isFinite,
               !bounds.isEmpty, !bounds.isInfinite else { return nil }
         let resolved = TextTokens.resolve(content, in: context).text
         guard !resolved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let glyphs = OverlayGlyphs.image(self, text: resolved, bounds: bounds) else { return nil }
+              let fullGlyphs = OverlayGlyphs.image(self, text: resolved, bounds: bounds) else { return nil }
         let rasterScale = max(1, max(bounds.width, bounds.height) / 4096)
-        let naturalSize = CGSize(width: CGFloat(glyphs.width) * rasterScale, height: CGFloat(glyphs.height) * rasterScale)
-        return (glyphs, TextOverlayLayout(overlay: self, canvas: bounds, naturalSize: naturalSize))
+        let naturalSize = CGSize(width: CGFloat(fullGlyphs.width) * rasterScale, height: CGFloat(fullGlyphs.height) * rasterScale)
+        let layout = TextOverlayLayout(overlay: self, canvas: bounds, naturalSize: naturalSize)
+
+        if visibleCharacterFraction < 1.0 - 1e-9 {
+            let visibleCount = TextAnimationEvaluator.visibleCharacterCount(
+                total: resolved.count,
+                fraction: visibleCharacterFraction
+            )
+            if visibleCount <= 0 {
+                return (nil, layout)
+            }
+            let partial = OverlayGlyphs.image(self, text: resolved, bounds: bounds, visibleCharacterCount: visibleCount)
+            return (partial, layout)
+        }
+        return (fullGlyphs, layout)
+    }
+}
+
+public extension Array where Element == TextOverlay {
+    /// True when any enabled overlay in the list has an enter or exit animation.
+    var hasAnimation: Bool {
+        contains(where: \.hasAnimation)
     }
 }
 
 public extension GradeEngine {
     static func compositeText(over image: CIImage, overlays: [TextOverlay], at time: Double? = nil,
-                              layoutSize: CGSize? = nil, context: TextTokenContext? = nil) -> CIImage {
+                              layoutSize: CGSize? = nil, context: TextTokenContext? = nil,
+                              clipDuration: Double? = nil) -> CIImage {
         let bounds = image.extent
         guard !bounds.isEmpty, !bounds.isInfinite else { return image }
         let layoutBounds = layoutSize.map { CGRect(origin: .zero, size: $0) } ?? bounds
         guard !layoutBounds.isEmpty, !layoutBounds.isInfinite else { return image }
         let scaleX = bounds.width / layoutBounds.width
         let scaleY = bounds.height / layoutBounds.height
+        let shortEdge = max(1.0, min(bounds.width, bounds.height))
         var result = image
         for overlay in overlays where overlay.isVisible(at: time) {
+            let anim = TextAnimationEvaluator.evaluate(overlay: overlay, at: time, clipDuration: clipDuration)
+            let baseOpacity = overlay.opacity.isFinite ? min(1.0, max(0.0, overlay.opacity)) : 1.0
+            let animOpacity = anim.opacity.isFinite ? min(1.0, max(0.0, anim.opacity)) : 1.0
+            let effectiveOpacity = baseOpacity * animOpacity
+            guard effectiveOpacity > 1e-5 else { continue }
+
             if overlay.kind == .title, let background = overlay.background {
-                result = CIImage(color: CIColor(cgColor: background.cgColor)).cropped(to: bounds)
+                var cardColor = background
+                cardColor.alpha *= animOpacity
+                result = CIImage(color: CIColor(cgColor: cardColor.cgColor)).cropped(to: bounds)
                     .composited(over: result)
             }
-            guard let (glyphs, layout) = overlay.glyphLayout(in: layoutBounds, context: context) else { continue }
+            guard let (glyphs, layout) = overlay.glyphLayout(
+                in: layoutBounds,
+                context: context,
+                visibleCharacterFraction: anim.visibleCharacterFraction
+            ) else { continue }
+
             let rect = layout.rect
-            let transform = CGAffineTransform(a: rect.width * scaleX / CGFloat(glyphs.width), b: 0,
-                                              c: 0, d: rect.height * scaleY / CGFloat(glyphs.height),
-                                              tx: bounds.minX + (rect.minX - layoutBounds.minX) * scaleX,
-                                              ty: bounds.minY + (rect.minY - layoutBounds.minY) * scaleY)
-            result = CIImage(cgImage: glyphs).transformed(by: transform)
-                .composited(over: result).cropped(to: bounds)
+            let destRect = CGRect(
+                x: bounds.minX + (rect.minX - layoutBounds.minX) * scaleX,
+                y: bounds.minY + (rect.minY - layoutBounds.minY) * scaleY,
+                width: rect.width * scaleX,
+                height: rect.height * scaleY
+            )
+
+            // Build GPU animation transform around destRect centre.
+            let dx = CGFloat(anim.offsetX) * bounds.width
+            let dy = CGFloat(anim.offsetY) * bounds.height
+            let animScale = CGFloat(anim.scale.isFinite ? max(0.05, anim.scale) : 1.0)
+            let hasTransform = abs(dx) > 1e-4 || abs(dy) > 1e-4 || abs(animScale - 1.0) > 1e-4
+            let animTransform: CGAffineTransform
+            if hasTransform {
+                animTransform = CGAffineTransform(translationX: destRect.midX + dx, y: destRect.midY + dy)
+                    .scaledBy(x: animScale, y: animScale)
+                    .translatedBy(x: -destRect.midX, y: -destRect.midY)
+            } else {
+                animTransform = .identity
+            }
+
+            let resolvedBackingColor = overlay.backingColor.flatMap(OverlayColor.init(hex:))
+                ?? overlay.background
+                ?? TextBackingRenderer.defaultBackingColor
+            let resolvedAccentColor = overlay.accentColor.flatMap(OverlayColor.init(hex:))
+                ?? TextBackingRenderer.defaultAccentColor
+            let resolvedBackingOpacity = overlay.backingOpacity.isFinite
+                ? min(1.0, max(0.0, overlay.backingOpacity)) : 0.78
+
+            // Frosted backing blurs the live backdrop inside the animated rounded container.
+            if overlay.backingStyle == .frosted {
+                let animatedRect = hasTransform ? destRect.applying(animTransform) : destRect
+                result = TextBackingRenderer.compositeFrostedBacking(
+                    over: result,
+                    textRect: animatedRect,
+                    canvasExtent: bounds,
+                    backingColor: resolvedBackingColor,
+                    backingOpacity: resolvedBackingOpacity,
+                    layerOpacity: effectiveOpacity
+                )
+            }
+
+            // Build combined foreground layer (solid pill/lowerThirdBar backing + glyphs).
+            var foreground: CIImage?
+            if overlay.backingStyle == .pill || overlay.backingStyle == .lowerThirdBar {
+                foreground = TextBackingRenderer.renderSolidBacking(
+                    style: overlay.backingStyle,
+                    textRect: destRect,
+                    canvasExtent: bounds,
+                    backingColor: resolvedBackingColor,
+                    backingOpacity: resolvedBackingOpacity,
+                    accentColor: resolvedAccentColor
+                )
+            }
+
+            if let glyphs {
+                let glyphTransform = CGAffineTransform(
+                    a: destRect.width / CGFloat(glyphs.width), b: 0,
+                    c: 0, d: destRect.height / CGFloat(glyphs.height),
+                    tx: destRect.minX,
+                    ty: destRect.minY
+                )
+                let glyphImage = CIImage(cgImage: glyphs).transformed(by: glyphTransform)
+                foreground = foreground.map { glyphImage.composited(over: $0) } ?? glyphImage
+            }
+
+            guard var layer = foreground else { continue }
+
+            if hasTransform {
+                layer = layer.transformed(by: animTransform)
+            }
+
+            if anim.blurRadius.isFinite, anim.blurRadius > 0.05 {
+                let scaledBlur = CGFloat(anim.blurRadius) * (shortEdge / 1080.0)
+                if scaledBlur > 0.05 {
+                    layer = layer.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: scaledBlur])
+                }
+            }
+
+            // GPU opacity modulation keeps CoreText glyph cache 100% invariant across opacity/fade frames.
+            if effectiveOpacity < 1.0 - 1e-6 {
+                layer = layer.applyingFilter("CIColorMatrix", parameters: [
+                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(effectiveOpacity)),
+                ])
+            }
+
+            result = layer.composited(over: result).cropped(to: bounds)
         }
         return result
     }
 
     func compositeText(over image: CIImage, overlays: [TextOverlay], at time: Double? = nil,
-                       layoutSize: CGSize? = nil, context: TextTokenContext? = nil) -> CIImage {
-        Self.compositeText(over: image, overlays: overlays, at: time, layoutSize: layoutSize, context: context)
+                       layoutSize: CGSize? = nil, context: TextTokenContext? = nil,
+                       clipDuration: Double? = nil) -> CIImage {
+        Self.compositeText(over: image, overlays: overlays, at: time, layoutSize: layoutSize,
+                           context: context, clipDuration: clipDuration)
     }
 
 }
 
 enum OverlayGlyphs {
+    /// CoreText bitmap cache key intentionally omits `TextOverlay.opacity` so opacity fades and
+    /// animated alpha transitions achieve a 100% cache hit rate with opacity applied on the GPU.
     private struct RasterKey: Hashable {
         let text: String
         let font: String
@@ -173,6 +408,10 @@ enum OverlayGlyphs {
         let fontSize: CGFloat
         let width: CGFloat
         let height: CGFloat
+        let strokeColor: OverlayColor?
+        let strokeWidth: CGFloat
+        let shadowOpacity: CGFloat
+        let visibleCharacterCount: Int?
     }
 
     // Text stays constant across video frames. Retain only the rasterized marks, not the full frame.
@@ -183,22 +422,54 @@ enum OverlayGlyphs {
         return cache
     }()
 
-    static func shadowMetrics(fontSize: CGFloat) -> (offset: CGSize, blur: CGFloat) {
+    static func shadowMetrics(fontSize: CGFloat, explicitShadowOpacity: Double = 0) -> (offset: CGSize, blur: CGFloat, alpha: CGFloat) {
         let scale = fontSize / 81 // Default 7.5% text size on a 1080 px short edge.
-        return (CGSize(width: 0, height: -scale), 2 * scale)
+        if explicitShadowOpacity.isFinite, explicitShadowOpacity > 0 {
+            let alpha = CGFloat(min(1.0, max(0.0, explicitShadowOpacity)))
+            return (CGSize(width: 0, height: -1.8 * scale), 3.5 * scale, alpha)
+        }
+        return (CGSize(width: 0, height: -scale), 2 * scale, 0.7)
     }
 
-    static func image(_ overlay: TextOverlay, text rawText: String? = nil, bounds: CGRect) -> CGImage? {
+    static func image(
+        _ overlay: TextOverlay,
+        text rawText: String? = nil,
+        bounds: CGRect,
+        visibleCharacterCount: Int? = nil
+    ) -> CGImage? {
         let scale = max(1, max(bounds.width, bounds.height) / 4096)
         let maximumWidth = max(1, floor(bounds.width * 0.9 / scale))
         let maximumHeight = max(1, floor(bounds.height * 0.95 / scale))
         let fontSize = max(1, (min(bounds.width, bounds.height) * min(0.45, max(0.005, overlay.fontScale)) / scale).rounded())
-        let shadow = shadowMetrics(fontSize: fontSize)
-        var color = overlay.color
-        color.alpha *= min(1, overlay.opacity)
+        let shadowOpacity = overlay.shadowOpacity.isFinite ? min(1.0, max(0.0, overlay.shadowOpacity)) : 0.0
+        let shadow = shadowMetrics(fontSize: fontSize, explicitShadowOpacity: shadowOpacity)
+
+        // Rasterize glyphs without multiplying by `overlay.opacity`; opacity is applied on the GPU.
+        let color = overlay.color
+        let resolvedStrokeWidth: CGFloat = (overlay.strokeWidth.isFinite && overlay.strokeWidth > 0)
+            ? CGFloat(min(20.0, overlay.strokeWidth)) : 0.0
+        let resolvedStrokeColor: OverlayColor? = resolvedStrokeWidth > 0
+            ? (overlay.strokeColor.flatMap(OverlayColor.init(hex:)) ?? .black)
+            : nil
+
         let text = String((rawText ?? overlay.content).prefix(2000))
-        let lookup = RasterKey(text: text, font: overlay.fontName, alignment: overlay.alignment,
-                               color: color, fontSize: fontSize, width: maximumWidth, height: maximumHeight) as AnyObject
+        let clampedVisibleCount: Int? = visibleCharacterCount.flatMap { count in
+            count < text.count ? max(0, count) : nil
+        }
+
+        let lookup = RasterKey(
+            text: text,
+            font: overlay.fontName,
+            alignment: overlay.alignment,
+            color: color,
+            fontSize: fontSize,
+            width: maximumWidth,
+            height: maximumHeight,
+            strokeColor: resolvedStrokeColor,
+            strokeWidth: resolvedStrokeWidth,
+            shadowOpacity: CGFloat(shadowOpacity),
+            visibleCharacterCount: clampedVisibleCount
+        ) as AnyObject
         if let image = cache.object(forKey: lookup) { return image }
 
         let alignment: CTTextAlignment = switch overlay.alignment {
@@ -211,11 +482,37 @@ enum OverlayGlyphs {
             var setting = CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: pointer)
             return CTParagraphStyleCreate(&setting, 1)
         }
-        let attributed = NSAttributedString(string: text, attributes: [
+        var attributes: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): overlay.coreTextFont(size: fontSize),
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor,
             NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph,
-        ])
+        ]
+        var strokePadding: CGFloat = 0
+        if resolvedStrokeWidth > 0, let strokeColor = resolvedStrokeColor {
+            // Negative kCTStrokeWidthAttributeName draws fill + stroke in CoreText (% of point size).
+            let strokePercent = min(30.0, resolvedStrokeWidth * 2.5)
+            attributes[NSAttributedString.Key(kCTStrokeWidthAttributeName as String)] = NSNumber(value: -Double(strokePercent))
+            attributes[NSAttributedString.Key(kCTStrokeColorAttributeName as String)] = strokeColor.cgColor
+            strokePadding = ceil(fontSize * (strokePercent / 100.0)) + 2
+        }
+
+        let attributed = NSMutableAttributedString(string: text, attributes: attributes)
+        if let visibleCount = clampedVisibleCount, visibleCount < text.count {
+            let splitIndex = text.index(text.startIndex, offsetBy: visibleCount)
+            let utf16Offset = splitIndex.utf16Offset(in: text)
+            let hiddenLength = attributed.length - utf16Offset
+            if hiddenLength > 0 {
+                let hiddenRange = NSRange(location: utf16Offset, length: hiddenLength)
+                attributed.addAttribute(
+                    NSAttributedString.Key(kCTForegroundColorAttributeName as String),
+                    value: CGColor(gray: 0, alpha: 0),
+                    range: hiddenRange
+                )
+                attributed.removeAttribute(NSAttributedString.Key(kCTStrokeWidthAttributeName as String), range: hiddenRange)
+                attributed.removeAttribute(NSAttributedString.Key(kCTStrokeColorAttributeName as String), range: hiddenRange)
+            }
+        }
+
         let framesetter = CTFramesetterCreateWithAttributedString(attributed)
         let measure = CTFramesetterSuggestFrameSizeWithConstraints(framesetter, CFRangeMake(0, 0), nil,
             CGSize(width: maximumWidth, height: .greatestFiniteMagnitude), nil)
@@ -238,10 +535,10 @@ enum OverlayGlyphs {
             }
         }
         guard !inkBounds.isEmpty else { return nil }
-        let shadowSpread = ceil(2 * shadow.blur) + 2
+        let shadowSpread = ceil(2 * shadow.blur) + 2 + strokePadding
         let shadowBounds = inkBounds.offsetBy(dx: shadow.offset.width, dy: shadow.offset.height)
             .insetBy(dx: -shadowSpread, dy: -shadowSpread)
-        let raster = frameBounds.union(inkBounds.insetBy(dx: -1, dy: -1)).union(shadowBounds).integral
+        let raster = frameBounds.union(inkBounds.insetBy(dx: -(1 + strokePadding), dy: -(1 + strokePadding))).union(shadowBounds).integral
         let width = Int(raster.width)
         let height = Int(raster.height)
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
@@ -249,7 +546,7 @@ enum OverlayGlyphs {
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.textMatrix = .identity
         context.translateBy(x: -raster.minX, y: -raster.minY)
-        context.setShadow(offset: shadow.offset, blur: shadow.blur, color: CGColor(gray: 0, alpha: 0.7))
+        context.setShadow(offset: shadow.offset, blur: shadow.blur, color: CGColor(gray: 0, alpha: shadow.alpha))
         CTFrameDraw(frame, context)
         guard let image = context.makeImage() else { return nil }
         cache.setObject(image, forKey: lookup, cost: image.bytesPerRow * image.height)
