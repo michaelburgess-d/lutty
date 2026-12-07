@@ -144,6 +144,8 @@ struct Command {
         .init("mask click --layer LAYER [--point X,Y,SIGN] [--points LIST] [--box X,Y,W,H] [--clear-prompts] [--invert] [--feather N] [--expand N] [--fine-edges on|off] [--time SECONDS] [--file PATH]",
               values: ["layer", "point", "points", "box", "feather", "expand", "fine-edges", "time", "file"],
               flags: ["clear-prompts", "invert"], repeatable: ["point"]),
+        .init("mask correct --layer LAYER --time SECONDS [--object INDEX | --box X,Y,W,H | --seed-point X,Y] [--file PATH]",
+              values: ["layer", "time", "object", "box", "seed-point", "file"]),
         .init("mask track --layer LAYER [--scope segment|clip] [--time SECONDS] [--file PATH]",
               values: ["layer", "scope", "time", "file"]),
         .init("mask clear --layer LAYER [--file PATH]", values: ["layer", "file"]),

@@ -191,6 +191,10 @@ public struct EditHistoryChange: Sendable {
                 if probe == old {
                     if old.mask != new.mask || old.smartMask?.kind != new.smartMask?.kind {
                         if new.mask == .smart, let kind = new.smartMask?.kind {
+                            if kind == .object,
+                               new.smartMask?.objectTrack?.keyframes.contains(where: { $0.seed == .stickyStroke }) == true {
+                                return "Stick Brush to Object"
+                            }
                             return "Mask \(kind.title)"
                         }
                         if old.mask.usesBrush && new.mask.usesBrush {
@@ -205,6 +209,26 @@ public struct EditHistoryChange: Sendable {
                                 return "Add Mask Point"
                             }
                             return "Edit Mask Points"
+                        }
+                        if oldConfig.objectTrack != newConfig.objectTrack {
+                            if let oldTrack = oldConfig.objectTrack, let newTrack = newConfig.objectTrack {
+                                let oldCorrections = oldTrack.keyframes.filter { $0.seed == .correction }.count
+                                let newCorrections = newTrack.keyframes.filter { $0.seed == .correction }.count
+                                if newCorrections > oldCorrections ||
+                                    (newTrack.keyframes.count > oldTrack.keyframes.count && newTrack.keyframes.last?.seed == .correction) {
+                                    return "Correct Object Track"
+                                }
+                                if newTrack.keyframes != oldTrack.keyframes,
+                                   newTrack.keyframes.contains(where: { $0.seed == .stickyStroke }) {
+                                    return "Stick Brush to Object"
+                                }
+                                if oldTrack.trackID == newTrack.trackID &&
+                                    oldTrack.keyframes == newTrack.keyframes &&
+                                    oldTrack.scope != newTrack.scope {
+                                    return "Track Object"
+                                }
+                            }
+                            return "Mask Object"
                         }
                         if oldConfig.trackedSegments != newConfig.trackedSegments &&
                             oldConfig.refinement == newConfig.refinement &&

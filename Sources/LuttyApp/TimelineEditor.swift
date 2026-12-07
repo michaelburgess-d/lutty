@@ -74,7 +74,14 @@ struct TimelineEditor: View {
                     }
                     if workspace.duration > 0 {
                         if let coverage = workspace.smartMaskTimelineCoverage {
-                            SmartMaskTimelineCoverageBar(coverage: coverage, width: proxy.size.width, scale: scale)
+                            SmartMaskTimelineCoverageBar(
+                                coverage: coverage,
+                                width: proxy.size.width,
+                                scale: scale,
+                                onLostSpanClick: coverage.lostSpans.isEmpty ? nil : { editedTime in
+                                    workspace.seekToLostObjectSpan(layerID: coverage.layerID, editedTime: editedTime)
+                                }
+                            )
                         } else if let depthCoverage = workspace.depthTimelineCoverage, !depthCoverage.spans.isEmpty {
                             DepthTimelineCoverageBar(coverage: depthCoverage, width: proxy.size.width, scale: scale)
                         }
@@ -747,59 +754,125 @@ struct TimelineMarker: View {
 }
 
 /// Thin 4 pt tracking coverage band pinned along the top edge of the cut strip (no extra lane added).
-/// Shows tracked intervals in `LuttyTheme.accent`, untracked intervals as a dimmed dashed band, and
-/// detected cut boundaries as 1.5 pt amber ticks.
+/// Shows tracked intervals in `LuttyTheme.accent`, untracked intervals as a dimmed dashed band,
+/// Lost object spans as 45° amber hatching (clickable to seek + arm `Correct Here…`), detected cut
+/// boundaries as 1.5 pt amber ticks, and user correction keyframes as white diamond markers.
 struct SmartMaskTimelineCoverageBar: View {
     let coverage: SmartMaskTimelineCoverage
     let width: CGFloat
     let scale: CGFloat
     var windowStartX: CGFloat = 0
     var windowWidth: CGFloat? = nil
+    var onLostSpanClick: ((Double) -> Void)? = nil
 
     private static let barHeight: CGFloat = 4
 
     var body: some View {
         let drawWidth = min(3584, max(0, windowWidth ?? width))
         let startX = windowWidth == nil ? CGFloat(0) : windowStartX
+        let canvasHeight: CGFloat = coverage.correctionTimes.isEmpty ? Self.barHeight : 7
+        let interactiveLost = onLostSpanClick != nil && !coverage.lostSpans.isEmpty
+        let frameHeight: CGFloat = interactiveLost ? max(10, canvasHeight) : canvasHeight
 
         ZStack(alignment: .topLeading) {
             if drawWidth > 0 {
                 Canvas { canvas, size in
-                    for span in coverage.spans {
-                        let x = CGFloat(span.start) * scale - startX
-                        let w = max(1, CGFloat(span.end - span.start) * scale)
-                        guard x + w >= -2, x <= size.width + 2 else { continue }
-                        let rect = CGRect(x: x, y: 0, width: w, height: size.height)
-                        if span.tracked {
-                            canvas.fill(Path(rect), with: .color(LuttyTheme.accent))
-                        } else {
-                            canvas.fill(Path(rect), with: .color(Color.white.opacity(0.14)))
-                            var dashLine = Path()
-                            dashLine.move(to: CGPoint(x: rect.minX, y: size.height * 0.5))
-                            dashLine.addLine(to: CGPoint(x: rect.maxX, y: size.height * 0.5))
-                            canvas.stroke(
-                                dashLine,
-                                with: .color(Color.white.opacity(0.30)),
-                                style: StrokeStyle(lineWidth: 1.5, dash: [3, 3])
-                            )
+                    let barRect = CGRect(x: 0, y: 0, width: size.width, height: Self.barHeight)
+                    canvas.drawLayer { barCtx in
+                        barCtx.clip(to: Path(roundedRect: barRect, cornerRadius: LuttyTheme.badgeCornerRadius))
+                        for span in coverage.spans {
+                            let x = CGFloat(span.start) * scale - startX
+                            let w = max(1, CGFloat(span.end - span.start) * scale)
+                            guard x + w >= -2, x <= size.width + 2 else { continue }
+                            let rect = CGRect(x: x, y: 0, width: w, height: Self.barHeight)
+                            if span.tracked {
+                                barCtx.fill(Path(rect), with: .color(LuttyTheme.accent))
+                            } else {
+                                barCtx.fill(Path(rect), with: .color(Color.white.opacity(0.14)))
+                                var dashLine = Path()
+                                dashLine.move(to: CGPoint(x: rect.minX, y: Self.barHeight * 0.5))
+                                dashLine.addLine(to: CGPoint(x: rect.maxX, y: Self.barHeight * 0.5))
+                                barCtx.stroke(
+                                    dashLine,
+                                    with: .color(Color.white.opacity(0.30)),
+                                    style: StrokeStyle(lineWidth: 1.5, dash: [3, 3])
+                                )
+                            }
+                        }
+                        for lost in coverage.lostSpans {
+                            let x = CGFloat(lost.start) * scale - startX
+                            let w = max(2, CGFloat(lost.end - lost.start) * scale)
+                            guard x + w >= -2, x <= size.width + 2 else { continue }
+                            let rect = CGRect(x: x, y: 0, width: w, height: Self.barHeight)
+                            barCtx.fill(Path(rect), with: .color(Color.orange.opacity(0.28)))
+                            barCtx.drawLayer { hatchCtx in
+                                hatchCtx.clip(to: Path(rect))
+                                let step: CGFloat = 4
+                                var hatch = Path()
+                                var hx = rect.minX - Self.barHeight
+                                while hx <= rect.maxX + Self.barHeight {
+                                    hatch.move(to: CGPoint(x: hx, y: Self.barHeight))
+                                    hatch.addLine(to: CGPoint(x: hx + Self.barHeight, y: 0))
+                                    hx += step
+                                }
+                                hatchCtx.stroke(hatch, with: .color(Color.orange.opacity(0.9)), lineWidth: 1.2)
+                            }
+                        }
+                        for cut in coverage.cuts {
+                            let globalX = min(width - 1.5, max(0, CGFloat(cut) * scale - 0.75))
+                            let cx = globalX - startX
+                            guard cx >= -2, cx <= size.width + 2 else { continue }
+                            let tick = CGRect(x: cx, y: 0, width: 1.5, height: Self.barHeight)
+                            barCtx.fill(Path(tick), with: .color(.orange))
                         }
                     }
-                    for cut in coverage.cuts {
-                        let globalX = min(width - 1.5, max(0, CGFloat(cut) * scale - 0.75))
-                        let cx = globalX - startX
-                        guard cx >= -2, cx <= size.width + 2 else { continue }
-                        let tick = CGRect(x: cx, y: 0, width: 1.5, height: size.height)
-                        canvas.fill(Path(tick), with: .color(.orange))
+
+                    if !coverage.correctionTimes.isEmpty {
+                        let r: CGFloat = 3
+                        let cy: CGFloat = 3.5
+                        for time in coverage.correctionTimes {
+                            let globalX = min(width - r, max(r, CGFloat(time) * scale))
+                            let cx = globalX - startX
+                            guard cx >= -r - 2, cx <= size.width + r + 2 else { continue }
+                            var diamond = Path()
+                            diamond.move(to: CGPoint(x: cx, y: cy - r))
+                            diamond.addLine(to: CGPoint(x: cx + r, y: cy))
+                            diamond.addLine(to: CGPoint(x: cx, y: cy + r))
+                            diamond.addLine(to: CGPoint(x: cx - r, y: cy))
+                            diamond.closeSubpath()
+                            canvas.fill(diamond, with: .color(.white))
+                            canvas.stroke(diamond, with: .color(.black.opacity(0.85)), lineWidth: 1)
+                        }
                     }
                 }
-                .frame(width: drawWidth, height: Self.barHeight)
+                .frame(width: drawWidth, height: canvasHeight)
                 .offset(x: startX)
+                .allowsHitTesting(false)
+            }
+
+            if interactiveLost, let onLostSpanClick {
+                ForEach(coverage.lostSpans) { lost in
+                    let spanX = max(0, CGFloat(lost.start) * scale)
+                    let spanW = min(max(0, width - spanX), max(8, CGFloat(lost.end - lost.start) * scale))
+                    if spanW > 0, spanX + spanW >= startX - 16, spanX <= startX + drawWidth + 16 {
+                        Button {
+                            onLostSpanClick(lost.start)
+                        } label: {
+                            Color.clear
+                                .frame(width: spanW, height: frameHeight)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .offset(x: spanX)
+                        .help("Object lost — click to jump here and correct track")
+                        .accessibilityLabel("Object lost span, click to seek and correct")
+                    }
+                }
             }
         }
-        .frame(width: width, height: Self.barHeight, alignment: .topLeading)
-        .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .ignore)
+        .frame(width: width, height: frameHeight, alignment: .topLeading)
+        .allowsHitTesting(interactiveLost)
+        .accessibilityElement(children: interactiveLost ? .contain : .ignore)
         .accessibilityLabel("Smart mask tracking coverage")
         .accessibilityValue(coverage.accessibilitySummary)
     }

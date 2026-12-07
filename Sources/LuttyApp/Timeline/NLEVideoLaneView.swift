@@ -154,9 +154,8 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
                 teachingHintOverlay(hint: hint)
             }
 
-            // 3. Optional coverage / keyframe overlay slot (top 4 pt bar, non-interactive)
+            // 3. Optional coverage / keyframe overlay slot (individual overlays control hit-testing so Lost spans can be clicked)
             coverageOverlay()
-                .allowsHitTesting(false)
 
             // 4. Optional suggested cuts slot
             suggestedCutsOverlay()

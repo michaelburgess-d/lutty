@@ -204,13 +204,17 @@ struct SmartMaskOverlay: View {
         let visible = workspace.visibleDetectedObjectsForOverlay
         let objects = visible.objects
         let dimmed = visible.dimmed
+        let isLost = workspace.isObjectTrackLostAtPlayhead(for: layer.id)
+        let isCorrecting = session.objectCorrectionLayerID == layer.id
         let boundKeyframe = workspace.boundObjectKeyframe(for: layer)
-        let boundIndex = dimmed ? nil : workspace.boundObjectIndex(for: layer.id, in: objects)
+        let rawBoundIndex = dimmed ? nil : workspace.boundObjectIndex(for: layer.id, in: objects)
+        let boundIndex = isLost ? nil : rawBoundIndex
+        let standaloneBoundKeyframe = (isLost || boundIndex != nil) ? nil : boundKeyframe
         let boundLabel = layer.smartMask?.objectTrack?.name
         let hoveredIndex = dimmed ? nil : session.hoveredObjectIndex
         let isInteractive = !dimmed && !objects.isEmpty
 
-        if !objects.isEmpty || boundKeyframe != nil {
+        if !objects.isEmpty || boundKeyframe != nil || isLost {
             GeometryReader { proxy in
                 let mapping = workspace.smartMaskTransformStack(in: proxy.size, displayScale: displayScale)
                 let canvasView = Canvas { canvas, canvasSize in
@@ -219,7 +223,7 @@ struct SmartMaskOverlay: View {
                         objects,
                         boundIndex: boundIndex,
                         hoveredIndex: hoveredIndex,
-                        standaloneBoundKeyframe: boundIndex == nil ? boundKeyframe : nil,
+                        standaloneBoundKeyframe: standaloneBoundKeyframe,
                         standaloneBoundLabel: boundLabel,
                         dimmed: dimmed,
                         in: &canvas,
@@ -228,74 +232,121 @@ struct SmartMaskOverlay: View {
                     )
                 }
 
-                if isInteractive {
-                    let hoveredObject: DetectedObject? = hoveredIndex.flatMap {
-                        objects.indices.contains($0) ? objects[$0] : nil
-                    }
-                    let helpText = hoveredObject.map {
-                        "Click to apply this layer to \($0.label) only."
-                    } ?? "Click an object box to apply this layer to that object only, or double-click to open Mask settings."
+                ZStack(alignment: .top) {
+                    if isInteractive {
+                        let hoveredObject: DetectedObject? = hoveredIndex.flatMap {
+                            objects.indices.contains($0) ? objects[$0] : nil
+                        }
+                        let helpText: String = if isCorrecting {
+                            hoveredObject.map {
+                                "Click to correct the track with \($0.label) on this frame."
+                            } ?? "Click the object on this frame to fix the track from here."
+                        } else {
+                            hoveredObject.map {
+                                "Click to apply this layer to \($0.label) only."
+                            } ?? "Click an object box to apply this layer to that object only, or double-click to open Mask settings."
+                        }
 
-                    canvasView
-                        .contentShape(Rectangle())
-                        .onContinuousHover { phase in
-                            switch phase {
-                            case .active(let location):
-                                let hit: Int? = mapping.flatMap { map in
-                                    Self.viewportToPromptPoint(location, mapping: map).flatMap { pt in
-                                        Self.hitTestObjectIndex(at: pt, in: objects)
+                        canvasView
+                            .contentShape(Rectangle())
+                            .onContinuousHover { phase in
+                                switch phase {
+                                case .active(let location):
+                                    let hit: Int? = mapping.flatMap { map in
+                                        Self.viewportToPromptPoint(location, mapping: map).flatMap { pt in
+                                            Self.hitTestObjectIndex(at: pt, in: objects)
+                                        }
                                     }
-                                }
-                                if session.hoveredObjectIndex != hit {
-                                    session.hoveredObjectIndex = hit
-                                }
-                            case .ended:
-                                if session.hoveredObjectIndex != nil {
-                                    session.hoveredObjectIndex = nil
+                                    if session.hoveredObjectIndex != hit {
+                                        session.hoveredObjectIndex = hit
+                                    }
+                                case .ended:
+                                    if session.hoveredObjectIndex != nil {
+                                        session.hoveredObjectIndex = nil
+                                    }
                                 }
                             }
-                        }
-                        .gesture(
-                            DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                                .onEnded { value in
-                                    let dist = hypot(
-                                        value.location.x - value.startLocation.x,
-                                        value.location.y - value.startLocation.y
-                                    )
-                                    guard dist < Self.boxDragThreshold else { return }
-                                    let clickCount = NSApp.currentEvent?.clickCount ?? 1
-                                    let end = value.location
-                                    let layerID = layer.id
-                                    let hitObject: DetectedObject? = mapping.flatMap { map in
-                                        Self.viewportToPromptPoint(end, mapping: map).flatMap { pt in
-                                            Self.hitTestObjectIndex(at: pt, in: objects).map { objects[$0] }
-                                        }
-                                    }
-                                    clickCoordinator.handleClick(
-                                        at: end,
-                                        clickCount: clickCount,
-                                        onSingleClick: hitObject.map { detected in
-                                            {
-                                                guard workspace.objectMaskOverlayActive else { return }
-                                                workspace.bindObject(layerID: layerID, detected: detected)
+                            .gesture(
+                                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                                    .onEnded { value in
+                                        let dist = hypot(
+                                            value.location.x - value.startLocation.x,
+                                            value.location.y - value.startLocation.y
+                                        )
+                                        guard dist < Self.boxDragThreshold else { return }
+                                        let clickCount = NSApp.currentEvent?.clickCount ?? 1
+                                        let end = value.location
+                                        let layerID = layer.id
+                                        let hitObject: DetectedObject? = mapping.flatMap { map in
+                                            Self.viewportToPromptPoint(end, mapping: map).flatMap { pt in
+                                                Self.hitTestObjectIndex(at: pt, in: objects).map { objects[$0] }
                                             }
-                                        },
-                                        onDoubleClick: {
-                                            workspace.openInspectorSection("styles.mask")
                                         }
-                                    )
-                                }
-                        )
-                        .contextMenu {
-                            StyleMaskQuickActionsMenu(workspace: workspace, layer: layer)
+                                        clickCoordinator.handleClick(
+                                            at: end,
+                                            clickCount: clickCount,
+                                            onSingleClick: hitObject.map { detected in
+                                                {
+                                                    guard workspace.objectMaskOverlayActive else { return }
+                                                    workspace.bindObject(layerID: layerID, detected: detected)
+                                                }
+                                            },
+                                            onDoubleClick: {
+                                                workspace.openInspectorSection("styles.mask")
+                                            }
+                                        )
+                                    }
+                            )
+                            .contextMenu {
+                                StyleMaskQuickActionsMenu(workspace: workspace, layer: layer)
+                            }
+                            .help(helpText)
+                            .accessibilityLabel("Object mask selection overlay")
+                            .accessibilityValue(objectAccessibilitySummary(objects: objects, boundLabel: boundLabel))
+                    } else {
+                        canvasView
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+
+                    if isLost && !isCorrecting {
+                        Button {
+                            workspace.correctObjectTrackHere(layer.id)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(LuttyTheme.captionFont.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                                    .accessibilityHidden(true)
+                                Text("Object lost — click it to correct")
+                                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(.black.opacity(0.78), in: Capsule())
+                            .overlay(Capsule().strokeBorder(.orange.opacity(0.85), lineWidth: 1))
                         }
-                        .help(helpText)
-                        .accessibilityLabel("Object mask selection overlay")
-                        .accessibilityValue(objectAccessibilitySummary(objects: objects, boundLabel: boundLabel))
-                } else {
-                    canvasView
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                        .buttonStyle(.plain)
+                        .padding(.top, 10)
+                        .optionTooltip("Correct Here…", detail: "Click the object on this frame to fix the track from here.")
+                        .accessibilityLabel("Correct object track at playhead")
+                        .accessibilityValue("Object lost")
+                    } else if isLost && isCorrecting {
+                        let statusText = session.isDetectingObjects
+                            ? "Finding objects to correct track…"
+                            : "Click the object to correct the track"
+                        Text(statusText)
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(.black.opacity(0.75), in: Capsule())
+                            .overlay(Capsule().strokeBorder(LuttyTheme.accent.opacity(0.8), lineWidth: 1))
+                            .padding(.top, 10)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                 }
             }
             .onDisappear {

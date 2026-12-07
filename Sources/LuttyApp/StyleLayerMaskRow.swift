@@ -99,6 +99,10 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
         session.objectPickLayerID == layer.id
     }
 
+    private var isCorrectingObject: Bool {
+        session.objectCorrectionLayerID == layer.id
+    }
+
     private var isObjectLayer: Bool {
         isObjectBound || isObjectPicking
     }
@@ -198,7 +202,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             }
 
             if hasTaskSpecificControls {
-                LuttyDisclosure(taskControlsTitle, id: "styles.mask.controls", level: .group, revealed: isObjectPicking) {
+                LuttyDisclosure(taskControlsTitle, id: "styles.mask.controls", level: .group, revealed: isObjectPicking || isCorrectingObject) {
                     if isDepthLayer {
                         depthRangeControls
                     }
@@ -227,6 +231,8 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                     if shouldShowVideoTrackingActions {
                         if isDepthLayer {
                             videoDepthAnalysisRow
+                        } else if isObjectBound {
+                            objectVideoTrackingActionRow
                         } else {
                             videoTrackingActionRow
                         }
@@ -626,6 +632,27 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                 actions: AnalysisStatusActions(retry: { context.findObjects(layer.id) }),
                 badgeDetail: maskBadgeDetail
             )
+        } else if isCorrectingObject, isFresh {
+            if session.detectedObjects.isEmpty {
+                emptyState(.empty(kind: .object))
+            } else {
+                let line = "Click the object on this frame to correct the track"
+                HStack(spacing: 6) {
+                    Image(systemName: "scope")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.accent)
+                        .accessibilityHidden(true)
+                    Text(line)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    OnDeviceBadge(detail: maskBadgeDetail)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Object track correction")
+                .accessibilityValue(line)
+            }
         } else if isObjectBound, let status, status != .idle {
             statusRow(status)
         } else if isFresh {
@@ -750,7 +777,6 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
               let config = layer.smartMask,
               config.kind.isSupported,
               !config.kind.isCameraAuxiliary,
-              config.kind != .object,
               session.trackingProgress[layer.id] == nil else {
             return false
         }
@@ -758,7 +784,76 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             return depthSession.analysisProgress == nil
         }
         if config.kind == .click && config.prompts.isEmpty { return false }
+        if config.kind == .object && (config.objectTrack?.keyframes.isEmpty ?? true) { return false }
         return true
+    }
+
+    private var objectVideoTrackingActionRow: some View {
+        let tracked = context.isTracked(layer.id)
+        let fullyTracked = context.isFullyTracked(layer.id)
+        let lostAtPlayhead = context.isObjectLostAtPlayhead(layer.id)
+        let busy = session.isDetectingObjects || pendingChoice != nil
+        return LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+            if !tracked {
+                Button {
+                    context.track(layer.id, .segment, false)
+                } label: {
+                    Text("Track Segment")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: true))
+                .disabled(busy)
+                .optionTooltip("Track Segment", detail: "Follow this object across frames until the next cut.")
+                .accessibilityLabel("Track object across video")
+
+                Button {
+                    context.track(layer.id, .clip, false)
+                } label: {
+                    Text("Track Whole Clip")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                }
+                .buttonStyle(LuttyButtonStyle())
+                .disabled(busy)
+                .optionTooltip("Track Whole Clip", detail: "Follow this object across the entire video clip.")
+                .accessibilityLabel("Track object across whole clip")
+            } else if !fullyTracked {
+                Button {
+                    context.track(layer.id, .clip, false)
+                } label: {
+                    Text("Track Whole Clip")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                }
+                .buttonStyle(LuttyButtonStyle())
+                .disabled(busy)
+                .optionTooltip("Track Whole Clip", detail: "Follow this object across the entire video clip.")
+                .accessibilityLabel("Track object across whole clip")
+            }
+
+            Button {
+                context.correctObjectHere(layer.id)
+            } label: {
+                Text("Correct Here…")
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+            }
+            .buttonStyle(LuttyButtonStyle(prominent: tracked && (lostAtPlayhead || isCorrectingObject)))
+            .disabled(!tracked || busy)
+            .optionTooltip("Correct Here…", detail: "Click the object on this frame to fix the track from here.")
+            .accessibilityLabel("Correct object track at playhead")
+
+            if tracked {
+                Button {
+                    context.track(layer.id, .segment, true)
+                } label: {
+                    Text("Re-track")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                }
+                .buttonStyle(LuttyButtonStyle())
+                .disabled(busy)
+                .optionTooltip("Re-track", detail: "Re-track this object across frames until the next cut.")
+                .accessibilityLabel("Re-track object across video")
+            }
+        }
+        .accessibilityElement(children: .contain)
     }
 
     private var videoTrackingActionRow: some View {
