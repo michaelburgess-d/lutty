@@ -50,6 +50,7 @@ struct PreviewTopStripBar<Leading: View, Trailing: View>: View {
             }
             leading
             Spacer(minLength: 6)
+                .layoutPriority(-1)
             trailing
         }
         .padding(.horizontal, PreviewTopStripMetrics.horizontalPadding)
@@ -176,6 +177,7 @@ struct PreviewTopStripMenuLabel: View {
                 Image(systemName: systemImage)
                     .font(LuttyTheme.captionFont.weight(isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? LuttyTheme.accent : LuttyTheme.secondary)
+                    .accessibilityHidden(true)
             }
             if let title {
                 Text(title)
@@ -187,10 +189,11 @@ struct PreviewTopStripMenuLabel: View {
                 Image(systemName: "chevron.down")
                     .font(LuttyTheme.microFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.secondary)
+                    .accessibilityHidden(true)
             }
         }
         .padding(.horizontal, title == nil ? 6 : 8)
-        .frame(minHeight: 24)
+        .frame(minWidth: 24, minHeight: 24)
         .background {
             if isSelected {
                 RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
@@ -202,6 +205,7 @@ struct PreviewTopStripMenuLabel: View {
         }
         .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
         .onHover { hover.isHovered = $0 }
     }
 }
@@ -294,7 +298,7 @@ struct StagePreviewTopStrip: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var moments: MomentsController
     @ObservedObject private var settings = LuttySettings.shared
-    @StateObject private var widthBox = ValueBox<CGFloat>(720)
+    @StateObject private var widthBox = ValueBox<CGFloat>(666)
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -305,12 +309,16 @@ struct StagePreviewTopStrip: View {
         let regions = workspace.columnRegions
         let lockReason = workspace.activeCanvasModeLockReason
         let isReferenceTab = workspace.page == .settings || workspace.page == .help || workspace.page == .updates
+        let isStreamProject = workspace.activeProject?.kind == .stream
         let showsAddMedia = !isReferenceTab
         let showsVideoActions = workspace.isVideo && workspace.selection != nil
-        let showsEnhance = Workspace.enhanceTabs.contains(workspace.page)
-        let showsCleanup = regions.showsRail && !isReferenceTab
-        let showsResetEdits = !isReferenceTab
-        let compactStrip = widthBox.value < 520
+        let showsEnhance = !isStreamProject && Workspace.enhanceTabs.contains(workspace.page)
+        let showsCleanup = !isStreamProject && regions.showsRail && !isReferenceTab
+        let showsResetEdits = !isStreamProject && !isReferenceTab
+        let compactProjectPill = widthBox.value < 840
+        let compactAddMedia = widthBox.value < 720
+        let compactEnhance = widthBox.value < 640
+        let compactSpacing = widthBox.value < 640
         let hasGroupA = showsEnhance || showsCleanup || showsResetEdits
         let showsExpand = regions.showsRail
         let showsFullscreen = WorkspaceSurface.stagePages.contains(workspace.page.automationName)
@@ -347,12 +355,12 @@ struct StagePreviewTopStrip: View {
 
         let expanded = !regions.showsInspector
 
-        PreviewTopStripBar(showsProjectDivider: showsAddMedia, compactProjectPill: compactStrip) {
+        PreviewTopStripBar(showsProjectDivider: showsAddMedia, compactProjectPill: compactProjectPill) {
             if showsAddMedia {
-                StageTopStripAddMediaMenu(workspace: workspace, settings: settings, compact: compactStrip)
+                StageTopStripAddMediaMenu(workspace: workspace, settings: settings, compact: compactAddMedia)
             }
         } trailing: {
-            HStack(spacing: compactStrip ? 2 : PreviewTopStripMetrics.itemSpacing) {
+            HStack(spacing: compactSpacing ? 2 : PreviewTopStripMetrics.itemSpacing) {
                 // Group A: Edit / Auto
                 if showsEnhance {
                     EnhanceControl(
@@ -361,7 +369,7 @@ struct StagePreviewTopStrip: View {
                             videoSteps: EnhancePreferences.encode(Set(settings.enhanceVideoSteps)),
                             modeLockReason: lockReason
                         ),
-                        compact: compactStrip
+                        compact: compactEnhance
                     )
                 }
 

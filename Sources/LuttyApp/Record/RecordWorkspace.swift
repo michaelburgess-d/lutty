@@ -5244,6 +5244,7 @@ extension RecordWorkspace {
         highlightedDropSlotRole = nil
         frozenCameraFrame = nil
         frozenScreenFrame = nil
+        composite.resetForProjectSwitch()
         let initialScene = CompositeScene(
             id: "scene-1",
             startSeconds: 0,

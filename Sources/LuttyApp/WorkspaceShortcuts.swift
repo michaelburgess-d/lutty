@@ -104,7 +104,9 @@ extension Workspace {
            event.window?.isSheet != true, event.window?.attachedSheet == nil {
             if previewFullscreen { leavePreviewFullscreen(); return true }
             if tutorials.expected != nil, NSApp.modalWindow == nil {
-                cancelTutorial()
+                Task { @MainActor [weak self] in
+                    await self?.cancelIsolatedTutorial()
+                }
                 return true
             }
         }
@@ -297,6 +299,41 @@ extension Workspace {
                logical.key == "[", logical.modifiers == .command {
                 completeReturnToCompositeFromEditor()
                 return true
+            }
+        }
+        // Project Hub (HCI-A13): unmodified 1–4 and ← / → select or cycle the project type immediately on launch,
+        // without requiring manual focus inside ProjectHubView.
+        if event.type == .keyDown, !hasActiveProject,
+           !(page == .settings || page == .help || page == .updates),
+           !projectSession.isTransitioning,
+           !LuttySettings.shared.isRecordingShortcut,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
+           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
+            let textual = window.firstResponder as? NSTextView
+            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
+                || textual?.hasMarkedText() == true
+            if !editingText {
+                let kinds = ProjectKind.allCases
+                if event.keyCode == 123,
+                   let current = kinds.firstIndex(of: projectSession.selectedHubKind) {
+                    projectSession.selectedHubKind = kinds[(current - 1 + kinds.count) % kinds.count]
+                    return true
+                }
+                if event.keyCode == 124,
+                   let current = kinds.firstIndex(of: projectSession.selectedHubKind) {
+                    projectSession.selectedHubKind = kinds[(current + 1) % kinds.count]
+                    return true
+                }
+                if !event.isARepeat, let chars = event.charactersIgnoringModifiers {
+                    switch chars {
+                    case "1": projectSession.selectedHubKind = .mediaEdit; return true
+                    case "2": projectSession.selectedHubKind = .reel; return true
+                    case "3": projectSession.selectedHubKind = .composite; return true
+                    case "4": projectSession.selectedHubKind = .stream; return true
+                    default: break
+                    }
+                }
             }
         }
         if let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) {

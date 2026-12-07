@@ -239,7 +239,8 @@ struct ProjectModelAndExportTests {
         #expect(stream.allowedWorkflowRunScopes.isEmpty)
         #expect(!stream.isPageAllowed("export"))
         #expect(stream.fallbackPage(for: "export") == "record")
-        #expect(stream.visibleTabsSummary == "Media · Record")
+        #expect(stream.recordRailLabel == "Stream")
+        #expect(stream.visibleTabsSummary == "Media · Stream")
     }
 
     @Test func projectTabNamesMatchWorkspaceSurfaceNaming() {
@@ -541,7 +542,15 @@ struct ProjectModelAndExportTests {
             photoPresetTitle: "Web Crisp 2048", videoPresetTitle: "YouTube 1080p",
             activePresetTitle: "Web Crisp 2048")
         #expect(carousel.actionTitle == "Export Carousel (6 Slides)")
-        #expect(carousel.consequenceLine == "Feed 4:5 · Profile Grid order · → Exports/Product Shoot/")
+        #expect(carousel.consequenceLine == "Feed 4:5 · Profile Grid order · → export-carousel/ beside source")
+
+        let bundledExample = ProjectExportPlan.resolveMediaEdit(
+            projectName: "Untitled Photo & Video", packageURL: nil, isScratch: true, config: config,
+            scopedFiles: [ScopedFile(isVideo: true)], currentFileName: "Lavender-Rec709.mp4",
+            exportSetName: nil, exportSetOutputCount: 0,
+            photoPresetTitle: "Web Crisp 2048", videoPresetTitle: "Instagram Feed (4:5)",
+            activePresetTitle: "Instagram Feed (4:5)", isBundledExample: true)
+        #expect(bundledExample.destinationLabel == "Documents/export/")
 
         var setConfig = config
         setConfig.mediaEdit.mode = .exportSet

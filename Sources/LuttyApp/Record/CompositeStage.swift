@@ -10,8 +10,10 @@ struct CompositeStage: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var record: RecordWorkspace
     @ObservedObject var composite: CompositeWorkspace
+    var isExportPreview: Bool = false
 
     @StateObject private var dropState = DropState()
+    @StateObject private var toolbarWidthBox = ValueBox<CGFloat>(720)
 
     @MainActor private final class DropState: ObservableObject {
         @Published var isTargeted = false
@@ -22,7 +24,7 @@ struct CompositeStage: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(LuttyTheme.canvas)
             .overlay {
-                if dropState.isTargeted {
+                if !isExportPreview && dropState.isTargeted {
                     RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
                         .strokeBorder(LuttyTheme.accent, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
                         .allowsHitTesting(false)
@@ -42,13 +44,65 @@ struct CompositeStage: View {
 
     // MARK: - Full-Width Studio Viewer
 
+    private var exportPreviewToolbar: some View {
+        let compactProject = toolbarWidthBox.value < 760
+        return PreviewTopStripBar(showsProjectDivider: true, compactProjectPill: compactProject) {
+            PreviewTopStripButton(
+                "Back to Composite",
+                systemImage: "arrow.left",
+                isSelected: true,
+                tint: ProjectKind.composite.accentColor,
+                accessibilityLabel: "Back to Composite"
+            ) {
+                workspace.openCompositeTab()
+            }
+            .fixedSize()
+            .accessibilityIdentifier("lutty.composite.exportPreview.backToComposite")
+            .optionTooltip(
+                "Back to Composite",
+                detail: "Return to Composite to edit scenes, layouts, sources, titles, or audio."
+            )
+        } trailing: {
+            EmptyView()
+        }
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear {
+                        if abs(toolbarWidthBox.value - proxy.size.width) > 1 {
+                            toolbarWidthBox.value = proxy.size.width
+                        }
+                    }
+                    .onChange(of: proxy.size.width) { _, next in
+                        if abs(toolbarWidthBox.value - next) > 1 {
+                            toolbarWidthBox.value = next
+                        }
+                    }
+            }
+        }
+    }
+
+    private var exportPreviewModeBarModel: CanvasModeBarModel {
+        let out = composite.project.output
+        let sceneCount = composite.project.scenes.count
+        let scenesText = "\(sceneCount) \(sceneCount == 1 ? "scene" : "scenes")"
+        let durationText = CompositeWorkspace.shortTime(composite.duration)
+        return .passive(
+            "Composite Export preview · \(out.width) × \(out.height) · \(out.frameRate.title) fps · \(durationText) (\(scenesText))",
+            systemImage: Page.export.icon
+        )
+    }
+
     private var viewerColumn: some View {
         let studio = record.compositeStudioAdapter()
         let logicalW = CGFloat(max(2, composite.project.output.width))
         let logicalH = CGFloat(max(2, composite.project.output.height))
+        let hasDeliverableContent = !composite.project.sources.isEmpty || composite.selectedScene?.titleCard != nil
 
         return VStack(spacing: 0) {
-            if !composite.isEditingRegions {
+            if isExportPreview {
+                exportPreviewToolbar
+            } else if !composite.isEditingRegions {
                 RecordLayoutStudioToolbar(studio: studio)
             }
 
@@ -60,6 +114,7 @@ struct CompositeStage: View {
 
                 // Direct-manipulation Layout Studio overlay aligned to the letterboxed Metal canvas rect.
                 // Hidden while playing, editing single-recording Regions, or drawing a Focus Region.
+                // In Export preview mode (`isExportPreview`), interactivity is disabled so only passive guides show.
                 if !composite.isPlaying && !composite.isEditingRegions && !composite.isEditingFocusRegion {
                     GeometryReader { geo in
                         let fitted = CGSize(width: logicalW, height: logicalH).aspectFit(in: geo.size)
@@ -67,7 +122,8 @@ struct CompositeStage: View {
                         RecordLayoutEditorCanvas(
                             studio: studio,
                             canvasSize: fittedSize,
-                            allowKeyboardCapture: true,
+                            interactive: !isExportPreview,
+                            allowKeyboardCapture: !isExportPreview,
                             suppressTabKey: composite.isPlaying,
                             onInspectPart: { partID in
                                 composite.selectedStudioPartID = partID
@@ -80,7 +136,7 @@ struct CompositeStage: View {
                     }
                 }
 
-                if composite.isEditingFocusRegion {
+                if !isExportPreview && composite.isEditingFocusRegion {
                     GeometryReader { geo in
                         let fitted = CGSize(width: logicalW, height: logicalH).aspectFit(in: geo.size)
                         let fittedSize = CGSize(width: max(1, fitted.width), height: max(1, fitted.height))
@@ -93,11 +149,45 @@ struct CompositeStage: View {
                     }
                 }
 
-                if !composite.isEditingRegions && composite.project.sources.isEmpty && composite.selectedScene?.titleCard == nil {
+                if isExportPreview {
+                    if !hasDeliverableContent {
+                        VStack(spacing: 10) {
+                            Image(systemName: "rectangle.split.2x1")
+                                .font(LuttyTheme.emptyStateGlyphFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                                .accessibilityHidden(true)
+                            Text("No sources in this Composite yet.")
+                                .font(LuttyTheme.bodyFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                            Button("Open Sources in Composite") {
+                                workspace.openCompositeTab()
+                                LuttySectionRegistry.open("record.composite.sources")
+                            }
+                            .buttonStyle(LuttyButtonStyle(prominent: true))
+                            .accessibilityIdentifier("lutty.composite.exportPreview.openSources")
+                            .optionTooltip(
+                                "Open Sources in Composite",
+                                detail: "Switch to Composite and open Sources to add camera, screen, slides, or audio files."
+                            )
+                        }
+                        .multilineTextAlignment(.center)
+                        .padding(24)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("lutty.composite.exportPreview.emptyState")
+                    } else {
+                        VStack(spacing: 0) {
+                            CanvasModeBar(model: exportPreviewModeBarModel)
+                                .padding(.top, 12)
+                            Spacer(minLength: 0)
+                        }
+                        .allowsHitTesting(false)
+                    }
+                } else if !composite.isEditingRegions && !hasDeliverableContent {
                     VStack(spacing: 10) {
                         Image(systemName: "rectangle.3.group")
                             .font(LuttyTheme.emptyStateGlyphFont)
                             .foregroundStyle(LuttyTheme.secondary)
+                            .accessibilityHidden(true)
                         Text("Click or drag media from the tray below, or add files to start compositing.")
                             .font(LuttyTheme.bodyFont)
                             .foregroundStyle(LuttyTheme.secondary)
@@ -116,7 +206,7 @@ struct CompositeStage: View {
                     .padding(24)
                 }
 
-                if composite.isEditingRegions {
+                if !isExportPreview && composite.isEditingRegions {
                     CompositeRegionsCanvasOverlay(composite: composite)
                 }
 
@@ -135,6 +225,7 @@ struct CompositeStage: View {
     // MARK: - Fallback Stage Drag & Drop
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard !isExportPreview else { return false }
         let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
         guard !matching.isEmpty else { return false }
         let comp = composite

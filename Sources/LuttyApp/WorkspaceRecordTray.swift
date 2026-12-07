@@ -17,7 +17,7 @@ final class RecordTrayState: ObservableObject {
     @Published var filterInCompositeOnly = false
 }
 
-/// Active round-trip breadcrumb state when jumping from `Record › Composite` to edit a source in
+/// Active round-trip breadcrumb state when jumping from `Composite` to edit a source in
 /// `Styles` / `Picture` / `Audio` (`"← Back to Composite"` pill in `StatusLine`).
 @MainActor
 final class CompositeReturnState: ObservableObject {
@@ -63,8 +63,9 @@ extension Workspace {
         }
     }
 
-    /// Takes the ordered `batchSelection` (or `[selection]` fallback), switches to `Compose › Composite`,
-    /// imports the files with smart role inference, and fits the recommended starter layout.
+    /// Takes the ordered `batchSelection` (or `[selection]` fallback), switches to `Composite`,
+    /// imports the files with smart role inference, and fits the recommended starter layout — or spawns a
+    /// new Talk & Composite project from the selection when the active project has no Composite tab.
     func composeSelectedInComposite() {
         var ordered = LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
         if ordered.isEmpty, let selection {
@@ -72,6 +73,10 @@ extension Workspace {
         }
         guard !ordered.isEmpty else {
             status = "Select media files to compose in Composite."
+            return
+        }
+        guard activeTabPolicy.isVisible(.composite) else {
+            Task { await spawnProjectFromSelection(kind: .composite) }
             return
         }
         openCompositeTab()
@@ -85,7 +90,7 @@ extension Workspace {
         }
     }
 
-    /// Jumps from `Record › Composite` to grade or trim `url` in `targetPage` (`Styles` by default),
+    /// Jumps from `Composite` to grade or trim `url` in `targetPage` (`Styles` by default),
     /// activating the dismissible `"← Back to Composite"` return pill in `StatusLine`.
     func openSourceInEditorFromComposite(_ url: URL, targetPage: Page = .looks) {
         let standardized = url.standardizedFileURL

@@ -35,6 +35,15 @@ struct ProjectSettingsSheet: View {
             if let project {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
+                        if let errorMessage = workspace.projectSession.errorMessage, !errorMessage.isEmpty {
+                            LuttyBanner(
+                                severity: .error,
+                                title: "Project Notice",
+                                message: errorMessage,
+                                dismissAction: { workspace.projectSession.errorMessage = nil }
+                            )
+                            .accessibilityIdentifier("lutty.project.settings.errorBanner")
+                        }
                         identitySection(project: project, isBusy: isBusy)
                         LuttyDivider()
                         projectTypeSection(project: project, isBusy: isBusy)
@@ -58,7 +67,7 @@ struct ProjectSettingsSheet: View {
             }
 
             LuttyDivider()
-            footerView
+            footerView(project: project, isBusy: isBusy)
         }
         .frame(width: Self.sheetWidth)
         .background(LuttyTheme.canvas)
@@ -94,7 +103,9 @@ struct ProjectSettingsSheet: View {
                     .foregroundStyle(LuttyTheme.primary)
                     .accessibilityAddTraits(.isHeader)
                 if let project {
-                    Text("\(project.displayName) · \(project.kind.displayName)")
+                    let repeatsKind = project.displayName == project.kind.untitledName
+                        || project.displayName.localizedCaseInsensitiveContains(project.kind.displayName)
+                    Text(repeatsKind ? project.displayName : "\(project.displayName) · \(project.kind.displayName)")
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.secondary)
                         .lineLimit(1)
@@ -111,31 +122,92 @@ struct ProjectSettingsSheet: View {
         .background(LuttyTheme.inspector)
     }
 
-    private var footerView: some View {
-        HStack(spacing: LuttyTheme.rowSpacing) {
+    private func footerView(project: ActiveProject?, isBusy: Bool) -> some View {
+        let hasPendingName = project.map { hasPendingValidRename(for: $0) } ?? false
+        return HStack(spacing: LuttyTheme.rowSpacing) {
             Spacer(minLength: 0)
-            Button("Done") {
+            Button("Cancel") {
+                model.pendingKindChange = nil
+                if let project {
+                    model.draftName = project.displayName
+                }
                 workspace.projectSession.showingProjectSettings = false
             }
-            .buttonStyle(LuttyButtonStyle(prominent: true))
+            .buttonStyle(LuttyButtonStyle())
             .keyboardShortcut(.cancelAction)
+            .disabled(isBusy)
+            .accessibilityLabel("Cancel")
+            .accessibilityIdentifier("lutty.project.settings.cancel")
+            .optionTooltip(
+                "Cancel",
+                detail: hasPendingName
+                    ? "Close Project Settings without applying the unapplied name change."
+                    : "Close Project Settings."
+            )
+
+            Button("Done") {
+                commitPendingNameAndClose(project: project)
+            }
+            .buttonStyle(LuttyButtonStyle(prominent: true))
+            .keyboardShortcut(.defaultAction)
+            .disabled(isBusy)
             .accessibilityLabel("Done")
             .accessibilityIdentifier("lutty.project.settings.done")
-            .optionTooltip("Done", detail: "Close Project Settings.")
+            .optionTooltip(
+                "Done",
+                detail: hasPendingName
+                    ? "Apply the new project name and close Project Settings."
+                    : "Close Project Settings."
+            )
         }
         .padding(.horizontal, LuttyTheme.paneInset)
         .padding(.vertical, 12)
         .background(LuttyTheme.inspector)
     }
 
+    private func hasPendingValidRename(for project: ActiveProject) -> Bool {
+        let trimmed = model.draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let nameChanged = trimmed != project.manifest.name
+        let diskFileStem = project.packageURL.deletingPathExtension().lastPathComponent
+        let wouldRenameOnDisk = !project.isScratch && model.renameOnDisk && trimmed != diskFileStem
+        return nameChanged || wouldRenameOnDisk
+    }
+
+    private func commitPendingNameAndClose(project: ActiveProject?) {
+        guard let project, hasPendingValidRename(for: project) else {
+            workspace.projectSession.showingProjectSettings = false
+            return
+        }
+        let nextName = model.draftName
+        let renameDisk = !project.isScratch && model.renameOnDisk
+        workspace.projectSession.errorMessage = nil
+        Task {
+            await workspace.renameProject(to: nextName, renameOnDisk: renameDisk)
+            if workspace.projectSession.errorMessage == nil {
+                workspace.projectSession.showingProjectSettings = false
+            } else if let updated = workspace.projectSession.activeProject {
+                model.draftName = updated.displayName
+            }
+        }
+    }
+
     // MARK: - Identity
 
     private func identitySection(project: ActiveProject, isBusy: Bool) -> some View {
         let trimmed = model.draftName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let nameChanged = !trimmed.isEmpty && trimmed != project.manifest.name
-        let diskFileStem = project.packageURL.deletingPathExtension().lastPathComponent
-        let wouldRenameOnDisk = !project.isScratch && model.renameOnDisk && !trimmed.isEmpty && trimmed != diskFileStem
-        let canApply = !isBusy && (nameChanged || wouldRenameOnDisk)
+        let canApply = !isBusy && hasPendingValidRename(for: project)
+        let applyDetail: String = if isBusy {
+            "Wait for the current project action to finish."
+        } else if trimmed.isEmpty {
+            "Enter a project name before applying."
+        } else if !canApply {
+            project.isScratch
+                ? "Edit the project name to apply a change."
+                : "Edit the project name or tick ‘Also rename .luttyproj package on disk’ to apply a change."
+        } else {
+            "Save the new project name to project.json\(model.renameOnDisk && !project.isScratch ? " and rename the .luttyproj package on disk." : ".")"
+        }
 
         return VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
             LuttyGroupLabel("Identity")
@@ -156,10 +228,7 @@ struct ProjectSettingsSheet: View {
                 .disabled(!canApply)
                 .accessibilityLabel("Apply Name")
                 .accessibilityIdentifier("lutty.project.settings.applyName")
-                .optionTooltip(
-                    "Apply Name",
-                    detail: "Save the new project name to project.json\(model.renameOnDisk && !project.isScratch ? " and rename the .luttyproj package on disk." : ".")"
-                )
+                .optionTooltip("Apply Name", detail: applyDetail)
             }
 
             if !project.isScratch {
@@ -204,7 +273,7 @@ struct ProjectSettingsSheet: View {
                     Text(project.kind.displayName)
                         .font(LuttyTheme.bodyFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.primary)
-                    Text("Export produces: \(project.kind.deliverableSummary)")
+                    Text("\(project.kind == .stream ? "Outputs:" : "Export produces:") \(project.kind.deliverableSummary)")
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -234,7 +303,7 @@ struct ProjectSettingsSheet: View {
                         let isCurrent = candidate == project.kind
                         let isPending = candidate == model.pendingKindChange
                         LuttyListRow(
-                            isSelected: isCurrent || isPending,
+                            isSelected: isPending || (model.pendingKindChange == nil && isCurrent),
                             action: {
                                 if isCurrent {
                                     model.pendingKindChange = nil
@@ -309,20 +378,20 @@ struct ProjectSettingsSheet: View {
             }
 
             if !appearing.isEmpty {
-                Text("Tabs that will appear: \(appearing.map(\.displayTitle).joined(separator: ", ")).")
+                Text("Tabs that will appear: \(appearing.map(tabChangeLabel(for:)).joined(separator: ", ")).")
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if !hiding.isEmpty {
-                Text("Tabs that will hide: \(hiding.map(\.displayTitle).joined(separator: ", ")).")
+                Text("Tabs that will hide: \(hiding.map(tabChangeLabel(for:)).joined(separator: ", ")).")
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text("Export adapts to: \(targetKind.deliverableSummary). Existing sidecar files and saved edits stay intact on disk.")
+            Text("\(targetKind == .stream ? "Outputs adapt to:" : "Export adapts to:") \(targetKind.deliverableSummary). Existing sidecar files and saved edits stay intact on disk.")
                 .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -372,10 +441,22 @@ struct ProjectSettingsSheet: View {
 
     // MARK: - Visible Tabs
 
+    private func tabChangeLabel(for tab: ProjectTab) -> String {
+        tab == .unify ? "Reel" : tab.displayTitle
+    }
+
     private func visibleTabsSection(project: ActiveProject, isBusy: Bool) -> some View {
         let optionalTabs = ProjectTabPolicy.toggleableOptionalTabs(for: project.kind)
         let defaultTabs = ProjectTabPolicy.defaultTabs(for: project.kind)
         let policy = project.tabPolicy
+        let restoreTabsDisabled = isBusy || project.manifest.tabOverrides.isEmpty
+        let restoreTabsDetail: String = if isBusy {
+            "Wait for the current project action to finish."
+        } else if project.manifest.tabOverrides.isEmpty {
+            "All optional tabs are already using the default set for \(project.kind.displayName) projects."
+        } else {
+            "Reset visible tabs back to the default set for \(project.kind.displayName) projects."
+        }
 
         return VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
             HStack(spacing: LuttyTheme.rowSpacing) {
@@ -384,13 +465,10 @@ struct ProjectSettingsSheet: View {
                     Task { await workspace.updateProjectTabOverrides(ProjectTabOverrides()) }
                 }
                 .buttonStyle(LuttyButtonStyle(compact: true))
-                .disabled(isBusy || project.manifest.tabOverrides.isEmpty)
+                .disabled(restoreTabsDisabled)
                 .accessibilityLabel("Restore Default Tabs")
                 .accessibilityIdentifier("lutty.project.settings.restoreTabs")
-                .optionTooltip(
-                    "Restore Default Tabs",
-                    detail: "Reset visible tabs back to the default set for \(project.kind.displayName) projects."
-                )
+                .optionTooltip("Restore Default Tabs", detail: restoreTabsDetail)
             }
 
             LuttyRowNote("Customise optional tools for this project. Required tabs stay visible.")
@@ -454,7 +532,7 @@ struct ProjectSettingsSheet: View {
 
     private func optionalTabTooltipDetail(for tab: ProjectTab) -> String {
         switch tab {
-        case .audio: "Show the Audio tab for stereo equaliser, loudness normalisation, and voice cleanup."
+        case .audio: "Show the Audio tab for stereo equaliser, loudness normalisation, and voice clean-up."
         case .text: "Show the Text tab for per-file titles, captions, and watermarks."
         case .cull: "Show the Cull subtab under Media for rating, burst grouping, and picking shots."
         case .generation: "Show the AI subtab under Media for generative editing and clean-up."
@@ -474,6 +552,7 @@ struct ProjectSettingsSheet: View {
         let formattedUsage: String = model.diskUsageBytes.map {
             ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)
         } ?? "Calculating…"
+        let consolidateDisabledReason = workspace.consolidateProjectMediaDisabledReason
 
         return VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
             LuttyGroupLabel("Storage & Media")
@@ -539,12 +618,15 @@ struct ProjectSettingsSheet: View {
                     workspace.consolidateProjectMediaPanel()
                 }
                 .buttonStyle(LuttyButtonStyle())
-                .disabled(isBusy)
+                .disabled(isBusy || consolidateDisabledReason != nil)
                 .accessibilityLabel("Consolidate Media into Project")
                 .accessibilityIdentifier("lutty.project.settings.consolidateMedia")
                 .optionTooltip(
                     "Consolidate Media into Project…",
-                    detail: "Copy referenced photos, clips, and imported styles into this .luttyproj package so it can be moved on its own."
+                    detail: consolidateDisabledReason
+                        ?? (isBusy
+                            ? "Wait for the current project action to finish."
+                            : "Copy referenced photos, clips, and imported styles into this .luttyproj package so it can be moved on its own.")
                 )
                 Spacer(minLength: 0)
             }

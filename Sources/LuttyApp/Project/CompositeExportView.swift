@@ -2,6 +2,86 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
+/// Pinned UXP-2 primary action header for `.composite` projects, mounted directly above the inspector's scroll view.
+struct CompositeExportPinnedHeader: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var composite: CompositeWorkspace
+
+    init(workspace: Workspace, composite: CompositeWorkspace) {
+        self.workspace = workspace
+        self.composite = composite
+    }
+
+    private var compositeSettings: CompositeExportSettings {
+        workspace.activeProject?.exportConfiguration.composite ?? CompositeExportSettings()
+    }
+
+    private var lastShareableOutput: [URL] {
+        guard let url = composite.lastExportURL else { return [] }
+        return ShareButton.shareableOutputs(finished: true, outputs: [url])
+    }
+
+    var body: some View {
+        let plan = workspace.compositeExportPlan()
+        if composite.isExporting {
+            PrimaryActionHeader(
+                title: "Cancel Export",
+                systemImage: "xmark.circle",
+                consequence: "Exporting \(composite.project.name)… \(Int((composite.exportProgress * 100).rounded()))%",
+                identifier: "lutty.export.primaryAction",
+                prominentTint: LuttyTheme.error,
+                isBusy: true,
+                action: composite.cancelExport
+            )
+            .banner {
+                ProgressView(value: composite.exportProgress)
+                    .accessibilityLabel("Composite export progress")
+            }
+        } else {
+            let blocked: PrimaryActionHeader.BlockedReason? = {
+                if let reason = plan.blockedReason {
+                    return PrimaryActionHeader.BlockedReason(
+                        message: reason,
+                        detail: "Open Sources in Composite to add or relink source media."
+                    ) {
+                        workspace.openCompositeTab()
+                        LuttySectionRegistry.open("record.composite.sources")
+                    }
+                }
+                if composite.plan == nil || composite.duration <= 0 {
+                    return PrimaryActionHeader.BlockedReason(
+                        message: "Add sources to export — Open Sources",
+                        detail: "Open Sources in Composite to add camera, screen, or media files."
+                    ) {
+                        workspace.openCompositeTab()
+                        LuttySectionRegistry.open("record.composite.sources")
+                    }
+                }
+                return nil
+            }()
+
+            let buttonTitle = compositeSettings.askDestinationEachTime ? "\(plan.actionTitle)…" : plan.actionTitle
+            let shareable = lastShareableOutput
+
+            PrimaryActionHeader(
+                title: buttonTitle,
+                systemImage: "square.and.arrow.up",
+                consequence: plan.consequenceLine,
+                blockedReason: blocked,
+                identifier: "lutty.export.primaryAction"
+            ) {
+                workspace.exportCurrentProject()
+            }
+            .trailingActions {
+                if !shareable.isEmpty {
+                    ShareButton(urls: shareable, showsTitle: false)
+                        .accessibilityIdentifier("lutty.export.composite.shareLast")
+                }
+            }
+        }
+    }
+}
+
 /// Dedicated Export inspector view for `.composite` (Talk & Composite) projects (Plan 103 §3.3).
 ///
 /// Edits `composite.project.output` and `activeProject.exportConfiguration.composite` as one source of truth,
@@ -62,22 +142,11 @@ struct CompositeExportView: View {
         }
     }
 
-    private var lastShareableOutput: [URL] {
-        guard let url = composite.lastExportURL else { return [] }
-        return ShareButton.shareableOutputs(finished: true, outputs: [url])
-    }
-
     var body: some View {
         let plan = workspace.compositeExportPlan()
 
-        // section-inventory: header
-        compositeHeader(plan: plan)
-            .task {
-                await models.refreshIfNeeded()
-            }
-
         LuttyDisclosure(
-            "Video & Audio Output",
+            "Output Format",
             id: "export.composite.output",
             systemImage: "slider.horizontal.3",
             detail: outputDetail
@@ -90,6 +159,9 @@ struct CompositeExportView: View {
             disabled: composite.isExporting || composite.project.output == CompositeOutputSettings()
         ) {
             composite.resetOutputSettings()
+        }
+        .task {
+            await models.refreshIfNeeded()
         }
 
         LuttyDisclosure(
@@ -112,7 +184,7 @@ struct CompositeExportView: View {
 
         LuttyDisclosure(
             "Post Notes",
-            id: "export.notes",
+            id: "export.composite.notes",
             systemImage: "text.quote",
             detail: notesDetail
         ) {
@@ -128,79 +200,17 @@ struct CompositeExportView: View {
             }
         }
 
-        LuttyDisclosure(
-            "Export Queue",
-            id: "export.queue",
-            systemImage: "tray.full",
-            detail: queueDetail,
-            revealed: composite.isExporting
-        ) {
-            UnifiedExportQueueView(workspace: workspace)
-        }
-        .paletteTarget(.exportQueue)
-    }
-
-    // MARK: - Pinned Header
-
-    @ViewBuilder
-    private func compositeHeader(plan: ProjectExportPlan) -> some View {
-        if composite.isExporting {
-            PrimaryActionHeader(
-                title: "Cancel Export",
-                systemImage: "xmark.circle",
-                consequence: "Exporting \(composite.project.name)… \(Int((composite.exportProgress * 100).rounded()))%",
-                identifier: "lutty.export.primaryAction",
-                prominentTint: LuttyTheme.error,
-                isBusy: true,
-                action: composite.cancelExport
-            )
-            .banner {
-                ProgressView(value: composite.exportProgress)
-                    .accessibilityLabel("Composite export progress")
-            }
-            .padding(.bottom, 4)
-        } else {
-            let blocked: PrimaryActionHeader.BlockedReason? = {
-                if let reason = plan.blockedReason {
-                    return PrimaryActionHeader.BlockedReason(
-                        message: reason,
-                        detail: "Open Sources in Compose to add or relink source media."
-                    ) {
-                        workspace.openCompositeTab()
-                        LuttySectionRegistry.open("record.composite.sources")
-                    }
-                }
-                if composite.plan == nil || composite.duration <= 0 {
-                    return PrimaryActionHeader.BlockedReason(
-                        message: "Add sources to export — Open Sources",
-                        detail: "Open Sources in Compose to add camera, screen, or media files."
-                    ) {
-                        workspace.openCompositeTab()
-                        LuttySectionRegistry.open("record.composite.sources")
-                    }
-                }
-                return nil
-            }()
-
-            let buttonTitle = compositeSettings.askDestinationEachTime ? "\(plan.actionTitle)…" : plan.actionTitle
-            let shareable = lastShareableOutput
-
-            PrimaryActionHeader(
-                title: buttonTitle,
-                systemImage: "square.and.arrow.up",
-                consequence: plan.consequenceLine,
-                blockedReason: blocked,
-                identifier: "lutty.export.primaryAction"
+        if workspace.hasUnifiedExportQueueItems || composite.isExporting {
+            LuttyDisclosure(
+                "Export Queue",
+                id: "export.composite.queue",
+                systemImage: "tray.full",
+                detail: queueDetail,
+                revealed: composite.isExporting
             ) {
-                workspace.exportCurrentProject()
+                UnifiedExportQueueView(workspace: workspace)
             }
-            .trailingActions {
-                if !shareable.isEmpty {
-                    ShareButton(urls: shareable, showsTitle: false)
-                        .accessibilityIdentifier("lutty.export.composite.shareLast")
-                }
-            }
-            .padding(.bottom, 4)
+            .paletteTarget(.exportQueue)
         }
     }
 
@@ -208,8 +218,14 @@ struct CompositeExportView: View {
 
     private var outputDetail: String {
         let out = composite.project.output
-        let format = CompositeFormatPreset.matching(container: out.container, codec: out.codec).rawValue
-        return "\(out.width)×\(out.height) · \(out.frameRate.title) · \(format)"
+        let shortCodec: String = switch out.codec {
+        case .h264: "H.264"
+        case .hevc: "HEVC"
+        case .hevc10: "HEVC 10-bit"
+        case .proRes: "ProRes 422"
+        case .proResHQ: "ProRes HQ"
+        }
+        return "\(out.height)p · \(out.frameRate.title) fps · \(shortCodec)"
     }
 
     private var audioMixSummary: String {
@@ -328,7 +344,7 @@ struct CompositeExportView: View {
             ),
             choices: [
                 .init(.projectFolder, "Project Exports Folder"),
-                .init(.customFolder, "Choose Folder…"),
+                .init(.customFolder, "Custom Folder"),
             ]
         )
         .optionTooltip("Destination", detail: "Choose whether the Composite video writes to this project’s Exports folder or a custom folder.")

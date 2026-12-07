@@ -30,7 +30,14 @@ struct ProjectTopStripPill: View {
         if let project = session.activeProject {
             let isUnsavedScratch = session.hasUnsavedScratchProject
             let isBusy = session.isTransitioning
-            let availableRecents = session.recentProjects.filter { $0.isAvailable && $0.resolvedURL != nil }
+            let recentProjects = session.recentProjects
+            let consolidateDisabledReason = workspace.consolidateProjectMediaDisabledReason
+            let titleRepeatsKind = project.displayName == project.kind.untitledName
+                || project.displayName.localizedCaseInsensitiveContains(project.kind.displayName)
+            let showsKindSuffix = !compact && !titleRepeatsKind
+            let tooltipTitle = titleRepeatsKind
+                ? project.displayName
+                : "\(project.displayName) · \(project.kind.displayName)"
             let selectedCount = selectedMediaCountForSpawn
             let streamTake = project.kind == .stream ? workspace.loadedRecord?.review : nil
             let canSpawnFromSelection = project.kind == .mediaEdit && selectedCount > 0
@@ -38,54 +45,76 @@ struct ProjectTopStripPill: View {
 
             HStack(spacing: 6) {
                 Menu {
-                    Button("Save Project", systemImage: "square.and.arrow.down") {
+                    Button(project.isScratch ? "Save Project…" : "Save Project", systemImage: "square.and.arrow.down") {
                         Task { await workspace.saveProject() }
                     }
+                    .keyboardShortcut("s", modifiers: .command)
                     .disabled(isBusy)
 
                     Button("Save Project As…", systemImage: "square.and.arrow.down.on.square") {
                         workspace.saveProjectAsPanel(promotingScratch: project.isScratch)
                     }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(isBusy)
 
                     Button("Project Settings…", systemImage: "slider.horizontal.3") {
                         workspace.presentProjectSettings()
                     }
+                    .keyboardShortcut(",", modifiers: [.command, .option])
                     .disabled(isBusy)
 
                     Button("Consolidate Media into Project…", systemImage: "folder.badge.plus") {
                         workspace.consolidateProjectMediaPanel()
                     }
-                    .disabled(isBusy)
+                    .disabled(isBusy || consolidateDisabledReason != nil)
+                    .help(
+                        consolidateDisabledReason
+                            ?? "Copy external media into this .luttyproj package so it stays self-contained."
+                    )
 
                     Divider()
 
-                    Button("New Project…", systemImage: "plus.rectangle.on.folder") {
-                        workspace.presentNewProjectHub()
+                    Menu {
+                        ForEach(ProjectKind.allCases) { kind in
+                            Button(kind.displayName, systemImage: kind.symbolName) {
+                                Task { await workspace.createProject(kind: kind) }
+                            }
+                            .disabled(isBusy)
+                        }
+                    } label: {
+                        Label("New Project", systemImage: "plus.rectangle.on.folder")
                     }
                     .disabled(isBusy)
 
                     Button("Open Project…", systemImage: "folder") {
                         workspace.openProjectPanel()
                     }
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
                     .disabled(isBusy)
 
-                    if !availableRecents.isEmpty {
+                    if !recentProjects.isEmpty {
                         Menu("Open Recent") {
-                            ForEach(availableRecents) { recent in
+                            ForEach(recentProjects) { recent in
                                 let isCurrent = recent.resolvedURL == project.packageURL
+                                let label = "\(recent.entry.name) · \(recent.entry.kind.displayName)"
                                 Button {
                                     guard let url = recent.resolvedURL else { return }
                                     Task { await workspace.openProject(at: url) }
                                 } label: {
-                                    let label = "\(recent.entry.name) · \(recent.entry.kind.displayName)"
                                     if isCurrent {
                                         Label(label, systemImage: "checkmark")
                                     } else {
                                         Text(label)
                                     }
                                 }
-                                .disabled(isCurrent || isBusy)
+                                .disabled(isCurrent || isBusy || !recent.isAvailable)
+                                .help(
+                                    recent.isAvailable
+                                        ? recent.entry.packagePath
+                                        : (recent.isUnmountedVolume
+                                            ? "The volume containing this project is not mounted."
+                                            : "This project could not be found at its last known location.")
+                                )
                             }
                             Divider()
                             Button("Clear Recent Projects", role: .destructive) {
@@ -98,6 +127,7 @@ struct ProjectTopStripPill: View {
                     Button("Close Project", systemImage: "xmark.rectangle") {
                         Task { _ = await workspace.closeCurrentProject(confirmUnsaved: true) }
                     }
+                    .keyboardShortcut("w", modifiers: .command)
                     .disabled(isBusy)
 
                     if canSpawnFromSelection || canSpawnFromTake {
@@ -134,6 +164,7 @@ struct ProjectTopStripPill: View {
                         Image(systemName: project.kind.symbolName)
                             .font(LuttyTheme.captionFont.weight(.semibold))
                             .foregroundStyle(project.kind.accentColor)
+                            .fixedSize()
                             .accessibilityHidden(true)
 
                         Text(project.displayName)
@@ -141,50 +172,59 @@ struct ProjectTopStripPill: View {
                             .foregroundStyle(hover.isHovered ? LuttyTheme.primary : LuttyTheme.primary.opacity(0.92))
                             .lineLimit(1)
                             .truncationMode(.middle)
-                            .frame(maxWidth: compact ? 130 : 180, alignment: .leading)
 
-                        if !compact {
+                        if showsKindSuffix {
                             LuttyMiddleDot(font: LuttyTheme.captionFont)
                             Text(project.kind.displayName)
                                 .font(LuttyTheme.captionFont)
                                 .foregroundStyle(LuttyTheme.secondary)
                                 .lineLimit(1)
                                 .fixedSize()
+                                .accessibilityHidden(true)
                         }
 
                         if isUnsavedScratch {
                             Circle()
                                 .fill(LuttyTheme.warning)
                                 .frame(width: 6, height: 6)
+                                .fixedSize()
                                 .accessibilityHidden(true)
                         }
 
                         Image(systemName: "chevron.down")
                             .font(LuttyTheme.microFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.secondary)
+                            .fixedSize()
                             .accessibilityHidden(true)
                     }
                     .padding(.horizontal, 8)
-                    .frame(minWidth: 24, minHeight: 24)
+                    .frame(minHeight: 24)
                     .background {
                         if hover.isHovered {
                             RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                                 .fill(LuttyTheme.raised.opacity(0.85))
                         }
                     }
+                    .frame(
+                        minWidth: 48,
+                        idealWidth: compact ? 140 : 175,
+                        maxWidth: compact ? 185 : 220,
+                        alignment: .leading
+                    )
                     .contentShape(Rectangle())
+                    .accessibilityElement(children: .ignore)
                 }
                 .menuIndicator(.hidden)
                 .menuStyle(.button)
                 .buttonStyle(.plain)
-                .fixedSize()
+                .layoutPriority(-0.5)
                 .onHover { hover.isHovered = $0 }
                 .accessibilityLabel(
                     "\(project.displayName), \(project.kind.displayName) project\(isUnsavedScratch ? ", unsaved changes" : "")"
                 )
                 .accessibilityIdentifier("lutty.project.topStrip.menu")
                 .optionTooltip(
-                    "\(project.displayName) · \(project.kind.displayName)",
+                    tooltipTitle,
                     detail: isUnsavedScratch
                         ? "Unsaved scratch project. Open to save, configure Project Settings, switch, or close."
                         : "Open to save, configure Project Settings, consolidate media, switch, or close."
@@ -197,7 +237,7 @@ struct ProjectTopStripPill: View {
                         .accessibilityIdentifier("lutty.project.topStrip.savedBadge")
                 }
             }
-            .fixedSize()
+            .layoutPriority(-0.5)
         }
     }
 
@@ -248,7 +288,7 @@ struct ProjectReturnBreadcrumbPill: View {
                 .accessibilityIdentifier("lutty.project.topStrip.backToReel")
                 .optionTooltip(
                     "Back to Reel",
-                    detail: "Return to Compose (Unify). Edits to this clip update the Reel automatically."
+                    detail: "Return to Reel. Edits to this clip update the Reel automatically."
                 )
 
             case .composite where !workspace.isCompositeActive:
@@ -265,7 +305,7 @@ struct ProjectReturnBreadcrumbPill: View {
                 .accessibilityIdentifier("lutty.project.topStrip.backToComposite")
                 .optionTooltip(
                     "Back to Composite",
-                    detail: "Return to Compose (Composite). Edits to this source update the Composite automatically."
+                    detail: "Return to Composite. Edits to this source update the Composite automatically."
                 )
 
             default:

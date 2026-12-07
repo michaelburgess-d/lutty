@@ -221,50 +221,18 @@ extension Workspace {
             if value("--capture-file") != nil { generation.clearJobPreview() }
         }
         let explicitURLs = Self.explicitLaunchURLs(from: arguments)
-        let isTutorialLaunch = value("--capture-tutorial") != nil || value("--tutorial") != nil
-        let isCleanInteractiveLaunch = captureReceipt == nil
-            && value("--capture-page") == nil
-            && !isTutorialLaunch
-            && explicitURLs.isEmpty
-
+        // HCI-A2: `routeStartupProject` already routed any active project's starting page
+        // (`configureWorkspaceForKind` / `applyProjectViewState`) and linked folder, so legacy
+        // `general.startPage` and `general.reopenLastFolder` overrides are skipped here.
         if !explicitURLs.isEmpty {
             _ = dropFiles(explicitURLs)
-        } else if isCleanInteractiveLaunch, hasActiveProject {
-            let configuredStartPage = SettingsStore.shared.string(for: "general.startPage") ?? "media"
-            let startupResolution = Self.resolveStartupPage(
-                configured: configuredStartPage,
-                lastSavedPage: libraryGlobal.page
-            )
-            if startupResolution.page != page {
-                page = startupResolution.page
-            }
-            let reopenLastFolder = SettingsStore.shared.value(for: "general.reopenLastFolder")?.boolValue ?? true
-            if reopenLastFolder, !loadBundledExampleMedia, media.isEmpty, currentFolder == nil,
-               let lastFolder = recentFolders.first,
-               !VolumeSpace.isUnmountedVolumePath(lastFolder) {
-                var isDirectory: ObjCBool = false
-                if FileManager.default.fileExists(atPath: lastFolder.path, isDirectory: &isDirectory),
-                   isDirectory.boolValue {
-                    let hint = startupResolution.hint
-                    openFolder(lastFolder) { [weak self] in
-                        if let hint {
-                            self?.lastCommandNotice = hint
-                            self?.status = hint
-                        }
-                    }
-                }
-            } else if !reopenLastFolder, !loadBundledExampleMedia, media.isEmpty, startupResolution.hint == nil {
-                status = "Open a folder or drop files to start."
-            }
-            if let hint = startupResolution.hint {
-                lastCommandNotice = hint
-                status = hint
-            }
         }
 
         if let name = value("--capture-tutorial") ?? value("--tutorial"), let guide = TutorialGuide(rawValue: name) {
-            page = .help
-            beginTutorial(guide)
+            await beginIsolatedTutorial(guide)
+            if tutorials.run != nil {
+                page = .help
+            }
         }
     }
 
@@ -741,6 +709,13 @@ extension Workspace {
         }
         let files = urls.filter(MediaFiles.isMedia)
         guard !files.isEmpty else { return }
+        if !hasActiveProject {
+            let kind = projectSession.selectedHubKind
+            Task { @MainActor [weak self] in
+                await self?.createProject(kind: kind, mediaURLs: files)
+            }
+            return
+        }
         page = .media
         let firstFile = files[0].standardizedFileURL
         add(files, completion: { [weak self] in

@@ -80,10 +80,14 @@ final class ProjectSessionStore {
         activeProject?.displayName ?? "Lutty"
     }
 
-    /// Native window subtitle: empty on the Project Hub, the kind name for a saved project, and
-    /// `"<Kind> · Unsaved"` for a scratch project the person has changed.
+    /// Native window subtitle: empty on the Project Hub; omits repeating the project kind when the
+    /// project still carries its default untitled name (`"Unsaved"` for scratch, `""` for saved);
+    /// otherwise shows the kind name, appending `" · Unsaved"` for a changed scratch project.
     var windowSubtitle: String {
         guard let project = activeProject else { return "" }
+        if project.displayName == project.kind.untitledName {
+            return project.isScratch ? "Unsaved" : ""
+        }
         let kindName = project.kind.displayName
         if project.isScratch && project.hasUserMutations {
             return "\(kindName) · Unsaved"

@@ -223,18 +223,28 @@ class Session:
         scale = img.width / win[2] if win[2] else 2
         (self.out / "crops").mkdir(exist_ok=True)
         if stage and stage[2] < win[2] - 50:
-            left = round((stage[0] + stage[2] - win[0]) * scale)
-            col = img.crop((left, 0, img.width, img.height))
-            parts = max(1, -(-col.height // max_h))
-            step = -(-col.height // parts)
-            for i in range(parts):
-                col.crop((0, i * step, col.width, min(col.height, (i + 1) * step))).save(
-                    self.out / "crops" / f"{name}--inspector{'-' + str(i + 1) if parts > 1 else ''}.png")
+            stage_left = max(0, min(img.width, round((stage[0] - win[0]) * scale)))
+            stage_right = max(0, min(img.width, round((stage[0] + stage[2] - win[0]) * scale)))
+            # Left-bias layout places Rail + Inspector to the left of stage; right-bias places them to the right.
+            if stage_left > img.width - stage_right:
+                crop_box = (0, 0, stage_left, img.height)
+            else:
+                crop_box = (stage_right, 0, img.width, img.height)
+            if crop_box[2] - crop_box[0] >= 40:
+                col = img.crop(crop_box)
+                parts = max(1, -(-col.height // max_h))
+                step = -(-col.height // parts)
+                for i in range(parts):
+                    col.crop((0, i * step, col.width, min(col.height, (i + 1) * step))).save(
+                        self.out / "crops" / f"{name}--inspector{'-' + str(i + 1) if parts > 1 else ''}.png")
         if tray and tray[3] > 40:
-            top = round((tray[1] - win[1]) * scale)
-            right = round((tray[0] + tray[2] - win[0]) * scale)
-            img.crop((0, top, right, min(img.height, top + round(tray[3] * scale)))).save(
-                self.out / "crops" / f"{name}--tray.png")
+            top = max(0, min(img.height, round((tray[1] - win[1]) * scale)))
+            left = max(0, min(img.width, round((tray[0] - win[0]) * scale)))
+            right = max(0, min(img.width, round((tray[0] + tray[2] - win[0]) * scale)))
+            bottom = max(0, min(img.height, top + round(tray[3] * scale)))
+            if right - left >= 40 and bottom - top >= 20:
+                img.crop((left, top, right, bottom)).save(
+                    self.out / "crops" / f"{name}--tray.png")
 
     def snap_tall(self, name: str, height: int) -> Path:
         x, y, w, h = self.window_frame()
@@ -343,9 +353,8 @@ def launch(
         "--env", f"CFFIXED_USER_HOME={home}",
         "--env", f"LUTTY_SETTINGS_DIR={settings_dir}",
         str(app),
+        "--args", "-ApplePersistenceIgnoreState", "YES", *app_args,
     ]
-    if app_args:
-        open_cmd += ["--args", *app_args]
     sh(open_cmd)
     t0 = time.time()
     pid = None
@@ -362,8 +371,14 @@ def launch(
     s = Session(pid, out)
     s.save()
     time.sleep(3.0)  # let SwiftUI build the first window while hidden
-    s.cmd("unhide")
-    time.sleep(1.5)
+    t_win = time.time()
+    while time.time() - t_win < 12.0:
+        s.cmd("unhide")
+        s.cmd("windows")
+        if "vis=1" in s.log_text():
+            break
+        time.sleep(0.5)
+    time.sleep(1.2)
     return s
 
 
@@ -372,6 +387,13 @@ def stop(quiet=False) -> None:
         pid = json.loads(SESSION.read_text())["pid"]
         try:
             os.kill(pid, signal.SIGTERM)
+            t0 = time.time()
+            while time.time() - t0 < 5.0:
+                try:
+                    os.kill(pid, 0)
+                    time.sleep(0.1)
+                except ProcessLookupError:
+                    break
         except ProcessLookupError:
             pass
         SESSION.unlink()

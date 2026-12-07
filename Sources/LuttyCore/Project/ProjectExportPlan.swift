@@ -168,12 +168,18 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
         exportSetOutputCount: Int,
         photoPresetTitle: String,
         videoPresetTitle: String,
-        activePresetTitle: String
+        activePresetTitle: String,
+        isBundledExample: Bool = false
     ) -> ProjectExportPlan {
-        let destination = resolveDestinationLabel(
-            configuration: config, projectName: projectName, packageURL: packageURL,
-            isScratch: isScratch, isBundledExample: false
-        )
+        let destination: String
+        if config.mediaEdit.mode == .carousel {
+            destination = isBundledExample ? "Documents/export-carousel/" : "export-carousel/ beside source"
+        } else {
+            destination = resolveDestinationLabel(
+                configuration: config, projectName: projectName, packageURL: packageURL,
+                isScratch: isScratch, isBundledExample: isBundledExample
+            )
+        }
         let photoCount = scopedFiles.count(where: { !$0.isVideo })
         let videoCount = scopedFiles.count(where: { $0.isVideo })
         let targetCount = scopedFiles.count
@@ -257,7 +263,7 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
         }
     }
 
-    /// Export plan for a Reel project: one Unify movie (Plan 103 §3.2).
+    /// Export plan for a Reel project: one finished Reel movie (Plan 103 §3.2).
     public static func resolveReel(
         projectName: String,
         packageURL: URL?,
@@ -269,11 +275,12 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
         fpsLabel: String,
         codecLabel: String,
         dynamicRangeLabel: String,
-        hasFailedItems: Bool
+        hasFailedItems: Bool,
+        isBundledExample: Bool = false
     ) -> ProjectExportPlan {
         let destination = resolveDestinationLabel(
             configuration: config, projectName: projectName, packageURL: packageURL,
-            isScratch: isScratch, isBundledExample: false
+            isScratch: isScratch, isBundledExample: isBundledExample
         )
         let stem = resolvedStem(customStem: config.reel.filenameStem, fallbackName: projectName)
         let filename = "\(stem).mp4"
@@ -313,11 +320,12 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
         codecLabel: String,
         containerExtension: String,
         dynamicRangeLabel: String,
-        missingSourceCount: Int
+        missingSourceCount: Int,
+        isBundledExample: Bool = false
     ) -> ProjectExportPlan {
         let destination = resolveDestinationLabel(
             configuration: config, projectName: projectName, packageURL: packageURL,
-            isScratch: isScratch, isBundledExample: false
+            isScratch: isScratch, isBundledExample: isBundledExample
         )
         let stem = resolvedStem(customStem: config.composite.filenameStem, fallbackName: projectName)
         let ext = containerExtension.hasPrefix(".") ? String(containerExtension.dropFirst()) : containerExtension

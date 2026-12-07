@@ -76,7 +76,8 @@ struct LuttyApp: App {
 
 /// Root window container that observes only `WorkspaceStartupStore.loadedExamples` via `@Observable`,
 /// mounting `WorkspaceView`, window title bridge, and isolated background task watchers once startup completes.
-private struct LuttyWindowRoot: View {
+/// Kept `internal` (not `private`) so AppKit's persistent window identifier stays stable across builds/ASLR.
+struct LuttyWindowRoot: View {
     let workspace: Workspace
     let appDelegate: ExportAppDelegate
 
@@ -474,8 +475,8 @@ private struct FileMenuCommands: View {
 
             Button("Import Styles…", action: workspace.importLooks)
                 .menuShortcut(.importStyles, in: settings.shortcuts)
-                .disabled(loaded.isDisabled)
-                .help(loaded.tooltip(whenEnabled: "Import .cube LUT style files into your style library."))
+                .disabled(projectReady.isDisabled)
+                .help(projectReady.tooltip(whenEnabled: "Import .cube LUT style files into your style library."))
         }
 
         Divider()
@@ -501,37 +502,51 @@ private struct FileMenuCommands: View {
                 .disabled(savedProjectReady.isDisabled)
                 .help(savedProjectReady.tooltip(whenEnabled: "Create an independent copy of this project on disk."))
 
+            let consolidateAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                .from(disabledReason: workspace.consolidateProjectMediaDisabledReason),
+            ])
             Button("Consolidate Media into Project…") { workspace.consolidateProjectMediaPanel() }
-                .disabled(savedProjectReady.isDisabled)
-                .help(savedProjectReady.tooltip(whenEnabled: "Copy external media into this .luttyproj package so it stays self-contained."))
+                .disabled(consolidateAvailability.isDisabled)
+                .help(consolidateAvailability.tooltip(whenEnabled: "Copy external media into this .luttyproj package so it stays self-contained."))
 
             Button("Project Settings…") { workspace.presentProjectSettings() }
                 .keyboardShortcut(",", modifiers: [.command, .option])
                 .disabled(projectReady.isDisabled)
                 .help(projectReady.tooltip(whenEnabled: "Rename the project, change its type, configure optional tabs, and inspect storage."))
 
-            Button("Close Project") {
-                Task { _ = await workspace.closeCurrentProject(confirmUnsaved: true) }
+            if hasActiveProject {
+                Button("Close Project") {
+                    Task { _ = await workspace.closeCurrentProject(confirmUnsaved: true) }
+                }
+                .keyboardShortcut("w", modifiers: .command)
+                .disabled(projectReady.isDisabled)
+                .help(projectReady.tooltip(whenEnabled: "Save pending changes, close the current project, and return to the Project Hub."))
+            } else {
+                Button("Close Window") {
+                    NSApp.keyWindow?.performClose(nil)
+                }
+                .keyboardShortcut("w", modifiers: .command)
+                .help("Close the current Lutty window.")
             }
-            .keyboardShortcut("w", modifiers: .command)
-            .disabled(projectReady.isDisabled)
-            .help(projectReady.tooltip(whenEnabled: "Save pending changes, close the current project, and return to the Project Hub."))
         }
 
         Divider()
 
         Group {
             let projectKind = session.activeProject?.kind ?? .mediaEdit
-            let quickExportTitle: String = switch projectKind {
-            case .mediaEdit:
-                workspace.quickExportPayloadTitle ?? "Quick Export: \(workspace.exportPresetTitle(for: workspace.activeExportPresetID))"
-            case .reel:
-                "Quick Export: Reel (\(session.activeProject?.displayName ?? "Reel"))"
-            case .composite:
-                "Quick Export: Composite (\(session.activeProject?.displayName ?? "Composite"))"
-            case .stream:
-                "Quick Export"
-            }
+            let quickExportTitle: String = workspace.quickExportPayloadTitle ?? {
+                switch projectKind {
+                case .mediaEdit:
+                    "Quick Export: \(workspace.exportPresetTitle(for: workspace.activeExportPresetID))"
+                case .reel:
+                    "Quick Export: Reel (\(session.activeProject?.displayName ?? "Reel"))"
+                case .composite:
+                    "Quick Export: Composite (\(session.activeProject?.displayName ?? "Composite"))"
+                case .stream:
+                    "Quick Export"
+                }
+            }()
             let quickExportKindBlocker: ActionAvailability = switch projectKind {
             case .mediaEdit:
                 .when(workspace.selection != nil, item: "Quick Export", requirement: "select media first")
@@ -543,7 +558,7 @@ private struct FileMenuCommands: View {
                       && (workspace.loadedRecord?.composite.duration ?? 0) > 0,
                       disabledReason: "Add sources in Composite before exporting.")
             case .stream:
-                .when(false, disabledReason: "Live Stream projects present On Air; use Record too to capture a take.")
+                .when(false, disabledReason: "Live Stream projects present On Air rather than exporting files.")
             }
             let quickExportAvailability = ActionAvailability.firstBlocker([
                 loaded,
@@ -558,7 +573,7 @@ private struct FileMenuCommands: View {
                     "Open Export to confirm preset and destination before exporting."
                 }
             case .reel:
-                "Export the active Unify reel using this project’s saved Export settings."
+                "Export the active Reel using this project’s saved Export settings."
             case .composite:
                 "Export the active Composite video using this project’s saved Export settings."
             case .stream:
@@ -568,6 +583,25 @@ private struct FileMenuCommands: View {
                 .menuShortcut(.quickExport, in: settings.shortcuts)
                 .disabled(quickExportAvailability.isDisabled)
                 .help(quickExportAvailability.tooltip(whenEnabled: quickExportEnabledDetail))
+
+            if hasActiveProject && projectKind == .composite {
+                let compositeBusy = workspace.loadedRecord?.composite.isExporting == true
+                let legacyJSONAvailability = ActionAvailability.firstBlocker([
+                    loaded,
+                    .when(!compositeBusy, disabledReason: "Wait for the Composite export to finish."),
+                ])
+                Button("Export Composite JSON…") {
+                    workspace.record.composite.presentSaveProjectJSON()
+                }
+                .disabled(legacyJSONAvailability.isDisabled)
+                .help(legacyJSONAvailability.tooltip(whenEnabled: "Export this Composite project as a standalone legacy .composite.json file for lutty-cli."))
+
+                Button("Import Composite JSON…") {
+                    workspace.record.composite.presentLoadProjectJSON()
+                }
+                .disabled(legacyJSONAvailability.isDisabled)
+                .help(legacyJSONAvailability.tooltip(whenEnabled: "Import a standalone legacy .composite.json file into this Composite project."))
+            }
 
             Divider()
 
@@ -735,7 +769,7 @@ private struct GoMenuCommands: View {
                     Divider()
                 }
                 ForEach(visibleGroup, id: \.self) { destination in
-                    let title = destination == .unify ? policy.composeRailLabel : destination.rawValue
+                    let title = destination.railLabel(for: policy)
                     Button(title) {
                         if destination == .unify {
                             if policy.isVisible(.composite) && !policy.isVisible(.unify) {
@@ -746,6 +780,8 @@ private struct GoMenuCommands: View {
                         } else if destination == .record, let section = policy.recordSectionForKind {
                             workspace.record.section = section
                             workspace.page = .record
+                        } else if destination == .batch && !policy.isVisible(.batch) && policy.isVisible(.workflows) {
+                            workspace.page = .automation
                         } else {
                             workspace.page = destination
                             if !hasProject && (destination == .settings || destination == .help || destination == .updates) {
@@ -1112,15 +1148,16 @@ struct UnifiedHistoryMenuCommands: View {
             case .edits:
                 UnifiedEditsHistoryMenuItems(workspace: workspace, undo: performUndo, redo: performRedo)
             case .reel:
-                UnifiedReelHistoryMenuItems(unify: workspace.unify, undo: performUndo, redo: performRedo)
+                UnifiedReelHistoryMenuItems(workspace: workspace, unify: workspace.unify,
+                                            undo: performUndo, redo: performRedo)
             case .composite:
-                UnifiedCompositeHistoryMenuItems(composite: workspace.record.composite,
+                UnifiedCompositeHistoryMenuItems(workspace: workspace, composite: workspace.record.composite,
                                                  undo: performUndo, redo: performRedo)
             case .recordCapture:
-                UnifiedRecordCaptureHistoryMenuItems(record: workspace.record,
+                UnifiedRecordCaptureHistoryMenuItems(workspace: workspace, record: workspace.record,
                                                      undo: performUndo, redo: performRedo)
             case .workflowGraph:
-                UnifiedWorkflowGraphHistoryMenuItems(automation: workspace.automation,
+                UnifiedWorkflowGraphHistoryMenuItems(workspace: workspace, automation: workspace.automation,
                                                      undo: performUndo, redo: performRedo)
             }
         }
@@ -1185,70 +1222,89 @@ private struct UnifiedEditsHistoryMenuItems: View {
     let redo: () -> Void
 
     var body: some View {
-        let undoAvailability = workspace.editHistory.availability(.undo)
-        let redoAvailability = workspace.editHistory.availability(.redo)
-        // A pending Auto Frame suggestion is undone ahead of the edit stack (`applyHistory` reverts it
-        // first), matching the preview tray's Undo button in HistoryBar.
-        let hasPendingAutoFrameUndo = workspace.cropEditing && workspace.autoFrameUndo != nil
+        let undoTitle = workspace.formattedHistoryTitle(for: .undo, document: .edits)
+        let redoTitle = workspace.formattedHistoryTitle(for: .redo, document: .edits)
         HistoryMenuPair(
-            undoTitle: hasPendingAutoFrameUndo
-                ? "Undo Auto Frame"
-                : (undoAvailability.entry.map {
-                    EditHistoryLabelFormatter.title(for: .undo, entry: $0)
-                } ?? "Undo"),
-            redoTitle: redoAvailability.entry.map {
-                EditHistoryLabelFormatter.title(for: .redo, entry: $0)
-            } ?? "Redo",
-            canUndo: undoAvailability.canApply || hasPendingAutoFrameUndo,
-            canRedo: redoAvailability.canApply,
+            undoTitle: undoTitle ?? "Undo",
+            redoTitle: redoTitle ?? "Redo",
+            canUndo: undoTitle != nil,
+            canRedo: redoTitle != nil,
             undo: undo, redo: redo)
     }
 }
 
 private struct UnifiedReelHistoryMenuItems: View {
+    let workspace: Workspace
     @ObservedObject var unify: UnifyWorkspace
     let undo: () -> Void
     let redo: () -> Void
 
     var body: some View {
-        HistoryMenuPair(undoTitle: unify.undoTitle ?? "Undo", redoTitle: unify.redoTitle ?? "Redo",
-                        canUndo: unify.canUndo, canRedo: unify.canRedo, undo: undo, redo: redo)
+        let _ = (unify.canUndo, unify.canRedo, unify.undoTitle, unify.redoTitle)
+        let undoTitle = workspace.formattedHistoryTitle(for: .undo, document: .reel)
+        let redoTitle = workspace.formattedHistoryTitle(for: .redo, document: .reel)
+        HistoryMenuPair(
+            undoTitle: undoTitle ?? "Undo",
+            redoTitle: redoTitle ?? "Redo",
+            canUndo: unify.canUndo,
+            canRedo: unify.canRedo,
+            undo: undo, redo: redo)
     }
 }
 
 private struct UnifiedCompositeHistoryMenuItems: View {
+    let workspace: Workspace
     @ObservedObject var composite: CompositeWorkspace
     let undo: () -> Void
     let redo: () -> Void
 
     var body: some View {
-        HistoryMenuPair(undoTitle: composite.undoTitle ?? "Undo", redoTitle: composite.redoTitle ?? "Redo",
-                        canUndo: composite.canUndo, canRedo: composite.canRedo, undo: undo, redo: redo)
+        let _ = (composite.canUndo, composite.canRedo, composite.undoTitle, composite.redoTitle)
+        let undoTitle = workspace.formattedHistoryTitle(for: .undo, document: .composite)
+        let redoTitle = workspace.formattedHistoryTitle(for: .redo, document: .composite)
+        HistoryMenuPair(
+            undoTitle: undoTitle ?? "Undo",
+            redoTitle: redoTitle ?? "Redo",
+            canUndo: composite.canUndo,
+            canRedo: composite.canRedo,
+            undo: undo, redo: redo)
     }
 }
 
 private struct UnifiedRecordCaptureHistoryMenuItems: View {
+    let workspace: Workspace
     @ObservedObject var record: RecordWorkspace
     let undo: () -> Void
     let redo: () -> Void
 
     var body: some View {
-        HistoryMenuPair(undoTitle: record.undoLayoutTitle ?? "Undo",
-                        redoTitle: record.redoLayoutTitle ?? "Redo",
-                        canUndo: record.canUndoLayout, canRedo: record.canRedoLayout,
-                        undo: undo, redo: redo)
+        let _ = (record.canUndoLayout, record.canRedoLayout, record.undoLayoutTitle, record.redoLayoutTitle)
+        let undoTitle = workspace.formattedHistoryTitle(for: .undo, document: .recordCapture)
+        let redoTitle = workspace.formattedHistoryTitle(for: .redo, document: .recordCapture)
+        HistoryMenuPair(
+            undoTitle: undoTitle ?? "Undo",
+            redoTitle: redoTitle ?? "Redo",
+            canUndo: record.canUndoLayout,
+            canRedo: record.canRedoLayout,
+            undo: undo, redo: redo)
     }
 }
 
 private struct UnifiedWorkflowGraphHistoryMenuItems: View {
+    let workspace: Workspace
     @ObservedObject var automation: AutomationWorkspace
     let undo: () -> Void
     let redo: () -> Void
 
     var body: some View {
-        HistoryMenuPair(undoTitle: automation.undoGraphTitle ?? "Undo",
-                        redoTitle: automation.redoGraphTitle ?? "Redo",
-                        canUndo: automation.canUndoGraph, canRedo: automation.canRedoGraph,
-                        undo: undo, redo: redo)
+        let _ = (automation.canUndoGraph, automation.canRedoGraph, automation.undoGraphTitle, automation.redoGraphTitle)
+        let undoTitle = workspace.formattedHistoryTitle(for: .undo, document: .workflowGraph)
+        let redoTitle = workspace.formattedHistoryTitle(for: .redo, document: .workflowGraph)
+        HistoryMenuPair(
+            undoTitle: undoTitle ?? "Undo",
+            redoTitle: redoTitle ?? "Redo",
+            canUndo: automation.canUndoGraph,
+            canRedo: automation.canRedoGraph,
+            undo: undo, redo: redo)
     }
 }

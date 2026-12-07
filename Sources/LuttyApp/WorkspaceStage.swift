@@ -45,16 +45,18 @@ struct WorkspaceStage: View {
                 Viewer(workspace: workspace)
                     .devLabel("Viewer", row: 1)
             } else {
-                GeometryReader { geometry in
-                    if settings.showArt, let artwork = Self.backdrop {
-                        Image(nsImage: artwork)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: geometry.size.width, height: geometry.size.height)
-                            .clipped()
-                            .accessibilityHidden(true)
+                LuttyTheme.canvas
+                    .overlay {
+                        if settings.showArt, let artwork = Self.backdrop {
+                            Image(nsImage: artwork)
+                                .resizable()
+                                .scaledToFill()
+                                .accessibilityHidden(true)
+                        }
                     }
-                }
+                    .clipped()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 emptyStage
             }
             if !hideSingleOverlays, generationJob == nil, workspace.matchReferenceSession != nil { ViewerReferenceOverlay(workspace: workspace) }
@@ -147,9 +149,12 @@ struct WorkspaceStage: View {
         let nothingOpen = workspace.media.isEmpty
         let batch = workspace.page == .batch
         let project = workspace.activeProject
+        let isStreamProject = project?.kind == .stream
         let message: String = switch (nothingOpen, batch) {
         case (true, false):
-            if let project {
+            if let project, isStreamProject {
+                "Add backgrounds, slides, or overlays for ‘\(project.displayName)’, or open Stream to go On Air."
+            } else if let project {
                 "Open a folder or add photos and videos to ‘\(project.displayName)’. You can also drop files, folders or style files here."
             } else {
                 "Open a folder or add photos and videos. You can also drop files, folders or style files here."
@@ -177,15 +182,28 @@ struct WorkspaceStage: View {
                 .frame(maxWidth: 420)
             LuttyFlowLayout(spacing: LuttyTheme.rowSpacing, rowSpacing: LuttyTheme.rowSpacing, alignment: .center) {
                 if nothingOpen {
+                    if isStreamProject {
+                        LuttyIconButton(
+                            title: "Open Stream",
+                            systemImage: ProjectKind.stream.symbolName,
+                            detail: "Switch to the Stream tab to configure your layout and go On Air.",
+                            prominent: true,
+                            showsTitle: true
+                        ) {
+                            workspace.record.section = .stream
+                            workspace.page = .record
+                        }
+                        .accessibilityIdentifier("lutty.stage.empty.openStream")
+                    }
                     LuttyIconButton(
-                        title: "Open Folder",
+                        title: "Open Folder…",
                         systemImage: "folder",
                         detail: "Open a folder of photos or videos from disk.",
                         shortcut: .openFolder,
                         showsTitle: true,
                         action: workspace.openFolder
                     )
-                    if workspace.hasBundledExamples && workspace.examples.isEmpty {
+                    if !isStreamProject && workspace.hasBundledExamples && workspace.examples.isEmpty {
                         LuttyIconButton(
                             title: "Load Examples",
                             systemImage: "sparkles.rectangle.stack",
@@ -196,7 +214,7 @@ struct WorkspaceStage: View {
                         }
                     }
                     LuttyIconButton(
-                        title: "Add Media Files",
+                        title: "Add Media Files…",
                         systemImage: "plus",
                         detail: "Choose photos or videos from disk.",
                         shortcut: .importMedia,

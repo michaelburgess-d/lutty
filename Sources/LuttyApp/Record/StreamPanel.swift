@@ -47,7 +47,7 @@ struct StreamStage: View {
     }
 
     private var topBar: some View {
-        PreviewTopStripBar {
+        PreviewTopStripBar(compactProjectPill: true) {
             HStack(spacing: 6) {
                 if stream.isOnAir {
                     LuttyStatusPill("ON AIR", icon: "dot.radiowaves.left.and.right", tint: LuttyTheme.live, style: .capsule)
@@ -62,10 +62,9 @@ struct StreamStage: View {
                     .font(LuttyTheme.secondaryFont.monospacedDigit())
                     .foregroundStyle(stream.isOnAir ? LuttyTheme.primary : LuttyTheme.secondary)
                     .lineLimit(1)
-                    .truncationMode(.middle)
-                    .layoutPriority(-1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .layoutPriority(-1)
+            .fixedSize(horizontal: true, vertical: false)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(stream.isOnAir ? "On Air, \(stream.statusSummary)" : stream.statusSummary)
 
@@ -86,11 +85,11 @@ struct StreamStage: View {
                 }
             } label: {
                 PreviewTopStripMenuLabel(title: currentLayoutTitle, systemImage: "rectangle.3.group")
+                    .frame(maxWidth: 165, alignment: .leading)
             }
             .menuIndicator(.hidden)
             .menuStyle(.button)
             .buttonStyle(.plain)
-            .fixedSize()
             .accessibilityLabel("Layout")
             .accessibilityValue(currentLayoutTitle)
             .help("Switch Stream layout (keys 1–9).")

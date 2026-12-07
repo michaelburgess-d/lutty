@@ -101,6 +101,17 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                         inspectorScrollContainer
                     }
                     .tutorialViewport(.inspector)
+                } else if hasPinnedPrimaryActionHeader {
+                    VStack(spacing: 0) {
+                        pinnedPrimaryActionHeader
+                            .padding(.horizontal, LuttyTheme.paneInset)
+                            .padding(.top, 10)
+                            .padding(.bottom, 8)
+                            .environment(\.luttySectionTint, LuttyTheme.railAccent(for: page))
+                        LuttyDivider(horizontalPadding: LuttyTheme.paneInset)
+                        inspectorScrollContainer
+                    }
+                    .tutorialViewport(.inspector)
                 } else {
                     inspectorScrollContainer
                         .tutorialViewport(.inspector)
@@ -120,6 +131,48 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
             .zIndex(2)
         }
         .environment(\.inspectorPopoverEdge, side == .left ? .trailing : .leading)
+    }
+
+    /// True when the active tab pins its UXP-2 `PrimaryActionHeader` directly above the scroll container (`HCI-B7`).
+    /// Never accesses `workspace.unify` or `workspace.record` eagerly.
+    private var hasPinnedPrimaryActionHeader: Bool {
+        guard workspace.hasActiveProject else { return false }
+        switch page {
+        case .export, .batch, .unify:
+            return true
+        case .record:
+            return workspace.loadedRecord?.section == .composite
+        default:
+            return false
+        }
+    }
+
+    @ViewBuilder
+    private var pinnedPrimaryActionHeader: some View {
+        switch page {
+        case .export:
+            if workspace.activeProject?.kind == .reel {
+                ReelExportPinnedHeader(workspace: workspace, unify: workspace.unify)
+            } else if workspace.activeProject?.kind == .composite {
+                CompositeExportPinnedHeader(workspace: workspace, composite: workspace.record.composite)
+            } else {
+                ExportPrimaryActionHeader(workspace: workspace, tutorials: workspace.tutorials)
+            }
+        case .batch:
+            BatchPrimaryActionHeader(workspace: workspace, tutorials: workspace.tutorials)
+        case .unify:
+            if workspace.composeSection == .composite {
+                CompositePrimaryActionHeader(workspace: workspace, record: workspace.record, composite: workspace.record.composite)
+            } else {
+                UnifyPrimaryActionHeader(workspace: workspace, unify: workspace.unify)
+            }
+        case .record:
+            if workspace.loadedRecord?.section == .composite {
+                CompositePrimaryActionHeader(workspace: workspace, record: workspace.record, composite: workspace.record.composite)
+            }
+        default:
+            EmptyView()
+        }
     }
 
     /// The rule under the masthead, in the same place on every tab, with the labelled Collapse All / Expand All

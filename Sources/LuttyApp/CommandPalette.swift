@@ -639,15 +639,20 @@ extension Workspace {
             if tutorials.run != nil {
                 openInspectorSection("help.tutorials")
             } else {
-                page = .help
-                showLayoutRegion(.inspector)
-                beginTutorial(guide)
+                Task { @MainActor [weak self] in
+                    await self?.beginIsolatedTutorial(guide)
+                }
             }
         case .resumeTutorial(let guide, let stepIndex):
             if tutorials.run != nil {
                 openInspectorSection("help.tutorials")
             } else {
-                resumeTutorial(guide, at: stepIndex)
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if await self.prepareTutorialProjectIfNeeded(for: guide) {
+                        self.resumeTutorial(guide, at: stepIndex)
+                    }
+                }
             }
         case .helpTopic(let topicID):
             if previewFullscreen { leavePreviewFullscreen() }
@@ -900,8 +905,7 @@ extension Workspace {
             case .saveProject, .saveProjectAs, .projectSettings:
                 return hasActiveProject ? nil : "Open or start a project first"
             case .consolidateMedia:
-                guard let project = activeProject else { return "Open or start a project first" }
-                return project.isScratch ? "Save this project before consolidating media" : nil
+                return consolidateProjectMediaDisabledReason
             case .closeProject:
                 return hasActiveProject ? nil : "No project open"
             case .createReelFromSelection, .createCompositeFromSelection:

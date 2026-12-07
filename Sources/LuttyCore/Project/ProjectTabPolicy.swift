@@ -218,6 +218,12 @@ public struct ProjectTabPolicy: Equatable, Hashable, Sendable {
         isPageAllowed(automationName) ? automationName : kind.startingPageName
     }
 
+    /// Rail label for the Record entry, adapted to the project deliverable (HCI-A3).
+    /// Returns `"Stream"` when only Stream is visible (e.g. Live Stream projects), otherwise `"Record"`.
+    public var recordRailLabel: String {
+        (isVisible(.recordStream) && !isVisible(.recordCapture)) ? "Stream" : "Record"
+    }
+
     /// Rail label for the Compose entry, adapted to the project deliverable (Plan 102 decision D-7).
     public var composeRailLabel: String {
         switch kind {
@@ -247,7 +253,7 @@ public struct ProjectTabPolicy: Equatable, Hashable, Sendable {
         for tab in [ProjectTab.media, .styles, .picture, .audio, .text] where isVisible(tab) {
             parts.append(tab.displayTitle)
         }
-        if isVisible(.recordCapture) || isVisible(.recordStream) { parts.append("Record") }
+        if isVisible(.recordCapture) || isVisible(.recordStream) { parts.append(recordRailLabel) }
         if isVisible(.unify) || isVisible(.composite) { parts.append(composeRailLabel) }
         if isVisible(.batch) {
             parts.append(ProjectTab.batch.displayTitle)

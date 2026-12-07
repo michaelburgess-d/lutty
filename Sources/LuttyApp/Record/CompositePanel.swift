@@ -3,154 +3,21 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Inspector sections for `Record › Composite` (Plan 80 Stage 1).
-/// Every `LuttyDisclosure` ID uses the `"record.composite.*"` prefix registered in `LuttySectionRegistry`.
-struct CompositePanel: View {
+/// Pinned UXP-2 export readiness header for `CompositePanel`, mounted above the inspector scroll container by
+/// `WorkspaceInspectorHost` so Export Composite and its consequence line survive every expanded state (`HCI-B7`).
+@MainActor
+struct CompositePrimaryActionHeader: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var record: RecordWorkspace
     @ObservedObject var composite: CompositeWorkspace
 
-    @StateObject private var cardDraft = TitleCardDraft()
-
-    @MainActor private final class TitleCardDraft: ObservableObject {
-        @Published var title = "Title"
-        @Published var subtitle = ""
-        @Published var speaker = ""
-        @Published var date = "{date}"
-        @Published var durationSeconds = 3.0
-        @Published var backgroundKind = BackgroundKind.solid
-        @Published var primaryHex = "#111318"
-        @Published var bottomHex = "#07090E"
-        @Published var imagePath = ""
-        @Published var blurredSourceID = ""
-        @Published var shiftTimeline = true
-        @Published var editingExisting = true
-
-        enum BackgroundKind: String, CaseIterable, Identifiable {
-            case solid = "Solid"
-            case gradient = "Gradient"
-            case image = "Image"
-            case blurredSource = "Blurred Source"
-
-            var id: Self { self }
-        }
-
-        func makeCard(fallbackSourceID: String?) -> CompositeTitleCard {
-            let background: CompositeTitleCardBackground = switch backgroundKind {
-            case .solid: .solid(hex: primaryHex.isEmpty ? "#111318" : primaryHex)
-            case .gradient: .gradient(
-                topHex: primaryHex.isEmpty ? "#1A2233" : primaryHex,
-                bottomHex: bottomHex.isEmpty ? "#07090E" : bottomHex
-            )
-            case .image: imagePath.isEmpty ? .solid(hex: "#111318") : .image(path: imagePath)
-            case .blurredSource:
-                if !blurredSourceID.isEmpty {
-                    .blurredSource(sourceID: blurredSourceID)
-                } else if let fallbackSourceID {
-                    .blurredSource(sourceID: fallbackSourceID)
-                } else {
-                    .solid(hex: "#111318")
-                }
-            }
-            return CompositeTitleCard(
-                title: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Title" : title,
-                subtitle: subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : subtitle,
-                speaker: speaker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : speaker,
-                date: date.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : date,
-                background: background
-            )
-        }
+    init(workspace: Workspace, record: RecordWorkspace, composite: CompositeWorkspace) {
+        self.workspace = workspace
+        self.record = record
+        self.composite = composite
     }
 
     var body: some View {
-        // section-inventory: header
-        compositeReadinessHeader
-
-        LuttyDisclosure("Sources", id: "record.composite.sources", systemImage: "tray.full",
-                        detail: "\(composite.project.sources.count)") {
-            sourcesContent
-        }
-        LuttyDisclosure("Scene", id: "record.composite.scene", systemImage: "film.stack",
-                        detail: composite.selectedScene.map { $0.name ?? composite.project.layout(forID: $0.layoutID)?.name ?? $0.layoutID } ?? "None") {
-            sceneContent
-        }
-        LuttyDisclosure("Layouts", id: "record.composite.layouts", systemImage: "rectangle.3.group",
-                        detail: composite.activeLayoutName) {
-            layoutsContent
-        }
-        .resetAction(title: "Reset Layout",
-                     detail: "Reset this scene's layout customisations to its template.",
-                     disabled: composite.isPlaying || !composite.hasCustomizedActiveLayout) {
-            composite.resetStudioLayoutToTemplate()
-        }
-        LuttyDisclosure("Regions", id: "record.composite.regions", systemImage: "viewfinder.rectangular",
-                        detail: regionsSectionDetail,
-                        busy: composite.isDetectingRegions,
-                        revealed: composite.isEditingRegions) {
-            CompositeRegionsSectionContent(composite: composite)
-        }
-        .paletteTarget(.compositeRegions)
-        LuttyDisclosure("Titles", id: "record.composite.titles", systemImage: "textformat",
-                        detail: titlesSectionDetail) {
-            titlesContent
-        }
-        LuttyDisclosure("Audio", id: "record.composite.audio", systemImage: "waveform",
-                        detail: audioSectionDetail) {
-            audioContent
-        }
-        .resetAction(title: "Reset Composite Audio",
-                     detail: "Restore default primary voice, levels, ducking and fades.",
-                     disabled: composite.project.audio == CompositeAudioSettings()) {
-            composite.resetAudioSettings()
-        }
-        LuttyDisclosure("Output", id: "record.composite.output", systemImage: "square.and.arrow.up",
-                        detail: outputSectionDetail,
-                        revealed: composite.isExporting) {
-            outputContent
-        }
-        .accessory {
-            LuttyIconMenu(
-                title: "Export / Import Legacy JSON",
-                systemImage: "ellipsis.circle",
-                detail: "Export or import a legacy standalone Composite JSON file."
-            ) {
-                Button("Export Legacy JSON…") { composite.presentSaveProjectJSON() }
-                Button("Import Legacy JSON…") { composite.presentLoadProjectJSON() }
-            }
-        }
-        .resetAction(title: "Reset Composite Output",
-                     detail: "Restore default canvas size, frame rate, format, dynamic range and preview settings.",
-                     disabled: composite.isExporting || composite.project.output == CompositeOutputSettings()) {
-            composite.resetOutputSettings()
-        }
-        LuttyDisclosure("Layout Parts", id: "record.composite.layoutParts", systemImage: "square.3.layers.3d",
-                        detail: "\(composite.activeEditableLayout.unifiedLayerOrder().count)") {
-            RecordLayoutPartsContent(studio: record.compositeStudioAdapter())
-        }
-        .resetAction(title: "Reset Layout Parts",
-                     detail: "Reset all layout parts to the active template.",
-                     disabled: composite.isPlaying || !composite.hasCustomizedActiveLayout) {
-            composite.resetStudioLayoutToTemplate()
-        }
-        let styleTargetID = composite.selectedStudioPartID
-        LuttyDisclosure("Styles", id: "record.composite.styles", systemImage: "paintbrush",
-                        detail: selectedStudioStyleDetail) {
-            RecordStylesContent(studio: record.compositeStudioAdapter())
-        }
-        .resetAction(title: "Reset Part Style",
-                     detail: "Reset the selected layout part to its template defaults.",
-                     disabled: composite.isPlaying
-                         || styleTargetID == nil
-                         || !(styleTargetID.map { composite.hasCustomizedStudioPart($0) } ?? false)) {
-            if let styleTargetID {
-                composite.resetStudioPartToTemplate(styleTargetID)
-            }
-        }
-    }
-
-    // MARK: - Pinned Export Readiness Header (Plan 100 / UX-109)
-
-    private var compositeReadinessHeader: some View {
         Group {
             if composite.isExporting {
                 PrimaryActionHeader(
@@ -214,23 +81,140 @@ struct CompositePanel: View {
                 }
             }
         }
-        .padding(.bottom, 8)
-        .overlay(alignment: .bottom) {
-            LuttyDivider()
-        }
         .accessibilityIdentifier("lutty.composite.readinessHeader")
     }
+}
 
-    private var compositeReadinessSummary: String {
-        if composite.isExporting {
-            return "Exporting \(composite.project.name)…"
+/// Inspector sections for `Record › Composite` (Plan 80 Stage 1).
+/// Every `LuttyDisclosure` ID uses the `"record.composite.*"` prefix registered in `LuttySectionRegistry`.
+struct CompositePanel: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var record: RecordWorkspace
+    @ObservedObject var composite: CompositeWorkspace
+
+    @StateObject private var cardDraft = TitleCardDraft()
+
+    @MainActor private final class TitleCardDraft: ObservableObject {
+        @Published var title = "Title"
+        @Published var subtitle = ""
+        @Published var speaker = ""
+        @Published var date = "{date}"
+        @Published var durationSeconds = 3.0
+        @Published var backgroundKind = BackgroundKind.solid
+        @Published var primaryHex = "#111318"
+        @Published var bottomHex = "#07090E"
+        @Published var imagePath = ""
+        @Published var blurredSourceID = ""
+        @Published var shiftTimeline = true
+        @Published var editingExisting = true
+
+        enum BackgroundKind: String, CaseIterable, Identifiable {
+            case solid = "Solid"
+            case gradient = "Gradient"
+            case image = "Image"
+            case blurredSource = "Blurred Source"
+
+            var id: Self { self }
         }
-        if composite.project.sources.isEmpty || composite.duration <= 0 {
-            return "Add sources from the tray below to export."
+
+        func makeCard(fallbackSourceID: String?) -> CompositeTitleCard {
+            let background: CompositeTitleCardBackground = switch backgroundKind {
+            case .solid: .solid(hex: primaryHex.isEmpty ? "#111318" : primaryHex)
+            case .gradient: .gradient(
+                topHex: primaryHex.isEmpty ? "#1A2233" : primaryHex,
+                bottomHex: bottomHex.isEmpty ? "#07090E" : bottomHex
+            )
+            case .image: imagePath.isEmpty ? .solid(hex: "#111318") : .image(path: imagePath)
+            case .blurredSource:
+                if !blurredSourceID.isEmpty {
+                    .blurredSource(sourceID: blurredSourceID)
+                } else if let fallbackSourceID {
+                    .blurredSource(sourceID: fallbackSourceID)
+                } else {
+                    .solid(hex: "#111318")
+                }
+            }
+            return CompositeTitleCard(
+                title: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Title" : title,
+                subtitle: subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : subtitle,
+                speaker: speaker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : speaker,
+                date: date.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : date,
+                background: background
+            )
         }
-        let scenes = composite.project.scenes.count
-        let out = composite.project.output
-        return "Ready · \(scenes) \(scenes == 1 ? "scene" : "scenes") · \(CompositeWorkspace.shortTime(composite.duration)) · \(out.width)×\(out.height)"
+    }
+
+    var body: some View {
+        LuttyDisclosure("Sources", id: "record.composite.sources", systemImage: "tray.full",
+                        detail: "\(composite.project.sources.count)") {
+            sourcesContent
+        }
+        LuttyDisclosure("Scene", id: "record.composite.scene", systemImage: "film.stack",
+                        detail: composite.selectedScene.map { $0.name ?? composite.project.layout(forID: $0.layoutID)?.name ?? $0.layoutID } ?? "None") {
+            sceneContent
+        }
+        LuttyDisclosure("Layouts", id: "record.composite.layouts", systemImage: "rectangle.3.group",
+                        detail: composite.activeLayoutName) {
+            layoutsContent
+        }
+        .resetAction(title: "Reset Layout",
+                     detail: "Reset this scene's layout customisations to its template.",
+                     disabled: composite.isPlaying || !composite.hasCustomizedActiveLayout) {
+            composite.resetStudioLayoutToTemplate()
+        }
+        LuttyDisclosure("Regions", id: "record.composite.regions", systemImage: "viewfinder.rectangular",
+                        detail: regionsSectionDetail,
+                        busy: composite.isDetectingRegions,
+                        revealed: composite.isEditingRegions) {
+            CompositeRegionsSectionContent(composite: composite)
+        }
+        .paletteTarget(.compositeRegions)
+        LuttyDisclosure("Titles", id: "record.composite.titles", systemImage: "textformat",
+                        detail: titlesSectionDetail) {
+            titlesContent
+        }
+        LuttyDisclosure("Audio", id: "record.composite.audio", systemImage: "waveform",
+                        detail: audioSectionDetail) {
+            audioContent
+        }
+        .resetAction(title: "Reset Composite Audio",
+                     detail: "Restore default primary voice, levels, ducking and fades.",
+                     disabled: composite.project.audio == CompositeAudioSettings()) {
+            composite.resetAudioSettings()
+        }
+        LuttyDisclosure("Output", id: "record.composite.output", systemImage: "square.and.arrow.up",
+                        detail: outputSectionDetail,
+                        revealed: composite.isExporting) {
+            outputContent
+        }
+        .resetAction(title: "Reset Composite Output",
+                     detail: "Restore default canvas size, frame rate, format, dynamic range and preview settings.",
+                     disabled: composite.isExporting || composite.project.output == CompositeOutputSettings()) {
+            composite.resetOutputSettings()
+        }
+        LuttyDisclosure("Layout Parts", id: "record.composite.layoutParts", systemImage: "square.3.layers.3d",
+                        detail: "\(composite.activeEditableLayout.unifiedLayerOrder().count)") {
+            RecordLayoutPartsContent(studio: record.compositeStudioAdapter())
+        }
+        .resetAction(title: "Reset Layout Parts",
+                     detail: "Reset all layout parts to the active template.",
+                     disabled: composite.isPlaying || !composite.hasCustomizedActiveLayout) {
+            composite.resetStudioLayoutToTemplate()
+        }
+        let styleTargetID = composite.selectedStudioPartID
+        LuttyDisclosure("Styles", id: "record.composite.styles", systemImage: "paintbrush",
+                        detail: selectedStudioStyleDetail) {
+            RecordStylesContent(studio: record.compositeStudioAdapter())
+        }
+        .resetAction(title: "Reset Part Style",
+                     detail: "Reset the selected layout part to its template defaults.",
+                     disabled: composite.isPlaying
+                         || styleTargetID == nil
+                         || !(styleTargetID.map { composite.hasCustomizedStudioPart($0) } ?? false)) {
+            if let styleTargetID {
+                composite.resetStudioPartToTemplate(styleTargetID)
+            }
+        }
     }
 
     private var titlesSectionDetail: String {
@@ -248,7 +232,7 @@ struct CompositePanel: View {
             return "\(Int((composite.exportProgress * 100).rounded()))%"
         }
         let out = composite.project.output
-        return "\(out.width)×\(out.height) · \(out.frameRate.title)"
+        return "\(out.width)×\(out.height) · \(out.frameRate.title) fps"
     }
 
     // MARK: - 1. Layouts (3×3 grid of 9 built-in layouts)
@@ -494,13 +478,6 @@ struct CompositePanel: View {
 
     private var sourcesContent: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            LuttyFormRow("Project", field: true) {
-                TextField("Project name", text: Binding(
-                    get: { composite.project.name },
-                    set: { composite.setProjectName($0) }
-                ))
-            }
-
             HStack(spacing: 6) {
                 LuttyIconButton(
                     title: "Add Source…",
@@ -1034,7 +1011,7 @@ struct CompositePanel: View {
             .accessibilityIdentifier("lutty.composite.output.canvas")
 
             VStack(alignment: .leading, spacing: 4) {
-                LuttyValueRow("Format", value: "\(out.width)×\(out.height) · \(out.frameRate.title) · \(formatLabel) · \(out.dynamicRange.title)")
+                LuttyValueRow("Format", value: "\(out.width)×\(out.height) · \(out.frameRate.title) fps · \(formatLabel) · \(out.dynamicRange.title)")
                 LuttyValueRow("Destination", value: plan.destinationLabel)
             }
             .padding(LuttyTheme.rowSpacing)

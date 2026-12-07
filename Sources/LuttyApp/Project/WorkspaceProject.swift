@@ -452,6 +452,7 @@ extension Workspace {
         }
         let needsRecord = manifest.kind == .composite || manifest.kind == .stream
             || opened.compositeProject != nil || opened.recordState != nil
+        let activeDisplayName = projectSession.activeProject?.displayName ?? manifest.name
         if needsRecord {
             let recordWorkspace = record
             recordWorkspace.setProjectTakesDirectory(
@@ -459,17 +460,29 @@ extension Workspace {
                     ? nil
                     : opened.packageURL.appending(
                         path: ProjectPackageLayout.takesDirectoryName, directoryHint: .isDirectory))
-            if let composite = opened.compositeProject {
+            if var composite = opened.compositeProject {
+                composite.name = activeDisplayName
                 recordWorkspace.composite.loadSavedProject(composite)
+            } else if manifest.kind == .composite,
+                      recordWorkspace.composite.project.name != activeDisplayName {
+                var synced = recordWorkspace.composite.project
+                synced.name = activeDisplayName
+                recordWorkspace.composite.loadSavedProject(synced)
             }
             if let recordState = opened.recordState {
                 recordWorkspace.applyProjectRecordState(recordState)
             }
+        } else if let recordWorkspace = loadedRecord,
+                  recordWorkspace.composite.project.name != activeDisplayName {
+            var synced = recordWorkspace.composite.project
+            synced.name = activeDisplayName
+            recordWorkspace.composite.loadSavedProject(synced)
         }
         if let batchState = opened.batchState {
             applyProjectBatchState(batchState, manifest: manifest, resolved: resolved)
         }
         applyProjectViewState(viewState, kind: manifest.kind)
+        automation.clampRunScope(for: activeTabPolicy)
     }
 
     /// Starting page and subtabs for a freshly created project of `kind`.
@@ -692,6 +705,42 @@ extension Workspace {
         }
     }
 
+    /// True when the active project references any media file outside its `.luttyproj` package (`HCI-A11`).
+    var hasExternalMediaOutsideProjectPackage: Bool {
+        guard let project = activeProject else { return false }
+        let packageURL = project.packageURL.standardizedFileURL
+        let packagePrefix = packageURL.path.hasSuffix("/") ? packageURL.path : packageURL.path + "/"
+        if media.contains(where: { !$0.standardizedFileURL.path.hasPrefix(packagePrefix) }) {
+            return true
+        }
+        return project.manifest.mediaItems.contains { ref in
+            guard let rel = ref.packageRelativePath, ProjectPathResolver.isSafePackageRelativePath(rel) else {
+                return true
+            }
+            return false
+        }
+    }
+
+    /// Single shared availability reason for `Consolidate Media into Project…` across the File menu,
+    /// Command Palette, Project Top Strip menu, and Project Settings (`HCI-A11`).
+    var consolidateProjectMediaDisabledReason: String? {
+        guard let project = activeProject else {
+            return "Open or create a project first."
+        }
+        if project.isScratch {
+            return "Save this project first."
+        }
+        if project.manifest.mediaStorageMode == .managed && !hasExternalMediaOutsideProjectPackage {
+            return "All media is already inside this project."
+        }
+        return nil
+    }
+
+    /// Whether `Consolidate Media into Project…` can currently run on the active project (`HCI-A11`).
+    var canConsolidateProjectMedia: Bool {
+        consolidateProjectMediaDisabledReason == nil
+    }
+
     /// Copies referenced media (and imported styles) into the package. Scratch projects are saved
     /// managed through a save panel; named projects consolidate in place after confirmation.
     func consolidateProjectMediaPanel() {
@@ -912,12 +961,22 @@ extension Workspace {
                 unify.pausePlayback()
             }
             configureWorkspaceForKind(newKind)
+            automation.clampRunScope(for: activeTabPolicy)
             if newKind == .composite || newKind == .stream {
                 record.setProjectTakesDirectory(
                     updated.isScratch
                         ? nil
                         : updated.packageURL.appending(
                             path: ProjectPackageLayout.takesDirectoryName, directoryHint: .isDirectory))
+                if newKind == .composite, record.composite.project.name != updated.displayName {
+                    if record.composite.project.sources.isEmpty && !record.composite.canUndo {
+                        var synced = record.composite.project
+                        synced.name = updated.displayName
+                        record.composite.loadSavedProject(synced)
+                    } else {
+                        record.composite.setProjectName(updated.displayName)
+                    }
+                }
             }
             do {
                 try ProjectPackageStore.saveManifest(manifest, in: updated.packageURL)
@@ -950,6 +1009,7 @@ extension Workspace {
                 page = target
             }
         }
+        automation.clampRunScope(for: activeTabPolicy)
         do {
             try ProjectPackageStore.saveManifest(project.manifest, in: project.packageURL)
         } catch {
@@ -965,17 +1025,22 @@ extension Workspace {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let project = projectSession.activeProject else { return }
         if renameOnDisk && !project.isScratch {
-            let destination = project.packageURL
+            let originalURL = project.packageURL.standardizedFileURL
+            let destination = originalURL
                 .deletingLastPathComponent()
                 .appending(
                     path: "\(sanitizedProjectFileName(trimmed)).\(ProjectPackageLayout.fileExtension)",
                     directoryHint: .isDirectory)
                 .standardizedFileURL
-            guard destination != project.packageURL else {
+            guard destination != originalURL else {
                 await applyProjectRename(trimmed)
                 return
             }
-            let originalURL = project.packageURL
+            if FileManager.default.fileExists(atPath: destination.path) {
+                projectSession.errorMessage = "A project named ‘\(trimmed)’ already exists in this folder."
+                status = projectSession.errorMessage ?? status
+                return
+            }
             let originalID = project.id
             if await saveProjectAs(to: destination, consolidateMedia: false) {
                 try? FileManager.default.removeItem(at: originalURL)
@@ -993,6 +1058,11 @@ extension Workspace {
         project.manifest.modifiedAt = Date()
         projectSession.activeProject = project
         projectSession.markUserMutation()
+        if let recordWorkspace = loadedRecord {
+            recordWorkspace.composite.setProjectName(project.displayName)
+        } else if project.kind == .composite {
+            record.composite.setProjectName(project.displayName)
+        }
         do {
             try ProjectPackageStore.saveManifest(project.manifest, in: project.packageURL)
         } catch {
@@ -1256,6 +1326,9 @@ extension Workspace {
         editHistory = EditHistory(
             limit: LuttySettings.shared.historyMaxEntries,
             coalesceWindow: .milliseconds(LuttySettings.shared.historyCoalesceMs))
+        automation.resetGraphUndoStack()
+        workflow.lastExport = nil
+        lastCommandNotice = nil
         currentFolder = nil
         mediaDates = [:]
         missingFiles = sampleMissingFiles

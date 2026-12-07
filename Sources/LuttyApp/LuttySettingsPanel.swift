@@ -263,6 +263,7 @@ struct LuttySettingsPanel: View {
         "appearance.showArt",
         "appearance.notifications.longJobs",
         // Interface › General
+        "interface.reopenLastProject",
         "general.startPage",
         "general.reopenLastFolder",
         "general.recentFolders.limit",

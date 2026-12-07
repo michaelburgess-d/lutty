@@ -22,19 +22,28 @@ extension Workspace {
 struct UnifyBrowser: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var unify: UnifyWorkspace
+    var isExportPreview: Bool = false
 
     var body: some View {
         let visible = workspace.unifyVisibleMedia
         let hasAnyMedia = !workspace.media.isEmpty || (!workspace.examples.isEmpty && workspace.showExamples)
         VStack(spacing: 0) {
-            toolbar(visible)
+            if isExportPreview {
+                exportPreviewToolbar
+            } else {
+                toolbar(visible)
+            }
             if unify.selection.isEmpty {
-                emptyStoryboard(visible: visible, hasAnyMedia: hasAnyMedia)
+                if isExportPreview {
+                    emptyExportStoryboard
+                } else {
+                    emptyStoryboard(visible: visible, hasAnyMedia: hasAnyMedia)
+                }
             } else {
                 // Unify's transport and NLE timeline live in the shared tray below (matching normal preview
                 // and Composite), giving the stage preview the full column height.
                 VStack(spacing: 0) {
-                    UnifyPreview(unify: unify)
+                    UnifyPreview(unify: unify, isExportPreview: isExportPreview)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     UnifyStatusStrip(workspace: workspace, unify: unify)
                 }
@@ -49,25 +58,73 @@ struct UnifyBrowser: View {
 
     @StateObject private var toolbarWidthBox = ValueBox<CGFloat>(720)
 
+    /// Read-only top strip mounted when `UnifyBrowser` serves as the `Export` tab's Reel preview (`HCI-B2`).
+    /// Hides Compose authoring/destructive controls (`Add Media`, `Add All Shown`, `Clear Reel`).
+    private var exportPreviewToolbar: some View {
+        let compactProject = toolbarWidthBox.value < 760
+        return PreviewTopStripBar(showsProjectDivider: true, compactProjectPill: compactProject) {
+            PreviewTopStripButton(
+                "Back to Reel",
+                systemImage: "arrow.left",
+                isSelected: true,
+                tint: ProjectKind.reel.accentColor,
+                accessibilityLabel: "Back to Reel"
+            ) {
+                workspace.openUnifyTab()
+            }
+            .fixedSize()
+            .accessibilityIdentifier("lutty.unify.exportPreview.backToReel")
+            .optionTooltip(
+                "Back to Reel",
+                detail: "Return to Reel to edit shots, templates, pacing, titles, or soundtrack."
+            )
+        } trailing: {
+            EmptyView()
+        }
+        .background { toolbarWidthReader }
+    }
+
+    private var toolbarWidthReader: some View {
+        GeometryReader { proxy in
+            Color.clear
+                .onAppear {
+                    if abs(toolbarWidthBox.value - proxy.size.width) > 1 {
+                        toolbarWidthBox.value = proxy.size.width
+                    }
+                }
+                .onChange(of: proxy.size.width) { _, next in
+                    if abs(toolbarWidthBox.value - next) > 1 {
+                        toolbarWidthBox.value = next
+                    }
+                }
+        }
+    }
+
     /// The reel's summary and commands in the flat preview top strip. The search, kind and mark filter is the
     /// one library filter, on the media selector below, where Focus Search goes.
     private func toolbar(_ visible: [URL]) -> some View {
         let allShownAdded = visible.isEmpty || visible.allSatisfy(unify.contains)
-        let compact = toolbarWidthBox.value < 480
-        return PreviewTopStripBar {
-            UnifyAddMediaMenu(workspace: workspace)
+        let width = toolbarWidthBox.value
+        let compactProject = width < 760
+        let compactAddMedia = width < 700
+        let compactSummary = width < 760
+        let compactButtons = width < 480
+        let visibleSummary = compactSummary ? compactSelectionSummary : selectionSummary
+        return PreviewTopStripBar(compactProjectPill: compactProject) {
+            UnifyAddMediaMenu(workspace: workspace, compact: compactAddMedia)
             PreviewTopStripDivider()
-            Text(selectionSummary)
+            Text(visibleSummary)
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(1)
+                .truncationMode(.tail)
                 .layoutPriority(-1)
                 .help(selectionSummary)
             otherFolders
         } trailing: {
             if !unify.selection.isEmpty {
                 PreviewTopStripButton(
-                    compact ? nil : "Add All Shown (\(visible.count))",
+                    compactButtons ? nil : "Add All Shown (\(visible.count))",
                     systemImage: "checklist",
                     accessibilityLabel: "Add All Shown (\(visible.count))"
                 ) {
@@ -86,7 +143,7 @@ struct UnifyBrowser: View {
                 )
 
                 PreviewTopStripButton(
-                    compact ? nil : "Clear Reel",
+                    compactButtons ? nil : "Clear Reel",
                     systemImage: "xmark",
                     accessibilityLabel: "Clear Reel",
                     action: unify.clear
@@ -99,21 +156,7 @@ struct UnifyBrowser: View {
                     )
             }
         }
-        .background {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear {
-                        if abs(toolbarWidthBox.value - proxy.size.width) > 1 {
-                            toolbarWidthBox.value = proxy.size.width
-                        }
-                    }
-                    .onChange(of: proxy.size.width) { _, next in
-                        if abs(toolbarWidthBox.value - next) > 1 {
-                            toolbarWidthBox.value = next
-                        }
-                    }
-            }
-        }
+        .background { toolbarWidthReader }
     }
 
     /// Files kept from folders opened earlier are not in the grid, so list them here where they can be removed.
@@ -147,6 +190,52 @@ struct UnifyBrowser: View {
                   : "\(outside.count) files in the reel are from other folders. They still play in the reel. Choose one to remove it.")
             .accessibilityLabel("\(outside.count) in reel from other folders")
         }
+    }
+
+    private var compactSelectionSummary: String {
+        let count = unify.selection.count
+        guard count > 0 else { return "0 in the reel" }
+        let shots = UnifyFormat.count(count, "shot")
+        if let plan = unify.plan {
+            return "\(shots) · \(UnifyFormat.duration(plan.duration))"
+        }
+        return shots
+    }
+
+    private var emptyExportStoryboard: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "film.stack")
+                .font(.largeTitle)
+                .foregroundStyle(LuttyTheme.secondary)
+                .accessibilityHidden(true)
+
+            Text("No media in this Reel yet.")
+                .font(LuttyTheme.titleFont)
+                .accessibilityAddTraits(.isHeader)
+
+            Text("Add photos and videos on the Reel tab before exporting.")
+                .font(LuttyTheme.bodyFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 420)
+
+            LuttyIconButton(
+                title: "Open Reel",
+                systemImage: Page.unify.icon,
+                detail: "Switch to the Reel tab to add photos and videos.",
+                prominent: true,
+                showsTitle: true
+            ) {
+                workspace.openUnifyTab()
+            }
+            .accessibilityIdentifier("lutty.unify.exportPreview.openReel")
+            .padding(.top, 2)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.unify.exportPreview.emptyState")
     }
 
     private var selectionSummary: String {
@@ -304,9 +393,11 @@ struct UnifyBrowser: View {
 private struct UnifyAddMediaMenu: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
+    var compact: Bool = false
 
-    init(workspace: Workspace) {
+    init(workspace: Workspace, compact: Bool = false) {
         self.workspace = workspace
+        self.compact = compact
     }
 
     var body: some View {
@@ -323,10 +414,10 @@ private struct UnifyAddMediaMenu: View {
             }
         } label: {
             PreviewTopStripMenuLabel(
-                title: "Add Media",
+                title: compact ? nil : "Add Media",
                 systemImage: "folder.badge.plus",
                 isSelected: workspace.media.isEmpty && workspace.examples.isEmpty,
-                showsChevron: true
+                showsChevron: !compact
             )
         }
         .menuIndicator(.hidden)
@@ -438,11 +529,34 @@ private struct UnifyTutorialSamples: View {
 
 private struct UnifyPreview: View {
     @ObservedObject var unify: UnifyWorkspace
+    var isExportPreview: Bool = false
 
     /// True when the user is hovering over a different template tile in the inspector (UXP-13).
     private var hoveredOtherTemplate: UnifyStyle? {
         guard let hovered = unify.hoveredTemplate, hovered != unify.options.style else { return nil }
         return hovered
+    }
+
+    private var exportPreviewModeBarModel: CanvasModeBarModel {
+        let aspect: String = switch unify.options.canvas {
+        case .landscape1080, .landscape4K: "16:9"
+        case .portrait1080: "9:16"
+        case .square1080: "1:1"
+        case .portrait4x5: "4:5"
+        }
+        let updatingSuffix = (unify.isUpdating && unify.still != nil) ? " · Updating…" : ""
+        if let plan = unify.plan {
+            let shots = UnifyFormat.count(UnifyFormat.shotCount(in: plan), "shot")
+            return .passive(
+                "Reel Export preview · \(plan.width) × \(plan.height) · \(aspect) · \(UnifyFormat.duration(plan.duration)) (\(shots))\(updatingSuffix)",
+                systemImage: Page.export.icon
+            )
+        }
+        let size = unify.options.canvas.size
+        return .passive(
+            "Reel Export preview · \(Int(size.width)) × \(Int(size.height)) · \(aspect)\(updatingSuffix)",
+            systemImage: Page.export.icon
+        )
     }
 
     var body: some View {
@@ -477,9 +591,18 @@ private struct UnifyPreview: View {
                     placeholder
                 }
             }
+            .overlay(alignment: .top) {
+                if isExportPreview {
+                    CanvasModeBar(model: exportPreviewModeBarModel)
+                        .padding(.top, 12)
+                        .allowsHitTesting(false)
+                }
+            }
             .overlay(alignment: .topLeading) {
-                stageAnnouncementPill
-                    .padding(10)
+                if !isExportPreview {
+                    stageAnnouncementPill
+                        .padding(10)
+                }
             }
             .clipped()
         }

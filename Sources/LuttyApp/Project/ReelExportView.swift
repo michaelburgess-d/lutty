@@ -2,6 +2,97 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
+/// Pinned UXP-2 primary action header for `.reel` projects, mounted directly above the inspector's scroll view.
+struct ReelExportPinnedHeader: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var unify: UnifyWorkspace
+
+    init(workspace: Workspace, unify: UnifyWorkspace) {
+        self.workspace = workspace
+        self.unify = unify
+    }
+
+    private var reelSettings: ReelExportSettings {
+        workspace.activeProject?.exportConfiguration.reel ?? ReelExportSettings()
+    }
+
+    private var lastCompletedOutput: [URL] {
+        guard let latest = unify.exports.first(where: { $0.state == .completed }) else { return [] }
+        return ShareButton.shareableOutputs(finished: true, outputs: [latest.output])
+    }
+
+    var body: some View {
+        let plan = workspace.reelExportPlan()
+        let blocked: PrimaryActionHeader.BlockedReason? = {
+            if unify.isUpdating {
+                let message: String = if case let .analyzing(done, total) = unify.status {
+                    "Analysing \(min(done + 1, total)) of \(total)…"
+                } else {
+                    "Updating storyboard…"
+                }
+                return PrimaryActionHeader.BlockedReason(
+                    message: message,
+                    detail: "Wait for storyboard analysis to finish before exporting."
+                )
+            }
+            if let reason = plan.blockedReason {
+                return PrimaryActionHeader.BlockedReason(
+                    message: reason,
+                    detail: "Open Reel to add media or fix clip issues."
+                ) {
+                    workspace.openUnifyTab()
+                    workspace.openInspectorSection("unify.reel")
+                }
+            }
+            if !unify.canRender {
+                return PrimaryActionHeader.BlockedReason(
+                    message: "Add media in Reel to export",
+                    detail: "Open Reel to build the Reel before exporting."
+                ) {
+                    workspace.openUnifyTab()
+                    workspace.openInspectorSection("unify.reel")
+                }
+            }
+            return nil
+        }()
+
+        let buttonTitle = reelSettings.askDestinationEachTime ? "\(plan.actionTitle)…" : plan.actionTitle
+        let shareable = lastCompletedOutput
+        let hasSourceClip = workspace.selection != nil
+
+        PrimaryActionHeader(
+            title: buttonTitle,
+            systemImage: "square.and.arrow.up",
+            consequence: plan.consequenceLine,
+            blockedReason: blocked,
+            identifier: "lutty.export.primaryAction",
+            isBusy: unify.hasActiveExport || unify.isUpdating
+        ) {
+            workspace.exportCurrentProject()
+        }
+        .trailingActions {
+            HStack(spacing: 6) {
+                if !shareable.isEmpty {
+                    ShareButton(urls: shareable, showsTitle: false)
+                        .accessibilityIdentifier("lutty.export.reel.shareLast")
+                }
+                LuttyIconMenu(
+                    title: "More Export Actions",
+                    systemImage: "ellipsis",
+                    detail: "Additional export actions for this Reel project."
+                ) {
+                    Button("Export Current Source Clip Only", systemImage: "doc.badge.arrow.up") {
+                        _ = workspace.export(scope: .current)
+                    }
+                    .disabled(!hasSourceClip)
+                    .accessibilityIdentifier("lutty.export.reel.exportCurrentClipOnly")
+                }
+                .accessibilityIdentifier("lutty.export.reel.moreActions")
+            }
+        }
+    }
+}
+
 /// Dedicated Export inspector view for `.reel` (Unify) projects (Plan 103 §3.2).
 ///
 /// Edits `unify.options` and `activeProject.exportConfiguration.reel` as one source of truth,
@@ -55,16 +146,16 @@ struct ReelExportView: View {
         case customFolder = "Custom Folder"
     }
 
-    private var lastCompletedOutput: [URL] {
-        guard let latest = unify.exports.first(where: { $0.state == .completed }) else { return [] }
-        return ShareButton.shareableOutputs(finished: true, outputs: [latest.output])
+    private var isReelFormatDefault: Bool {
+        let defaults = UnifyOptions()
+        return unify.options.canvas == defaults.canvas
+            && unify.options.framing == defaults.framing
+            && unify.options.fps == defaults.fps
+            && unify.options.codec == defaults.codec
     }
 
     var body: some View {
         let plan = workspace.reelExportPlan()
-
-        // section-inventory: header
-        reelHeader(plan: plan)
 
         LuttyDisclosure(
             "Reel Format",
@@ -73,6 +164,19 @@ struct ReelExportView: View {
             detail: formatDetail
         ) {
             reelFormatSection
+        }
+        .resetAction(
+            title: "Reset Reel Format",
+            detail: "Restore default canvas, framing, frame rate and codec.",
+            disabled: unify.hasActiveExport || isReelFormatDefault
+        ) {
+            let defaults = UnifyOptions()
+            var next = unify.options
+            next.canvas = defaults.canvas
+            next.framing = defaults.framing
+            next.fps = defaults.fps
+            next.codec = defaults.codec
+            unify.options = next
         }
 
         LuttyDisclosure(
@@ -95,7 +199,7 @@ struct ReelExportView: View {
 
         LuttyDisclosure(
             "Post Notes",
-            id: "export.notes",
+            id: "export.reel.notes",
             systemImage: "text.quote",
             detail: notesDetail
         ) {
@@ -112,81 +216,35 @@ struct ReelExportView: View {
             }
         }
 
-        LuttyDisclosure(
-            "Export Queue",
-            id: "export.queue",
-            systemImage: "tray.full",
-            detail: queueDetail,
-            revealed: unify.hasActiveExport
-        ) {
-            UnifiedExportQueueView(workspace: workspace)
+        if workspace.hasUnifiedExportQueueItems || unify.hasActiveExport {
+            LuttyDisclosure(
+                "Export Queue",
+                id: "export.reel.queue",
+                systemImage: "tray.full",
+                detail: queueDetail,
+                revealed: unify.hasActiveExport
+            ) {
+                UnifiedExportQueueView(workspace: workspace)
+            }
+            .paletteTarget(.exportQueue)
         }
-        .paletteTarget(.exportQueue)
-    }
-
-    // MARK: - Pinned Header
-
-    private func reelHeader(plan: ProjectExportPlan) -> some View {
-        let blocked: PrimaryActionHeader.BlockedReason? = {
-            if unify.isUpdating {
-                let message: String = if case let .analyzing(done, total) = unify.status {
-                    "Analysing \(min(done + 1, total)) of \(total)…"
-                } else {
-                    "Updating storyboard…"
-                }
-                return PrimaryActionHeader.BlockedReason(
-                    message: message,
-                    detail: "Wait for storyboard analysis to finish before exporting."
-                )
-            }
-            if let reason = plan.blockedReason {
-                return PrimaryActionHeader.BlockedReason(
-                    message: reason,
-                    detail: "Open Compose to add media or fix clip issues."
-                ) {
-                    workspace.openUnifyTab()
-                    workspace.openInspectorSection("unify.reel")
-                }
-            }
-            if !unify.canRender {
-                return PrimaryActionHeader.BlockedReason(
-                    message: "Add media in Compose to export",
-                    detail: "Open Compose to build the Reel before exporting."
-                ) {
-                    workspace.openUnifyTab()
-                    workspace.openInspectorSection("unify.reel")
-                }
-            }
-            return nil
-        }()
-
-        let buttonTitle = reelSettings.askDestinationEachTime ? "\(plan.actionTitle)…" : plan.actionTitle
-        let shareable = lastCompletedOutput
-
-        return PrimaryActionHeader(
-            title: buttonTitle,
-            systemImage: "square.and.arrow.up",
-            consequence: plan.consequenceLine,
-            blockedReason: blocked,
-            identifier: "lutty.export.primaryAction",
-            isBusy: unify.hasActiveExport || unify.isUpdating
-        ) {
-            workspace.exportCurrentProject()
-        }
-        .trailingActions {
-            if !shareable.isEmpty {
-                ShareButton(urls: shareable, showsTitle: false)
-                    .accessibilityIdentifier("lutty.export.reel.shareLast")
-            }
-        }
-        .padding(.bottom, 4)
     }
 
     // MARK: - Reel Format
 
+    private var compactCanvasTitle: String {
+        switch unify.options.canvas {
+        case .landscape1080: "16:9 1080p"
+        case .landscape4K: "16:9 4K"
+        case .portrait1080: "9:16 1080p"
+        case .square1080: "1:1 1080p"
+        case .portrait4x5: "4:5"
+        }
+    }
+
     private var formatDetail: String {
         let codec = unify.options.codec == .hevc ? "HEVC" : "H.264"
-        return "\(unify.options.canvas.shortDestinationTitle) · \(unify.options.fps) fps · \(codec)"
+        return "\(compactCanvasTitle) · \(unify.options.fps) fps · \(codec)"
     }
 
     @ViewBuilder
@@ -277,7 +335,7 @@ struct ReelExportView: View {
             ),
             choices: [
                 .init(.projectFolder, "Project Exports Folder"),
-                .init(.customFolder, "Choose Folder…"),
+                .init(.customFolder, "Custom Folder"),
             ]
         )
         .optionTooltip("Destination", detail: "Choose whether the Reel writes to this project’s Exports folder or a custom folder.")
@@ -339,25 +397,23 @@ struct ReelExportView: View {
                 .accessibilityIdentifier("lutty.export.reel.resetDestination")
             }
         }
-
-        LuttyDivider()
-
-        let hasSourceClip = workspace.selection != nil
-        LuttyIconButton(
-            title: "Export Current Source Clip Only…",
-            systemImage: "doc.badge.arrow.up",
-            detail: hasSourceClip
-                ? "Export only the currently selected source photo or clip instead of the assembled Reel."
-                : "Select a source photo or clip first to export it individually.",
-            showsTitle: true
-        ) {
-            _ = workspace.export(scope: .current)
-        }
-        .disabled(!hasSourceClip)
-        .accessibilityIdentifier("lutty.export.reel.exportCurrentClipOnly")
     }
 
     // MARK: - Preflight & Summary
+
+    /// Matches `ProjectExportPlan`'s whole-second `m:ss` (or `h:mm:ss`) formatting so the pinned header
+    /// consequence line and `Preflight & Summary` always display the exact same duration.
+    private static func formattedDuration(_ seconds: Double) -> String {
+        guard seconds.isFinite else { return "0:00" }
+        let total = max(0, Int(seconds.rounded()))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let remainder = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, remainder)
+        }
+        return String(format: "%d:%02d", minutes, remainder)
+    }
 
     private var preflightDetail: String {
         let issueCount = unify.issues.count + (unify.soundtrackIssue != nil ? 1 : 0) + (unify.statusError != nil ? 1 : 0)
@@ -366,7 +422,7 @@ struct ReelExportView: View {
         }
         if let plan = unify.plan {
             let shots = UnifyFormat.shotCount(in: plan)
-            return "\(UnifyFormat.count(shots, "shot")) · \(UnifyFormat.duration(plan.duration))"
+            return "\(UnifyFormat.count(shots, "shot")) · \(Self.formattedDuration(plan.duration))"
         }
         return unify.selection.isEmpty ? "Empty" : "\(unify.selection.count) items"
     }
@@ -386,7 +442,7 @@ struct ReelExportView: View {
 
         VStack(alignment: .leading, spacing: 4) {
             LuttyValueRow("Shots", value: UnifyFormat.count(shotCount, "shot")).monospacedDigit()
-            LuttyValueRow("Total duration", value: duration > 0 ? UnifyFormat.duration(duration) : "0.0 s").monospacedDigit()
+            LuttyValueRow("Total duration", value: Self.formattedDuration(duration)).monospacedDigit()
             LuttyValueRow("Canvas", value: "\(Int(size.width)) × \(Int(size.height)) · \(unify.options.fps) fps").monospacedDigit()
             LuttyValueRow("Soundtrack", value: soundtrackLabel)
         }
@@ -395,7 +451,7 @@ struct ReelExportView: View {
         if unify.options.canvas == .portrait1080 && duration > 90 {
             LuttyBanner(
                 severity: .info,
-                message: "This 9:16 Reel is over 90 seconds (\(UnifyFormat.duration(duration))). Instagram Reels above 90 s may have reduced reach.",
+                message: "This 9:16 Reel is over 90 seconds (\(Self.formattedDuration(duration))). Instagram Reels above 90 s may have reduced reach.",
                 systemImage: "info.circle"
             )
             .accessibilityIdentifier("lutty.export.reel.preflight.durationHint")

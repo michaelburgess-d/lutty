@@ -109,6 +109,7 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
         }
         let hasUnsavedScratch = workspace.projectSession.hasUnsavedScratchProject
         let hasPendingExports = workspace.hasPendingExports
+            || RecordWorkspace.loaded?.composite.isExporting == true
         guard hasUnsavedScratch || hasPendingExports else {
             let hasActiveModels = workspace.modelsLoaded && workspace.models.hasActiveDownloads
             let hasActiveProject = workspace.projectSession.hasActiveProject
@@ -132,13 +133,15 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
                     return
                 }
             }
-            if workspace.hasPendingExports {
+            if workspace.hasPendingExports || RecordWorkspace.loaded?.composite.isExporting == true {
                 workspace.jobs.beginQuitRequest()
                 // Ask the Unify tab only if it exists; reading `workspace.unify` would create it.
                 let unify = UnifyWorkspace.loaded
                 let draft = unify?.hasActiveDraftWork == true
+                let compositeExporting = RecordWorkspace.loaded?.composite.isExporting == true
                 let exporting = workspace.exportJobs.contains { [.waiting, .rendering].contains($0.status) }
                     || unify?.hasActiveExportWork == true
+                    || compositeExporting
                 let alert = NSAlert()
                 if draft && !exporting {
                     alert.messageText = "Stop the Unify draft and quit?"
@@ -160,6 +163,9 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
                     return
                 }
                 await workspace.cancelAllExports()
+                if RecordWorkspace.loaded?.composite.isExporting == true {
+                    RecordWorkspace.loaded?.composite.cancelExport()
+                }
                 let remaining = workspace.jobs.finishQuitRequest()
                 if !remaining.isEmpty { Self.showRemaining(remaining) }
             }

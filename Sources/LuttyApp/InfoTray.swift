@@ -128,7 +128,8 @@ struct InfoTray: View {
                 fileName: "No project open",
                 detail: nil,
                 isEdited: false,
-                muted: true
+                muted: true,
+                tooltipPrefix: nil
             )
             hub.recordingMode = model.effectiveRecordingMode
             hub.progress = model.progress
@@ -144,7 +145,8 @@ struct InfoTray: View {
                 fileName: sourceLine,
                 detail: identity.detail,
                 isEdited: identity.isEdited,
-                muted: identity.muted
+                muted: identity.muted,
+                tooltipPrefix: identity.tooltipPrefix
             )
         }
         return adjusted

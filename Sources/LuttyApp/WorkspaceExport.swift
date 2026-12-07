@@ -167,7 +167,15 @@ extension Workspace {
         let projectName = activeProject?.displayName ?? kind.untitledName
         let packageURL = activeProject?.packageURL
         let isScratch = activeProject?.isScratch ?? true
-        let firstSource = selection ?? media.first
+        let firstSource: URL? = switch kind {
+        case .reel:
+            (unifyLoaded ? unify.selection.first : nil) ?? selection ?? media.first
+        case .composite:
+            loadedRecord?.composite.project.sources.first.map { loadedRecord!.composite.resolvedURL(for: $0) }
+                ?? selection ?? media.first
+        case .mediaEdit, .stream:
+            selection ?? media.first
+        }
         let folder = ProjectExportPlan.resolveDestinationURL(
             configuration: configuration,
             projectName: projectName,
@@ -209,6 +217,7 @@ extension Workspace {
         let scopedFiles = scoped.map { ProjectExportScopedFile(name: $0.lastPathComponent, isVideo: GradeEngine.isVideo($0)) }
         let set = selectedExportSet
         let setOutputs = set.map { exportSetCompatibleOutputCount($0, in: scoped) } ?? 0
+        let targetURL = scope == .current ? (selection ?? media.first) : (scoped.first ?? selection ?? media.first)
         return ProjectExportPlan.resolveMediaEdit(
             projectName: projectName,
             packageURL: packageURL,
@@ -220,7 +229,8 @@ extension Workspace {
             exportSetOutputCount: setOutputs,
             photoPresetTitle: exportPresetTitle(for: effectiveBatchPhotoPresetID),
             videoPresetTitle: exportPresetTitle(for: effectiveBatchVideoPresetID),
-            activePresetTitle: activeExportPresetTitle
+            activePresetTitle: activeExportPresetTitle,
+            isBundledExample: isBundledExampleMedia(targetURL)
         )
     }
 
@@ -238,6 +248,7 @@ extension Workspace {
         let fpsLabel = "\(options.fps) fps"
         let codecLabel = options.codec == .hevc ? "HEVC" : "H.264"
         let hasFailedItems = unifyLoaded && (!unify.issues.isEmpty || unify.soundtrackIssue != nil || unify.statusError != nil)
+        let firstReelURL = (unifyLoaded ? unify.selection.first : nil) ?? selection ?? media.first
         return ProjectExportPlan.resolveReel(
             projectName: projectName,
             packageURL: packageURL,
@@ -249,7 +260,8 @@ extension Workspace {
             fpsLabel: fpsLabel,
             codecLabel: codecLabel,
             dynamicRangeLabel: "SDR",
-            hasFailedItems: hasFailedItems
+            hasFailedItems: hasFailedItems,
+            isBundledExample: isBundledExampleMedia(firstReelURL)
         )
     }
 
@@ -265,7 +277,7 @@ extension Workspace {
         let sourceCount = comp?.project.sources.count ?? 0
         let durationSeconds = comp?.duration ?? 0
         let resolutionLabel = "\(out.width)×\(out.height)"
-        let fpsLabel = out.frameRate.title
+        let fpsLabel = "\(out.frameRate.title) fps"
         let codecLabel: String = switch out.codec {
         case .h264: "H.264"
         case .hevc: "HEVC"
@@ -280,6 +292,9 @@ extension Workspace {
                 !FileManager.default.fileExists(atPath: composite.resolvedURL(for: source).path)
             }
         } ?? 0
+        let firstCompositeURL = comp.flatMap { composite in
+            composite.project.sources.first.map { composite.resolvedURL(for: $0) }
+        } ?? selection ?? media.first
         return ProjectExportPlan.resolveComposite(
             projectName: projectName,
             packageURL: packageURL,
@@ -293,7 +308,8 @@ extension Workspace {
             codecLabel: codecLabel,
             containerExtension: containerExtension,
             dynamicRangeLabel: dynamicRangeLabel,
-            missingSourceCount: missingSourceCount
+            missingSourceCount: missingSourceCount,
+            isBundledExample: isBundledExampleMedia(firstCompositeURL)
         )
     }
 
@@ -302,7 +318,7 @@ extension Workspace {
         persistExportConfigurationChange()
         switch activeProject?.kind ?? .mediaEdit {
         case .mediaEdit:
-            exportMediaEditProject(scope: exportScope)
+            exportMediaEditProject()
         case .reel:
             exportReelProject()
         case .composite:
@@ -312,15 +328,15 @@ extension Workspace {
         }
     }
 
-    /// Runs unified export for the Batch selection using the active project's shared export configuration (D-9).
+    /// Runs unified export for the Batch selection using the active project's shared export configuration (D-9)
+    /// without mutating `workspace.exportScope`.
     func exportSelectedFromBatch() {
         if tutorials.expected == .batchExport {
             exportBatch()
             return
         }
-        exportScope = .selected
         persistExportConfigurationChange()
-        exportCurrentProject()
+        exportMediaEditProject(scope: .selected)
     }
 
     /// Exports the active project's primary deliverable on Quick Export (`⇧⌘E`, Plan 103 §4.2).
@@ -342,7 +358,8 @@ extension Workspace {
         }
     }
 
-    private func exportMediaEditProject(scope: AppExportScope) {
+    private func exportMediaEditProject(scope overrideScope: AppExportScope? = nil) {
+        let scope = overrideScope ?? exportScope
         switch batchExportMode {
         case .files:
             let scoped = exportScopedURLs(for: scope)
@@ -614,18 +631,27 @@ extension Workspace {
         guard !text.isEmpty else { return false }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-        status = "Caption copied to clipboard."
+        status = resolvedKind == .composite ? "Description copied to clipboard." : "Caption copied to clipboard."
         return true
     }
 
-    /// Total count of active and finished items across Media, Reel, and Composite export queues.
+    /// Total count of active and finished items scoped to the active project kind (plus any single-clip `exportJobs`).
     var unifiedExportQueueCount: Int {
-        let unifyCount = unifyLoaded ? unify.exports.count : 0
-        let compositeCount: Int = {
-            guard let comp = loadedRecord?.composite else { return 0 }
-            return (comp.isExporting || comp.lastExportURL != nil || comp.exportError != nil) ? 1 : 0
-        }()
-        return exportJobs.count + unifyCount + compositeCount
+        switch activeProject?.kind ?? .mediaEdit {
+        case .mediaEdit:
+            return exportJobs.count
+        case .reel:
+            let unifyCount = unifyLoaded ? unify.exports.count : 0
+            return unifyCount + exportJobs.count
+        case .composite:
+            let compositeCount: Int = {
+                guard let comp = loadedRecord?.composite else { return 0 }
+                return (comp.isExporting || comp.lastExportURL != nil || comp.exportError != nil) ? 1 : 0
+            }()
+            return compositeCount + exportJobs.count
+        case .stream:
+            return exportJobs.count
+        }
     }
 
     var hasUnifiedExportQueueItems: Bool {
@@ -1370,6 +1396,7 @@ extension Workspace {
     var hasPendingExports: Bool {
         !exportTasks.isEmpty || exportPreparation != nil || exportJobs.contains { $0.status == .waiting }
             || (unifyLoaded && unify.hasActiveWork)
+            || (loadedRecord?.composite.isExporting == true)
     }
 
     /// Wait for every pending export, including its final status update, before replying to a quit request.
@@ -1383,6 +1410,7 @@ extension Workspace {
         let pending = exportJobs.filter { [.waiting, .rendering].contains($0.status) }.map(\.id)
         for id in pending { cancelExport(id) }
         if unifyLoaded { await unify.cancelAllWork() }
+        loadedRecord?.composite.cancelExport()
         await preparation?.task.value
         for task in active { await task.value }
     }
@@ -1898,20 +1926,13 @@ extension Workspace {
         guard batchExportPreviewActive, let selection else { return }
         let isVideo = GradeEngine.isVideo(selection)
         let presetID = isVideo ? effectiveBatchVideoPresetID : effectiveBatchPhotoPresetID
-        var settings: [String: String] = [:]
-        if presetID == ExportTarget.customVideo.rawValue || presetID == ExportTarget.customPhoto.rawValue || presetID == ExportTarget.custom.rawValue {
-            settings = batchCustomExport.settings(video: isVideo)
-        } else if !isVideo {
-            if let dpi = batchPhotoDPI { settings["dpi"] = String(dpi) }
-            if BatchApplySessionStore.shared.batchStillAutoFit8MB && InstagramPreflight.isInstagramPreset(presetID) {
-                settings["targetBytes"] = String(InstagramPreflight.stillAutoFitTargetBytes)
-            }
-        }
-        if isVideo && presetID != ExportTarget.posterFrame.rawValue {
-            for (key, value) in batchFrameProcessing.exportSettingsDictionary(includeTargetFps: false) where settings[key] == nil {
-                settings[key] = value
-            }
-        }
+        let userPreset = presetID.hasPrefix(UserExportPreset.idPrefix)
+            ? userExportPresets.first(where: { $0.id == presetID })
+            : nil
+        let aspect = userPreset.flatMap { ExportAspect(rawValue: $0.aspect) } ?? exportAspect
+        var settings = exportSettings(for: selection, includeCarouselSplit: false)
+        settings.removeValue(forKey: "carouselSlides")
+        settings.removeValue(forKey: "carouselAlign")
         do {
             let options = try ProductionExport.outputExtensions(source: selection, preset: presetID, settings: settings)
             guard let ext = options.first else { return }
@@ -1920,7 +1941,7 @@ extension Workspace {
                 grade: grade,
                 destination: URL(fileURLWithPath: "/batch-preview").appendingPathExtension(ext),
                 preset: presetID,
-                aspect: ExportAspect.keep.rawValue,
+                aspect: aspect.rawValue,
                 settings: settings
             )
             if !Task.isCancelled, batchExportPreviewActive, self.selection == selection {

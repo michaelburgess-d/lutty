@@ -54,11 +54,14 @@ enum Page: String, CaseIterable {
         }
     }
 
-    /// Adaptive rail caption for the active project's `ProjectTabPolicy` (Plan 102 decision D-7).
-    /// Returns `"Reel"` in `.reel` projects and `"Composite"` in `.composite` projects for `.unify`,
-    /// and `"Workflows"` when `.batch` is hidden while `.workflows` is enabled; otherwise `railLabel`.
+    /// Adaptive rail caption for the active project's `ProjectTabPolicy` (Plan 102 decision D-7, HCI-A3).
+    /// Returns `"Stream"` in Stream-only projects for `.record`, `"Reel"` in `.reel` projects and
+    /// `"Composite"` in `.composite` projects for `.unify`, and `"Workflows"` when `.batch` is hidden
+    /// while `.workflows` is enabled; otherwise `railLabel`.
     func railLabel(for policy: ProjectTabPolicy) -> String {
         switch self {
+        case .record:
+            policy.recordRailLabel
         case .unify:
             policy.composeRailLabel
         case .batch where !policy.isVisible(.batch) && policy.isVisible(.workflows):
@@ -104,6 +107,20 @@ enum Page: String, CaseIterable {
         }
     }
 
+    /// Adaptive rail SF Symbol for the active project's `ProjectTabPolicy` (HCI-A3).
+    func railIcon(for policy: ProjectTabPolicy) -> String {
+        switch self {
+        case .record where policy.isVisible(.recordStream) && !policy.isVisible(.recordCapture):
+            "antenna.radiowaves.left.and.right"
+        case .unify where policy.isVisible(.composite) && !policy.isVisible(.unify):
+            "rectangle.split.2x1"
+        case .batch where policy.isVisible(.workflows) && !policy.isVisible(.batch):
+            "flowchart"
+        default:
+            self.icon
+        }
+    }
+
     /// Palette colour matching this tab's masthead artwork SVG (`IDEAS #2`).
     @MainActor
     var railAccentColor: Color {
@@ -115,15 +132,15 @@ enum Page: String, CaseIterable {
         case .media: "Browse, filter, and cull photos and videos in the current folder."
         case .looks: "Import, browse, and apply styles, layers, and colour adjustments to the current file."
         case .picture: "Crop, straighten, retouch, and adjust depth or stabilisation on the current file."
-        case .audio: "Adjust stereo equaliser, levels, loudness normalisation, and voice cleanup on the current clip."
+        case .audio: "Adjust stereo equaliser, levels, loudness normalisation, and voice clean-up on the current clip."
         case .text: "Add and style titles, captions, and watermarks on the current file."
         case .export: "Choose an output preset, framing, and destination to export the current file."
         case .record: "Capture camera, microphone, and screen recordings, or present live on Stream."
-        case .unify: "Combine photos and videos into a Unify reel or arrange multi-source Composite scenes."
+        case .unify: "Combine photos and videos into a Reel or arrange multi-source Composite scenes."
         case .batch: "Apply edits to the selected files and export them together with one preset."
         case .generation: "Generate and clean up images and videos using configured AI models."
         case .automation: "Record edits on one file as a workflow, save it, and run it on other files, the selection, "
-            + "or the Unify reel."
+            + "or the Reel."
         case .settings: "Configure interface, editing tools, on-device models, AI generation, privacy, and keyboard shortcuts."
         case .help: "Learn Lutty with step-by-step guided tutorials on bundled media."
         case .updates: "See what is new in each Lutty release."
@@ -135,7 +152,7 @@ enum Page: String, CaseIterable {
         switch self {
         case .media: "Media, Cull & AI"
         case .record: "Record (Capture & Stream)"
-        case .unify: "Compose (Unify & Composite)"
+        case .unify: "Compose (Reel & Composite)"
         case .batch: "Batch & Workflows"
         case .help: "Help & Updates"
         default: rawValue
@@ -163,8 +180,8 @@ enum Page: String, CaseIterable {
         case .unify:
             let hasUnify = policy.isVisible(.unify)
             let hasComposite = policy.isVisible(.composite)
-            if hasUnify && hasComposite { return "Compose (Unify & Composite)" }
-            if hasUnify { return "Reel (Unify)" }
+            if hasUnify && hasComposite { return "Compose (Reel & Composite)" }
+            if hasUnify { return "Reel" }
             if hasComposite { return "Composite" }
             return railTooltipTitle
         case .batch:
@@ -187,7 +204,7 @@ enum Page: String, CaseIterable {
         case .record:
             "Capture camera, microphone, and screen recordings, or present live on Stream."
         case .unify:
-            "Combine photos and videos into a Unify reel or arrange multi-source Composite scenes."
+            "Combine photos and videos into a Reel or arrange multi-source Composite scenes."
         case .batch:
             "Apply edits to the selected files and export them, or switch to Workflows to record and run saved steps."
         case .help:
@@ -226,7 +243,7 @@ enum Page: String, CaseIterable {
             let hasUnify = policy.isVisible(.unify)
             let hasComposite = policy.isVisible(.composite)
             if hasUnify && !hasComposite {
-                return "Combine photos and videos into one finished Unify reel."
+                return "Combine photos and videos into one finished Reel."
             }
             if hasComposite && !hasUnify {
                 return "Arrange camera, screen, and media sources into multi-scene Composite programmes."
@@ -238,6 +255,15 @@ enum Page: String, CaseIterable {
             if hasBatch && !hasWorkflows { return Page.batch.detail }
             if hasWorkflows && !hasBatch { return Page.automation.detail }
             return railDetail
+        case .export:
+            switch policy.kind {
+            case .reel:
+                return "Configure Reel format, destination, and post notes, then export one finished reel."
+            case .composite:
+                return "Configure video resolution, codec, destination, and post notes, then export one Composite video."
+            default:
+                return "Choose an output preset, framing, and destination to export your project's photos or videos."
+            }
         default:
             return railDetail
         }

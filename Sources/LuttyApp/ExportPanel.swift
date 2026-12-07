@@ -286,8 +286,7 @@ struct ExportPrimaryActionHeader: View {
         let quickTitle = workspace.quickExportPayloadTitle
         let hasTrailing = quickTitle != nil || !lastOutputs.isEmpty
         let divergence = workspace.quickExportDivergenceWarning
-        let lastExport = workspace.workflow.lastExport
-        let hasBanner = !modelReport.isReady || divergence != nil || lastExport != nil
+        let hasBanner = !modelReport.isReady || divergence != nil
 
         PrimaryActionHeader(
             title: primaryTitle,
@@ -307,16 +306,31 @@ struct ExportPrimaryActionHeader: View {
             if hasTrailing {
                 HStack(spacing: 6) {
                     if let quickTitle {
-                        LuttyIconButton(
-                            title: quickTitle,
-                            systemImage: "bolt",
-                            detail: "Repeat \(quickTitle) · \(workspace.quickExportDestinationLabel).",
-                            shortcut: .quickExport,
-                            showsTitle: true,
-                            action: workspace.quickExportActiveProject
-                        )
-                        .disabled(workspace.selection == nil)
-                        .accessibilityIdentifier("lutty.export.quickExport")
+                        let quickDetail = "Repeat \(quickTitle) · \(workspace.quickExportDestinationLabel)."
+                        if divergence != nil {
+                            Button(action: workspace.quickExportActiveProject) {
+                                Label("Repeat", systemImage: "bolt")
+                                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            .buttonStyle(LuttyButtonStyle(prominent: false))
+                            .accessibilityLabel(quickTitle)
+                            .optionTooltip(quickTitle, detail: quickDetail, action: .quickExport)
+                            .disabled(workspace.selection == nil)
+                            .accessibilityIdentifier("lutty.export.quickExport")
+                        } else {
+                            LuttyIconButton(
+                                title: quickTitle,
+                                systemImage: "bolt",
+                                detail: quickDetail,
+                                shortcut: .quickExport,
+                                showsTitle: false,
+                                action: workspace.quickExportActiveProject
+                            )
+                            .disabled(workspace.selection == nil)
+                            .accessibilityIdentifier("lutty.export.quickExport")
+                        }
                     }
 
                     if !lastOutputs.isEmpty {
@@ -336,18 +350,12 @@ struct ExportPrimaryActionHeader: View {
                     if let divergence {
                         LuttyBanner(severity: .warning, message: divergence, systemImage: "info.circle")
                             .accessibilityIdentifier("lutty.export.quickExportDivergence")
-                    } else if let last = lastExport {
-                        Text("Quick Export · \(last.displayTitle) · \(workspace.quickExportDestinationLabel)")
-                            .font(LuttyTheme.captionFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .lineLimit(2)
                     }
                 }
             }
         }
         .disabled(pendingExport)
         .tutorialTarget(.export, enabled: exportAllowed)
-        .padding(.bottom, 4)
         .task {
             await models.refreshIfNeeded()
         }
@@ -405,18 +413,13 @@ struct ExportPanel: View {
     }
 
     private var exportSettingsDetail: String {
-        let scopeLabel = FileScopeLabel.label(for: workspace.exportScope.fileScope, counts: workspace.fileScopeCounts)
-        let dest = workspace.exportDestinationPhrase(
-            directory: workspace.exportDirectory,
-            scope: workspace.exportScope,
-            batch: false
-        ).label
+        let dest = workspace.mediaEditExportPlan().destinationLabel
         if workspace.activeExportBaseTarget.isCustomPreset {
-            return "Custom — set format and size here · \(scopeLabel)"
+            return "Custom — set format and size here"
         }
-        return EditSummaryGenerator.configurationSummary(for: .exportSettings(
-            scopeLabel: scopeLabel,
-            destinationLabel: dest
+        return EditSummaryGenerator.configurationSummary(for: .custom(
+            values: [framingGroupDetail, dest],
+            fallback: dest
         ))
     }
 
@@ -435,8 +438,9 @@ struct ExportPanel: View {
             )
             .accessibilityIdentifier("lutty.export.streamNotice")
         case .mediaEdit:
-            // section-inventory: header. Pinned UXP-2 Export primary action header (`UX-096`, `UX-097`).
-            ExportPrimaryActionHeader(workspace: workspace, tutorials: tutorials)
+            // section-inventory: header. Unified Media Export scope and delivery mode controls (Plan 103 §3.1).
+            // The pinned `ExportPrimaryActionHeader` sits directly above the scroll view in `WorkspacePane`.
+            mediaEditScopeAndModeHeader
                 .onChange(of: workspace.activeExportPresetID) { _, nextID in
                     if ExportPresetCatalog.supports(presetID: nextID, isVideo: false) && workspace.exportMediaMode == .photo {
                         if workspace.batchPhotoPresetID != nextID {
@@ -474,13 +478,24 @@ struct ExportPanel: View {
                 .onChange(of: workspace.exportReelCover) { _, _ in workspace.persistExportConfigurationChange() }
                 .onChange(of: workspace.batchCarouselOptions) { _, _ in workspace.persistExportConfigurationChange() }
                 .onChange(of: workspace.batchCarouselUseGridOrder) { _, _ in workspace.persistExportConfigurationChange() }
-            // section-inventory: header. Unified Media Export scope and delivery mode controls (Plan 103 §3.1).
-            mediaEditScopeAndModeHeader
-            // Tutorial steps hold the section they point into open, without changing what it returns to.
-            LuttyDisclosure("Export Presets", id: "export.presets", systemImage: "square.grid.2x2",
-                            detail: presetsSectionDetail,
-                            revealed: revealsPresets) {
-                if workspace.batchExportMode == .carousel {
+
+            if workspace.batchExportMode == .files {
+                // Tutorial steps hold the section they point into open, without changing what it returns to.
+                LuttyDisclosure("Export Presets", id: "export.presets", systemImage: "square.grid.2x2",
+                                detail: presetsSectionDetail,
+                                revealed: revealsPresets) {
+                    mixedMediaSplitPresetHeader
+                    ExportPresetsGridView(workspace: workspace, tutorials: tutorials) {
+                        LuttySectionRegistry.open("export.settings")
+                        saveSheet.isPresented = true
+                    }
+                    exportReconciliationAndPreflightStrip
+                }
+                .paletteTarget(.exportPresets)
+            } else if workspace.batchExportMode == .carousel {
+                LuttyDisclosure("Carousel Slides", id: "export.presets", systemImage: "rectangle.stack",
+                                detail: presetsSectionDetail,
+                                revealed: revealsPresets) {
                     let scoped = workspace.exportScopedURLs(for: workspace.exportScope)
                     let carouselTargets = workspace.orderedBatchCarouselTargets(from: scoped)
                     let previewPlan = CarouselBatchPlan.resolve(
@@ -489,27 +504,25 @@ struct ExportPanel: View {
                         options: workspace.batchCarouselOptions
                     )
                     BatchCarouselExportControls(workspace: workspace, targets: carouselTargets, plan: previewPlan)
-                } else {
-                    mixedMediaSplitPresetHeader
-                    ExportPresetsGridView(workspace: workspace, tutorials: tutorials) {
-                        LuttySectionRegistry.open("export.settings")
-                        saveSheet.isPresented = true
-                    }
-                    exportReconciliationAndPreflightStrip
                 }
+                .paletteTarget(.exportPresets)
+            } else {
+                LuttyDisclosure("Export Sets", id: "export.sets", systemImage: "square.stack.3d.up",
+                                detail: workspace.selectedExportSet?.name,
+                                revealed: true) {
+                    ExportSetsControls(workspace: workspace)
+                }
+                .paletteTarget(.exportSets)
             }
-            .paletteTarget(.exportPresets)
+
             LuttyDisclosure("Output Settings", id: "export.settings", systemImage: "slider.horizontal.3",
-                            detail: exportSettingsDetail,
-                            revealed: tutorials.expected == .exportScope) {
+                            detail: exportSettingsDetail) {
                 if workspace.activeExportBaseTarget.isCustomPreset {
                     Text("Custom — set format and size here")
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                         .foregroundStyle(LuttyTheme.accent)
                 }
                 outputPlanReadout
-                exportScopePicker
-                    .tutorialTarget(.exportScope)
                 exportScopeNotices
 
                 LuttyDisclosure("Destination", id: "export.settings.destination",
@@ -524,7 +537,7 @@ struct ExportPanel: View {
 
                 if workspace.outputsStillInExportInspector {
                     if workspace.isCarouselSplitSupported {
-                        LuttyDisclosure("Carousel", id: "export.settings.carousel",
+                        LuttyDisclosure("Panorama Split", id: "export.settings.carousel",
                                         detail: carouselGroupDetail, level: .group,
                                         revealed: workspace.isCarouselSplitActive) {
                             CarouselSplitControls(workspace: workspace)
@@ -568,12 +581,6 @@ struct ExportPanel: View {
             .sheet(isPresented: $saveSheet.isPresented) {
                 SaveExportPresetSheet(workspace: workspace)
             }
-            LuttyDisclosure("Export Sets", id: "export.sets", systemImage: "square.stack.3d.up",
-                            detail: workspace.selectedExportSet?.name,
-                            revealed: workspace.batchExportMode == .exportSet) {
-                ExportSetsControls(workspace: workspace)
-            }
-            .paletteTarget(.exportSets)
             PostNotesSection(workspace: workspace)
             if workspace.hasUnifiedExportQueueItems {
                 LuttyDisclosure("Export Queue", id: "export.queue", systemImage: "tray.full",
@@ -587,7 +594,7 @@ struct ExportPanel: View {
 
     private var presetsSectionDetail: String {
         if workspace.batchExportMode == .carousel {
-            return "Carousel · \(workspace.batchCarouselOptions.frame.rawValue)"
+            return workspace.batchCarouselOptions.frame.rawValue
         }
         return EditSummaryGenerator.configurationSummary(
             for: .exportPreset(title: workspace.activeExportPresetTitle)
@@ -625,6 +632,7 @@ struct ExportPanel: View {
                 .accessibilityValue(currentTitle)
                 .accessibilityIdentifier("lutty.export.topScope")
             }
+            .tutorialTarget(.exportScope)
 
             LuttySegments(
                 title: "Delivery format",
@@ -658,86 +666,67 @@ struct ExportPanel: View {
             let scoped = workspace.exportScopedURLs(for: workspace.exportScope)
             let summary = workspace.batchMixedSummary(for: scoped)
             if summary.photoCount > 0 && summary.videoCount > 0 {
-                VStack(alignment: .leading, spacing: 6) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Button {
-                            workspace.setExportMediaMode(.photo)
-                            if let target = ExportTarget(rawValue: workspace.effectiveBatchPhotoPresetID) {
-                                workspace.selectBuiltInExportTarget(target)
-                            } else if let saved = workspace.userExportPresets.first(where: { $0.id == workspace.effectiveBatchPhotoPresetID }) {
-                                workspace.selectUserExportPreset(saved)
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "photo")
-                                    .font(LuttyTheme.microFont.weight(.semibold))
-                                    .foregroundStyle(workspace.exportMediaMode == .photo ? LuttyTheme.accent : LuttyTheme.secondary)
-                                    .accessibilityHidden(true)
-                                Text("Photos (\(summary.photoCount)) → \(summary.photoPresetTitle)")
-                                    .font(LuttyTheme.secondaryFont.weight(workspace.exportMediaMode == .photo ? .semibold : .regular))
-                                    .foregroundStyle(workspace.exportMediaMode == .photo ? LuttyTheme.primary : LuttyTheme.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Spacer(minLength: 0)
-                            }
-                            .frame(minHeight: 24)
-                            .contentShape(Rectangle())
+                VStack(alignment: .leading, spacing: 4) {
+                    Button {
+                        workspace.setExportMediaMode(.photo)
+                        if let target = ExportTarget(rawValue: workspace.effectiveBatchPhotoPresetID) {
+                            workspace.selectBuiltInExportTarget(target)
+                        } else if let saved = workspace.userExportPresets.first(where: { $0.id == workspace.effectiveBatchPhotoPresetID }) {
+                            workspace.selectUserExportPreset(saved)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Photos (\(summary.photoCount)) using \(summary.photoPresetTitle)")
-                        .accessibilityIdentifier("lutty.export.mixedSummary.photos")
-                        .optionTooltip("Photo Export Preset", detail: "Click to choose the preset used for photos in this mixed scope.")
-
-                        Button {
-                            workspace.setExportMediaMode(.video)
-                            if let target = ExportTarget(rawValue: workspace.effectiveBatchVideoPresetID) {
-                                workspace.selectBuiltInExportTarget(target)
-                            } else if let saved = workspace.userExportPresets.first(where: { $0.id == workspace.effectiveBatchVideoPresetID }) {
-                                workspace.selectUserExportPreset(saved)
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "film")
-                                    .font(LuttyTheme.microFont.weight(.semibold))
-                                    .foregroundStyle(workspace.exportMediaMode == .video ? LuttyTheme.accent : LuttyTheme.secondary)
-                                    .accessibilityHidden(true)
-                                Text("Videos (\(summary.videoCount)) → \(summary.videoPresetTitle)")
-                                    .font(LuttyTheme.secondaryFont.weight(workspace.exportMediaMode == .video ? .semibold : .regular))
-                                    .foregroundStyle(workspace.exportMediaMode == .video ? LuttyTheme.primary : LuttyTheme.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Spacer(minLength: 0)
-                            }
-                            .frame(minHeight: 24)
-                            .contentShape(Rectangle())
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "photo")
+                                .font(LuttyTheme.microFont.weight(.semibold))
+                                .foregroundStyle(workspace.exportMediaMode == .photo ? LuttyTheme.accent : LuttyTheme.secondary)
+                                .accessibilityHidden(true)
+                            Text("Photos (\(summary.photoCount)) → \(summary.photoPresetTitle)")
+                                .font(LuttyTheme.secondaryFont.weight(workspace.exportMediaMode == .photo ? .semibold : .regular))
+                                .foregroundStyle(workspace.exportMediaMode == .photo ? LuttyTheme.primary : LuttyTheme.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 0)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Videos (\(summary.videoCount)) using \(summary.videoPresetTitle)")
-                        .accessibilityIdentifier("lutty.export.mixedSummary.videos")
-                        .optionTooltip("Video Export Preset", detail: "Click to choose the preset used for videos in this mixed scope.")
+                        .frame(minHeight: 24)
+                        .contentShape(Rectangle())
                     }
-                    .padding(LuttyTheme.rowSpacing)
-                    .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("lutty.export.mixedSplitSummary")
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Photos (\(summary.photoCount)) using \(summary.photoPresetTitle)")
+                    .accessibilityIdentifier("lutty.export.mixedSummary.photos")
+                    .optionTooltip("Photo Export Preset", detail: "Click to choose the preset used for photos in this mixed scope.")
 
-                    LuttySegments(
-                        title: "Preset kind",
-                        selection: Binding(
-                            get: { workspace.exportMediaMode },
-                            set: { workspace.setExportMediaMode($0) }
-                        ),
-                        choices: ExportMediaKind.allCases.map { .init($0, $0.title) },
-                        showsTitle: true,
-                        symbol: \.systemImage,
-                        detail: { kind in
-                            kind == .photo
-                                ? "Edit the preset applied to photos in this mixed export."
-                                : "Edit the preset applied to videos in this mixed export."
+                    Button {
+                        workspace.setExportMediaMode(.video)
+                        if let target = ExportTarget(rawValue: workspace.effectiveBatchVideoPresetID) {
+                            workspace.selectBuiltInExportTarget(target)
+                        } else if let saved = workspace.userExportPresets.first(where: { $0.id == workspace.effectiveBatchVideoPresetID }) {
+                            workspace.selectUserExportPreset(saved)
                         }
-                    )
-                    .accessibilityIdentifier("lutty.export.mixedPresetKind")
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "film")
+                                .font(LuttyTheme.microFont.weight(.semibold))
+                                .foregroundStyle(workspace.exportMediaMode == .video ? LuttyTheme.accent : LuttyTheme.secondary)
+                                .accessibilityHidden(true)
+                            Text("Videos (\(summary.videoCount)) → \(summary.videoPresetTitle)")
+                                .font(LuttyTheme.secondaryFont.weight(workspace.exportMediaMode == .video ? .semibold : .regular))
+                                .foregroundStyle(workspace.exportMediaMode == .video ? LuttyTheme.primary : LuttyTheme.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(minHeight: 24)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Videos (\(summary.videoCount)) using \(summary.videoPresetTitle)")
+                    .accessibilityIdentifier("lutty.export.mixedSummary.videos")
+                    .optionTooltip("Video Export Preset", detail: "Click to choose the preset used for videos in this mixed scope.")
                 }
+                .padding(LuttyTheme.rowSpacing)
+                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("lutty.export.mixedSplitSummary")
             }
         }
     }
@@ -950,38 +939,7 @@ struct ExportPanel: View {
         }
     }
 
-    /// Export which files (`UX-098`, `UX-007`): the scope choices with live counts from `exportScopedURLs(for:)`.
-    private var exportScopePicker: some View {
-        let counts = workspace.fileScopeCounts
-        let currentTitle = FileScopeLabel.label(for: workspace.exportScope.fileScope, counts: counts)
-        return LuttyFormRow("Export which files", field: true) {
-            LuttyTitleMenu(
-                currentTitle,
-                fillsWidth: true,
-                detail: "Choose whether to export only the current file or a broader set. Counts update live as you select, pick and filter files.",
-                accessibilityLabel: "Export which files"
-            ) {
-                ForEach(AppExportScope.allCases, id: \.self) { scope in
-                    let availability = FileScopeLabel.availability(for: scope.fileScope, counts: counts)
-                    Button {
-                        workspace.exportScope = scope
-                        if scope == .current, workspace.selection == tutorials.run?.source {
-                            tutorials.perform(.exportScope)
-                        }
-                    } label: {
-                        let title = availability.disabledReason
-                            ?? FileScopeLabel.label(for: scope.fileScope, counts: counts)
-                        if workspace.exportScope == scope { Label(title, systemImage: "checkmark") }
-                        else { Text(title) }
-                    }
-                    .disabled(availability.isDisabled)
-                }
-            }
-            .accessibilityValue(currentTitle)
-        }
-    }
-
-    /// Scope summary and partial-skip compatibility notice directly under `Export which files` (`UX-098`, Plan 103).
+    /// Scope summary and partial-skip compatibility notice inside `Output Settings` (`UX-098`, Plan 103).
     @ViewBuilder
     private var exportScopeNotices: some View {
         if workspace.exportScope != .current {
@@ -1203,7 +1161,7 @@ struct ExportPanel: View {
                 list.append(.init(.projectExportsFolder, projectLabel))
             }
             list.append(.init(.besideSource, "Beside each source (export/)"))
-            list.append(.init(.customFolder, "Choose Folder…"))
+            list.append(.init(.customFolder, "Custom Folder"))
             return list
         }()
 
@@ -1249,7 +1207,7 @@ struct ExportPanel: View {
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                LuttyIconButton(title: "Choose Folder", systemImage: "folder", detail: "Choose an export destination folder.",
+                LuttyIconButton(title: "Choose Folder…", systemImage: "folder", detail: "Choose an export destination folder.",
                                 showsTitle: true, action: workspace.chooseExportFolder)
                 if workspace.exportDirectory != nil {
                     LuttyIconButton(title: "Use Default", systemImage: "arrow.counterclockwise",

@@ -120,8 +120,8 @@ extension Workspace {
 
     /// What Undo and Redo change on the current tab, scoped to the active project's `ProjectKind` (Plan 103.4):
     /// - `.mediaEdit`: `.edits` (or `.workflowGraph` in Workflows › Graph). Never `.reel`, `.composite`, or `.recordCapture`.
-    /// - `.reel`: `.reel` on Compose, `.workflowGraph` in Workflows › Graph, and `.edits` on source-clip tabs.
-    /// - `.composite`: `.composite` on Compose, `.recordCapture` on Record › Capture (while idle),
+    /// - `.reel`: `.reel` on Compose and Export, `.workflowGraph` in Workflows › Graph, and `.edits` on source-clip tabs.
+    /// - `.composite`: `.composite` on Compose and Export, `.recordCapture` on Record › Capture (while idle),
     ///   `.workflowGraph` in Workflows › Graph, and `.edits` on source-clip tabs.
     /// - `.stream`: `.recordCapture` whenever on Record, `.edits` elsewhere.
     /// The rail arrows, the Edit menu, the History popover, and the keyboard shortcuts all route through this.
@@ -133,9 +133,9 @@ extension Workspace {
         case .mediaEdit:
             return .edits
         case .reel:
-            return page == .unify ? .reel : .edits
+            return (page == .unify || page == .export) ? .reel : .edits
         case .composite:
-            if page == .unify || isCompositeActive {
+            if page == .unify || page == .export || isCompositeActive {
                 return .composite
             }
             if page == .record {
@@ -319,6 +319,47 @@ extension Workspace {
             }
         case .edits:
             applyHistory(direction)
+        }
+    }
+
+    /// Undo or redo `steps` entries on Reel history (`HCI-B18`).
+    func performReelHistory(_ direction: EditDirection, steps: Int) {
+        guard steps > 0 else { return }
+        var applied = 0
+        var lastAction = "Reel Change"
+        for _ in 0..<steps {
+            let canApply = direction == .undo ? unify.canUndo : unify.canRedo
+            guard canApply else { break }
+            let rawTitle = direction == .undo ? unify.undoTitle : unify.redoTitle
+            lastAction = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Reel Change"
+            if direction == .undo { unify.undo() } else { unify.redo() }
+            applied += 1
+        }
+        if applied == 1 {
+            setHistoryNotice(direction, actionTitle: "Reel · \(lastAction)")
+        } else if applied > 1 {
+            setHistoryNotice(direction, actionTitle: "Reel · \(applied) changes")
+        }
+    }
+
+    /// Undo or redo `steps` entries on Composite history (`HCI-B18`).
+    func performCompositeHistory(_ direction: EditDirection, steps: Int) {
+        guard steps > 0 else { return }
+        let composite = record.composite
+        let available = direction == .undo ? composite.undoLabels.count : composite.redoLabels.count
+        let applied = min(steps, available)
+        guard applied > 0 else { return }
+        let rawTitle = direction == .undo ? composite.undoTitle : composite.redoTitle
+        if direction == .undo {
+            composite.undo(steps: applied)
+        } else {
+            composite.redo(steps: applied)
+        }
+        if applied == 1 {
+            let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Composite Change"
+            setHistoryNotice(direction, actionTitle: "Composite · \(action)")
+        } else {
+            setHistoryNotice(direction, actionTitle: "Composite · \(applied) changes")
         }
     }
 

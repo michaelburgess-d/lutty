@@ -6,7 +6,7 @@ import Foundation
 public enum ProjectKind: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
     /// Edit individual photos and clips and export finished files, carousels or export sets.
     case mediaEdit
-    /// Arrange photos and clips into one finished Unify reel movie.
+    /// Arrange photos and clips into one finished Reel movie.
     case reel
     /// Record or combine multiple sources into one Composite programme movie.
     case composite
@@ -71,7 +71,7 @@ public enum ProjectKind: String, Codable, CaseIterable, Hashable, Identifiable, 
     public var deliverableSummary: String {
         switch self {
         case .mediaEdit: "Edited photos, clips, carousels, or export sets"
-        case .reel: "One finished Unify reel movie"
+        case .reel: "One finished Reel movie"
         case .composite: "One multi-source Composite movie"
         case .stream: "Live virtual display programme feed (On Air)"
         }

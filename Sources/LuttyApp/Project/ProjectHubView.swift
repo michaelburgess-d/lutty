@@ -37,21 +37,23 @@ struct ProjectHubView: View {
         let session = workspace.projectSession
         let selectedKind = session.selectedHubKind
         let isCompactWidth = state.availableWidth < 700
+        let isHubUtility = workspace.page == .settings || workspace.page == .help || workspace.page == .updates
 
         ZStack {
             LuttyTheme.canvas
-            if settings.showArt, let artwork = Self.backdrop {
-                GeometryReader { geometry in
-                    Image(nsImage: artwork)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                        .clipped()
-                        .accessibilityHidden(true)
+                .overlay {
+                    if settings.showArt, let artwork = Self.backdrop {
+                        Image(nsImage: artwork)
+                            .resizable()
+                            .scaledToFill()
+                            .accessibilityHidden(true)
+                        LuttyTheme.canvas.opacity(0.68)
+                            .accessibilityHidden(true)
+                    }
                 }
-                LuttyTheme.canvas.opacity(0.68)
-                    .allowsHitTesting(false)
-            }
+                .clipped()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
 
             ScrollView(.vertical) {
                 VStack(alignment: .center, spacing: LuttyTheme.sectionSpacing) {
@@ -59,11 +61,23 @@ struct ProjectHubView: View {
                     bannersSection(session: session)
                     kindCardsSection(selectedKind: selectedKind, isCompactWidth: isCompactWidth)
                     selectionPreviewStrip(for: selectedKind)
-                    primaryActionsRow(selectedKind: selectedKind, isBusy: session.isTransitioning)
+                    primaryActionsRow(
+                        selectedKind: selectedKind,
+                        isBusy: session.isTransitioning,
+                        allowsDefaultActionShortcut: !isHubUtility
+                    )
+                    LuttyDivider()
                     recentProjectsSection(recents: session.recentProjects, isBusy: session.isTransitioning)
                     if !workspace.recentFolders.isEmpty {
                         legacyRecentFoldersSection(selectedKind: selectedKind, isBusy: session.isTransitioning)
                     }
+                    Text("Drop a .luttyproj package, folder, or media files anywhere here to begin.")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 4)
+                        .accessibilityIdentifier("lutty.project.hub.dropHint")
                 }
                 .frame(maxWidth: 860)
                 .padding(.horizontal, LuttyTheme.paneInset)
@@ -90,8 +104,6 @@ struct ProjectHubView: View {
                     .allowsHitTesting(false)
             }
         }
-        .focusable()
-        .focusEffectDisabled()
         .onKeyPress { press in
             handleKeyPress(press)
         }
@@ -333,19 +345,10 @@ struct ProjectHubView: View {
 
     private func selectionPreviewStrip(for kind: ProjectKind) -> some View {
         let tabsSummary = ProjectTabPolicy(kind: kind).visibleTabsSummary
-        return VStack(alignment: .leading, spacing: 5) {
+        let outputHeading = kind == .stream ? "Outputs:" : "Export produces:"
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("Tabs shown:")
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                Text(tabsSummary)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("Export produces:")
+                Text(outputHeading)
                     .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.secondary)
                 Text(kind.deliverableSummary)
@@ -353,128 +356,157 @@ struct ProjectHubView: View {
                     .foregroundStyle(LuttyTheme.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Tools:")
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.secondary)
+                Text(tabsSummary)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                .fill(LuttyTheme.inspector.opacity(0.88))
-                .overlay(
-                    RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                        .strokeBorder(LuttyTheme.divider, lineWidth: 1)
-                )
-        }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Tabs shown: \(tabsSummary). Export produces: \(kind.deliverableSummary).")
+        .accessibilityLabel("\(outputHeading) \(kind.deliverableSummary). Tools: \(tabsSummary).")
         .accessibilityIdentifier("lutty.project.hub.selectionPreview")
     }
 
     // MARK: - Primary Action Row
 
-    private func primaryActionsRow(selectedKind: ProjectKind, isBusy: Bool) -> some View {
-        LuttyFlowLayout(spacing: LuttyTheme.rowSpacing, rowSpacing: LuttyTheme.rowSpacing, alignment: .center) {
-            Button {
-                Task { await workspace.createProject(kind: selectedKind) }
-            } label: {
-                Label("Start \(selectedKind.displayName)", systemImage: selectedKind.symbolName)
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .buttonStyle(LuttyButtonStyle(prominent: true))
-            .disabled(isBusy)
-            .accessibilityLabel("Start \(selectedKind.displayName)")
-            .accessibilityIdentifier("lutty.project.hub.start")
-            .optionTooltip(
-                "Start \(selectedKind.displayName)",
-                detail: "Start a new \(selectedKind.displayName) scratch project immediately. Press Return to launch."
-            )
+    @ViewBuilder
+    private func applyDefaultActionShortcut<Content: View>(_ content: Content, enabled: Bool) -> some View {
+        if enabled {
+            content.keyboardShortcut(.defaultAction)
+        } else {
+            content
+        }
+    }
 
-            Menu {
-                Button("Create & Save Project…", systemImage: "square.and.arrow.down") {
-                    createAndSaveProject(kind: selectedKind, consolidateMedia: false)
-                }
-                Button("Create & Save with Copied Media…", systemImage: "folder.badge.plus") {
-                    createAndSaveProject(kind: selectedKind, consolidateMedia: true)
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "square.and.arrow.down")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .accessibilityHidden(true)
-                    Text("Create & Save…")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .lineLimit(1)
+    private func primaryActionsRow(
+        selectedKind: ProjectKind,
+        isBusy: Bool,
+        allowsDefaultActionShortcut: Bool
+    ) -> some View {
+        let startButton = Button {
+            Task { await workspace.createProject(kind: selectedKind) }
+        } label: {
+            Label("Start \(selectedKind.displayName)", systemImage: selectedKind.symbolName)
+                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.accent)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.leading, 12)
+                .padding(.trailing, 10)
+                .frame(minHeight: LuttyTheme.actionMinSize)
+        }
+        .buttonStyle(SplitActionHalfButtonStyle())
+        .disabled(isBusy)
+        .accessibilityLabel("Start \(selectedKind.displayName)")
+        .accessibilityIdentifier("lutty.project.hub.start")
+        .optionTooltip(
+            "Start \(selectedKind.displayName)",
+            detail: "Start a new \(selectedKind.displayName) scratch project immediately. Press Return to launch."
+        )
+
+        return LuttyFlowLayout(spacing: LuttyTheme.rowSpacing, rowSpacing: LuttyTheme.rowSpacing, alignment: .center) {
+            HStack(spacing: 0) {
+                applyDefaultActionShortcut(startButton, enabled: allowsDefaultActionShortcut)
+
+                Rectangle()
+                    .fill(LuttyTheme.accent.opacity(0.35))
+                    .frame(width: 1, height: 18)
+                    .accessibilityHidden(true)
+
+                Menu {
+                    Button("Create & Save Project…", systemImage: "square.and.arrow.down") {
+                        createAndSaveProject(kind: selectedKind, consolidateMedia: false)
+                    }
+                    Button("Create & Save with Copied Media…", systemImage: "folder.badge.plus") {
+                        createAndSaveProject(kind: selectedKind, consolidateMedia: true)
+                    }
+                } label: {
                     Image(systemName: "chevron.down")
                         .font(LuttyTheme.microFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .accessibilityHidden(true)
+                        .foregroundStyle(LuttyTheme.accent)
+                        .frame(width: 28, height: LuttyTheme.actionMinSize)
+                        .contentShape(Rectangle())
                 }
-                .foregroundStyle(LuttyTheme.primary)
-                .padding(.horizontal, 10)
-                .frame(minHeight: LuttyTheme.actionMinSize)
-                .background { LuttyTheme.optionSurface(selected: false) }
-                .contentShape(Rectangle())
-            }
-            .menuIndicator(.hidden)
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .fixedSize()
-            .disabled(isBusy)
-            .accessibilityLabel("Create and Save Project")
-            .accessibilityIdentifier("lutty.project.hub.createAndSave")
-            .optionTooltip(
-                "Create & Save…",
-                detail: "Choose a .luttyproj package location on disk before opening your new \(selectedKind.displayName) project."
-            )
-
-            LuttyIconButton(
-                title: "Open Folder…",
-                systemImage: "folder",
-                detail: "Open a folder of photos or videos into a new \(selectedKind.displayName) project.",
-                shortcut: .openFolder,
-                showsTitle: true
-            ) {
-                workspace.openFolderAsProject(kind: selectedKind)
-            }
-            .disabled(isBusy)
-            .accessibilityIdentifier("lutty.project.hub.openFolder")
-
-            if workspace.hasBundledExamples {
-                LuttyIconButton(
-                    title: "Load Examples",
-                    systemImage: "sparkles.rectangle.stack",
-                    detail: "Start a new \(selectedKind.displayName) project pre-loaded with Lutty’s bundled sample photos and videos.",
-                    showsTitle: true
-                ) {
-                    Task { await workspace.createProject(kind: selectedKind, loadExamples: true) }
-                }
+                .menuIndicator(.hidden)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .fixedSize()
                 .disabled(isBusy)
-                .accessibilityIdentifier("lutty.project.hub.loadExamples")
+                .accessibilityLabel("Create & Save Options")
+                .accessibilityIdentifier("lutty.project.hub.createAndSave")
+                .optionTooltip(
+                    "Create & Save Options",
+                    detail: "Choose a .luttyproj package location on disk before opening your new \(selectedKind.displayName) project."
+                )
             }
+            .background { LuttyTheme.optionSurface(selected: true) }
+            .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+            .opacity(isBusy ? LuttyTheme.disabledOpacity : 1)
 
-            LuttyIconButton(
-                title: "Open Project…",
-                systemImage: "doc.badge.arrow.up",
-                detail: "Open an existing .luttyproj package, legacy Composite JSON, or Unify recipe folder.",
-                showsTitle: true
-            ) {
-                workspace.openProjectPanel()
-            }
-            .disabled(isBusy)
-            .accessibilityIdentifier("lutty.project.hub.openProject")
+            if selectedKind != .stream {
+                Menu {
+                    Button("Open Folder…", systemImage: "folder") {
+                        workspace.openFolderAsProject(kind: selectedKind)
+                    }
+                    .menuShortcut(.openFolder, in: settings.shortcuts)
 
-            LuttyIconButton(
-                title: "Add Media Files…",
-                systemImage: "plus",
-                detail: "Choose individual photos or videos to start a new \(selectedKind.displayName) project.",
-                shortcut: .importMedia,
-                showsTitle: true
-            ) {
-                chooseMediaFilesForNewProject(kind: selectedKind)
+                    Button("Add Media Files…", systemImage: "plus") {
+                        chooseMediaFilesForNewProject(kind: selectedKind)
+                    }
+                    .menuShortcut(.importMedia, in: settings.shortcuts)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "folder")
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                            .accessibilityHidden(true)
+                        Text("Add Media")
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(LuttyTheme.microFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(LuttyTheme.primary)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: LuttyTheme.actionMinSize)
+                    .background { LuttyTheme.optionSurface(selected: false) }
+                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .ignore)
+                }
+                .menuIndicator(.hidden)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .fixedSize()
+                .disabled(isBusy)
+                .accessibilityLabel("Add Media")
+                .accessibilityIdentifier("lutty.project.hub.addMedia")
+                .optionTooltip(
+                    "Add Media",
+                    detail: "Open a folder or choose individual photos and videos to start a new \(selectedKind.displayName) project.",
+                    action: .openFolder
+                )
+
+                if workspace.hasBundledExamples {
+                    LuttyIconButton(
+                        title: "Load Examples",
+                        systemImage: "sparkles.rectangle.stack",
+                        detail: "Start a new \(selectedKind.displayName) project pre-loaded with Lutty’s bundled sample photos and videos.",
+                        showsTitle: true
+                    ) {
+                        Task { await workspace.createProject(kind: selectedKind, loadExamples: true) }
+                    }
+                    .disabled(isBusy)
+                    .accessibilityIdentifier("lutty.project.hub.loadExamples")
+                }
             }
-            .disabled(isBusy)
-            .accessibilityIdentifier("lutty.project.hub.addMedia")
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
@@ -503,6 +535,22 @@ struct ProjectHubView: View {
                         detail: "Remove all items from the Recent Projects list. Project packages on disk are not deleted."
                     )
                 }
+                Button {
+                    workspace.openProjectPanel()
+                } label: {
+                    Label("Open Project…", systemImage: "doc.badge.arrow.up")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .lineLimit(1)
+                }
+                .buttonStyle(LuttyButtonStyle(compact: true))
+                .fixedSize()
+                .disabled(isBusy)
+                .accessibilityLabel("Open Project…")
+                .accessibilityIdentifier("lutty.project.hub.openProject")
+                .optionTooltip(
+                    "Open Project… (⇧⌘O)",
+                    detail: "Open an existing .luttyproj package, legacy Composite JSON, or Reel recipe folder."
+                )
             }
 
             if recents.isEmpty {
@@ -736,6 +784,16 @@ struct ProjectHubView: View {
     }
 }
 
+// MARK: - Split Action Button Style
+
+private struct SplitActionHalfButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? LuttyTheme.primary.opacity(0.1) : Color.clear)
+            .contentShape(Rectangle())
+    }
+}
+
 // MARK: - Project Type Card
 
 @MainActor
@@ -748,6 +806,7 @@ private struct ProjectHubKindCard: View {
     let onStartImmediately: () -> Void
 
     @StateObject private var hover = LuttyHoverBox()
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         let accent = kind.accentColor
@@ -788,9 +847,17 @@ private struct ProjectHubKindCard: View {
                     LuttyTheme.optionSurface(selected: isSelected, cornerRadius: LuttyTheme.panelCornerRadius)
                 }
             }
+            .overlay {
+                if isFocused {
+                    RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius)
+                        .strokeBorder(isSelected ? LuttyTheme.primary : LuttyTheme.accent, lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focused($isFocused)
         .simultaneousGesture(
             TapGesture(count: 2).onEnded {
                 onStartImmediately()
@@ -800,6 +867,7 @@ private struct ProjectHubKindCard: View {
         .opacity(isDisabled ? LuttyTheme.disabledOpacity : 1)
         .onHover { hover.isHovered = $0 }
         .accessibilityLabel("\(kind.displayName), \(kind.shortDeliverableBadge). \(kind.subtitle)")
+        .accessibilityValue(isSelected ? "Selected" : "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("lutty.project.hub.card.\(kind.cliName)")
         .optionTooltip(
@@ -822,6 +890,7 @@ private struct RecentProjectHubRow: View {
     let onRemove: () -> Void
 
     @StateObject private var hover = LuttyHoverBox()
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         let entry = recent.entry
@@ -874,6 +943,12 @@ private struct RecentProjectHubRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focused($isFocused)
+            .onKeyPress(.return) {
+                guard available && !isBusy else { return .ignored }
+                onOpen()
+                return .handled
+            }
             .disabled(!available || isBusy)
             .opacity(available ? 1 : LuttyTheme.disabledOpacity)
             .accessibilityLabel(
@@ -910,6 +985,13 @@ private struct RecentProjectHubRow: View {
                 RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
                     .fill(LuttyTheme.inspector.opacity(hover.isHovered && available ? 0.94 : 0.84))
                 LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius)
+            }
+        }
+        .overlay {
+            if isFocused {
+                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                    .strokeBorder(LuttyTheme.accent, lineWidth: 2)
+                    .allowsHitTesting(false)
             }
         }
         .onHover { hover.isHovered = $0 }

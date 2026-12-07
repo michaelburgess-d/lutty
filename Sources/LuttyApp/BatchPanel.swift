@@ -23,31 +23,100 @@ enum BatchApplyKind: String, CaseIterable {
     }
 }
 
-/// Pinned UXP-2 primary action header for Batch (`UX-096`, `UX-215`, `UX-250`, `UX-251`, `UX-286`).
-struct BatchPrimaryActionHeader: View {
-    @ObservedObject var workspace: Workspace
-    @ObservedObject private var automation: AutomationWorkspace
-    @ObservedObject private var models: ModelStoreController
-    @ObservedObject private var session = BatchApplySessionStore.shared
-    let targets: [URL]
-    let applyBlocked: (message: String, detail: String, sectionID: String)?
-    let onApply: () -> Void
-
-    init(
-        workspace: Workspace,
-        targets: [URL],
-        applyBlocked: (message: String, detail: String, sectionID: String)?,
-        onApply: @escaping () -> Void
-    ) {
-        self.workspace = workspace
-        self.automation = workspace.automation
-        _models = ObservedObject(wrappedValue: workspace.models)
-        self.targets = targets
-        self.applyBlocked = applyBlocked
-        self.onApply = onApply
+/// Shared Apply availability and target-resolution logic used by both the pinned `BatchPrimaryActionHeader`
+/// and `BatchPanel.applySection`.
+@MainActor
+private enum BatchApplyHelper {
+    static func targets(in workspace: Workspace) -> [URL] {
+        LibrarySelection.ordered(workspace.batchSelection, shown: workspace.visibleMedia, library: workspace.media)
     }
 
-    private var applyConsequenceLine: String {
+    static func availability(
+        workspace: Workspace,
+        targets: [URL],
+        clipboard: EditClipboard,
+        session: BatchApplySessionStore
+    ) -> ActionAvailability {
+        let count = workspace.batchSelection.count
+        let summary = workspace.batchApplyTargetSummary(for: workspace.batchApplyKind, targets: targets)
+        let kindReason: String? = switch workspace.batchApplyKind {
+        case .enhance:
+            workspace.batchEnhanceUnavailableReason
+        case .copiedEdits:
+            (clipboard.applying || session.running)
+                ? "Wait for the paste to finish."
+                : (workspace.canPasteEdits ? nil : "Copy a file’s edits first.")
+        case .recipe:
+            workspace.workflow.batchRecipe == nil
+                ? "Choose a recipe, or save one from the current file."
+                : (workspace.workflow.batchRecipeGroups.isEmpty ? "Tick at least one group." : nil)
+        case .workflow:
+            workspace.automation.batchWorkflow == nil
+                ? "Choose a saved workflow."
+                : (workspace.automation.running
+                    ? "Wait for the running workflow to finish."
+                    : (workspace.automation.canEdit ? nil : "Pause recording, or wait for the workflow library to load."))
+        }
+        let noEligibleReason: String = switch workspace.batchApplyKind {
+        case .copiedEdits: "Select another file besides the copy source to paste onto."
+        case .enhance: "No selected files have Enhance steps enabled in Settings."
+        case .recipe: "No selected files are compatible with the ticked recipe groups."
+        case .workflow: "No selected files are compatible with this workflow."
+        }
+        return .firstBlocker([
+            .when(count > 0, disabledReason: "Select files first."),
+            .from(disabledReason: kindReason),
+            .when(summary.eligibleCount > 0, disabledReason: noEligibleReason),
+        ])
+    }
+
+    static func headerBlocker(
+        workspace: Workspace,
+        targets: [URL],
+        clipboard: EditClipboard,
+        session: BatchApplySessionStore
+    ) -> (message: String, detail: String, sectionID: String)? {
+        guard let reason = availability(workspace: workspace, targets: targets, clipboard: clipboard, session: session).disabledReason else {
+            return nil
+        }
+        if workspace.batchSelection.isEmpty {
+            return ("Select files first — Selection", reason, "batch.selection")
+        }
+        return ("\(reason) — Apply", reason, "batch.apply")
+    }
+
+    static func runApply(
+        workspace: Workspace,
+        targets: [URL],
+        clipboard: EditClipboard,
+        session: BatchApplySessionStore
+    ) {
+        guard !targets.isEmpty,
+              availability(workspace: workspace, targets: targets, clipboard: clipboard, session: session).disabledReason == nil else {
+            return
+        }
+        workspace.runBatchApply(kind: workspace.batchApplyKind, targets: targets)
+    }
+}
+
+/// Pinned UXP-2 primary action header for Batch (`UX-096`, `UX-215`, `UX-286`, Plan 103 D-9).
+/// Mounted pinned above the inspector scroll view by `WorkspacePane` when `workspace.batchSection == .batch`.
+struct BatchPrimaryActionHeader: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var tutorials: GuidedTutorials
+    @ObservedObject private var automation: AutomationWorkspace
+    @ObservedObject private var clipboard = EditClipboard.shared
+    @ObservedObject private var models: ModelStoreController
+    @ObservedObject private var session = BatchApplySessionStore.shared
+
+    init(workspace: Workspace, tutorials: GuidedTutorials) {
+        self.workspace = workspace
+        self.tutorials = tutorials
+        _automation = ObservedObject(wrappedValue: workspace.automation)
+        _models = ObservedObject(wrappedValue: workspace.models)
+    }
+
+    private func applyConsequenceLine(targets: [URL]) -> String {
         if workspace.batchApplyKind == .workflow,
            let workflow = automation.batchWorkflow,
            let branchSummary = workspace.batchBranchConsequenceSummary(for: workflow) {
@@ -69,100 +138,19 @@ struct BatchPrimaryActionHeader: View {
         return line
     }
 
-    private var exportSummaryInfo: (title: String, consequence: String, blocked: (message: String, detail: String, sectionID: String)?) {
-        let count = targets.count
-        guard count > 0 else {
-            return (
-                title: "Export",
-                consequence: "",
-                blocked: ("Select files first — Selection", "Select one or more files in the tray or Batch › Selection.", "batch.selection")
-            )
-        }
-        let modelReport = workspace.modelPreflightReport(for: targets)
-        if modelReport.isFullyBlocked, let summary = modelReport.headerSummary {
-            return (
-                title: "Export \(count)",
-                consequence: "",
-                blocked: (summary, "Download the required ML model in Settings › Plugins before exporting.", "settings.models.available")
-            )
-        }
-        let plan = workspace.mediaEditExportPlan(scopeOverride: .selected)
-        switch workspace.batchExportMode {
-        case .files:
-            let mixed = workspace.batchMixedSummary(for: targets)
-            let preflight = workspace.batchPreflightSummary(for: targets)
-            if let blocker = preflight.blockingReason {
-                return (
-                    title: "Export \(count)",
-                    consequence: "",
-                    blocked: (blocker, "Adjust the Photo or Video preset in Export.", "batch.export")
-                )
-            }
-            var presetParts: [String] = []
-            if mixed.photoCount > 0 { presetParts.append("Photos (\(mixed.photoCount)) → \(mixed.photoPresetTitle)") }
-            if mixed.videoCount > 0 { presetParts.append("Videos (\(mixed.videoCount)) → \(mixed.videoPresetTitle)") }
-            let baseTitle = modelReport.partialActionTitle(verb: "Export") ?? "Export \(count)"
-            let consequence = "Export \(count): \(presetParts.joined(separator: " · ")) · → \(plan.destinationLabel)"
-            return (title: baseTitle, consequence: consequence, blocked: nil)
-        case .exportSet:
-            guard let set = workspace.selectedExportSet ?? workspace.selectedBatchExportSet else {
-                return (
-                    title: "Export Set",
-                    consequence: "",
-                    blocked: ("Choose an export set — Export", "Pick an export set in Export.", "batch.export")
-                )
-            }
-            let compatible = workspace.exportSetCompatibleOutputCount(set, in: targets)
-            if compatible == 0 {
-                return (
-                    title: "Export Set",
-                    consequence: "",
-                    blocked: ("None of the \(count) selected files fit \(set.name) — Export", "Choose another Export Set in Export.", "batch.export")
-                )
-            }
-            let baseTitle = modelReport.partialActionTitle(verb: "Export") ?? "Export \(count)"
-            return (
-                title: baseTitle,
-                consequence: "Export Set: \(set.name) (\(compatible) \(compatible == 1 ? "output" : "outputs")) · → \(plan.destinationLabel)",
-                blocked: nil
-            )
-        case .carousel:
-            let ordered = workspace.orderedBatchCarouselTargets(from: targets)
-            let carouselPlan = CarouselBatchPlan.resolve(
-                sources: ordered,
-                directory: URL(fileURLWithPath: "/carousel-preview", isDirectory: true),
-                options: workspace.batchCarouselOptions
-            )
-            let eligible = carouselPlan.slides.count
-            if eligible == 0 {
-                return (
-                    title: "Export Carousel",
-                    consequence: "",
-                    blocked: ("No selected files fit \(workspace.batchCarouselOptions.frame.title) — Export", "Choose a compatible Carousel frame in Export.", "batch.export")
-                )
-            }
-            let orderLabel = workspace.effectiveBatchCarouselOrderMode.rawValue
-            let firstPrefix = ExportNames.numberedPrefix(index: 1, total: eligible)
-            let lastPrefix = ExportNames.numberedPrefix(index: eligible, total: eligible)
-            let rangeNote = eligible > 1 ? " · \(firstPrefix)… to \(lastPrefix)…" : " · \(firstPrefix)…"
-            let baseTitle = modelReport.partialActionTitle(verb: "Export") ?? "Export \(eligible)"
-            let consequence = "Carousel of \(eligible) · \(workspace.batchCarouselOptions.frame.rawValue) · \(orderLabel)\(rangeNote) · → \(plan.destinationLabel)"
-            return (title: baseTitle, consequence: consequence, blocked: nil)
-        }
-    }
-
     var body: some View {
+        let _ = clipboard.pasteboardChangeCount
+        let targets = BatchApplyHelper.targets(in: workspace)
         let targetSummary = workspace.batchApplyTargetSummary(for: workspace.batchApplyKind, targets: targets)
         let applyModelReport = workspace.batchApplyModelPreflightReport(targets: targets)
-        let exportModelReport = workspace.modelPreflightReport(for: targets)
-        let combinedModelReport = ModelPreflight.merge([applyModelReport, exportModelReport])
-        let exportInfo = exportSummaryInfo
         let running = workspace.isAnyBatchApplyRunning
+        let applyBlocked = BatchApplyHelper.headerBlocker(
+            workspace: workspace,
+            targets: targets,
+            clipboard: clipboard,
+            session: session
+        )
         let applySummaryShownInHeader = !running && applyBlocked == nil && applyModelReport.isFullyBlocked
-        let exportSummaryShownInHeader = exportModelReport.isFullyBlocked && exportInfo.blocked?.sectionID == "settings.models.available"
-        let shownModelIDs = Set(applySummaryShownInHeader ? applyModelReport.missingModelIDs : [])
-            .union(exportSummaryShownInHeader ? exportModelReport.missingModelIDs : [])
-        let showsBannerSummary = !Set(combinedModelReport.missingModelIDs).isSubset(of: shownModelIDs)
         let applyTitle: String = if let partial = applyModelReport.partialActionTitle(verb: "Apply to") {
             partial
         } else if targetSummary.eligibleCount == 0 {
@@ -188,14 +176,7 @@ struct BatchPrimaryActionHeader: View {
             return nil
         }()
 
-        let exportBlockedReason: PrimaryActionHeader.BlockedReason? = exportInfo.blocked.map { blocked in
-            .init(message: blocked.message, detail: blocked.detail) {
-                workspace.openInspectorSection(blocked.sectionID)
-            }
-        }
-
-        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            // Row 1: Apply to N (or live Applying… progress + Cancel)
+        Group {
             if running {
                 BatchApplyProgressRow(workspace: workspace)
                     .tutorialTarget(.apply)
@@ -203,45 +184,28 @@ struct BatchPrimaryActionHeader: View {
                 PrimaryActionHeader(
                     title: applyTitle,
                     systemImage: "checkmark.circle",
-                    consequence: applyConsequenceLine,
+                    consequence: applyConsequenceLine(targets: targets),
                     blockedReason: applyBlockedReason,
                     identifier: "lutty.batch.primaryApply",
-                    action: onApply
+                    action: {
+                        BatchApplyHelper.runApply(
+                            workspace: workspace,
+                            targets: targets,
+                            clipboard: clipboard,
+                            session: session
+                        )
+                    }
                 )
+                .banner {
+                    if !applyModelReport.isReady {
+                        ModelPreflightHeaderBanner(report: applyModelReport, showsSummary: !applySummaryShownInHeader) {
+                            workspace.downloadRequiredModels(from: applyModelReport)
+                        }
+                    }
+                }
                 .tutorialTarget(.apply)
             }
-
-            // Row 2: Export N + consequence line + optional Queue shortcut + model preflight banner
-            PrimaryActionHeader(
-                title: exportInfo.title,
-                systemImage: "square.and.arrow.up",
-                consequence: exportInfo.consequence,
-                blockedReason: exportBlockedReason,
-                identifier: "lutty.batch.primaryExport",
-                action: workspace.exportSelectedFromBatch
-            )
-            .trailingActions {
-                if !workspace.exportJobs.isEmpty {
-                    LuttyIconButton(
-                        title: "Queue (\(workspace.exportJobs.count))",
-                        systemImage: "tray.full",
-                        detail: "Open the Export tab to follow queued exports.",
-                        showsTitle: true
-                    ) {
-                        workspace.page = .export
-                    }
-                }
-            }
-            .banner {
-                if !combinedModelReport.isReady {
-                    ModelPreflightHeaderBanner(report: combinedModelReport, showsSummary: showsBannerSummary) {
-                        workspace.downloadRequiredModels(from: combinedModelReport)
-                    }
-                }
-            }
-            .tutorialTarget(.batchExport)
         }
-        .padding(.bottom, 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.batch.primaryAction")
         .task {
@@ -357,7 +321,7 @@ struct BatchPanel: View {
             let mixed = workspace.batchMixedSummary(for: targets)
             return "Photos → \(mixed.photoPresetTitle) · Videos → \(mixed.videoPresetTitle)"
         case .exportSet:
-            return workspace.selectedBatchExportSet?.name ?? "Export Set"
+            return (workspace.selectedExportSet ?? workspace.selectedBatchExportSet)?.name ?? "Export Set"
         case .carousel:
             let ordered = workspace.orderedBatchCarouselTargets(from: targets)
             let eligible = CarouselBatchPlan.resolve(
@@ -370,32 +334,7 @@ struct BatchPanel: View {
     }
 
     var body: some View {
-        // section-inventory: header. Pinned UXP-2 Batch primary action header (`UX-096`).
-        BatchPrimaryActionHeader(
-            workspace: workspace,
-            targets: targets,
-            applyBlocked: applyHeaderBlocker,
-            onApply: apply
-        )
-        .onAppear {
-            workspace.batchExportSelectionChanged()
-            workspace.validateBatchWorkflowChoice()
-        }
-        .onChange(of: workspace.selection) { _, _ in
-            workspace.batchExportSelectionChanged()
-        }
-        .onChange(of: automation.saved.count) { _, _ in
-            workspace.validateBatchWorkflowChoice()
-        }
-        .onChange(of: automation.batchWorkflowID) { _, _ in
-            workspace.validateBatchWorkflowChoice()
-        }
-        .task(id: batchExportPreviewTaskKey) {
-            if workspace.batchExportPreviewActive {
-                await workspace.refreshBatchExportPreview()
-            }
-        }
-
+        // The pinned `BatchPrimaryActionHeader` sits directly above the scroll view in `WorkspacePane`.
         LuttyDisclosure("Selection", id: "batch.selection", detail: selectionHeaderDetail, revealed: expects { step in
             if case .select = step { return true }
             return false
@@ -404,6 +343,24 @@ struct BatchPanel: View {
                          detail: "Clear the selection and restore default sorting and grouping.",
                          disabled: !workspace.canResetBatchSelectionSection) {
                 workspace.resetBatchSelectionSection()
+            }
+            .onAppear {
+                workspace.batchExportSelectionChanged()
+                workspace.validateBatchWorkflowChoice()
+            }
+            .onChange(of: workspace.selection) { _, _ in
+                workspace.batchExportSelectionChanged()
+            }
+            .onChange(of: automation.saved.count) { _, _ in
+                workspace.validateBatchWorkflowChoice()
+            }
+            .onChange(of: automation.batchWorkflowID) { _, _ in
+                workspace.validateBatchWorkflowChoice()
+            }
+            .task(id: batchExportPreviewTaskKey) {
+                if workspace.batchExportPreviewActive {
+                    await workspace.refreshBatchExportPreview()
+                }
             }
         // A tutorial step on a control inside a section holds that section open.
         LuttyDisclosure("Apply", id: "batch.apply", detail: applyHeaderDetail, revealed: expects { step in
@@ -427,7 +384,7 @@ struct BatchPanel: View {
 
     private var batchExportPreviewTaskKey: String {
         guard workspace.batchExportPreviewActive else { return "off" }
-        return "\(workspace.selection?.path ?? "")|\(workspace.effectiveBatchPhotoPresetID)|\(workspace.effectiveBatchVideoPresetID)|\(workspace.batchExportMode.rawValue)|\(session.batchStillAutoFit8MB)"
+        return "\(workspace.selection?.path ?? "")|\(workspace.effectiveBatchPhotoPresetID)|\(workspace.effectiveBatchVideoPresetID)|\(workspace.batchExportMode.rawValue)|\(workspace.exportAspect.rawValue)|\(workspace.exportFill.rawValue)|\(session.batchStillAutoFit8MB)"
     }
 
     private func expects(_ matches: (TutorialTarget) -> Bool) -> Bool {
@@ -437,9 +394,7 @@ struct BatchPanel: View {
     private var count: Int { workspace.batchSelection.count }
 
     /// The selection in library order, hidden files included.
-    private var targets: [URL] {
-        LibrarySelection.ordered(workspace.batchSelection, shown: workspace.visibleMedia, library: workspace.media)
-    }
+    private var targets: [URL] { BatchApplyHelper.targets(in: workspace) }
 
     // MARK: Selection (`UX-104`)
 
@@ -573,20 +528,46 @@ struct BatchPanel: View {
                                 action: workspace.cullFolder)
                     .accessibilityIdentifier("lutty.batch.cullFolder")
             }
-            // The section's hand-offs to Unify and Record › Composite.
-            LuttyIconButton(title: "Make Reel from Selection", systemImage: Page.unify.icon,
-                            detail: count == 0 ? "Select files first."
-                                : "Add the \(count) selected \(count == 1 ? "file" : "files") to the end of the Unify reel in "
-                                    + "library order, then open Unify. Files already in the reel keep their place.",
-                            showsTitle: true, action: workspace.makeReelFromSelection)
-                .disabled(count == 0)
-                .accessibilityIdentifier("lutty.batch.makeReel")
-            LuttyIconButton(title: "Compose Selected in Record › Composite…", systemImage: "rectangle.3.group",
-                            detail: count < 2 ? "Select 2 or more files to compose together in Record › Composite."
-                                : "Add the \(count) selected files to Record › Composite with smart roles and fit the best starter layout.",
-                            showsTitle: true, action: workspace.composeSelectedInComposite)
-                .disabled(count < 2)
-                .accessibilityIdentifier("lutty.batch.composeInRecord")
+            // Project-aware hand-offs to Reel and Talk & Composite.
+            let canOpenReel = workspace.activeTabPolicy.isVisible(.unify)
+            let canOpenComposite = workspace.activeTabPolicy.isVisible(.composite)
+            LuttyIconButton(
+                title: workspace.reelSelectionHandoffTitle,
+                systemImage: Page.unify.icon,
+                detail: count == 0
+                    ? "Select files first."
+                    : canOpenReel
+                        ? "Add the \(count) selected \(count == 1 ? "file" : "files") to the end of this Reel in library order, then open Reel."
+                        : "Create a new Reel project from the \(count) selected \(count == 1 ? "file" : "files"), carrying over their saved edits.",
+                showsTitle: true
+            ) {
+                if canOpenReel {
+                    workspace.makeReelFromSelection()
+                } else {
+                    Task { await workspace.spawnProjectFromSelection(kind: .reel) }
+                }
+            }
+            .disabled(count == 0)
+            .accessibilityIdentifier("lutty.batch.makeReel")
+
+            LuttyIconButton(
+                title: workspace.compositeSelectionHandoffTitle,
+                systemImage: "rectangle.3.group",
+                detail: count < 2
+                    ? "Select 2 or more files to compose together in Talk & Composite."
+                    : canOpenComposite
+                        ? "Add the \(count) selected files to Composite with smart roles and fit the best starter layout."
+                        : "Create a new Talk & Composite project from the \(count) selected files, carrying over their saved edits.",
+                showsTitle: true
+            ) {
+                if canOpenComposite {
+                    workspace.composeSelectedInComposite()
+                } else {
+                    Task { await workspace.spawnProjectFromSelection(kind: .composite) }
+                }
+            }
+            .disabled(count < 2)
+            .accessibilityIdentifier("lutty.batch.composeInRecord")
         }
     }
 
@@ -738,57 +719,14 @@ struct BatchPanel: View {
         tutorials.expected.flatMap { matches($0) ? $0 : nil }
     }
 
-    private var applyHeaderBlocker: (message: String, detail: String, sectionID: String)? {
-        guard let reason = applyAvailability.disabledReason else { return nil }
-        if count == 0 {
-            return ("Select files first — Selection", reason, "batch.selection")
-        }
-        return ("\(reason) — Apply", reason, "batch.apply")
-    }
-
     /// Why Apply cannot run now, as one `ActionAvailability` predicate (`UX-010`, `UX-286`).
     private var applyAvailability: ActionAvailability {
-        let summary = workspace.batchApplyTargetSummary(for: workspace.batchApplyKind, targets: targets)
-        return .firstBlocker([
-            .when(count > 0, disabledReason: "Select files first."),
-            .from(disabledReason: applyKindUnavailableReason),
-            .when(summary.eligibleCount > 0, disabledReason: noEligibleFilesReason),
-        ])
-    }
-
-    private var noEligibleFilesReason: String {
-        switch workspace.batchApplyKind {
-        case .copiedEdits: "Select another file besides the copy source to paste onto."
-        case .enhance: "No selected files have Enhance steps enabled in Settings."
-        case .recipe: "No selected files are compatible with the ticked recipe groups."
-        case .workflow: "No selected files are compatible with this workflow."
-        }
-    }
-
-    private var applyUnavailableReason: String? { applyAvailability.disabledReason }
-
-    /// Why the chosen Apply kind cannot run on a non-empty selection, or nil.
-    private var applyKindUnavailableReason: String? {
-        switch workspace.batchApplyKind {
-        case .enhance:
-            return workspace.batchEnhanceUnavailableReason
-        case .copiedEdits:
-            if clipboard.applying || session.running { return "Wait for the paste to finish." }
-            return workspace.canPasteEdits ? nil : "Copy a file’s edits first."
-        case .recipe:
-            guard workspace.workflow.batchRecipe != nil else { return "Choose a recipe, or save one from the current file." }
-            return workspace.workflow.batchRecipeGroups.isEmpty ? "Tick at least one group." : nil
-        case .workflow:
-            guard automation.batchWorkflow != nil else { return "Choose a saved workflow." }
-            if automation.running { return "Wait for the running workflow to finish." }
-            return automation.canEdit ? nil : "Pause recording, or wait for the workflow library to load."
-        }
-    }
-
-    private func apply() {
-        let files = targets
-        guard !files.isEmpty, applyUnavailableReason == nil else { return }
-        workspace.runBatchApply(kind: workspace.batchApplyKind, targets: files)
+        BatchApplyHelper.availability(
+            workspace: workspace,
+            targets: targets,
+            clipboard: clipboard,
+            session: session
+        )
     }
 
     /// Enhance live Settings summary (`UX-103` #4, `UX-028`) and last run outcome.
@@ -1183,6 +1121,19 @@ struct BatchPanel: View {
                 )
             }
             LuttyRowNote("Each selected file exports with its current edits to an export-batch folder beside its source.")
+            LuttyIconButton(
+                title: count == 0 ? "Export" : "Export \(count)",
+                systemImage: "square.and.arrow.up",
+                detail: count == 0
+                    ? "Select files first to export them."
+                    : "Export the \(count) selected \(count == 1 ? "file" : "files").",
+                prominent: true,
+                showsTitle: true,
+                action: workspace.exportSelectedFromBatch
+            )
+            .disabled(count == 0)
+            .tutorialTarget(.batchExport)
+            .accessibilityIdentifier("lutty.batch.export.run")
             if count == 0 {
                 Button("Select files to export — Selection") {
                     workspace.openInspectorSection("batch.selection")
@@ -1194,15 +1145,44 @@ struct BatchPanel: View {
         }
     }
 
+    private var syncedExportBlocker: (message: String, detail: String, sectionID: String)? {
+        guard count > 0 else { return nil }
+        switch workspace.batchExportMode {
+        case .files:
+            if let blocker = workspace.batchPreflightSummary(for: targets).blockingReason {
+                return ("\(blocker) — Export", "Adjust the Photo or Video preset in Export.", "export.presets")
+            }
+            return nil
+        case .exportSet:
+            guard let set = workspace.selectedExportSet ?? workspace.selectedBatchExportSet else {
+                return ("Choose an export set — Export", "Pick an export set in Export.", "export.sets")
+            }
+            if workspace.exportSetCompatibleOutputCount(set, in: targets) == 0 {
+                return ("None of the \(count) selected files fit \(set.name) — Export", "Choose another Export Set in Export.", "export.sets")
+            }
+            return nil
+        case .carousel:
+            let ordered = workspace.orderedBatchCarouselTargets(from: targets)
+            let eligible = CarouselBatchPlan.resolve(
+                sources: ordered,
+                directory: URL(fileURLWithPath: "/carousel-preview", isDirectory: true),
+                options: workspace.batchCarouselOptions
+            ).slides.count
+            if eligible == 0 {
+                return ("No selected files fit \(workspace.batchCarouselOptions.frame.title) — Export", "Choose a compatible Carousel frame in Export.", "export.presets")
+            }
+            return nil
+        }
+    }
+
     private var syncedExportSelectedCard: some View {
         let plan = workspace.mediaEditExportPlan(scopeOverride: .selected)
+        let modelReport = workspace.modelPreflightReport(for: targets)
+        let exportBlocker = syncedExportBlocker
         let mixed = workspace.batchMixedSummary(for: targets)
-        let exportButtonTitle: String = {
-            if count == 0 { return "Export Selected" }
-            if workspace.batchExportMode == .carousel { return "Export Carousel (\(count))" }
-            if workspace.batchExportMode == .exportSet { return "Export Set (\(count))" }
-            return count == 1 ? "Export 1 File" : "Export \(count) Files"
-        }()
+        let exportButtonTitle: String = count == 0
+            ? "Export Selected"
+            : (modelReport.partialActionTitle(verb: "Export") ?? plan.actionTitle)
 
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             VStack(alignment: .leading, spacing: 5) {
@@ -1251,18 +1231,25 @@ struct BatchPanel: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("lutty.batch.export.summaryCard")
 
-            HStack(spacing: 8) {
+            if !modelReport.isReady {
+                ModelPreflightHeaderBanner(report: modelReport) {
+                    workspace.downloadRequiredModels(from: modelReport)
+                }
+            }
+
+            LuttyFlowLayout(spacing: 8, rowSpacing: 6) {
                 LuttyIconButton(
                     title: exportButtonTitle,
                     systemImage: "square.and.arrow.up",
                     detail: count == 0
                         ? "Select one or more files first to export them using this project’s Export settings."
-                        : "Export the \(count) selected \(count == 1 ? "file" : "files") using this project’s unified Export configuration.",
+                        : (exportBlocker?.detail ?? "Export the \(count) selected \(count == 1 ? "file" : "files") using this project’s unified Export configuration."),
                     prominent: true,
                     showsTitle: true,
                     action: workspace.exportSelectedFromBatch
                 )
-                .disabled(count == 0 || plan.isBlocked)
+                .disabled(count == 0 || plan.isBlocked || exportBlocker != nil || modelReport.isFullyBlocked)
+                .tutorialTarget(.batchExport)
                 .accessibilityIdentifier("lutty.batch.export.run")
 
                 LuttyIconButton(
@@ -1276,6 +1263,19 @@ struct BatchPanel: View {
                     workspace.page = .export
                 }
                 .accessibilityIdentifier("lutty.batch.export.configureInExport")
+
+                if !workspace.exportJobs.isEmpty {
+                    LuttyIconButton(
+                        title: "Queue (\(workspace.exportJobs.count))",
+                        systemImage: "tray.full",
+                        detail: "Open the Export tab to follow queued exports.",
+                        showsTitle: true
+                    ) {
+                        workspace.page = .export
+                        workspace.openInspectorSection("export.queue")
+                    }
+                    .accessibilityIdentifier("lutty.batch.export.openQueue")
+                }
             }
 
             if count == 0 {
@@ -1285,6 +1285,16 @@ struct BatchPanel: View {
                 .buttonStyle(LuttyLinkButtonStyle())
                 .optionTooltip("Select Files to Export", detail: "Open Batch › Selection to pick files to export.")
                 .accessibilityIdentifier("lutty.batch.export.openSelection")
+            } else if let blocker = exportBlocker {
+                Button(blocker.message) {
+                    workspace.exportScope = .selected
+                    workspace.persistExportConfigurationChange()
+                    workspace.page = .export
+                    workspace.openInspectorSection(blocker.sectionID)
+                }
+                .buttonStyle(LuttyLinkButtonStyle())
+                .optionTooltip(blocker.message, detail: blocker.detail)
+                .accessibilityIdentifier("lutty.batch.export.blocker")
             }
         }
     }

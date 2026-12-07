@@ -284,7 +284,7 @@ struct LuttyPaneMasthead: View {
         if workspace.activeProject?.kind == .reel {
             singleMastheadTitle("Export Reel", accessibilityTitle: "Export Reel", identifier: "lutty.section.export")
         } else if workspace.activeProject?.kind == .composite {
-            singleMastheadTitle("Export Video", accessibilityTitle: "Export Composite Video", identifier: "lutty.section.export")
+            singleMastheadTitle("Export Composite", accessibilityTitle: "Export Composite", identifier: "lutty.section.export")
         } else {
             let mode = workspace.displayedExportMediaMode(tutorials: workspace.tutorials)
             let words: [LuttyWord<ExportMediaKind>] = [
@@ -344,7 +344,12 @@ struct LuttySectionsChevron: View {
     @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
-        let scope = tracker.scope(for: page, isComposite: workspace.isCompositeActive)
+        let scope = tracker.scope(
+            for: page,
+            isComposite: workspace.isCompositeActive,
+            isRecordStream: page == .record && workspace.loadedRecord?.section == .stream,
+            projectKind: workspace.activeProject?.kind
+        )
         let action = tracker.action(in: scope)
         let label = action.expands ? "Expand All" : "Collapse All"
         let detail = action.expands

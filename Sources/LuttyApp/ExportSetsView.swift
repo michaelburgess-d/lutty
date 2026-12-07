@@ -32,7 +32,7 @@ struct ExportSetsControls: View {
             set: { workspace.selectedExportSetID = $0 }
         )
         VStack(alignment: .leading, spacing: 8) {
-            LuttyRowNote("Exports every preset in the set; the preset chosen above is not used.")
+            LuttyRowNote("Exports every compatible preset in the set in one grouped run.")
             if let loadError = ExportSetStore.shared.loadError {
                 LuttyBanner(severity: .warning, message: loadError)
             }
@@ -72,22 +72,8 @@ struct ExportSetsControls: View {
             if let set = selectedSet {
                 ExportSetMemberBadges(members: set.members)
                 let scoped = workspace.exportScopedURLs(for: workspace.exportScope)
-                let compatibleOutputs = workspace.exportSetCompatibleOutputCount(set, in: scoped)
                 let unavailable = workspace.exportSetUnavailableReason(set, scope: workspace.exportScope)
-                let buttonTitle = compatibleOutputs > 0
-                    ? "Export Set (\(compatibleOutputs) \(compatibleOutputs == 1 ? "output" : "outputs"))"
-                    : "Export Set"
-                HStack(spacing: 8) {
-                    LuttyIconButton(
-                        title: buttonTitle,
-                        systemImage: "square.stack.3d.up",
-                        detail: unavailable ?? "Queue every compatible preset in \"\(set.name)\" as one group.",
-                        showsTitle: true
-                    ) {
-                        workspace.selectedExportSetID = set.id
-                        workspace.exportSelectedSet()
-                    }
-                    .disabled(unavailable != nil)
+                LuttyFlowLayout(spacing: 8, rowSpacing: 6) {
                     LuttyIconButton(
                         title: set.isBuiltIn ? "Copy & Edit…" : "Edit…",
                         systemImage: "pencil",

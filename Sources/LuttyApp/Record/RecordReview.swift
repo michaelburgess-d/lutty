@@ -607,9 +607,9 @@ struct RecordReviewSection: View {
                 .accessibilityIdentifier("lutty.record.review.createCompositeProject")
             } else {
                 LuttyIconButton(
-                    title: "Continue in Composite — see them combined in your layout",
+                    title: "Continue in Composite",
                     systemImage: "rectangle.3.group",
-                    detail: "Open this take in Composite with its sync, roles, layout, and cues already set.",
+                    detail: "Open this take in Composite to see your streams combined in your layout with sync, roles, and cues already set.",
                     prominent: true,
                     showsTitle: true,
                     action: record.continueInComposite

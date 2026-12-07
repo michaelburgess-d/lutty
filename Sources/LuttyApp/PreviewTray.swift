@@ -252,6 +252,8 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
             ?? "No edits to redo."
 
         let showFolded = !model.inspectorShown && (foldedInfo.map { !$0.isEmpty } ?? false)
+        let readoutText = model.middle.readout?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let showReadout = widthTier != .compact && !showFolded && (readoutText?.isEmpty == false)
 
         return HStack(alignment: .center, spacing: LuttyTheme.rowSpacing) {
             HStack(alignment: .center, spacing: widthTier == .compact ? 4 : LuttyTheme.rowSpacing) {
@@ -285,6 +287,16 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
             if showFolded, let folded = foldedInfo {
                 LuttyMiddleDot(font: LuttyTheme.secondaryFont)
                 foldedSummaryView(folded)
+            } else if showReadout, let readout = readoutText {
+                LuttyMiddleDot(font: LuttyTheme.secondaryFont)
+                Text(readout)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(readout)
+                    .accessibilityLabel("Last command: \(readout)")
+                    .accessibilityIdentifier("lutty.status.last-command")
             }
         }
     }

@@ -11,9 +11,10 @@ struct UnifiedExportQueueView: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
+        let projectKind = workspace.activeProject?.kind ?? .mediaEdit
         let hasMediaJobs = !workspace.exportJobs.isEmpty
-        let hasUnifyJobs = workspace.unifyLoaded && !workspace.unify.exports.isEmpty
-        let composite = workspace.loadedRecord?.composite
+        let hasUnifyJobs = projectKind == .reel && workspace.unifyLoaded && !workspace.unify.exports.isEmpty
+        let composite = projectKind == .composite ? workspace.loadedRecord?.composite : nil
         let hasCompositeJob = composite.map { $0.isExporting || $0.lastExportURL != nil || $0.exportError != nil } ?? false
 
         if !hasMediaJobs && !hasUnifyJobs && !hasCompositeJob {
@@ -21,7 +22,7 @@ struct UnifiedExportQueueView: View {
                 .accessibilityIdentifier("lutty.export.queue.empty")
         } else {
             LazyVStack(alignment: .leading, spacing: 14) {
-                if workspace.unifyLoaded, !workspace.unify.exports.isEmpty {
+                if hasUnifyJobs {
                     UnifiedUnifyQueueSection(workspace: workspace, unify: workspace.unify)
                 }
 
@@ -304,8 +305,37 @@ private struct UnifiedCompositeQueueRow: View {
                 }
                 .accessibilityIdentifier("lutty.export.queue.composite.cancel")
             } else if let error = composite.exportError {
+                HStack(spacing: 6) {
+                    Image(systemName: "rectangle.split.2x1")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .accessibilityHidden(true)
+                    Text(composite.project.name)
+                        .font(LuttyTheme.bodyFont.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    LuttyIconButton(
+                        title: "Dismiss",
+                        systemImage: "xmark",
+                        detail: "Remove this Composite export error from the queue list."
+                    ) {
+                        composite.dismissLastExportStatus()
+                        workspace.objectWillChange.send()
+                    }
+                    .accessibilityIdentifier("lutty.export.queue.composite.dismiss")
+                }
                 LuttyBanner(severity: .warning, message: error)
                     .accessibilityIdentifier("lutty.export.queue.composite.error")
+                LuttyIconButton(
+                    title: "Retry Export",
+                    systemImage: "arrow.clockwise",
+                    detail: "Run the Composite video export again.",
+                    showsTitle: true
+                ) {
+                    workspace.exportCurrentProject()
+                }
+                .accessibilityIdentifier("lutty.export.queue.composite.retry")
             } else if let url = composite.lastExportURL {
                 let shareable = ShareButton.shareableOutputs(finished: true, outputs: [url])
                 let hasOutput = !shareable.isEmpty
@@ -321,6 +351,16 @@ private struct UnifiedCompositeQueueRow: View {
                         .font(LuttyTheme.bodyFont.weight(.semibold))
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    LuttyIconButton(
+                        title: "Dismiss",
+                        systemImage: "xmark",
+                        detail: "Remove this Composite export from the queue list."
+                    ) {
+                        composite.dismissLastExportStatus()
+                        workspace.objectWillChange.send()
+                    }
+                    .accessibilityIdentifier("lutty.export.queue.composite.dismiss")
                 }
                 Text(statusLine)
                     .font(LuttyTheme.secondaryFont)
@@ -351,14 +391,14 @@ private struct UnifiedCompositeQueueRow: View {
 
                 if hasCompositeNotes {
                     LuttyIconButton(
-                        title: "Copy Caption",
+                        title: "Copy Description",
                         systemImage: "doc.on.doc",
                         detail: "Copy the Composite description and chapter timestamps to the clipboard.",
                         showsTitle: true
                     ) {
                         _ = workspace.copyProjectPostNotesToPasteboard(for: .composite)
                     }
-                    .accessibilityIdentifier("lutty.export.queue.composite.copyCaption")
+                    .accessibilityIdentifier("lutty.export.queue.composite.copyDescription")
                 }
             }
         }

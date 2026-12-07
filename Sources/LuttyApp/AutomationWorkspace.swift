@@ -1115,6 +1115,11 @@ final class AutomationWorkspace: ObservableObject {
         invalidateDraftDryRunIfNeeded()
     }
 
+    /// Clears the workflow graph undo stack and transient graph session state on project teardown (Plan 103 §5.2).
+    func resetGraphUndoStack() {
+        resetGraphSessionState(clearDryRun: true)
+    }
+
     private func resetGraphSessionState(clearDryRun: Bool) {
         graphUndo.clear()
         graphError = nil

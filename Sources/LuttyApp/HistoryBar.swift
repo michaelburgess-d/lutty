@@ -133,7 +133,12 @@ struct HistoryStatusItem: View {
         } else {
             parts.append("Redo\(redoKey)")
         }
-        return parts.joined(separator: " · ") + ". Click to browse edit history."
+        let browseHint: String = switch activeProjectKind {
+        case .reel: "Click to browse Reel and source media history."
+        case .composite: "Click to browse Composite and source media history."
+        case .mediaEdit, .stream, nil: "Click to browse edit history."
+        }
+        return parts.joined(separator: " · ") + ". \(browseHint)"
     }
 
     /// The `EditScope` the picker selection hands to `EditHistory`: a per-tab scope filters by tab, All Edits and
@@ -193,7 +198,7 @@ struct HistoryStatusItem: View {
             selection: $navigation.domain,
             choices: [
                 .init(.project, projectLabel),
-                .init(.currentClip, "Current Clip"),
+                .init(.currentClip, "Source Media"),
             ],
             showsTitle: true,
             detail: { choice in
@@ -203,7 +208,7 @@ struct HistoryStatusItem: View {
                         ? "View and undo or redo Reel order, style and option changes."
                         : "View and undo or redo Composite scene, layout, audio and output changes."
                 case .currentClip:
-                    "View and undo or redo colour, picture, audio, text and timeline edits on source clips."
+                    "View and undo or redo colour, picture, audio, text and timeline edits on source media."
                 }
             }
         )
@@ -374,7 +379,7 @@ struct HistoryStatusItem: View {
     }
 }
 
-/// Composition-domain history view inside the History popover for `.reel` projects (Plan 103.4).
+/// Composition-domain history view inside the History popover for `.reel` projects (Plan 103.4, `HCI-B18`).
 private struct ReelDomainHistoryView: View {
     @ObservedObject var unify: UnifyWorkspace
     @ObservedObject var workspace: Workspace
@@ -383,6 +388,9 @@ private struct ReelDomainHistoryView: View {
         let undoTitle = workspace.formattedDomainHistoryTitle(for: .undo, document: .reel, rawTitle: unify.undoTitle)
         let redoTitle = workspace.formattedDomainHistoryTitle(for: .redo, document: .reel, rawTitle: unify.redoTitle)
         let labels = unify.undoLabels
+        let redoLabel = unify.canRedo
+            ? (unify.redoTitle.map { Workspace.strippingHistoryPrefix($0, direction: .redo) } ?? "Reel Change")
+            : nil
 
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(spacing: 6) {
@@ -417,59 +425,101 @@ private struct ReelDomainHistoryView: View {
                 .accessibilityIdentifier("lutty.history.reel.redo")
             }
 
-            if unify.canUndo {
-                Text("Next: \(undoTitle)")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(2)
-            }
-            if unify.canRedo {
-                Text("Next: \(redoTitle)")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(2)
-            }
-
-            if labels.isEmpty {
-                Text("No Reel changes to undo.")
+            if labels.isEmpty && redoLabel == nil {
+                Text("No Reel changes yet.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .frame(maxWidth: .infinity, minHeight: 102)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(labels.enumerated()), id: \.offset) { index, label in
-                            HStack(spacing: 6) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(label)
-                                        .font(LuttyTheme.secondaryFont.weight(index == 0 ? .semibold : .regular))
-                                        .foregroundStyle(LuttyTheme.primary)
-                                        .lineLimit(1)
-                                    Text(index == 0 ? "Reel · Next Undo" : "Reel")
+                        if let redoLabel {
+                            Button {
+                                workspace.performReelHistory(.redo, steps: 1)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.uturn.forward")
                                         .font(LuttyTheme.captionFont)
                                         .foregroundStyle(LuttyTheme.secondary)
-                                        .lineLimit(1)
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(redoLabel)
+                                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                                            .foregroundStyle(LuttyTheme.primary)
+                                            .lineLimit(1)
+                                        Text("Reel · Next Redo")
+                                            .font(LuttyTheme.captionFont)
+                                            .foregroundStyle(LuttyTheme.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
                                 }
-                                Spacer(minLength: 4)
+                                .padding(LuttyTheme.rowSpacing)
+                                .frame(minHeight: 24)
+                                .background {
+                                    LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius)
+                                }
+                                .contentShape(Rectangle())
                             }
-                            .padding(LuttyTheme.rowSpacing)
-                            .background {
-                                LuttyTheme.optionSurface(selected: index == 0, cornerRadius: LuttyTheme.fieldCornerRadius)
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Redo Reel: \(redoLabel)")
+                            .accessibilityIdentifier("lutty.history.reel.redoEntry.0")
+                            .optionTooltip("Redo \(redoLabel)", detail: "Click to redo this Reel change.")
+                        }
+
+                        ForEach(Array(labels.enumerated()), id: \.offset) { index, label in
+                            let stepCount = index + 1
+                            let subtitle = index == 0
+                                ? "Reel · Next Undo"
+                                : "Reel · Undo \(stepCount) steps"
+                            let detail = index == 0
+                                ? "Click to undo \(label)."
+                                : "Click to undo \(stepCount) Reel changes back through \(label)."
+                            Button {
+                                workspace.performReelHistory(.undo, steps: stepCount)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.uturn.backward")
+                                        .font(LuttyTheme.captionFont)
+                                        .foregroundStyle(index == 0 ? LuttyTheme.accent : LuttyTheme.secondary)
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(label)
+                                            .font(LuttyTheme.secondaryFont.weight(index == 0 ? .semibold : .regular))
+                                            .foregroundStyle(LuttyTheme.primary)
+                                            .lineLimit(1)
+                                        Text(subtitle)
+                                            .font(LuttyTheme.captionFont)
+                                            .foregroundStyle(LuttyTheme.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(LuttyTheme.rowSpacing)
+                                .frame(minHeight: 24)
+                                .background {
+                                    LuttyTheme.optionSurface(selected: index == 0, cornerRadius: LuttyTheme.fieldCornerRadius)
+                                }
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(label), \(subtitle)")
+                            .accessibilityIdentifier("lutty.history.reel.undoEntry.\(index)")
+                            .optionTooltip("Undo \(label)", detail: detail)
                         }
                     }
                 }
                 .frame(maxHeight: 220)
             }
 
-            Text("Source clip edits are listed under Current Clip.")
+            Text("Source media edits are listed under Source Media.")
                 .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.secondary)
         }
     }
 }
 
-/// Composition-domain history view inside the History popover for `.composite` projects (Plan 103.4).
+/// Composition-domain history view inside the History popover for `.composite` projects (Plan 103.4, `HCI-B18`).
 private struct CompositeDomainHistoryView: View {
     @ObservedObject var composite: CompositeWorkspace
     @ObservedObject var workspace: Workspace
@@ -477,6 +527,8 @@ private struct CompositeDomainHistoryView: View {
     var body: some View {
         let undoTitle = workspace.formattedDomainHistoryTitle(for: .undo, document: .composite, rawTitle: composite.undoTitle)
         let redoTitle = workspace.formattedDomainHistoryTitle(for: .redo, document: .composite, rawTitle: composite.redoTitle)
+        let undoLabels = composite.undoLabels
+        let redoLabels = composite.redoLabels
 
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(spacing: 6) {
@@ -511,49 +563,101 @@ private struct CompositeDomainHistoryView: View {
                 .accessibilityIdentifier("lutty.history.composite.redo")
             }
 
-            if !composite.canUndo && !composite.canRedo {
+            if undoLabels.isEmpty && redoLabels.isEmpty {
                 Text("No Composite changes yet.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .frame(maxWidth: .infinity, minHeight: 102)
             } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    if composite.canUndo {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(undoTitle)
-                                .font(LuttyTheme.secondaryFont.weight(.semibold))
-                                .foregroundStyle(LuttyTheme.primary)
-                                .lineLimit(2)
-                            Text("Composite · Next Undo")
-                                .font(LuttyTheme.captionFont)
-                                .foregroundStyle(LuttyTheme.secondary)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(redoLabels.enumerated()), id: \.offset) { index, label in
+                            let stepCount = index + 1
+                            let subtitle = index == 0
+                                ? "Composite · Next Redo"
+                                : "Composite · Redo \(stepCount) steps"
+                            let detail = index == 0
+                                ? "Click to redo \(label)."
+                                : "Click to redo \(stepCount) Composite changes forward through \(label)."
+                            Button {
+                                workspace.performCompositeHistory(.redo, steps: stepCount)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.uturn.forward")
+                                        .font(LuttyTheme.captionFont)
+                                        .foregroundStyle(LuttyTheme.secondary)
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(label)
+                                            .font(LuttyTheme.secondaryFont.weight(index == 0 ? .medium : .regular))
+                                            .foregroundStyle(LuttyTheme.primary)
+                                            .lineLimit(1)
+                                        Text(subtitle)
+                                            .font(LuttyTheme.captionFont)
+                                            .foregroundStyle(LuttyTheme.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(LuttyTheme.rowSpacing)
+                                .frame(minHeight: 24)
+                                .background {
+                                    LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Redo Composite: \(label), \(subtitle)")
+                            .accessibilityIdentifier("lutty.history.composite.redoEntry.\(index)")
+                            .optionTooltip("Redo \(label)", detail: detail)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(LuttyTheme.rowSpacing)
-                        .background {
-                            LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius)
-                        }
-                    }
-                    if composite.canRedo {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(redoTitle)
-                                .font(LuttyTheme.secondaryFont.weight(.medium))
-                                .foregroundStyle(LuttyTheme.primary)
-                                .lineLimit(2)
-                            Text("Composite · Next Redo")
-                                .font(LuttyTheme.captionFont)
-                                .foregroundStyle(LuttyTheme.secondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(LuttyTheme.rowSpacing)
-                        .background {
-                            LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius)
+
+                        ForEach(Array(undoLabels.enumerated()), id: \.offset) { index, label in
+                            let stepCount = index + 1
+                            let subtitle = index == 0
+                                ? "Composite · Next Undo"
+                                : "Composite · Undo \(stepCount) steps"
+                            let detail = index == 0
+                                ? "Click to undo \(label)."
+                                : "Click to undo \(stepCount) Composite changes back through \(label)."
+                            Button {
+                                workspace.performCompositeHistory(.undo, steps: stepCount)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.uturn.backward")
+                                        .font(LuttyTheme.captionFont)
+                                        .foregroundStyle(index == 0 ? LuttyTheme.accent : LuttyTheme.secondary)
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(label)
+                                            .font(LuttyTheme.secondaryFont.weight(index == 0 ? .semibold : .regular))
+                                            .foregroundStyle(LuttyTheme.primary)
+                                            .lineLimit(1)
+                                        Text(subtitle)
+                                            .font(LuttyTheme.captionFont)
+                                            .foregroundStyle(LuttyTheme.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(LuttyTheme.rowSpacing)
+                                .frame(minHeight: 24)
+                                .background {
+                                    LuttyTheme.optionSurface(selected: index == 0, cornerRadius: LuttyTheme.fieldCornerRadius)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(label), \(subtitle)")
+                            .accessibilityIdentifier("lutty.history.composite.undoEntry.\(index)")
+                            .optionTooltip("Undo \(label)", detail: detail)
                         }
                     }
                 }
+                .frame(maxHeight: 220)
             }
 
-            Text("Source clip edits are listed under Current Clip.")
+            Text("Source media edits are listed under Source Media.")
                 .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.secondary)
         }
@@ -583,7 +687,7 @@ private struct ReelHistoryTrigger: View {
         let redo = unify.canRedo
             ? "\(workspace.formattedDomainHistoryTitle(for: .redo, document: .reel, rawTitle: unify.redoTitle))\(redoKey)"
             : "Redo\(redoKey)"
-        return "\(undo) · \(redo). Click to browse Reel and clip history."
+        return "\(undo) · \(redo). Click to browse Reel and source media history."
     }
 }
 
@@ -636,7 +740,7 @@ private struct CompositeHistoryTrigger: View {
         let redo = composite.canRedo
             ? "\(workspace.formattedDomainHistoryTitle(for: .redo, document: .composite, rawTitle: composite.redoTitle))\(redoKey)"
             : "Redo\(redoKey)"
-        return "\(undo) · \(redo). Click to browse Composite and clip history."
+        return "\(undo) · \(redo). Click to browse Composite and source media history."
     }
 }
 

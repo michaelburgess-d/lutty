@@ -179,8 +179,8 @@ final class CompositeWorkspace: ObservableObject {
     @Published private(set) var isProbingSources = false
     @Published private(set) var isExporting = false
     @Published private(set) var exportProgress: Double = 0
-    @Published private(set) var lastExportURL: URL?
-    @Published private(set) var exportError: String?
+    @Published var lastExportURL: URL?
+    @Published var exportError: String?
     @Published private(set) var notice: String?
     @Published private(set) var thumbnailRevision = 0
 
@@ -206,6 +206,10 @@ final class CompositeWorkspace: ObservableObject {
     @Published private(set) var canRedo = false
     @Published private(set) var undoTitle: String?
     @Published private(set) var redoTitle: String?
+    /// Labels of steps available to undo, most recent first (`HCI-B18`).
+    @Published private(set) var undoLabels: [String] = []
+    /// Labels of steps available to redo, most recent first (`HCI-B18`).
+    @Published private(set) var redoLabels: [String] = []
 
     // UX-247: Fix in Editor round-trip context (Batch 2 CanvasModeBar return pill hook)
     @Published var activeEditorReturnContext: CompositeEditorReturnContext?
@@ -232,6 +236,8 @@ final class CompositeWorkspace: ObservableObject {
     }
 
     private var history = BoundedSnapshotHistory<HistorySnapshot>(maxDepth: 100)
+    private var undoLabelStack: [String] = []
+    private var redoLabelStack: [String] = []
     private var studioDragBaselineProject: CompositeProject?
 
     private var playbackCancellables: Set<AnyCancellable> = []
@@ -243,6 +249,7 @@ final class CompositeWorkspace: ObservableObject {
         didSet { teardownBag.track("export", task: exportTask) }
     }
     private var exportJobID: UUID?
+    private var exportGeneration: UInt64 = 0
     private var regionDetectionTask: Task<Void, Never>? {
         didSet { teardownBag.track("regionDetection", task: regionDetectionTask) }
     }
@@ -413,23 +420,66 @@ final class CompositeWorkspace: ObservableObject {
     }
 
     func undo() {
-        guard let entry = history.undo(current: currentHistorySnapshot) else { return }
-        project = entry.snapshot.project
-        selectedSceneID = entry.snapshot.selectedSceneID
-        selectedSourceID = entry.snapshot.selectedSourceID
+        undo(steps: 1)
+    }
+
+    func undo(steps: Int) {
+        guard steps > 0 else { return }
+        var lastEntry: BoundedSnapshotHistory<HistorySnapshot>.Entry?
+        var applied = 0
+        for _ in 0..<steps {
+            guard let entry = history.undo(current: currentHistorySnapshot) else { break }
+            if !undoLabelStack.isEmpty { undoLabelStack.removeLast() }
+            redoLabelStack.append(entry.title)
+            if redoLabelStack.count > history.maxDepth {
+                redoLabelStack.removeFirst(redoLabelStack.count - history.maxDepth)
+            }
+            project = entry.snapshot.project
+            selectedSceneID = entry.snapshot.selectedSceneID
+            selectedSourceID = entry.snapshot.selectedSourceID
+            lastEntry = entry
+            applied += 1
+        }
+        guard let lastEntry else { return }
         syncHistoryFlags()
         replan(notifyPersistence: true)
-        notice = "Undid \(entry.title)."
+        notice = applied == 1 ? "Undid \(lastEntry.title)." : "Undid \(applied) Composite changes."
     }
 
     func redo() {
-        guard let entry = history.redo(current: currentHistorySnapshot) else { return }
-        project = entry.snapshot.project
-        selectedSceneID = entry.snapshot.selectedSceneID
-        selectedSourceID = entry.snapshot.selectedSourceID
+        redo(steps: 1)
+    }
+
+    func redo(steps: Int) {
+        guard steps > 0 else { return }
+        var lastEntry: BoundedSnapshotHistory<HistorySnapshot>.Entry?
+        var applied = 0
+        for _ in 0..<steps {
+            guard let entry = history.redo(current: currentHistorySnapshot) else { break }
+            if !redoLabelStack.isEmpty { redoLabelStack.removeLast() }
+            undoLabelStack.append(entry.title)
+            if undoLabelStack.count > history.maxDepth {
+                undoLabelStack.removeFirst(undoLabelStack.count - history.maxDepth)
+            }
+            project = entry.snapshot.project
+            selectedSceneID = entry.snapshot.selectedSceneID
+            selectedSourceID = entry.snapshot.selectedSourceID
+            lastEntry = entry
+            applied += 1
+        }
+        guard let lastEntry else { return }
         syncHistoryFlags()
         replan(notifyPersistence: true)
-        notice = "Redid \(entry.title)."
+        notice = applied == 1 ? "Redid \(lastEntry.title)." : "Redid \(applied) Composite changes."
+    }
+
+    private func recordHistorySnapshot(_ snapshot: HistorySnapshot, title: String) {
+        history.record(snapshot, title: title)
+        undoLabelStack.append(title)
+        if undoLabelStack.count > history.maxDepth {
+            undoLabelStack.removeFirst(undoLabelStack.count - history.maxDepth)
+        }
+        redoLabelStack.removeAll()
     }
 
     private func commit(_ label: String, _ mutate: (inout CompositeProject) -> Void) {
@@ -437,7 +487,7 @@ final class CompositeWorkspace: ObservableObject {
         mutate(&next)
         guard next != project else { return }
 
-        history.record(currentHistorySnapshot, title: label)
+        recordHistorySnapshot(currentHistorySnapshot, title: label)
         project = next
         repairSelection()
         syncHistoryFlags()
@@ -449,6 +499,40 @@ final class CompositeWorkspace: ObservableObject {
         canRedo = history.canRedo
         undoTitle = history.undoMenuTitle
         redoTitle = history.redoMenuTitle
+        undoLabels = Array(undoLabelStack.reversed())
+        redoLabels = Array(redoLabelStack.reversed())
+    }
+
+    /// Clears transient export receipts, errors, notices, suggestions, and undo history on project switch (`HCI-B5`).
+    func resetForProjectSwitch() {
+        exportGeneration &+= 1
+        cancelExport()
+        isExporting = false
+        exportTask = nil
+        exportJobID = nil
+        cancelRegionEditing()
+        if isEditingFocusRegion { cancelFocusRegionEditing() }
+        pause()
+        lastExportURL = nil
+        exportError = nil
+        notice = nil
+        exportProgress = 0
+        planError = nil
+        suggestedRoleSourceIDs = []
+        audioSyncOutcomes = [:]
+        suggestedScenes = []
+        activeEditorReturnContext = nil
+        pendingFixInEditorRequest = nil
+        history.clear()
+        undoLabelStack.removeAll()
+        redoLabelStack.removeAll()
+        syncHistoryFlags()
+    }
+
+    /// Dismisses the finished or failed Composite export status row from the unified export queue (`HCI-B12`).
+    func dismissLastExportStatus() {
+        lastExportURL = nil
+        exportError = nil
     }
 
     private func repairSelection() {
@@ -549,7 +633,7 @@ final class CompositeWorkspace: ObservableObject {
         }
         guard next != baseline else { return }
 
-        history.record(
+        recordHistorySnapshot(
             HistorySnapshot(
                 project: baseline,
                 selectedSceneID: selectedSceneID,
@@ -882,6 +966,8 @@ final class CompositeWorkspace: ObservableObject {
         pause()
         loadedProjectDirectory = nil
         history.clear()
+        undoLabelStack.removeAll()
+        redoLabelStack.removeAll()
         syncHistoryFlags()
         project = saved
         repairSelection()
@@ -2190,6 +2276,8 @@ final class CompositeWorkspace: ObservableObject {
         let effectiveBase = baseDirectoryOverride ?? baseDirectory
         let context = tokenContext
 
+        exportGeneration &+= 1
+        let generation = exportGeneration
         isExporting = true
         exportProgress = 0
         exportError = nil
@@ -2212,7 +2300,8 @@ final class CompositeWorkspace: ObservableObject {
                                 fraction: fraction,
                                 detail: "\(Int((fraction * 100).rounded()))%"
                             )
-                            if let self, abs(fraction - self.exportProgress) >= 0.005 || fraction >= 1.0 {
+                            if let self, self.exportGeneration == generation,
+                               abs(fraction - self.exportProgress) >= 0.005 || fraction >= 1.0 {
                                 self.exportProgress = fraction
                             }
                         }
@@ -2234,7 +2323,7 @@ final class CompositeWorkspace: ObservableObject {
             } onCancel: {
                 work.cancel()
             }
-            guard let self else { return }
+            guard let self, self.exportGeneration == generation else { return }
             self.isExporting = false
             self.exportTask = nil
             self.exportJobID = nil
