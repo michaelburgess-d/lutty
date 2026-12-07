@@ -559,7 +559,7 @@ struct ObjectTrackTests {
         // Vision behaviour on synthetic images is environment-dependent: assert only no throw, validity, and cap.
         let detections = try await engine.detect(in: image, at: 0.5)
         #expect(detections.count <= ObjectDetectionEngine.maximumDetections)
-        #expect(detections.allSatisfy(\.isValid))
+        #expect(detections.allSatisfy { $0.isValid })
 
         let probeObject = DetectedObject(
             label: "Object 1",
@@ -701,6 +701,35 @@ struct ObjectTrackTests {
         #expect(fallback.matte.modelID == ObjectDetectionEngine.fallbackModelID)
         #expect(fallback.matte.image.width == 64)
         #expect(fallback.matte.image.height == 36)
+    }
+
+    // MARK: (j) SmartMaskResolver.detectObjects on a tiny generated still file
+
+    @Test func resolverDetectObjectsReturnsValidResultsWithMonotoneConfidenceFilter() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-object-detect-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let image = try Self.makeSyntheticImage(width: 64, height: 36)
+        let fileURL = dir.appending(path: "still.png")
+        try SmartMaskResolver.encodePNG(image).write(to: fileURL)
+
+        let resolver = SmartMaskResolver(cache: nil, objectDetectionEngine: ObjectDetectionEngine())
+        let all = try await resolver.detectObjects(source: fileURL, grade: Grade(), sourceTime: nil, minConfidence: 0)
+        let mid = try await resolver.detectObjects(source: fileURL, grade: Grade(), sourceTime: nil, minConfidence: 0.5)
+        let high = try await resolver.detectObjects(source: fileURL, grade: Grade(), sourceTime: nil, minConfidence: 0.99)
+        let aboveOne = try await resolver.detectObjects(source: fileURL, grade: Grade(), sourceTime: nil, minConfidence: 1.01)
+
+        #expect(all.count <= ObjectDetectionEngine.maximumDetections)
+        #expect(all.allSatisfy { $0.isValid })
+        #expect(all.allSatisfy { $0.sourceTime == nil })
+        #expect(mid.allSatisfy { $0.isValid && $0.confidence >= 0.5 })
+        #expect(high.allSatisfy { $0.isValid && $0.confidence >= 0.99 })
+        #expect(aboveOne.isEmpty)
+        #expect(all.count >= mid.count)
+        #expect(mid.count >= high.count)
+        #expect(high.count >= aboveOne.count)
     }
 
     // MARK: - Synthetic Test Fixtures

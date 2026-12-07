@@ -51,6 +51,31 @@ public actor SmartMaskResolver {
         imageIOProvider.availableMattes(for: source)
     }
 
+    /// Runs on-device single-frame object detection on the canonical neutral-rendered analysis frame
+    /// (`<= 1024 px` long edge) and returns detected objects ordered by area descending with
+    /// `confidence >= minConfidence`.
+    public func detectObjects(
+        source: URL,
+        grade: Grade,
+        sourceTime: Double? = nil,
+        minConfidence: Double = 0
+    ) async throws -> [DetectedObject] {
+        try Task.checkCancellation()
+        let isVideo = GradeEngine.isVideo(source)
+        let inputProfile = grade.input.supported(for: source)
+        let input = try await Self.analysisInput(
+            source: source,
+            isVideo: isVideo,
+            input: inputProfile,
+            lensCorrection: grade.geometry.rawLensCorrection,
+            frameTime: isVideo ? (sourceTime ?? 0) : nil
+        )
+        try Task.checkCancellation()
+        let detections = try await objectDetectionEngine.detect(in: input.image, at: input.frameTime)
+        let threshold = minConfidence.isFinite ? max(0.0, minConfidence) : 0.0
+        return detections.filter { $0.confidence >= threshold }
+    }
+
     /// Runs lightweight SAM 2.1 hover preview at `hoverPoint` (normalized `[0, 1]^2`, top-left origin),
     /// reusing the cached `ImageEncoder` embedding for the current frame.
     package func previewClickMatte(

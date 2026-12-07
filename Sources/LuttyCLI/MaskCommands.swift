@@ -5,8 +5,10 @@ import Foundation
 import LuttyCore
 
 enum MaskCommands {
+    private static let objectDetectionModelID = "apple.vision.foreground-instance-mask"
+    private static let seedPointBoxSize = 0.5
     private static let settableKinds = [
-        "whole", "subject", "person", "click", "depth", "brush",
+        "whole", "subject", "person", "click", "object", "depth", "brush",
         SmartMaskKind.cameraHair.rawValue,
         SmartMaskKind.cameraSkin.rawValue,
         SmartMaskKind.cameraSky.rawValue,
@@ -16,6 +18,19 @@ enum MaskCommands {
         let file = try state.item(command["file"])
         let source = URL(fileURLWithPath: file)
         var decision = state.decision(file)
+        let resolver = SmartMaskResolver.override ?? .live
+
+        if command.command.id == "mask objects" {
+            return try await runObjects(
+                command,
+                file: file,
+                source: source,
+                decision: decision,
+                state: state,
+                resolver: resolver
+            )
+        }
+
         let original = decision.styleLayers ?? []
         var layers = original
 
@@ -23,7 +38,6 @@ enum MaskCommands {
             throw CLIError.usage("Specify a style layer with --layer ID|INDEX.")
         }
         let layerIndex = try resolveLayerIndex(layerRaw, in: layers)
-        let resolver = SmartMaskResolver.override ?? .live
 
         switch command.command.id {
         case "mask status":
@@ -67,6 +81,9 @@ enum MaskCommands {
                 if let depthRange = config.depthRange {
                     result["depthRange"] = try json(depthRange)
                 }
+                if let objectTrack = config.objectTrack {
+                    result["objectTrack"] = objectTrackSummary(objectTrack)
+                }
                 return (result, nil)
             }
             let result: [String: Any] = [
@@ -103,19 +120,27 @@ enum MaskCommands {
 
         case "mask set":
             guard let kindRaw = command["kind"] else {
-                throw CLIError.usage("Specify a mask kind with --kind whole|subject|person|click|depth|brush|hair|skin|sky.")
+                throw CLIError.usage("Specify a mask kind with --kind whole|subject|person|click|object|depth|brush|hair|skin|sky.")
             }
             let kind = try command.choice(kindRaw, from: settableKinds, label: "kind")
 
             let invert = command["invert"] != nil
             let isSmart = kind != "whole" && kind != "brush"
-            let hasPromptArgs = !command.values("point").isEmpty || command["points"] != nil || command["box"] != nil
+            let hasPointArgs = !command.values("point").isEmpty || command["points"] != nil
+            let hasBoxArg = command["box"] != nil
+            let hasObjectArgs = command["object"] != nil || command["seed-point"] != nil || command["name"] != nil
             let hasDepthArgs = command["near"] != nil || command["far"] != nil || command["falloff"] != nil
             if command["person"] != nil && kind != "person" {
                 throw CLIError.usage("--person applies only to person masks.")
             }
-            if hasPromptArgs && kind != "click" {
-                throw CLIError.usage("--point, --points, and --box apply only to click masks.")
+            if hasPointArgs && kind != "click" {
+                throw CLIError.usage("--point and --points apply only to click masks.")
+            }
+            if hasBoxArg && kind != "click" && kind != "object" {
+                throw CLIError.usage("--box applies only to click and object masks.")
+            }
+            if hasObjectArgs && kind != "object" {
+                throw CLIError.usage("--object, --seed-point, and --name apply only to object masks.")
             }
             if hasDepthArgs && kind != "depth" {
                 throw CLIError.usage("--near, --far, and --falloff apply only to depth masks.")
@@ -192,14 +217,32 @@ enum MaskCommands {
             } ?? 0.0
             let fineEdges = try command["fine-edges"].map { try parseCLIBool($0, option: "fine-edges", command: command) } ?? false
 
-            let sourceTime = try await state.resolveSourceTime(command: command, source: source, file: file,
-                                                               decision: decision)
-            let prompts = try parsePrompts(command: command, sourceTime: sourceTime)
-            if kind == "click" && prompts.isEmpty {
-                throw CLIError.usage("Click masks require at least one --point X,Y,+|-, --points LIST, or --box X,Y,W,H.")
+            let smartKind = SmartMaskKind(rawValue: kind)
+            if smartKind == .object {
+                let seedCount = [command["object"], command["box"], command["seed-point"]].compactMap { $0 }.count
+                guard seedCount == 1 else {
+                    throw CLIError.usage("Object masks require exactly one seed: --object INDEX, --box X,Y,W,H, or --seed-point X,Y.")
+                }
+                if let rawName = command["name"] {
+                    let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, trimmed.utf8.count <= ObjectTrackRef.maximumTextUTF8Bytes else {
+                        throw CLIError.usage("--name must be non-empty and at most \(ObjectTrackRef.maximumTextUTF8Bytes) UTF-8 bytes.")
+                    }
+                }
             }
 
-            let smartKind = SmartMaskKind(rawValue: kind)
+            let sourceTime = try await state.resolveSourceTime(command: command, source: source, file: file,
+                                                               decision: decision)
+            let prompts: [SmartMaskPrompt]
+            if smartKind == .click {
+                prompts = try parsePrompts(command: command, sourceTime: sourceTime)
+                if prompts.isEmpty {
+                    throw CLIError.usage("Click masks require at least one --point X,Y,+|-, --points LIST, or --box X,Y,W,H.")
+                }
+            } else {
+                prompts = []
+            }
+
             let depthRange: DepthMaskRange?
             if smartKind == .depth {
                 let defaults = layers[layerIndex].smartMask?.depthRange ?? DepthMaskRange()
@@ -214,20 +257,43 @@ enum MaskCommands {
             } else {
                 depthRange = nil
             }
+
+            let grade = try decision.grade(library: state.styleURLs)
+            let objectTrack: ObjectTrackRef?
+            if smartKind == .object {
+                objectTrack = try await buildObjectTrack(
+                    command: command,
+                    resolver: resolver,
+                    source: source,
+                    grade: grade,
+                    sourceTime: sourceTime
+                )
+            } else {
+                objectTrack = nil
+            }
+
             let config = SmartMaskConfig(
                 kind: smartKind,
                 instances: instances,
                 sourceTime: sourceTime,
                 refinement: SmartMaskRefinement(invert: invert, feather: feather, expand: expand, fineEdges: fineEdges),
                 prompts: prompts,
-                depthRange: depthRange
+                depthRange: depthRange,
+                objectTrack: objectTrack
             )
-            SmartMaskEditing.apply(config, to: &layers[layerIndex])
-            do { try SmartMaskEditing.validate(layers[layerIndex]) }
+            var probeLayer = layers[layerIndex]
+            SmartMaskEditing.apply(config, to: &probeLayer)
+            do { try SmartMaskEditing.validate(probeLayer) }
             catch { throw CLIError.usage(error.localizedDescription) }
 
-            let grade = try decision.grade(library: state.styleURLs)
             let (matte, cacheHit) = try await resolveMatte(resolver: resolver, config: config, source: source, grade: grade)
+            if smartKind == .object && matte.isEmpty {
+                throw CLIError.failed(
+                    "E_ANALYSIS_EMPTY",
+                    "Object seed segmented to an empty matte. Try Sticky Object brush, Click mask, or a different seed/frame."
+                )
+            }
+            layers[layerIndex] = probeLayer
             let elapsed = elapsedMilliseconds(since: start)
             let layer = layers[layerIndex]
             var result: [String: Any] = [
@@ -247,6 +313,9 @@ enum MaskCommands {
             ]
             if let depthRange {
                 result["depthRange"] = try json(depthRange)
+            }
+            if let objectTrack {
+                result["objectTrack"] = objectTrackSummary(objectTrack)
             }
             guard original != layers else { return (result, nil) }
             decision.styleLayers = layers
@@ -577,6 +646,187 @@ enum MaskCommands {
         }
     }
 
+    private static func runObjects(
+        _ command: Invocation,
+        file: String,
+        source: URL,
+        decision: Decision,
+        state: WorkspaceState,
+        resolver: SmartMaskResolver
+    ) async throws -> (Any, WorkspaceState?) {
+        if command["time"] != nil && !GradeEngine.isVideo(source) {
+            throw CLIError.usage("--time requires a video.")
+        }
+        let minConfidence = try command["min-confidence"].map {
+            try command.number($0, in: 0...1, label: "min-confidence")
+        } ?? 0.0
+        let sourceTime = try await state.resolveSourceTime(
+            command: command, source: source, file: file, decision: decision
+        )
+        let grade = try decision.grade(library: state.styleURLs)
+        let detected = try await resolver.detectObjects(
+            source: source,
+            grade: grade,
+            sourceTime: sourceTime,
+            minConfidence: minConfidence
+        )
+        let objectsJSON: [[String: Any]] = detected.enumerated().map { index, object in
+            [
+                "index": index,
+                "label": object.label,
+                "confidence": object.confidence,
+                "box": [
+                    "x": object.bounds.x,
+                    "y": object.bounds.y,
+                    "width": object.bounds.width,
+                    "height": object.bounds.height,
+                ],
+            ]
+        }
+        let resolvedTime: Any = (detected.first?.sourceTime ?? sourceTime).map { $0 as Any } ?? NSNull()
+        let result: [String: Any] = [
+            "file": file,
+            "time": resolvedTime,
+            "model": objectDetectionModelID,
+            "objects": objectsJSON,
+        ]
+        return (result, nil)
+    }
+
+    private static func buildObjectTrack(
+        command: Invocation,
+        resolver: SmartMaskResolver,
+        source: URL,
+        grade: Grade,
+        sourceTime: Double?
+    ) async throws -> ObjectTrackRef {
+        let keyframeTime = sourceTime ?? 0
+        let label: String
+        let box: ObjectBox
+        let keyframePrompts: [SmartMaskPrompt]
+
+        if let rawIndex = command["object"] {
+            guard let objectIndex = Int(rawIndex), objectIndex >= 0 else {
+                throw CLIError.usage("--object must be a non-negative integer index.")
+            }
+            let detected = try await resolver.detectObjects(
+                source: source,
+                grade: grade,
+                sourceTime: sourceTime,
+                minConfidence: 0
+            )
+            guard detected.indices.contains(objectIndex) else {
+                if detected.isEmpty {
+                    throw CLIError.failed(
+                        "E_OPERATION",
+                        "Object index \(objectIndex) is out of range (0 objects found). Try --box, --seed-point, or another frame."
+                    )
+                }
+                throw CLIError.failed(
+                    "E_OPERATION",
+                    "Object index \(objectIndex) is out of range (\(detected.count) object\(detected.count == 1 ? "" : "s") found; valid indices: 0...\(detected.count - 1))."
+                )
+            }
+            let chosen = detected[objectIndex]
+            label = chosen.label
+            box = chosen.bounds
+            keyframePrompts = [
+                SmartMaskPrompt(
+                    kind: .box(x: box.x, y: box.y, width: box.width, height: box.height),
+                    sourceTime: sourceTime
+                )
+            ]
+        } else if let rawBox = command["box"] {
+            box = try parseBox(rawBox)
+            label = "Object"
+            keyframePrompts = [
+                SmartMaskPrompt(
+                    kind: .box(x: box.x, y: box.y, width: box.width, height: box.height),
+                    sourceTime: sourceTime
+                )
+            ]
+        } else if let rawSeedPoint = command["seed-point"] {
+            let point = try parseSeedPoint(rawSeedPoint)
+            box = seedPointBox(aroundX: point.x, y: point.y)
+            label = "Object"
+            keyframePrompts = [
+                SmartMaskPrompt(
+                    kind: .point(x: point.x, y: point.y, positive: true),
+                    sourceTime: sourceTime
+                ),
+                SmartMaskPrompt(
+                    kind: .box(x: box.x, y: box.y, width: box.width, height: box.height),
+                    sourceTime: sourceTime
+                ),
+            ]
+        } else {
+            throw CLIError.usage("Object masks require exactly one seed: --object INDEX, --box X,Y,W,H, or --seed-point X,Y.")
+        }
+
+        let name = command["name"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? label
+        let keyframe = ObjectKeyframe(
+            sourceTime: keyframeTime,
+            seed: .detectedBox,
+            prompts: keyframePrompts,
+            bounds: box
+        )
+        return ObjectTrackRef(
+            trackID: UUID(),
+            name: name,
+            label: label,
+            keyframes: [keyframe],
+            scope: .segment
+        )
+    }
+
+    private static func objectTrackSummary(_ track: ObjectTrackRef) -> [String: Any] {
+        [
+            "name": track.name,
+            "label": track.label,
+            "trackID": track.trackID.uuidString,
+            "keyframes": track.keyframes.map(\.sourceTime),
+            "scope": track.scope.rawValue,
+        ]
+    }
+
+    private static func seedPointBox(aroundX x: Double, y: Double) -> ObjectBox {
+        let half = seedPointBoxSize * 0.5
+        let minX = max(0.0, x - half)
+        let maxX = min(1.0, x + half)
+        let minY = max(0.0, y - half)
+        let maxY = min(1.0, y + half)
+        return ObjectBox(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    private static func parseBox(_ rawBox: String) throws -> ObjectBox {
+        let parts = rawBox.split(separator: ",", omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        guard parts.count == 4,
+              let x = Double(parts[0]), let y = Double(parts[1]),
+              let w = Double(parts[2]), let h = Double(parts[3]) else {
+            throw CLIError.usage("--box takes X,Y,W,H normalized coordinates in 0...1.")
+        }
+        let box = ObjectBox(x: x, y: y, width: w, height: h)
+        guard box.isValid else {
+            throw CLIError.usage("--box coordinates must be within 0...1 with positive width and height inside frame.")
+        }
+        return box
+    }
+
+    private static func parseSeedPoint(_ raw: String) throws -> (x: Double, y: Double) {
+        let parts = raw.split(separator: ",", omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        guard parts.count == 2,
+              let x = Double(parts[0]), let y = Double(parts[1]),
+              x.isFinite, y.isFinite,
+              (0.0...1.0).contains(x), (0.0...1.0).contains(y) else {
+            throw CLIError.usage("--seed-point takes X,Y normalized coordinates in 0...1.")
+        }
+        return (x, y)
+    }
+
     private static func resolveMatte(
         resolver: SmartMaskResolver,
         config: SmartMaskConfig,
@@ -644,15 +894,11 @@ enum MaskCommands {
             }
         }
         if let rawBox = command["box"] {
-            let parts = rawBox.split(separator: ",", omittingEmptySubsequences: false).map {
-                $0.trimmingCharacters(in: .whitespaces)
-            }
-            guard parts.count == 4,
-                  let x = Double(parts[0]), let y = Double(parts[1]),
-                  let w = Double(parts[2]), let h = Double(parts[3]) else {
-                throw CLIError.usage("--box takes X,Y,W,H normalized coordinates in 0...1.")
-            }
-            let prompt = SmartMaskPrompt(kind: .box(x: x, y: y, width: w, height: h), sourceTime: sourceTime)
+            let box = try parseBox(rawBox)
+            let prompt = SmartMaskPrompt(
+                kind: .box(x: box.x, y: box.y, width: box.width, height: box.height),
+                sourceTime: sourceTime
+            )
             guard prompt.isValid else {
                 throw CLIError.usage("--box coordinates must be within 0...1 with positive width and height inside frame.")
             }
