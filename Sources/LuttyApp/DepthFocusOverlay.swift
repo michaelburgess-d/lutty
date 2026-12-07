@@ -3,8 +3,9 @@ import Combine
 import LuttyCore
 import SwiftUI
 
-/// Interactive viewer focus-picker overlay mounted inside `WorkspaceStage.previewCanvas` when on `.picture`,
-/// `Pick Focus` (`F`) is active, and no compare/reference/crop/retouch/brush session is active.
+/// Interactive viewer focus-picker overlay mounted inside `WorkspaceStage.previewCanvas` when on `.touchUp`
+/// (`Pick Focus` / `Cinematic Focus`) or `.looks` (`Depth Mask`), and no compare/reference/crop/retouch/brush
+/// session is active. The top-centre status pill is rendered by `CanvasModeBar`.
 ///
 /// Maps SwiftUI viewport pointer coordinates through `FrameTransformStack.viewportToNormalizedSource(_:topLeftOrigin: true)`
 /// with Retina drawable scaling (matching `SmartMaskOverlay.swift`), samples `DepthMap`, renders a circular focus
@@ -179,9 +180,6 @@ struct DepthFocusOverlay: View {
                                         ? "Cinematic focus picker overlay"
                                         : (isPickingMask ? "Depth mask picker overlay" : "Depth focus picker overlay"))
                     .accessibilityValue(accessibilitySummary(isPickingMask: isPickingMask, isPickingCinematic: isPickingCinematic))
-
-                    modeBarPill(isPickingMask: isPickingMask, isPickingCinematic: isPickingCinematic)
-                        .padding(.top, 10)
                 }
             }
             .onReceive(workspace.viewerRedraw) { _ in
@@ -192,62 +190,6 @@ struct DepthFocusOverlay: View {
                 workspace.clearDepthFocusHover()
             }
         }
-    }
-
-    private func modeBarPill(isPickingMask: Bool, isPickingCinematic: Bool) -> some View {
-        let text: String = if isPickingCinematic {
-            "Cinematic Focus: click a subject to focus from the playhead"
-        } else if let depth = session.hoverSampledDepth {
-            isPickingMask
-                ? "Picking Depth Mask · \(Int((depth * 100).rounded()))% — click to centre mask"
-                : "Picking Focus · \(Int((depth * 100).rounded()))% — click the subject"
-        } else if workspace.grade.depthMap == nil {
-            isPickingMask
-                ? "Picking Depth Mask — estimating depth…"
-                : "Picking Focus — estimating depth…"
-        } else {
-            isPickingMask
-                ? "Picking Depth Mask — click to centre mask"
-                : "Picking Focus — click the subject"
-        }
-        return HStack(spacing: 8) {
-            Image(systemName: isPickingCinematic ? "viewfinder.circle" : "scope")
-                .font(LuttyTheme.captionFont.weight(.semibold))
-                .foregroundStyle(LuttyTheme.accent)
-                .accessibilityHidden(true)
-            Text(text)
-                .font(LuttyTheme.secondaryFont.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.white)
-                .lineLimit(1)
-            Text("—")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(.white.opacity(0.6))
-                .accessibilityHidden(true)
-            Button("Done") {
-                if isPickingCinematic {
-                    workspace.endChoosingCinematicFocus()
-                } else if isPickingMask {
-                    workspace.endPickingDepthMask()
-                } else {
-                    workspace.endPickingDepthFocus()
-                }
-            }
-            .font(LuttyTheme.secondaryFont.weight(.semibold))
-            .foregroundStyle(LuttyTheme.accent)
-            .padding(.horizontal, 8)
-            .frame(minWidth: 24, minHeight: 24)
-            .background(.white.opacity(0.14), in: Capsule())
-            .buttonStyle(.plain)
-            Text("(Esc)")
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(.white.opacity(0.65))
-                .accessibilityHidden(true)
-        }
-        .padding(.leading, 12)
-        .padding(.trailing, 8)
-        .padding(.vertical, 5)
-        .background(.black.opacity(0.75), in: Capsule())
-        .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 1))
     }
 
     private func accessibilitySummary(isPickingMask: Bool, isPickingCinematic: Bool) -> String {

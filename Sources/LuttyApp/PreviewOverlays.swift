@@ -51,12 +51,20 @@ final class CanvasPlaybackGlyphNotifier: ObservableObject {
 /// None of these overlays ever render into Save Frame or Export.
 struct PreviewOverlays: ViewModifier {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var depthSession: DepthSession
+    @ObservedObject private var smartMaskSession: SmartMaskSession
     @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var fullscreenHint = FullscreenHintState()
     @ObservedObject private var playbackGlyph = CanvasPlaybackGlyphNotifier.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let inset: CGFloat = 9
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _depthSession = ObservedObject(wrappedValue: workspace.depthSession)
+        _smartMaskSession = ObservedObject(wrappedValue: workspace.smartMaskSession)
+    }
 
     /// Tracks both the `"Full Screen Preview — Esc to return"` hint (`UX-019`) and the ~2 s transient
     /// `"filename · style"` identity pill shown when switching files in Full Screen (`UX-031`).
@@ -185,6 +193,14 @@ struct PreviewOverlays: ViewModifier {
     /// Active tool mode > Compare (`Original` / `Before Styles`) > Full Screen identity/hint >
     /// Export preview (`Export preview · <Preset> · W × H · padded`) > Multi (`Multi · N files`).
     private func resolvedStagePill() -> CanvasModeBarModel? {
+        let _ = (
+            depthSession.isPickingFocus,
+            depthSession.hoverSampledDepth,
+            depthSession.depthMaskPickLayerID,
+            depthSession.cinematicFocus.isPickingSubject,
+            smartMaskSession.clickMaskEditing,
+            smartMaskSession.overlay
+        )
         let activeModeBar = workspace.canvasModeBarModel
         if let activeModeBar, !activeModeBar.isPassive {
             return activeModeBar
@@ -263,7 +279,7 @@ extension Workspace {
         if cropEditing {
             return "Finish the crop first — Apply or Esc"
         }
-        if retouchEditing && page == .picture && selection != nil {
+        if retouchEditing && page == .touchUp && selection != nil {
             return "Finish retouching first — Done or Esc"
         }
         if brushEditing {

@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
 enum Page: String, CaseIterable {
     case media = "Media"
     case looks = "Styles"
+    case touchUp = "TouchUp"
     case picture = "Picture"
     case audio = "Audio"
     case text = "Text"
@@ -29,6 +30,7 @@ enum Page: String, CaseIterable {
 
     var railPage: Page {
         switch self {
+        case .looks, .touchUp, .picture: .looks
         case .generation: .media
         case .automation: .batch
         case .updates: .help
@@ -39,6 +41,7 @@ enum Page: String, CaseIterable {
     var sectionPages: [Page] {
         switch railPage {
         case .media: [.media, .generation]
+        case .looks: [.looks, .touchUp, .picture]
         case .batch: [.batch, .automation]
         case .help: [.help, .updates]
         default: []
@@ -49,6 +52,8 @@ enum Page: String, CaseIterable {
     /// Keeps `rawValue` and `automationName` unchanged for CLI, Automation, and tests.
     var railLabel: String {
         switch self {
+        case .looks: "Styles"
+        case .picture: "Frame"
         case .unify: "Compose"
         default: rawValue
         }
@@ -73,6 +78,9 @@ enum Page: String, CaseIterable {
 
     var sectionTitle: String {
         switch self {
+        case .looks: "Look"
+        case .touchUp: "TouchUp"
+        case .picture: "Frame"
         case .generation: "AI"
         default: rawValue
         }
@@ -81,6 +89,9 @@ enum Page: String, CaseIterable {
     /// What VoiceOver reads for the title word. The short words say what they open.
     var accessibilityTitle: String {
         switch self {
+        case .looks: "Look, styles, masks and colour adjustments"
+        case .touchUp: "TouchUp, retouch and depth effects"
+        case .picture: "Frame, crop, perspective and stabilisation"
         case .generation: "AI, generate media"
         case .automation: "Workflows, record and run saved workflows"
         case .updates: "Updates, what is new in each release"
@@ -92,6 +103,7 @@ enum Page: String, CaseIterable {
         switch self {
         case .media: "photo.on.rectangle.angled"
         case .looks: "camera.filters"
+        case .touchUp: "bandage"
         case .picture: "crop"
         case .audio: "waveform"
         case .text: "textformat"
@@ -130,8 +142,9 @@ enum Page: String, CaseIterable {
     var detail: String {
         switch self {
         case .media: "Browse, filter, and cull photos and videos in the current folder."
-        case .looks: "Import, browse, and apply styles, layers, and colour adjustments to the current file."
-        case .picture: "Crop, straighten, retouch, and adjust depth or stabilisation on the current file."
+        case .looks: "Import, browse, and apply styles, local masks, and colour adjustments to the current file."
+        case .touchUp: "Retouch blemishes, dodge and burn, and add lens blur or atmospheric depth effects."
+        case .picture: "Crop, straighten, correct perspective and lens distortion, or stabilise the current file."
         case .audio: "Adjust stereo equaliser, levels, loudness normalisation, and voice clean-up on the current clip."
         case .text: "Add and style titles, captions, and watermarks on the current file."
         case .export: "Choose an output preset, framing, and destination to export the current file."
@@ -151,6 +164,7 @@ enum Page: String, CaseIterable {
     var railTooltipTitle: String {
         switch self {
         case .media: "Media, Cull & AI"
+        case .looks: "Styles (Look, TouchUp & Frame)"
         case .record: "Record (Capture & Stream)"
         case .unify: "Compose (Reel & Composite)"
         case .batch: "Batch & Workflows"
@@ -170,6 +184,13 @@ enum Page: String, CaseIterable {
             case 2: return "\(names[0]) & \(names[1])"
             default: return names.dropLast().joined(separator: ", ") + " & " + names[names.count - 1]
             }
+        case .looks:
+            let hasStyles = policy.isVisible(.styles)
+            let hasPicture = policy.isVisible(.picture)
+            if hasStyles && hasPicture { return "Styles (Look, TouchUp & Frame)" }
+            if hasStyles { return "Styles (Look)" }
+            if hasPicture { return "Styles (TouchUp & Frame)" }
+            return railTooltipTitle
         case .record:
             let hasCapture = policy.isVisible(.recordCapture)
             let hasStream = policy.isVisible(.recordStream)
@@ -201,6 +222,8 @@ enum Page: String, CaseIterable {
         switch self {
         case .media:
             "Browse, filter, and cull photos and videos in the current folder, or switch to AI to generate media."
+        case .looks:
+            "Apply styles, local masks, and colour adjustments (Look), retouch and add depth effects (TouchUp), or crop and stabilise (Frame)."
         case .record:
             "Capture camera, microphone, and screen recordings, or present live on Stream."
         case .unify:
@@ -229,6 +252,13 @@ enum Page: String, CaseIterable {
                 return "Browse and filter photos and videos in this project, or switch to AI to generate media."
             }
             return "Browse and organise backgrounds, slides, overlays, and takes in this project."
+        case .looks:
+            let hasStyles = policy.isVisible(.styles)
+            let hasPicture = policy.isVisible(.picture)
+            if hasStyles && hasPicture { return railDetail }
+            if hasStyles { return "Apply styles, local masks, and colour adjustments (Look)." }
+            if hasPicture { return "Retouch and add depth effects (TouchUp), or crop and stabilise (Frame)." }
+            return railDetail
         case .record:
             let hasCapture = policy.isVisible(.recordCapture)
             let hasStream = policy.isVisible(.recordStream)
@@ -272,6 +302,9 @@ enum Page: String, CaseIterable {
     /// Other words the command palette finds this page by, such as the names it had before.
     var paletteKeywords: [String] {
         switch self {
+        case .looks: ["styles", "look", "masks", "colour", "adjustments", "brush", "picture"]
+        case .touchUp: ["touchup", "touch up", "retouch", "heal", "clone", "blemish", "depth", "blur", "bokeh", "picture", "styles"]
+        case .picture: ["frame", "framing", "picture", "crop", "straighten", "rotate", "perspective", "lens", "stabilisation", "styles"]
         case .automation: ["automation", "repeat", "workflow"]
         case .record: ["record", "capture", "stream", "camera", "screen recording"]
         case .unify: ["compose", "unify", "composite", "reel", "storyboard", "scenes"]
@@ -287,33 +320,36 @@ enum Page: String, CaseIterable {
     var automationName: String {
         switch self {
         case .looks: "looks"
+        case .touchUp: "touchup"
+        case .picture: "picture"
         case .generation: "generation"
         case .automation: "automation"
         default: rawValue.lowercased()
         }
     }
 
-    /// Grouped destinations for the Go menu (`UX-023`, `UX-024`): the 11 rail tabs in exact rail order
-    /// (`⌘1`–`⌘9`, `⌘,`, `⌘?`), followed by the 3 header sub-pages (`⌥⌘1`, `⌥⌘8`, `⌥⌘?`).
+    /// Grouped destinations for the Go menu (`UX-023`, `UX-024`): the rail tabs in exact rail order,
+    /// followed by the header sub-pages (`AI Generation`, `TouchUp`, `Frame`, `Workflows`, `Updates`).
     /// Keeps every `Page` case covered so the Go menu can never drift from the rail or command palette.
     static let goMenuGroups: [[Page]] = [
-        // Edit (⌘1–⌘5)
-        [.media, .looks, .picture, .audio, .text],
-        // Make (⌘6–⌘9)
+        // Edit
+        [.media, .looks, .audio, .text],
+        // Make
         [.record, .unify, .batch, .export],
         // App (⌘, / ⌘?)
         [.settings, .help],
-        // Header sub-pages (⌥⌘1, ⌥⌘8, ⌥⌘?)
-        [.generation, .automation, .updates],
+        // Header sub-pages
+        [.generation, .touchUp, .picture, .automation, .updates],
     ]
 
-    /// Flat ordered list of all 14 Go menu destinations derived from `goMenuGroups`.
+    /// Flat ordered list of all Go menu destinations derived from `goMenuGroups`.
     static let goMenuDestinations: [Page] = goMenuGroups.flatMap { $0 }
 
     var shortcut: ShortcutAction? {
         switch self {
         case .media: .mediaTab
         case .looks: .stylesTab
+        case .touchUp: nil
         case .picture: .pictureTab
         case .audio: .audioTab
         case .text: .textTab

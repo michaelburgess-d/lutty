@@ -402,7 +402,7 @@ extension Page {
     /// Tabs where copy and paste act on media edits. Unify edits a reel and the utility tabs edit no media.
     var hasEditTargets: Bool {
         switch self {
-        case .media, .looks, .picture, .audio, .text, .export, .batch: true
+        case .media, .looks, .touchUp, .picture, .audio, .text, .export, .batch: true
         default: false
         }
     }

@@ -28,6 +28,8 @@ import SwiftUI
 /// The pointer-owning modes the bar can name. Later waves add their mode here rather than inventing a second bar.
 enum CanvasModeKind: String, CaseIterable, Sendable {
     case brush
+    case maskSelect
+    case depthMaskPick
     case crop
     case retouch
     case textEdit
@@ -43,9 +45,11 @@ enum CanvasModeKind: String, CaseIterable, Sendable {
         case .textEdit: 1
         case .retouch: 2
         case .brush: 3
-        case .pickFocus: 4
-        case .layoutStudio: 5
-        case .compositeReturn: 6
+        case .maskSelect: 4
+        case .depthMaskPick: 5
+        case .pickFocus: 6
+        case .layoutStudio: 7
+        case .compositeReturn: 8
         }
     }
 }
@@ -76,6 +80,20 @@ struct CanvasModeBarModel {
         }
     }
 
+    /// Compact inline brush/masking micro-controls rendered inside the single top-centre pill while painting.
+    struct MicroControls {
+        let isErasing: Bool
+        let sizeReadout: String
+        let canDecreaseSize: Bool
+        let canIncreaseSize: Bool
+        let overlayVisible: Bool
+        let onSelectPaint: () -> Void
+        let onSelectErase: () -> Void
+        let onDecreaseSize: () -> Void
+        let onIncreaseSize: () -> Void
+        let onToggleOverlay: () -> Void
+    }
+
     var kind: CanvasModeKind?
     /// The mode word, or the whole passive label: `"Painting"`, `"Cropping 9:16"`, `"Original"`, `"Multi · 3 files"`.
     var title: String
@@ -87,6 +105,8 @@ struct CanvasModeBarModel {
     /// Draws the dirty dot and arms the Apply / Discard / Keep Editing prompt (O-4).
     var isDirty = false
     var systemImage: String?
+    /// Optional compact inline controls (Paint | Erase, Size − / +, Overlay) for active brush/masking modes.
+    var microControls: MicroControls? = nil
     var secondaryAction: Action?
     /// Discards the draft and leaves the mode, writing no edit or undo entry. Nil for per-stroke modes.
     var cancelAction: Action?
@@ -232,7 +252,7 @@ struct CanvasModeBar: View {
     }
 
     private func pill(_ model: CanvasModeBarModel) -> some View {
-        let hasActions = model.secondaryAction != nil || model.cancelAction != nil
+        let hasActions = model.microControls != nil || model.secondaryAction != nil || model.cancelAction != nil
             || model.doneAction != nil || model.dismissAction != nil
         let content = HStack(spacing: 8) {
             if let systemImage = model.systemImage {
@@ -258,6 +278,9 @@ struct CanvasModeBar: View {
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(.white.opacity(0.6))
                         .accessibilityHidden(true)
+                    if let micro = model.microControls {
+                        microControlsView(micro)
+                    }
                     if let secondary = model.secondaryAction {
                         actionButton(secondary, prominent: false, identifier: "lutty.stage.modeBar.secondary")
                     }
@@ -300,6 +323,125 @@ struct CanvasModeBar: View {
             )
     }
 
+    private func microControlsView(_ micro: CanvasModeBarModel.MicroControls) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 2) {
+                microSegmentButton(
+                    title: "Paint",
+                    selected: !micro.isErasing,
+                    detail: "Paint strokes onto this mask.",
+                    identifier: "lutty.stage.modeBar.paint",
+                    action: micro.onSelectPaint
+                )
+                microSegmentButton(
+                    title: "Erase",
+                    selected: micro.isErasing,
+                    detail: "Erase painted strokes from this mask.",
+                    identifier: "lutty.stage.modeBar.erase",
+                    action: micro.onSelectErase
+                )
+            }
+            .padding(2)
+            .background(.white.opacity(0.08), in: Capsule())
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Brush mode")
+
+            HStack(spacing: 3) {
+                Button(action: micro.onDecreaseSize) {
+                    Text("−")
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 24, minHeight: 24)
+                        .background(.white.opacity(0.08), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(CanvasModeBarButtonStyle())
+                .disabled(!micro.canDecreaseSize)
+                .optionTooltip("Smaller Brush", detail: "Decrease the brush diameter.", action: .smallerRetouchBrush)
+                .accessibilityLabel("Smaller Brush")
+                .accessibilityHint("Decrease the brush diameter.")
+                .accessibilityIdentifier("lutty.stage.modeBar.sizeDown")
+
+                Text(micro.sizeReadout)
+                    .font(LuttyTheme.captionFont.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(minWidth: 28)
+                    .lineLimit(1)
+                    .accessibilityLabel("Brush size \(micro.sizeReadout)")
+
+                Button(action: micro.onIncreaseSize) {
+                    Text("+")
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 24, minHeight: 24)
+                        .background(.white.opacity(0.08), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(CanvasModeBarButtonStyle())
+                .disabled(!micro.canIncreaseSize)
+                .optionTooltip("Larger Brush", detail: "Increase the brush diameter.", action: .largerRetouchBrush)
+                .accessibilityLabel("Larger Brush")
+                .accessibilityHint("Increase the brush diameter.")
+                .accessibilityIdentifier("lutty.stage.modeBar.sizeUp")
+            }
+
+            Button(action: micro.onToggleOverlay) {
+                HStack(spacing: 4) {
+                    Image(systemName: micro.overlayVisible ? "eye" : "eye.slash")
+                        .accessibilityHidden(true)
+                    Text("Overlay")
+                        .lineLimit(1)
+                }
+                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                .foregroundStyle(micro.overlayVisible ? LuttyTheme.accent : .white)
+                .padding(.horizontal, 8)
+                .frame(minWidth: 24, minHeight: 24)
+                .background(.white.opacity(micro.overlayVisible ? 0.16 : 0.08), in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(CanvasModeBarButtonStyle())
+            .optionTooltip(
+                micro.overlayVisible ? "Hide Mask Overlay" : "Show Mask Overlay",
+                detail: micro.overlayVisible
+                    ? "Hide the mask overlay on the picture."
+                    : "Show the mask overlay on the picture.",
+                action: .toggleMaskOverlay
+            )
+            .accessibilityLabel("Mask Overlay")
+            .accessibilityValue(micro.overlayVisible ? "Shown" : "Hidden")
+            .accessibilityHint(micro.overlayVisible
+                               ? "Hide the mask overlay on the picture."
+                               : "Show the mask overlay on the picture.")
+            .accessibilityAddTraits(micro.overlayVisible ? .isSelected : [])
+            .accessibilityIdentifier("lutty.stage.modeBar.overlay")
+        }
+    }
+
+    private func microSegmentButton(
+        title: String,
+        selected: Bool,
+        detail: String,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(LuttyTheme.captionFont.weight(.semibold))
+                .foregroundStyle(selected ? LuttyTheme.accent : .white.opacity(0.85))
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(minWidth: 24, minHeight: 24)
+                .background(selected ? .white.opacity(0.18) : .clear, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(CanvasModeBarButtonStyle())
+        .optionTooltip(title, detail: detail)
+        .accessibilityLabel(title)
+        .accessibilityHint(detail)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(identifier)
+    }
+
     private func actionButton(_ action: CanvasModeBarModel.Action, prominent: Bool,
                               identifier: String) -> some View {
         Button(action: action.handler) {
@@ -339,20 +481,17 @@ private struct CanvasModeBarButtonStyle: ButtonStyle {
 @MainActor
 extension Workspace {
     /// The mode bar for the stage right now, derived from existing mode state — the only place that state is
-    /// read for the bar, so later waves extend this mapping instead of scattering conditions through views.
+    /// read for the bar, so every pointer-owning mode shares one top-centre pill with zero overlapping chrome.
     /// Reading `cropDraftChanged` here also reads the `@Observable` `cropRegion`, so the dirty dot updates live
     /// while the crop is dragged.
-    ///
-    /// Deliberately not yet mapped (later waves own their copy and retire their bespoke pills): depth focus and
-    /// depth-mask picking (`depthFocusOverlayActive` / `depthMaskPickOverlayActive` — `DepthFocusOverlay` already
-    /// draws a top-centre readout pill this bar must not double), on-canvas text editing (`selectedTextOverlay`
-    /// on the Text tab), Cull (its HUD is `CullOverlayView`), and the passive `"Original"` label, whose copy is
-    /// settled with the dedicated Compare control rather than the current `compareMode` hold states.
     var canvasModeBarModel: CanvasModeBarModel? {
         CanvasModeCoordinator.resolve(among: [
             cropModeBarModel,
             retouchModeBarModel,
             brushModeBarModel,
+            maskSelectModeBarModel,
+            depthMaskPickModeBarModel,
+            pickFocusModeBarModel,
             compositeReturnModeBarModel,
             stageLabelModel,
         ])
@@ -382,9 +521,9 @@ extension Workspace {
     }
 
     /// Retouch spots and strokes commit as they are made, so there is nothing to cancel or apply: Done returns
-    /// cleanly to the calm Picture view (O-3, UX-059, UX-066).
+    /// cleanly to the calm TouchUp view (O-3, UX-059, UX-066).
     private var retouchModeBarModel: CanvasModeBarModel? {
-        guard retouchEditing, !cropEditing, page == .picture, selection != nil else { return nil }
+        guard retouchEditing, !cropEditing, page == .touchUp, selection != nil else { return nil }
         let sizeText = retouchBrush.displayedSize(for: sourceSize)
             .formatted(.percent.precision(.fractionLength(0...1)))
         let overlaysShown = showRetouchSpots
@@ -410,31 +549,126 @@ extension Workspace {
     }
 
     /// Brush strokes commit per gesture (`addStroke`), so Done ends painting via `endBrushing()` (restoring the
-    /// prior mask overlay, `UX-057`), and the secondary action mirrors Show/Hide Mask (`toggleSmartMaskOverlay()`).
+    /// prior mask overlay, `UX-057`), while inline micro-controls keep `Paint | Erase`, size, and `Overlay` on canvas.
     private var brushModeBarModel: CanvasModeBarModel? {
         guard brushEditing,
               let layer = grade.styleLayers.first(where: { $0.id == selectedStyleLayer }) else { return nil }
         let sizeText = (styleBrush.radius * 2).formatted(.percent.precision(.fractionLength(0...1)))
         let maskVisible = (!smartMaskSession.overlayChangedDuringBrush && smartMaskSession.overlay == .off)
             || smartMaskSession.overlay != .off
+        let diameterRange = StyleBrushSettings.diameterRange
         return CanvasModeBarModel(
             kind: .brush,
             title: "Painting",
             target: layer.name,
-            state: "\(styleBrush.erases ? "Erase" : "Paint") · \(sizeText)",
             systemImage: "paintbrush.pointed",
-            secondaryAction: .init(
-                maskVisible ? "Hide Mask" : "Show Mask",
-                systemImage: maskVisible ? "eye.slash" : "eye",
-                hint: maskVisible
-                    ? "Hide the mask overlay on the picture."
-                    : "Show the mask overlay on the picture."
-            ) {
-                self.toggleSmartMaskOverlay()
-                self.objectWillChange.send()
-            },
+            microControls: .init(
+                isErasing: styleBrush.erases,
+                sizeReadout: sizeText,
+                canDecreaseSize: styleBrush.diameter > diameterRange.lowerBound + 1e-6,
+                canIncreaseSize: styleBrush.diameter < diameterRange.upperBound - 1e-6,
+                overlayVisible: maskVisible,
+                onSelectPaint: {
+                    if self.styleBrush.erases {
+                        self.styleBrush.erases = false
+                        self.viewerRedraw.send()
+                    }
+                },
+                onSelectErase: {
+                    if !self.styleBrush.erases {
+                        self.styleBrush.erases = true
+                        self.viewerRedraw.send()
+                    }
+                },
+                onDecreaseSize: {
+                    self.stepStyleBrushSize(by: -1)
+                },
+                onIncreaseSize: {
+                    self.stepStyleBrushSize(by: 1)
+                },
+                onToggleOverlay: {
+                    self.toggleSmartMaskOverlay()
+                    self.objectWillChange.send()
+                }
+            ),
             doneAction: .init("Done", hint: "Stop painting this layer. Strokes already painted stay.") {
                 self.endBrushing()
+            },
+            keyHint: "Esc"
+        )
+    }
+
+    /// Click / Object selection mode on `Styles › Look` (`Plan 106`).
+    private var maskSelectModeBarModel: CanvasModeBarModel? {
+        guard page == .looks, clickMaskEditing, let layer = activeClickMaskLayer else { return nil }
+        return CanvasModeBarModel(
+            kind: .maskSelect,
+            title: "Select Object",
+            target: layer.name,
+            systemImage: "cursorarrow.click.2",
+            doneAction: .init("Done", systemImage: "checkmark",
+                              hint: "Finish selecting this object mask.") {
+                self.setClickMaskEditing(false)
+            },
+            keyHint: "Esc"
+        )
+    }
+
+    /// Depth-mask range picking on `Styles › Look` (`Plan 106`).
+    private var depthMaskPickModeBarModel: CanvasModeBarModel? {
+        guard page == .looks, depthMaskPickOverlayActive else { return nil }
+        let stateText: String = if let depth = depthSession.hoverSampledDepth {
+            "\(Int((depth * 100).rounded()))% — click to centre mask"
+        } else if grade.depthMap == nil {
+            "estimating depth…"
+        } else {
+            "click to centre mask"
+        }
+        return CanvasModeBarModel(
+            kind: .depthMaskPick,
+            title: "Pick Depth Range",
+            state: stateText,
+            systemImage: "scope",
+            doneAction: .init("Done", systemImage: "checkmark",
+                              hint: "Finish picking the depth mask range.") {
+                self.endPickingDepthMask()
+            },
+            keyHint: "Esc"
+        )
+    }
+
+    /// Depth Focus and Cinematic Focus subject picking on `Styles › TouchUp` (`Plan 106`).
+    private var pickFocusModeBarModel: CanvasModeBarModel? {
+        guard page == .touchUp else { return nil }
+        if cinematicFocusOverlayActive {
+            return CanvasModeBarModel(
+                kind: .pickFocus,
+                title: "Pick Cinematic Focus",
+                state: "click a subject from the playhead",
+                systemImage: "viewfinder.circle",
+                doneAction: .init("Done", systemImage: "checkmark",
+                                  hint: "Finish picking Cinematic Focus subjects.") {
+                    self.endChoosingCinematicFocus()
+                },
+                keyHint: "Esc"
+            )
+        }
+        guard depthFocusOverlayActive else { return nil }
+        let stateText: String = if let depth = depthSession.hoverSampledDepth {
+            "\(Int((depth * 100).rounded()))% — click the subject"
+        } else if grade.depthMap == nil {
+            "estimating depth…"
+        } else {
+            "click the subject"
+        }
+        return CanvasModeBarModel(
+            kind: .pickFocus,
+            title: "Pick Focus",
+            state: stateText,
+            systemImage: "scope",
+            doneAction: .init("Done", systemImage: "checkmark",
+                              hint: "Finish picking the focus plane.") {
+                self.endPickingDepthFocus()
             },
             keyHint: "Esc"
         )

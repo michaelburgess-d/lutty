@@ -190,13 +190,13 @@ struct EnhanceReceipt {
 @MainActor
 extension Workspace {
     /// The editing tabs, where the preview shows one file and the controls above it offer Enhance.
-    static let enhanceTabs: Set<Page> = [.media, .looks, .picture, .audio, .text, .export]
+    static let enhanceTabs: Set<Page> = [.media, .looks, .touchUp, .picture, .audio, .text, .export]
 
     /// Why Enhance cannot run now, shared by the preview's Enhance control, the `E` shortcut and the palette. Nil
     /// means it can.
     var enhanceUnavailableReason: String? {
         guard Self.enhanceTabs.contains(page) else {
-            return "Enhance works on the Media, Styles, Picture, Audio, Text and Export tabs."
+            return "Enhance works on the Media, Styles, Audio, Text and Export tabs."
         }
         guard let selection else { return "Select a photo or video to enhance." }
         if previewLoadFailed { return "This file couldn’t be opened, so there is nothing to enhance." }

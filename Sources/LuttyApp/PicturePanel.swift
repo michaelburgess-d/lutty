@@ -150,13 +150,7 @@ struct PicturePanel: View {
         // 2. Perspective & Lens (promoted out of Geometry, UX-061)
         perspectiveAndLensSection
 
-        // 3. Retouch (explicit tool, normal disclosure, UX-061 / UX-066)
-        RetouchControls(workspace: workspace)
-
-        // 4. Depth Effects (staged disclosure + Cinematic Focus, UX-061 / UX-066 / UX-253)
-        DepthEffectsControls(workspace: workspace)
-
-        // 5. Stabilisation (last; visible and disabled "Video only" on stills, O-20)
+        // 3. Stabilisation (last; visible and disabled "Video only" on stills, O-20)
         StabilisationControls(workspace: workspace)
     }
 

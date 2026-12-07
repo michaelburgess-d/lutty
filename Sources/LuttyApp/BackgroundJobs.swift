@@ -81,24 +81,28 @@ struct BackgroundJob: Identifiable, Equatable, Sendable {
         /// Human-readable breadcrumb for tooltips and accessibility labels.
         var displayName: String {
             switch self {
-            case .models: "Settings › On-Device Models"
-            case .workflowLastRun: "Workflows › Last Run"
-            case .batchApply: "Batch › Apply"
-            case .mediaMoments: "Media › Moments"
-            case .mediaCull: "Media › Cull"
-            case .media: "Media"
-            case .exportQueue: "Export › Queue"
+            case .models: return "Settings › On-Device Models"
+            case .workflowLastRun: return "Workflows › Last Run"
+            case .batchApply: return "Batch › Apply"
+            case .mediaMoments: return "Media › Moments"
+            case .mediaCull: return "Media › Cull"
+            case .media: return "Media"
+            case .exportQueue: return "Export › Queue"
             case .picture(_, let section):
-                if let section, !section.isEmpty {
-                    "Picture › \(section)"
+                guard let section, !section.isEmpty else { return "Styles › Frame" }
+                let lowered = section.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if lowered.contains("retouch") || lowered.contains("depth") {
+                    return "Styles › TouchUp › \(section)"
+                } else if lowered.contains("mask") {
+                    return "Styles › Look › \(section)"
                 } else {
-                    "Picture"
+                    return "Styles › Frame › \(section)"
                 }
-            case .unify: "Unify"
-            case .recordCapture: "Record"
-            case .recordComposite: "Record › Composite"
-            case .generation: "AI Generation"
-            case .photos: "Media"
+            case .unify: return "Unify"
+            case .recordCapture: return "Record"
+            case .recordComposite: return "Record › Composite"
+            case .generation: return "AI Generation"
+            case .photos: return "Media"
             }
         }
 

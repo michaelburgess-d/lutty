@@ -284,7 +284,7 @@ extension Workspace {
     /// True when any active Picture depth effect, Depth Mask, focus picker, depth mask picker, or Depth View needs a depth map.
     var workspaceNeedsDepthMap: Bool {
         DepthResolver.gradeRequiresDepth(grade)
-            || (page == .picture && (depthSession.overlayMode != .off || depthSession.isPickingFocus))
+            || (page == .touchUp && (depthSession.overlayMode != .off || depthSession.isPickingFocus))
             || (page == .looks && depthSession.depthMaskPickLayerID != nil)
     }
 
@@ -322,7 +322,7 @@ extension Workspace {
 
     /// True when `DepthFocusOverlay` should mount for Cinematic Focus subject picking (UX-253).
     var cinematicFocusOverlayActive: Bool {
-        guard page == .picture,
+        guard page == .touchUp,
               selection != nil,
               isVideo,
               sourceSize.width > 0, sourceSize.height > 0,
@@ -376,7 +376,7 @@ extension Workspace {
     /// Enters explicit Cinematic Focus subject-picking mode, honouring O-4 on a dirty crop draft (UX-253).
     func beginChoosingCinematicFocus() {
         guard selection != nil, isVideo, depthSession.cinematicFocus.isCinematicClip else { return }
-        if page != .picture { page = .picture }
+        if page != .touchUp { page = .touchUp }
         leaveCropOrConfirm { [weak self] in
             guard let self else { return }
             if self.retouchEditing { self.endRetouch(resumeCrop: false) }
@@ -465,7 +465,7 @@ extension Workspace {
 
     /// True when `DepthFocusOverlay` should mount and capture viewer pointer events.
     var depthFocusOverlayActive: Bool {
-        guard page == .picture,
+        guard page == .touchUp,
               selection != nil,
               sourceSize.width > 0, sourceSize.height > 0,
               depthSession.isPickingFocus,
@@ -518,7 +518,7 @@ extension Workspace {
             let halfWidth = min(0.35, max(0.08, (range.far - range.near) * 0.5))
             return DepthOverlay(mode: .focusBand, focusDepth: hovered, focusRange: halfWidth * 2.0)
         }
-        guard page == .picture else { return nil }
+        guard page == .touchUp else { return nil }
         let blur = grade.picture.effectiveDepth.blur
         if depthFocusOverlayActive, let hovered = depthSession.hoverSampledDepth {
             if depthSession.overlayMode == .depthMap {
@@ -687,8 +687,13 @@ extension Workspace {
         depthSession.modelCheckTask?.cancel()
         depthSession.modelCheckTask = nil
         var needsRedraw = false
-        if oldPage == .picture && newPage != .picture {
+        if oldPage == .touchUp && newPage != .touchUp {
             if depthSession.endPickingFocus() { needsRedraw = true }
+            if depthSession.cinematicFocus.isPickingSubject {
+                depthSession.cinematicFocus.isPickingSubject = false
+                _ = depthSession.clearHover()
+                needsRedraw = true
+            }
             if depthSession.interactiveDepth { depthSession.interactiveDepth = false }
             needsRedraw = true
         }
@@ -862,7 +867,7 @@ extension Workspace {
 
     func beginPickingDepthFocus() {
         guard let asset = selection else { return }
-        if page != .picture { page = .picture }
+        if page != .touchUp { page = .touchUp }
         // O-4: starting Pick Focus while a changed crop draft is pending prompts Apply / Discard / Keep Editing.
         leaveCropOrConfirm { [weak self] in
             guard let self, self.selection == asset else { return }
@@ -878,7 +883,7 @@ extension Workspace {
                 depthSession.modelCheckTask = Task { [weak self] in
                     guard let self else { return }
                     _ = await self.models.ensureAvailability(modelID: CoreMLDepthBackend.manifestModelID)
-                    guard !Task.isCancelled, self.selection == asset, self.page == .picture else { return }
+                    guard !Task.isCancelled, self.selection == asset, self.page == .touchUp else { return }
                     if self.canResolveDepthNow {
                         self.activateDepthFocusPicker()
                     } else {

@@ -433,9 +433,9 @@ final class RetouchSession: ObservableObject {
 /// Picture › Retouch: Photoshop-style retouch brushes, patches, Find Dust, timed video retouch, and legacy spots.
 @MainActor
 extension Workspace {
-    /// Whether the selected media can be retouched now: a decoded photo or video on the Picture tab.
+    /// Whether the selected media can be retouched now: a decoded photo or video on the Styles › TouchUp tab.
     var canRetouch: Bool {
-        page == .picture && retouchUnavailableReason == nil
+        page == .touchUp && retouchUnavailableReason == nil
     }
 
     /// Why Retouch is unavailable, for the Picture panel, or nil when it can open.
@@ -472,10 +472,12 @@ extension Workspace {
     }
 
     func beginRetouch() {
-        guard !retouchEditing, canRetouch else { return }
+        guard !retouchEditing, retouchUnavailableReason == nil else { return }
         // O-4: starting Retouch while a changed crop draft is pending prompts Apply / Discard / Keep Editing.
         leaveCropOrConfirm { [weak self] in
-            self?.enterRetouchNow()
+            guard let self else { return }
+            if self.page != .touchUp { self.page = .touchUp }
+            self.enterRetouchNow()
         }
     }
 
@@ -1617,7 +1619,7 @@ extension Workspace {
             retouchSession.revision &+= 1
             return true
         }
-        guard page == .picture, retouchEditing,
+        guard page == .touchUp, retouchEditing,
               !LuttySettings.shared.isRecordingShortcut, let window = event.window, window.isKeyWindow,
               !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil else {
             return false

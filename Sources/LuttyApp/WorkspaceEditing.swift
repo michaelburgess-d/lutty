@@ -110,7 +110,7 @@ extension Workspace {
         switch page {
         case .media: .media
         case .looks: .styles
-        case .picture: .picture
+        case .touchUp, .picture: .picture
         case .audio: .audio
         case .text: .text
         case .batch: .batch

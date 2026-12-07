@@ -542,6 +542,11 @@ extension Workspace {
             }
             let policy = activeTabPolicy
             switch target {
+            case .looks:
+                let destination: Page = (!policy.isVisible(.styles) && policy.isVisible(.picture))
+                    ? .picture : .looks
+                self.page = destination
+                tutorials.perform(.tab(destination))
             case .unify:
                 if policy.isVisible(.composite) && !policy.isVisible(.unify) {
                     openCompositeTab()
@@ -864,6 +869,7 @@ extension Workspace {
         switch page {
         case .media: .media
         case .looks: .styles
+        case .touchUp: .picture
         case .picture: .picture
         case .audio: .audio
         case .text: .text
@@ -1280,7 +1286,11 @@ extension Workspace {
         let tabPages = Page.allCases
         let tabEntries = PaletteCatalog.tabEntries(tabPages.map { target in
             let keys = target.shortcut.map { profile.bindings(for: $0).map(\.display) } ?? []
-            let displayTitle = target == .unify ? target.railLabel(for: policy) : target.rawValue
+            let displayTitle: String = switch target {
+            case .unify: target.railLabel(for: policy)
+            case .picture: "Frame"
+            default: target.rawValue
+            }
             return PaletteCatalog.TabDescriptor(
                 pageName: target.automationName,
                 title: displayTitle,

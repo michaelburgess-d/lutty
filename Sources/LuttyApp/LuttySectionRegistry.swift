@@ -147,7 +147,7 @@ enum LuttySectionRegistry {
     /// Every disclosure in an inspector, in panel order within each scope. A new `LuttyDisclosure` in an inspector
     /// is added here with the same id and level.
     static let entries: [LuttySectionEntry] = Array([
-        media, styles, picture, audio, text, export, exportReel, exportComposite, record, recordStream, composite, unify, batch, generation, workflows, help, updates, settings,
+        media, styles, touchUp, picture, audio, text, export, exportReel, exportComposite, record, recordStream, composite, unify, batch, generation, workflows, help, updates, settings,
     ].joined())
 
     private static let media: [LuttySectionEntry] = [
@@ -192,18 +192,21 @@ enum LuttySectionRegistry {
         .group("styles.matchFineTune", .page(.looks)),
     ]
 
+    private static let touchUp: [LuttySectionEntry] = [
+        .section("picture.retouch", .page(.touchUp)),
+        .group("picture.retouch.brushDynamics", .page(.touchUp)),
+        .group("picture.retouch.sourceTransform", .page(.touchUp)),
+        .section("picture.depth", .page(.touchUp)),
+        .group("picture.depth.fineTune", .page(.touchUp)),
+        .group("picture.depth.bokeh", .page(.touchUp)),
+    ]
+
     private static let picture: [LuttySectionEntry] = [
         .section("picture.crop", .page(.picture)),
         .group("picture.crop.savedCrops", .page(.picture)),
         .group("picture.crop.guides", .page(.picture)),
         .section("picture.perspective", .page(.picture)),
         .group("picture.perspective.lens", .page(.picture)),
-        .section("picture.retouch", .page(.picture)),
-        .group("picture.retouch.brushDynamics", .page(.picture)),
-        .group("picture.retouch.sourceTransform", .page(.picture)),
-        .section("picture.depth", .page(.picture)),
-        .group("picture.depth.fineTune", .page(.picture)),
-        .group("picture.depth.bokeh", .page(.picture)),
         .section("picture.stabilisation", .page(.picture)),
         .group("picture.stabilisation.advanced", .page(.picture)),
     ]
@@ -490,6 +493,7 @@ enum LuttySectionRegistry {
             if state.mediaCullActive { return ["media.cull"] }
             return [state.mediaHasUserFolder ? "media.folder" : "media.library"]
         case .page(.looks): return ["styles.library"]
+        case .page(.touchUp): return ["picture.retouch"]
         case .page(.picture): return ["picture.crop"]
         case .page(.audio): return ["audio.level"]
         case .page(.text): return ["text.presets"]

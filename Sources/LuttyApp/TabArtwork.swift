@@ -73,6 +73,8 @@ struct LuttyPaneMasthead: View {
         switch page {
         case .media, .generation:
             mediaMastheadTitle(policy: policy)
+        case .looks, .touchUp, .picture:
+            stylesMastheadTitle(policy: policy)
         case .unify:
             composeMastheadTitle(policy: policy)
         case .record:
@@ -185,6 +187,46 @@ struct LuttyPaneMasthead: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Media sections")
             .accessibilityIdentifier("lutty.sections.media")
+        }
+    }
+
+    @ViewBuilder
+    private func stylesMastheadTitle(policy: ProjectTabPolicy) -> some View {
+        let allWords: [(tab: ProjectTab, word: LuttyWord<Page>)] = [
+            (.styles, LuttyWord(.looks, title: "Look", accessibilityTitle: Page.looks.accessibilityTitle,
+                                detail: Page.looks.detail, shortcut: .stylesTab,
+                                identifier: "lutty.section.looks")),
+            (.picture, LuttyWord(.touchUp, title: "TouchUp", accessibilityTitle: Page.touchUp.accessibilityTitle,
+                                 detail: Page.touchUp.detail, shortcut: nil,
+                                 identifier: "lutty.section.touchup")),
+            (.picture, LuttyWord(.picture, title: "Frame", accessibilityTitle: Page.picture.accessibilityTitle,
+                                 detail: Page.picture.detail, shortcut: .pictureTab,
+                                 identifier: "lutty.section.picture")),
+        ]
+        let words = allWords.filter { policy.isVisible($0.tab) }.map(\.word)
+        let subtabTutorialTarget: TutorialTarget = workspace.tutorials.expected == .tab(.touchUp)
+            ? .tab(.touchUp)
+            : .tab(.picture)
+        if words.count <= 1 {
+            let only = words.first
+            singleMastheadTitle(
+                only?.title ?? "Look",
+                accessibilityTitle: only?.accessibilityTitle ?? Page.looks.accessibilityTitle,
+                identifier: only?.identifier ?? "lutty.section.looks"
+            )
+            .tutorialTarget(subtabTutorialTarget)
+        } else {
+            fittedSwitcher { fit in
+                LuttyWordSwitcher(words: words, current: page, fit: fit, currentValue: "Current page") { chosen in
+                    guard workspace.page != chosen else { return }
+                    workspace.page = chosen
+                    workspace.tutorials.perform(.tab(chosen))
+                }
+            }
+            .tutorialTarget(subtabTutorialTarget)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Styles sections")
+            .accessibilityIdentifier("lutty.sections.looks")
         }
     }
 
@@ -709,7 +751,8 @@ struct TabArtwork: View {
     }
 
     private static let names: [Page: String] = [
-        .media: "TabMedia", .looks: "TabStyles", .picture: "TabPicture", .audio: "TabAudio", .text: "TabText",
+        .media: "TabMedia", .looks: "TabStyles", .touchUp: "TabPicture", .picture: "TabPicture",
+        .audio: "TabAudio", .text: "TabText",
         .export: "TabExport", .unify: "TabUnify", .batch: "TabBatch", .settings: "TabSettings",
         .generation: "TabGeneration", .automation: "TabWorkflows", .help: "TabHelp", .updates: "TabHelp",
     ]

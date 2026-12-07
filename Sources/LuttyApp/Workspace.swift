@@ -328,6 +328,50 @@ final class Workspace: ObservableObject {
         get { stylePreviewStore.libraryScrollRequest }
         set { stylePreviewStore.libraryScrollRequest = newValue }
     }
+    /// Local masked style layer currently drilled into on `Styles › Look` (Plan 106 / Plan 107).
+    /// Cleared automatically when `selection` changes, when `page` leaves `.looks`, or when the layer is removed.
+    @Published var stylesDrilledMaskID: UUID? = nil
+    /// One-shot flag consumed by `StylesPanel` to jump straight to `+ Add Mask › Brush` presets (Plan 106 / Plan 108).
+    @Published var pendingOpenBrushPresets: Bool = false
+
+    /// The matching local mask layer in `grade.styleLayers` while drilled in on `Styles › Look`, else `nil`.
+    var drilledLocalMaskLayer: StyleLayerDecision? {
+        guard let id = stylesDrilledMaskID,
+              let layer = grade.styleLayers.first(where: { $0.id == id }),
+              layer.mask != .whole else {
+            return nil
+        }
+        return layer
+    }
+
+    /// Drills the `Styles › Look` inspector into the local mask layer `id`, selecting it and cancelling style hover preview.
+    func drillIntoLocalMask(_ id: UUID) {
+        stylesDrilledMaskID = id
+        selectedStyleLayer = id
+        StyleTileHoverController.shared.cancel(in: self)
+    }
+
+    /// Exits local-mask drill-in mode on `Styles › Look`, ending active brushing, click-masking, and depth-mask picking.
+    func exitLocalMaskDrillIn() {
+        endBrushing()
+        setClickMaskEditing(false)
+        endPickingDepthMask()
+        if stylesDrilledMaskID != nil {
+            stylesDrilledMaskID = nil
+        }
+    }
+
+    /// Switches to `Styles › Look`, clears any local-mask drill-in, opens Style Library, and requests brush presets.
+    func openLookBrushPresets() {
+        if page != .looks {
+            page = .looks
+        }
+        if stylesDrilledMaskID != nil {
+            stylesDrilledMaskID = nil
+        }
+        LuttySectionRegistry.open("styles.library")
+        pendingOpenBrushPresets = true
+    }
     var previewFullscreen: Bool { !previewMode.showsEditorChrome }
     private weak var previewWindow: NSWindow?
     private var requestedNativeFullscreen = false
@@ -566,6 +610,7 @@ final class Workspace: ObservableObject {
                 shotMatchSelectionChanged()
                 quickLookOriginalSelectionChanged()
                 clearBrushTileGuardNotice()
+                if stylesDrilledMaskID != nil { stylesDrilledMaskID = nil }
                 carouselSplitFocusSlide = nil
                 exportSelectionChanged()
                 if semanticLoaded {
@@ -1830,13 +1875,14 @@ final class Workspace: ObservableObject {
             shortcuts.cancelHeld()
             OptionTooltips.dismissAll()
             compareMode = nil
-            if oldValue == .picture, retouchEditing { endRetouch(resumeCrop: false) }
+            if (oldValue == .touchUp || page != .touchUp), retouchEditing { endRetouch(resumeCrop: false) }
             depthPageChanged(from: oldValue, to: page)
             // A Focus Search request belongs to the tab it was made on.
             if searchFocusRequest != nil { searchFocusRequest = nil }
             if oldValue == .looks {
                 endBrushing()
                 setClickMaskEditing(false)
+                if stylesDrilledMaskID != nil { stylesDrilledMaskID = nil }
                 StyleTileHoverController.shared.cancel(in: self)
             } else if oldValue == .media {
                 StyleTileHoverController.shared.cancel(in: self)
@@ -1892,6 +1938,11 @@ final class Workspace: ObservableObject {
             }
             shotMatchGradeDidChange(from: oldValue, to: grade)
             frameFXPreview.handleEditChanged(workspace: self)
+            if oldValue.styleLayers != grade.styleLayers,
+               let drilledID = stylesDrilledMaskID,
+               !grade.styleLayers.contains(where: { $0.id == drilledID && $0.mask != .whole }) {
+                stylesDrilledMaskID = nil
+            }
             if oldValue.retouch != grade.retouch, let selectedRetouchSpot {
                 selectRetouchSpot(selectedRetouchSpot)
             }

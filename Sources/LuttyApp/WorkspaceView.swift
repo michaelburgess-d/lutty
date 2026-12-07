@@ -324,7 +324,7 @@ struct WorkspaceView: View {
     private func adjustedFoldedSummary(_ summary: InfoAreaModel.FoldedSummary) -> InfoAreaModel.FoldedSummary {
         guard let project = workspace.activeProject,
               project.kind == .reel || project.kind == .composite,
-              [.media, .looks, .picture, .audio, .text].contains(workspace.page),
+              [.media, .looks, .touchUp, .picture, .audio, .text].contains(workspace.page),
               !workspace.cullActive,
               let fileName = summary.identityName, !fileName.isEmpty else {
             return summary
@@ -419,14 +419,19 @@ struct WorkspaceView: View {
                     case "mask", "smartmask", "smart mask", "masks":
                         workspace.openInspectorSection("styles.mask")
                     case "retouch":
+                        workspace.page = .touchUp
                         workspace.openInspectorSection("picture.retouch")
                     case "depth":
+                        workspace.page = .touchUp
                         workspace.openInspectorSection("picture.depth")
                     case "stabilisation", "stabilization":
+                        workspace.page = .picture
                         workspace.openInspectorSection("picture.stabilisation")
                     case "crop":
+                        workspace.page = .picture
                         workspace.openInspectorSection("picture.crop")
                     case "geometry", "perspective":
+                        workspace.page = .picture
                         workspace.openInspectorSection("picture.perspective")
                     default:
                         workspace.page = .picture
@@ -563,6 +568,8 @@ struct WorkspaceView: View {
             MediaPanel(workspace: workspace).devLabel("MediaPanel", .above)
         case .looks:
             StylesPanel(workspace: workspace).devLabel("StylesPanel", .above)
+        case .touchUp:
+            TouchUpPanel(workspace: workspace).devLabel("TouchUpPanel", .above)
         case .picture:
             PicturePanel(workspace: workspace).devLabel("PicturePanel", .above)
         case .audio:
@@ -721,7 +728,7 @@ private struct InfoTrayHost: View {
     var body: some View {
         let activeProject = workspace.projectSession.activeProject
         let isProjectHub = activeProject == nil
-        let isSourceClipTab: Bool = [.media, .looks, .picture, .audio, .text].contains(workspace.page)
+        let isSourceClipTab: Bool = [.media, .looks, .touchUp, .picture, .audio, .text].contains(workspace.page)
         let projectContext: InfoTrayProjectContext? = if let project = activeProject,
             project.kind == .reel || project.kind == .composite,
             isSourceClipTab,
@@ -1023,7 +1030,7 @@ struct NavigationRail: View {
     @Environment(\.workspaceChromeBleed) private var chromeBleed
     @StateObject private var pointer = PointerState()
 
-    private static let editTabs: [Page] = [.media, .looks, .picture, .audio, .text]
+    private static let editTabs: [Page] = [.media, .looks, .audio, .text]
     /// Record leads the Make group (plan 82): Record, Unify, Batch, Export.
     private static let makeTabs: [Page] = [.record, .unify, .batch, .export]
     private static let appTabs: [Page] = [.settings, .help]
@@ -1143,6 +1150,11 @@ struct NavigationRail: View {
                 return
             }
             switch page {
+            case .looks:
+                let destination: Page = (!policy.isVisible(.styles) && policy.isVisible(.picture))
+                    ? .picture : .looks
+                workspace.page = destination
+                workspace.tutorials.perform(.tab(destination))
             case .unify:
                 if policy.isVisible(.composite) && !policy.isVisible(.unify) {
                     workspace.openCompositeTab()

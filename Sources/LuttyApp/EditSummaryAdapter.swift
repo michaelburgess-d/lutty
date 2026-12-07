@@ -110,8 +110,7 @@ extension Page {
     /// `media` and `batch` scopes carry no per-file edit state and never light a dot.
     static func railPage(for scope: EditScope) -> Page? {
         switch scope {
-        case .styles: .looks
-        case .picture: .picture
+        case .styles, .picture: .looks
         case .audio: .audio
         case .text: .text
         case .timeline: .media

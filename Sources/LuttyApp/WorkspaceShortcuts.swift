@@ -145,7 +145,7 @@ extension Workspace {
                     frameFXPreview.exitLoop(workspace: self)
                     return true
                 }
-                if page == .picture, isPickingDepthFocus {
+                if page == .touchUp, isPickingDepthFocus {
                     endPickingDepthFocus()
                     return true
                 }
@@ -492,7 +492,7 @@ extension Workspace {
             page.hasEditTargets && !editPasteTargets.isEmpty && !EditClipboard.shared.applying
         // Declined off Media, Styles, Picture and Audio, so E reaches Text and other tabs' controls.
         case .enhance: enhanceUnavailableReason == nil
-        case .retouch: retouchEditing || canRetouch
+        case .retouch: retouchEditing || ((page == .touchUp || page == .picture) && retouchUnavailableReason == nil)
         case .nextRetouchSource:
             selectedRetouchSpotValue != nil || selectedRetouchOperation != nil || retouchSession.activeDonorSource != nil
         case .smallerRetouchBrush, .largerRetouchBrush, .retouchSofterBrush, .retouchHarderBrush:
@@ -548,7 +548,7 @@ extension Workspace {
         case .recordCompositeTab:
             return policy.isVisible(.composite) ? nil : blockedMessage("Composite")
         case .openInPicture:
-            return policy.isVisible(.picture) ? nil : blockedMessage("Picture")
+            return policy.isVisible(.picture) ? nil : blockedMessage("Frame")
         default:
             guard let targetPage = ShortcutContext.shortcutPages[action],
                   let destination = Page.allCases.first(where: { $0.automationName == targetPage }) else {
@@ -557,7 +557,7 @@ extension Workspace {
             if policy.isPageAllowed(destination.automationName) {
                 return nil
             }
-            let targetLabel = destination == .unify ? "Compose" : destination.rawValue
+            let targetLabel = destination == .unify ? "Compose" : (destination == .picture ? "Frame" : destination.rawValue)
             return blockedMessage(targetLabel)
         }
     }
@@ -580,6 +580,8 @@ extension Workspace {
                 }
                 let policy = activeTabPolicy
                 switch destination {
+                case .looks:
+                    page = (!policy.isVisible(.styles) && policy.isVisible(.picture)) ? .picture : .looks
                 case .unify:
                     if policy.isVisible(.composite) && !policy.isVisible(.unify) {
                         openCompositeTab()
@@ -722,7 +724,13 @@ extension Workspace {
             }
         case .rippleDelete: rippleDelete.toggle()
         case .resetCuts: resetTimeline()
-        case .crop: if cropEditing { finishCrop() } else { beginCrop() }
+        case .crop:
+            if cropEditing {
+                finishCrop()
+            } else {
+                if page != .picture { page = .picture }
+                beginCrop()
+            }
         case .retouch: if retouchEditing { endRetouch(resumeCrop: false) } else { beginRetouch() }
         case .nextRetouchSource: cycleOrResetRetouchSource()
         case .smallerRetouchBrush:
@@ -940,10 +948,10 @@ extension Workspace {
             case .asset: "Needs selected media on an editing tab"
             case .media: "Only on the Media tab"
             case .browser: "Needs the library tray"
-            case .picture: "Only on the Picture tab"
+            case .picture: "Only on Styles › TouchUp or Frame"
             case .audio: "Only on the Audio tab"
             case .crop: "Only while editing a crop"
-            case .retouch: "Open Picture › Retouch"
+            case .retouch: "Open Styles › TouchUp › Retouch"
             case .styles: "Only on the Styles tab"
             case .text: "Only on the Text tab"
             case .batch: "Only on the Batch tab"
@@ -1009,12 +1017,12 @@ extension Workspace {
         case .copyEdits: "Needs selected media on an editing tab"
         case .pasteEdits, .pasteEditsSpecial, .sameAsPrevious: "Needs copied edits and media to paste onto"
         case .enhance: enhanceUnavailableReason ?? "Not available here"
-        case .retouch: retouchUnavailableReason ?? "Open Picture"
+        case .retouch: retouchUnavailableReason ?? "Open Styles › TouchUp"
         case .nextRetouchSource: "Select a retouch edit or pick a donor source"
         case .smallerRetouchBrush, .largerRetouchBrush, .retouchSofterBrush, .retouchHarderBrush:
-            brushEditing ? nil : (retouchUnavailableReason ?? "Open Picture › Retouch or paint with a style brush")
+            brushEditing ? nil : (retouchUnavailableReason ?? "Open Styles › TouchUp › Retouch or paint with a style brush")
         case .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool:
-            retouchUnavailableReason ?? "Open Picture › Retouch"
+            retouchUnavailableReason ?? "Open Styles › TouchUp › Retouch"
         case .startRecording: record.recordUnavailableReason ?? "Not available now"
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9:

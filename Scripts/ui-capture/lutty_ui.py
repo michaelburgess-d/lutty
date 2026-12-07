@@ -654,17 +654,21 @@ class Tour:
 
     def complex_picture(self, prefix: str, aspect: str, retouch: str) -> None:
         s = self.s
-        self.tab("picture"); self.expand_all()
+        self.tab("looks")
+        s.press(r"\|lutty\.section\.picture\|", settle=1.0)
+        self.expand_all()
         self.step(f"crop {aspect}", s.press(r"^AXButton\|\|" + re.escape(aspect) + r"\|", settle=1.5))
         if s.press(r"^AXButton\|\|Edit Crop\|", settle=1.2):
             self.shot(f"{prefix}-picture-crop-editing", f"{prefix}: editing a {aspect} crop on the preview")
-            s.press(r"^AXButton\|\|(Done|Edit Crop)\|", settle=1.0)
+            s.press(r"^AXButton\|\|(Apply Crop|Done|Edit Crop)\|", settle=1.0)
+        self.shot(f"{prefix}-picture-cropped", f"{prefix}: {aspect} crop applied", expand=True)
+        s.press(r"\|lutty\.section\.touchup\|", settle=1.0)
+        self.expand_all()
         if s.press(r"^AXButton\|\|" + re.escape(retouch) + r"\|", settle=1.0):
             self.step(f"{retouch} strokes", s.drag_in(r"\|lutty\.stage\|", [(0.40, 0.40), (0.48, 0.42), (0.55, 0.47)]))
             s.drag_in(r"\|lutty\.stage\|", [(0.62, 0.30), (0.66, 0.36)])
             self.shot(f"{prefix}-picture-retouching", f"{prefix}: {retouch} retouch tool active with strokes")
             s.press(r"^AXButton\|\|Done\|", settle=1.0)
-        self.shot(f"{prefix}-picture-cropped", f"{prefix}: {aspect} crop and retouch applied", expand=True)
 
     def complex_text(self, prefix: str, presets: list[str]) -> None:
         s = self.s

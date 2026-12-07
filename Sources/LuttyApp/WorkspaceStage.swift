@@ -76,7 +76,7 @@ struct WorkspaceStage: View {
                 ExportFramingLegendOverlay(workspace: workspace)
             }
             if !hideSingleOverlays, workspace.cropEditing { CropOverlay(workspace: workspace) }
-            if !hideSingleOverlays, workspace.retouchEditing, !workspace.cropEditing, workspace.page == .picture, workspace.selection != nil {
+            if !hideSingleOverlays, workspace.retouchEditing, !workspace.cropEditing, workspace.page == .touchUp, workspace.selection != nil {
                 RetouchCanvas(workspace: workspace)
             }
             if !hideSingleOverlays, let mask = workspace.activeBrushMask {
@@ -106,7 +106,7 @@ struct WorkspaceStage: View {
             if !hideSingleOverlays, generationJob == nil, workspace.page == .looks, workspace.selection != nil {
                 SmartMaskOverlay(workspace: workspace)
             }
-            if !hideSingleOverlays, generationJob == nil, (workspace.page == .picture || workspace.page == .looks), workspace.selection != nil {
+            if !hideSingleOverlays, generationJob == nil, (workspace.page == .touchUp || workspace.page == .looks), workspace.selection != nil {
                 DepthFocusOverlay(workspace: workspace)
             }
             if !hideSingleOverlays, generationJob == nil,

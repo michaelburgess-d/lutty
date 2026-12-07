@@ -79,7 +79,7 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                     .padding(.horizontal, LuttyTheme.paneInset)
                     .padding(.vertical, LuttyPaneMasthead.verticalPadding)
                 mastheadRule
-                if page == .looks || page == .picture || page == .audio || page == .text {
+                if page == .looks || page == .touchUp || page == .picture || page == .audio || page == .text {
                     EditsSummaryLine(workspace: workspace)
                         .padding(.horizontal, LuttyTheme.paneInset)
                         .padding(.top, 6)
