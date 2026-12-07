@@ -156,6 +156,10 @@ struct StylesPanel: View {
                              : "No custom styles match “\(workspace.styleSearch)”.")
             }
 
+            if workspace.selection != nil && workspace.styleSearch.isEmpty {
+                SuggestedStylesRow(workspace: workspace)
+            }
+
             let tilePhoto = tilePreviewMode.wrappedValue == .thisPicture ? workspace.styleLibraryThumbnailPhoto : nil
             LazyVGrid(columns: [GridItem(.adaptive(minimum: StyleTile.libraryWidth, maximum: StyleTile.libraryWidth),
                                         spacing: 7)], alignment: .leading, spacing: 7) {

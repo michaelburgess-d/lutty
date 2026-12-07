@@ -187,6 +187,10 @@ struct MediaPanel: View {
                     workspace.searchFocusRequest = nil
                     DispatchQueue.main.async { searchFocused = true }
                 }
+            if semantic.isTextSearchAvailable,
+               semantic.isIndexing || !workspace.mediaSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                semanticIndexStatusCaption
+            }
             HStack(spacing: LuttyTheme.rowSpacing) {
                 Button {
                     if let selected = workspace.selection {
@@ -370,6 +374,30 @@ struct MediaPanel: View {
                         cull: cull,
                         flagFilter: workspace.mediaFilter.flag
                     )
+                } else if workspace.isHybridTextSearchActive {
+                    let search = workspace.mediaSearch
+                    let filenameMatches = folderMedia.filter { url in
+                        let source = semantic.hybridMatchSource(
+                            for: url,
+                            matchesFilename: workspace.filenameOrPlaceMatches(url, search: search)
+                        )
+                        return source == .filename || source == .both
+                    }
+                    let visualMatches = folderMedia.filter { url in
+                        let source = semantic.hybridMatchSource(
+                            for: url,
+                            matchesFilename: workspace.filenameOrPlaceMatches(url, search: search)
+                        )
+                        return source == .semantic
+                    }
+                    if !filenameMatches.isEmpty {
+                        hybridMatchSubheading("Filename matches (\(filenameMatches.count))")
+                        MediaTileGrid(workspace: workspace, cull: cull, versions: versions, urls: filenameMatches, shown: folderShown)
+                    }
+                    if !visualMatches.isEmpty {
+                        hybridMatchSubheading("Visual matches (\(visualMatches.count))")
+                        MediaTileGrid(workspace: workspace, cull: cull, versions: versions, urls: visualMatches, shown: folderShown)
+                    }
                 } else if let sections = workspace.mediaSections(folderMedia) {
                     ForEach(sections) { section in
                         MediaSectionHeader(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section,
@@ -559,6 +587,51 @@ struct MediaPanel: View {
         }
         .accessibilityIdentifier("lutty.media.selection")
         .accessibilityValue(workspace.selectionSummary)
+    }
+
+    /// Env-gated semantic index status caption shown only when `LUTTY_SEMANTIC_MODEL_DIR` is active
+    /// and either indexing is running or a search query is active.
+    private var semanticIndexStatusCaption: some View {
+        HStack(spacing: 5) {
+            switch semantic.indexState {
+            case .indexing(let done, let total):
+                ProgressView()
+                    .controlSize(.mini)
+                Text("Indexing \(done)/\(total)…")
+            case .ready:
+                Text("On-device index · \(semantic.indexedItemCount) \(semantic.indexedItemCount == 1 ? "item" : "items")")
+            case .failed(let message):
+                Text("Index unavailable · \(message)")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            case .idle:
+                if semantic.isSearchingText {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("On-device index · \(semantic.indexedItemCount) \(semantic.indexedItemCount == 1 ? "item" : "items")")
+                } else {
+                    Text("On-device index · \(semantic.indexedItemCount) \(semantic.indexedItemCount == 1 ? "item" : "items")")
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .font(LuttyTheme.captionFont)
+        .foregroundStyle(LuttyTheme.secondary)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Semantic index status")
+        .optionTooltip(
+            "On-Device Search Index",
+            detail: "Embeddings stay on this Mac. Manage in Settings › Models."
+        )
+        .accessibilityIdentifier("lutty.media.filter.semanticIndexStatus")
+    }
+
+    private func hybridMatchSubheading(_ title: String) -> some View {
+        Text(title)
+            .font(LuttyTheme.captionFont.weight(.semibold))
+            .foregroundStyle(LuttyTheme.secondary)
+            .padding(.top, 4)
+            .accessibilityAddTraits(.isHeader)
     }
 
     /// The example an `example` step highlights: the step's named sample, else the kind's preferred example.
@@ -759,7 +832,26 @@ private struct MediaTile: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if GradeEngine.isVideo(url) { MediaDurationBadge(catalog: workspace.mediaCatalog, url: url) }
+                    if GradeEngine.isVideo(url) {
+                        if workspace.semanticLoaded,
+                           let bestTime = workspace.semantic.bestTime(for: url),
+                           let formatted = SemanticSearchController.formatTimestamp(bestTime) {
+                            Text(formatted)
+                                .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .fixedSize()
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(LuttyTheme.accent.opacity(0.88),
+                                            in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                                .padding(3)
+                                .allowsHitTesting(false)
+                                .accessibilityLabel("Matched frame at \(formatted)")
+                        } else {
+                            MediaDurationBadge(catalog: workspace.mediaCatalog, url: url)
+                        }
+                    }
                 }
                 .overlay(alignment: .bottom) {
                     if cullActive, GradeEngine.isVideo(url),
