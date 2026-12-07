@@ -324,7 +324,7 @@ struct WorkspaceView: View {
     private func adjustedFoldedSummary(_ summary: InfoAreaModel.FoldedSummary) -> InfoAreaModel.FoldedSummary {
         guard let project = workspace.activeProject,
               project.kind == .reel || project.kind == .composite,
-              [.media, .looks, .touchUp, .picture, .audio, .text].contains(workspace.page),
+              [.media, .looks, .touchUp, .picture, .video, .videoEffects, .audio, .text].contains(workspace.page),
               !workspace.cullActive,
               let fileName = summary.identityName, !fileName.isEmpty else {
             return summary
@@ -425,8 +425,14 @@ struct WorkspaceView: View {
                         workspace.page = .touchUp
                         workspace.openInspectorSection("picture.depth")
                     case "stabilisation", "stabilization":
-                        workspace.page = .picture
+                        workspace.page = .videoEffects
                         workspace.openInspectorSection("picture.stabilisation")
+                    case "motion":
+                        workspace.page = .videoEffects
+                        workspace.openInspectorSection("video.frameProcessing")
+                    case "moments":
+                        workspace.page = .video
+                        workspace.openInspectorSection("media.moments")
                     case "crop":
                         workspace.page = .picture
                         workspace.openInspectorSection("picture.crop")
@@ -572,6 +578,10 @@ struct WorkspaceView: View {
             TouchUpPanel(workspace: workspace).devLabel("TouchUpPanel", .above)
         case .picture:
             PicturePanel(workspace: workspace).devLabel("PicturePanel", .above)
+        case .video:
+            VideoEditPanel(workspace: workspace).devLabel("VideoEditPanel", .above)
+        case .videoEffects:
+            VideoEffectsPanel(workspace: workspace).devLabel("VideoEffectsPanel", .above)
         case .audio:
             AudioPanel(workspace: workspace).devLabel("AudioPanel", .above)
         case .text:
@@ -728,7 +738,7 @@ private struct InfoTrayHost: View {
     var body: some View {
         let activeProject = workspace.projectSession.activeProject
         let isProjectHub = activeProject == nil
-        let isSourceClipTab: Bool = [.media, .looks, .touchUp, .picture, .audio, .text].contains(workspace.page)
+        let isSourceClipTab: Bool = [.media, .looks, .touchUp, .picture, .video, .videoEffects, .audio, .text].contains(workspace.page)
         let projectContext: InfoTrayProjectContext? = if let project = activeProject,
             project.kind == .reel || project.kind == .composite,
             isSourceClipTab,
@@ -1030,7 +1040,7 @@ struct NavigationRail: View {
     @Environment(\.workspaceChromeBleed) private var chromeBleed
     @StateObject private var pointer = PointerState()
 
-    private static let editTabs: [Page] = [.media, .looks, .audio, .text]
+    private static let editTabs: [Page] = [.media, .looks, .video, .text]
     /// Record leads the Make group (plan 82): Record, Unify, Batch, Export.
     private static let makeTabs: [Page] = [.record, .unify, .batch, .export]
     private static let appTabs: [Page] = [.settings, .help]
@@ -1153,6 +1163,18 @@ struct NavigationRail: View {
             case .looks:
                 let destination: Page = (!policy.isVisible(.styles) && policy.isVisible(.picture))
                     ? .picture : .looks
+                workspace.page = destination
+                workspace.tutorials.perform(.tab(destination))
+            case .video:
+                let destination: Page = if policy.isVisible(.video) {
+                    .video
+                } else if policy.isVisible(.videoEffects) {
+                    .videoEffects
+                } else if policy.isVisible(.audio) {
+                    .audio
+                } else {
+                    .video
+                }
                 workspace.page = destination
                 workspace.tutorials.perform(.tab(destination))
             case .unify:

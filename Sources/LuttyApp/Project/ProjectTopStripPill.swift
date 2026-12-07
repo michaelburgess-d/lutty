@@ -255,7 +255,7 @@ struct ProjectTopStripPill: View {
 struct ProjectReturnBreadcrumbPill: View {
     @ObservedObject var workspace: Workspace
 
-    private static let editingTabs: Set<Page> = [.looks, .touchUp, .picture, .audio, .text, .media]
+    private static let editingTabs: Set<Page> = [.looks, .touchUp, .picture, .video, .videoEffects, .audio, .text, .media]
 
     static func isVisible(for workspace: Workspace) -> Bool {
         guard let project = workspace.projectSession.activeProject else { return false }

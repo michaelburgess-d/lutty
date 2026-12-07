@@ -13,6 +13,8 @@ struct Decision: Codable, Equatable {
     var cropVariants: [String: [Double]]?
     var geometry: PictureGeometry?
     var stabilisation: StabilisationSettings?
+    var clipMotion: ClipMotion?
+    var videoFX: [VideoFXSpan]?
     var auto = "default"
     var autoBias: AutoBias?
     var autoBiasBaseline: PictureAdjustments?
@@ -80,6 +82,8 @@ struct Decision: Codable, Equatable {
         }
         grade.geometry = geometry ?? PictureGeometry()
         grade.stabilisation = stabilisation ?? StabilisationSettings()
+        grade.clipMotion = clipMotion ?? ClipMotion()
+        grade.videoFX = videoFX ?? []
         grade.picture = picture ?? PictureAdjustments()
         grade.styleLayers = styleLayers ?? []
         for key in Set(grade.styleLayers.compactMap(\.styleKey))

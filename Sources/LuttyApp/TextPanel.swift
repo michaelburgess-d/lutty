@@ -22,6 +22,7 @@ private extension TextPreset {
         case .endCard: "Closing credit"
         case .lowerThird: "Bottom left"
         case .centeredCaption: "Bottom centre"
+        case .socialCaption: "Pill caption"
         case .subtitle: "Dialogue line"
         case .cornerNote: "Top left label"
         case .dateStamp: "{date}, top right"

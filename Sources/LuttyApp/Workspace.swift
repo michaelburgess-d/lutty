@@ -59,6 +59,14 @@ final class ViewerMetrics {
     }
 }
 
+/// Two-level drill-in target for `Video › Edit` (`Plan 109`, `Plan 110`, `Plan 112`).
+enum VideoEditDrillTarget: Equatable, Sendable {
+    case clip
+    case shot(UUID)
+    case transition(UUID)
+    case textOverlay(UUID)
+}
+
 /// Subtabs inside the Compose (`Page.unify`) tab (`Unify | Composite`).
 enum ComposeSection: String, CaseIterable, Hashable, Identifiable, Sendable {
     case unify = "Unify"
@@ -463,13 +471,7 @@ final class Workspace: ObservableObject {
         let media = PreviewMediaKind(url: selection)
         let durationReady = media == .video && isSourceDurationReady
         let compositeTray = isCompositeActive || isCompositeExportActive
-        let layoutPage: String = if compositeTray {
-            "record"
-        } else if isReelExportActive {
-            "unify"
-        } else {
-            page.automationName
-        }
+        let layoutPage: String = (compositeTray || isReelExportActive) ? "unify" : page.automationName
         let activeRecordSection: RecordSection? = if compositeTray {
             .composite
         } else if page == .record {
@@ -507,13 +509,7 @@ final class Workspace: ObservableObject {
     /// Retouch overlays and the Export frame all read it.
     var pictureAnchor: PictureAnchor {
         let compositeTray = isCompositeActive || isCompositeExportActive
-        let layoutPage: String = if compositeTray {
-            "record"
-        } else if isReelExportActive {
-            "unify"
-        } else {
-            page.automationName
-        }
+        let layoutPage: String = (compositeTray || isReelExportActive) ? "unify" : page.automationName
         let activeRecordSection: RecordSection? = if compositeTray {
             .composite
         } else if page == .record {
@@ -537,12 +533,16 @@ final class Workspace: ObservableObject {
 
     /// What a click in the shared media selector does on the current tab.
     var traySelectorRole: TraySelectorRole {
-        if isCompositeActive || isCompositeExportActive { return .compositeSources }
-        if isReelExportActive { return .storyboardMembership }
-        return TraySelectorRole(
-            page: page.automationName,
-            recordSection: page == .record ? (loadedRecord?.section == .stream ? .stream : .capture) : nil
-        )
+        let compositeTray = isCompositeActive || isCompositeExportActive
+        let resolvedPage = (compositeTray || isReelExportActive) ? "unify" : page.automationName
+        let section: RecordSection? = if compositeTray {
+            .composite
+        } else if page == .record {
+            loadedRecord?.section == .stream ? .stream : .capture
+        } else {
+            nil
+        }
+        return TraySelectorRole(page: resolvedPage, recordSection: section)
     }
 
     /// The selector strip is shown whenever the library has media (or Unify has visible bundled examples,
@@ -1755,7 +1755,23 @@ final class Workspace: ObservableObject {
     @Published var audioEngines: AudioCleanupEngines?
     @Published var audioPlaybackSession: AudioEditing.PlaybackSession?
     weak var audioPlaybackItem: AVPlayerItem?
+    var audioPlaybackTransitions: [ResolvedTransitionSpan] = []
     var retimedCarrier: RetimedPlaybackCarrier?
+
+    /// Lock-free dual-frame transition mailbox fed by `TransitionVideoCompositor` during transition playback (Plan 110).
+    let transitionMailbox = TransitionFrameMailbox()
+
+    /// Incoming `Section.id` of the currently selected cut-boundary transition in `Video › Edit` / NLE timeline.
+    @Published var selectedTransitionSectionID: UUID? = nil
+    /// Currently selected `VideoFXSpan.id` in `Video › Effects` / NLE timeline.
+    @Published var selectedVideoFXID: UUID? = nil
+    /// Active two-level drill-in target inside `Video › Edit` (Plan 109 / 110 / 112).
+    @Published var videoEditDrillTarget: VideoEditDrillTarget = .clip
+    /// True when direct on-canvas text drag/resize mode (`CanvasModeBar.textEdit`) is active across tabs (Plan 112).
+    @Published var isEditingTextOnCanvas: Bool = false
+
+    /// Edited video clip duration in seconds, or `0` for stills / empty selection.
+    var videoDuration: Double { isVideo ? duration : 0 }
 
     @Published var selectedTimelineSegment: UUID? {
         didSet {

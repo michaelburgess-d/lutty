@@ -41,8 +41,8 @@ struct NLEOverlayLaneView: View {
     var body: some View {
         let scale = Double(max(1, displayScale))
         let emphasise = differentiateWithoutColor || contrast == .increased
-        let keyframeItems = items.filter { $0.category == .focusKeyframe }
-        let spanItems = items.filter { $0.category != .focusKeyframe }
+        let keyframeItems = items.filter { $0.category == .focusKeyframe || $0.category == .motionKeyframe }
+        let spanItems = items.filter { $0.category != .focusKeyframe && $0.category != .motionKeyframe }
         let rowLayout = NLEOverlayLaneLayout.assignRows(items: spanItems, maxRows: 2)
         let rowCount = max(1, rowLayout.rowCount)
         let rowHeight = max(8, (height - CGFloat(rowCount + 1)) / CGFloat(rowCount))
@@ -81,10 +81,10 @@ struct NLEOverlayLaneView: View {
             onSelectItem(item.id)
         } label: {
             NLEDiamondTransitionShape()
-                .fill(Color.cyan)
+                .fill(overlayTint(for: item.category))
                 .overlay {
                     NLEDiamondTransitionShape()
-                        .stroke(item.isSelected ? LuttyTheme.accent : LuttyTheme.canvas.opacity(0.75), lineWidth: 1)
+                        .stroke(item.isSelected ? LuttyTheme.primary : LuttyTheme.canvas.opacity(0.75), lineWidth: 1)
                 }
                 .frame(width: size, height: size)
         }
@@ -111,8 +111,9 @@ struct NLEOverlayLaneView: View {
         let itemW = max(12, rect.width)
         let tint = overlayTint(for: item.category)
         let yPos = 1 + CGFloat(placement.row) * (rowHeight + 1)
-        let canDrag = item.category == .textOverlay && onMoveOverlay != nil
-        let canTrim = item.category == .textOverlay && onTrimOverlay != nil && itemW >= 24
+        let isEditableSpan = item.category == .textOverlay || item.category == .chapterCard || item.category == .fxSpan
+        let canDrag = isEditableSpan && onMoveOverlay != nil
+        let canTrim = isEditableSpan && onTrimOverlay != nil && itemW >= 24
 
         return ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
@@ -308,6 +309,7 @@ struct NLEAudioLaneView: View {
     var compact: Bool = false
     var canToggleBypass: Bool = true
     var silentSpans: [NLETimeRange] = []
+    var transitionJoins: [NLETransitionItem] = []
     var showsSourceTag: Bool = true
     var laneNativeMenu: (@MainActor () -> NSMenu?)? = nil
     @ObservedObject var state: NLETimelineViewState
@@ -394,6 +396,11 @@ struct NLEAudioLaneView: View {
             ForEach(Array(silentSpans.enumerated()), id: \.offset) { _, span in
                 silentSpanOverlay(span: span, drawHeight: drawHeight, scale: scale)
             }
+
+            // Plan 110: J-Cut / L-Cut audio split overlap indicators
+            ForEach(transitionJoins.filter { abs($0.audioSplitOffset) > 0.001 }) { join in
+                audioSplitOverlay(join: join, drawHeight: drawHeight, scale: scale)
+            }
         }
         .frame(width: contentWidth, height: drawHeight, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
@@ -436,6 +443,45 @@ struct NLEAudioLaneView: View {
         .frame(width: spanW, height: drawHeight)
         .offset(x: rect.minX)
         .allowsHitTesting(false)
+    }
+
+    private func audioSplitOverlay(join: NLETransitionItem, drawHeight: CGFloat, scale: Double) -> some View {
+        let offset = join.audioSplitOffset
+        let isJCut = offset < 0
+        let start = max(0, min(join.joinTime, join.joinTime + offset))
+        let end = min(duration, max(join.joinTime, join.joinTime + offset))
+        let span = NLETimeRange(start: start, end: max(start, end))
+        let rect = NLETimelineGeometry.rect(
+            for: span,
+            pixelsPerSecond: pixelsPerSecond,
+            height: Double(drawHeight),
+            displayScale: scale
+        )
+        let spanW = max(14, rect.width)
+        let tint: Color = isJCut ? LuttyTheme.accent : LuttyTheme.warning
+        let tag = isJCut ? "J-Cut" : "L-Cut"
+        return ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(tint.opacity(0.22))
+                .overlay(alignment: isJCut ? .leading : .trailing) {
+                    Rectangle()
+                        .fill(tint)
+                        .frame(width: 1.5)
+                }
+            if spanW >= 24 {
+                Text(spanW >= 42 ? tag : (isJCut ? "J" : "L"))
+                    .font(LuttyTheme.microFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(tint.opacity(0.82), in: Capsule())
+                    .padding(2)
+            }
+        }
+        .frame(width: spanW, height: drawHeight)
+        .offset(x: rect.minX)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var audioScrubGesture: some Gesture {

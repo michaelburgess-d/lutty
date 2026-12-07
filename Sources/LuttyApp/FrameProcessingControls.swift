@@ -1097,6 +1097,16 @@ struct ExportFrameProcessingControls: View {
                 } else {
                     LuttyRowNote("Choose a different target frame rate or an upscaling preset (e.g. YouTube 4K) to unlock optical-flow conversion and super resolution. On-device.")
                 }
+
+                if workspace.activeTabPolicy.isVisible(.videoEffects) {
+                    Button("Edit Motion Blur, Stabilisation & FX in Video › Effects →") {
+                        workspace.openInspectorSection("video.frameProcessing")
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                    .accessibilityLabel("Edit Motion Blur, Stabilisation and FX in Video Effects")
+                    .accessibilityHint("Opens Video Effects to adjust motion blur, stabilisation, clip motion, and creative video FX.")
+                    .accessibilityIdentifier("lutty.export.frameProcessing.openVideoEffects")
+                }
             }
         }
         .resetAction(

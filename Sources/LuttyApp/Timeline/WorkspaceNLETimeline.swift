@@ -74,6 +74,8 @@ extension Workspace {
             playheadTime: playheadTime,
             segments: timelineSegments,
             selectedSegmentID: selectedTimelineSegment,
+            selectedTransitionSectionID: selectedTransitionSectionID,
+            selectedVideoFXID: selectedVideoFXID,
             moments: resolved,
             selectedMomentID: selectedMomentID,
             selectedTextOverlayID: selectedTextOverlay,
@@ -106,7 +108,7 @@ extension Workspace {
             },
             onSelectTransition: { [weak self] id in
                 Self.runOnMain {
-                    self?.nleTimelineState.selectedTransitionID = id
+                    self?.handleNLESelectTransition(joinID: id)
                 }
             },
             onSelectEffectBadge: { [weak self] itemID, badge, toggleBypass in
@@ -132,6 +134,11 @@ extension Workspace {
             onTrimEdge: { [weak self] id, edge, delta in
                 Self.runOnMain {
                     self?.trimSingleClipTimelineEdge(itemID: id, edge: edge, delta: delta)
+                }
+            },
+            onResizeTransition: { [weak self] joinID, duration in
+                Self.runOnMain {
+                    self?.handleNLEResizeTransition(joinID: joinID, duration: duration)
                 }
             },
             onSplitAtPlayhead: { [weak self] in
@@ -277,15 +284,81 @@ extension Workspace {
 
     // MARK: - Private Routing Helpers
 
+    private func handleNLESelectTransition(joinID: String?) {
+        nleTimelineState.selectedTransitionID = joinID
+        guard let joinID else {
+            selectedTransitionSectionID = nil
+            if case .transition = videoEditDrillTarget {
+                videoEditDrillTarget = .clip
+            }
+            return
+        }
+        let incomingSectionID: UUID? = {
+            if let parsed = SingleClipTimelineOperations.parseJoinID(joinID),
+               let segment = timelineSegments.first(where: { $0.id == parsed.beforeID }) {
+                return segment.sectionID
+            }
+            return nleTimelineSnapshot.transitions.first(where: { $0.id == joinID })?.incomingSectionID
+        }()
+        guard let incomingSectionID else { return }
+        selectedTransitionSectionID = incomingSectionID
+        videoEditDrillTarget = .transition(incomingSectionID)
+        if page == .videoEffects || page == .audio {
+            page = .video
+        }
+        if page == .video {
+            LuttySectionRegistry.open("video.transitions")
+        }
+    }
+
+    private func handleNLEResizeTransition(joinID: String, duration: Double) {
+        let incomingSectionID: UUID? = {
+            if let parsed = SingleClipTimelineOperations.parseJoinID(joinID),
+               let segment = timelineSegments.first(where: { $0.id == parsed.beforeID }) {
+                return segment.sectionID
+            }
+            return nleTimelineSnapshot.transitions.first(where: { $0.id == joinID })?.incomingSectionID
+        }()
+        guard let incomingSectionID else { return }
+        var transition = grade.timeline.transition(forIncomingSectionID: incomingSectionID)
+            ?? TimelineTransition(incomingSectionID: incomingSectionID, kind: .dissolve)
+        transition.duration = duration
+        setTimelineTransition(transition)
+    }
+
     private func handleNLESelectItem(id: String?) {
         nleTimelineState.selectedTransitionID = nil
+        selectedTransitionSectionID = nil
         guard let id else {
             selectedTimelineSegment = nil
+            videoEditDrillTarget = .clip
             return
         }
         if let uuid = UUID(uuidString: id),
            let segment = timelineSegments.first(where: { $0.id == uuid }) {
             selectTimelineSegment(segment)
+            if page == .video {
+                videoEditDrillTarget = .shot(segment.id)
+            }
+            return
+        }
+        if id.hasPrefix("vfx:"),
+           let uuid = UUID(uuidString: String(id.dropFirst("vfx:".count))),
+           grade.videoFX.contains(where: { $0.id == uuid }) {
+            selectedVideoFXID = uuid
+            if page == .videoEffects {
+                LuttySectionRegistry.open("video.fx")
+            }
+            return
+        }
+        if id.hasPrefix("mkf:") {
+            let parts = id.split(separator: ":")
+            if parts.count >= 3, let ms = Double(parts[2]) {
+                scrub(to: ms / 1000.0, precise: true)
+            }
+            if page == .videoEffects {
+                LuttySectionRegistry.open("video.motion")
+            }
             return
         }
         if id.hasPrefix("overlay:"),
@@ -293,6 +366,9 @@ extension Workspace {
            grade.textOverlays.contains(where: { $0.id == uuid }) {
             // UX-091: selecting a text bar selects that overlay in place without forcing a tab switch.
             selectedTextOverlay = uuid
+            if page == .video {
+                videoEditDrillTarget = .textOverlay(uuid)
+            }
             return
         }
         if id.hasPrefix("moment:"),
@@ -471,6 +547,10 @@ extension Workspace {
     // MARK: - Text Overlay Direct Manipulation on Timeline (UX-091)
 
     func moveTextOverlayOnTimeline(itemID: String, deltaSeconds: Double) {
+        if itemID.hasPrefix("vfx:") {
+            moveVideoFXSpanOnTimeline(itemID: itemID, deltaSeconds: deltaSeconds)
+            return
+        }
         guard let uuid = parseOverlayUUID(itemID),
               let idx = grade.textOverlays.firstIndex(where: { $0.id == uuid }),
               duration > 0, deltaSeconds.isFinite, abs(deltaSeconds) > 1e-4 else { return }
@@ -492,6 +572,10 @@ extension Workspace {
     }
 
     func trimTextOverlayOnTimeline(itemID: String, edge: NLETrimEdge, deltaSeconds: Double) {
+        if itemID.hasPrefix("vfx:") {
+            trimVideoFXSpanOnTimeline(itemID: itemID, edge: edge, deltaSeconds: deltaSeconds)
+            return
+        }
         guard let uuid = parseOverlayUUID(itemID),
               let idx = grade.textOverlays.firstIndex(where: { $0.id == uuid }),
               duration > 0, deltaSeconds.isFinite, abs(deltaSeconds) > 1e-4 else { return }
@@ -512,6 +596,50 @@ extension Workspace {
         edit("Retimed Title", scope: .text, grade: next)
         let title = overlayDisplayName(overlay)
         let notice = "Retimed '\(title)' to \(MomentsLaneFormat.timecode(start))–\(MomentsLaneFormat.timecode(end)) — ⌘Z restores it."
+        lastCommandNotice = notice
+        status = notice
+    }
+
+    func moveVideoFXSpanOnTimeline(itemID: String, deltaSeconds: Double) {
+        let raw = itemID.hasPrefix("vfx:") ? String(itemID.dropFirst("vfx:".count)) : itemID
+        guard let uuid = UUID(uuidString: raw),
+              let idx = grade.videoFX.firstIndex(where: { $0.id == uuid }),
+              duration > 0, deltaSeconds.isFinite, abs(deltaSeconds) > 1e-4 else { return }
+        var span = grade.videoFX[idx]
+        let currentStart = span.startTime ?? 0
+        let currentEnd = span.endTime ?? duration
+        let length = max(0.2, currentEnd - currentStart)
+        let clampedStart = min(max(0, duration - length), max(0, currentStart + deltaSeconds))
+        let clampedEnd = min(duration, clampedStart + length)
+        span.startTime = clampedStart
+        span.endTime = clampedEnd
+        selectedVideoFXID = uuid
+        updateVideoFXSpan(span, label: "Move \(span.kind.displayName)")
+        let notice = "Moved '\(span.kind.displayName)' to \(MomentsLaneFormat.timecode(clampedStart))–\(MomentsLaneFormat.timecode(clampedEnd)) — ⌘Z restores it."
+        lastCommandNotice = notice
+        status = notice
+    }
+
+    func trimVideoFXSpanOnTimeline(itemID: String, edge: NLETrimEdge, deltaSeconds: Double) {
+        let raw = itemID.hasPrefix("vfx:") ? String(itemID.dropFirst("vfx:".count)) : itemID
+        guard let uuid = UUID(uuidString: raw),
+              let idx = grade.videoFX.firstIndex(where: { $0.id == uuid }),
+              duration > 0, deltaSeconds.isFinite, abs(deltaSeconds) > 1e-4 else { return }
+        var span = grade.videoFX[idx]
+        var start = span.startTime ?? 0
+        var end = span.endTime ?? duration
+        let minSpan = 0.2
+        switch edge {
+        case .leading:
+            start = min(end - minSpan, max(0, start + deltaSeconds))
+        case .trailing:
+            end = max(start + minSpan, min(duration, end + deltaSeconds))
+        }
+        span.startTime = start
+        span.endTime = end
+        selectedVideoFXID = uuid
+        updateVideoFXSpan(span, label: "Retime \(span.kind.displayName)")
+        let notice = "Retimed '\(span.kind.displayName)' to \(MomentsLaneFormat.timecode(start))–\(MomentsLaneFormat.timecode(end)) — ⌘Z restores it."
         lastCommandNotice = notice
         status = notice
     }

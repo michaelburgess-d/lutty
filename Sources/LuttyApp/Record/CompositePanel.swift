@@ -577,22 +577,37 @@ struct CompositePanel: View {
                 }
 
                 let sourceURL = composite.resolvedURL(for: source)
-                if MediaFormats.isVideo(sourceURL) || MediaFormats.isStill(sourceURL) || source.role.isAudioOnly {
+                let isVideoSource = MediaFormats.isVideo(sourceURL)
+                let hasAudioTrack = isVideoSource || source.role.isAudioOnly
+                if isVideoSource || MediaFormats.isStill(sourceURL) || source.role.isAudioOnly {
                     LuttyTitleMenu(
                         "Fix in Editor…",
                         systemImage: "slider.horizontal.3",
                         fillsWidth: true,
-                        detail: "Open this source in Styles, Picture, or Audio with a persistent Back to Composite return pill."
+                        detail: "Open this source in Styles or Video with a persistent Back to Composite return pill."
                     ) {
-                        Button("Styles (Default)") {
+                        Button("Styles › Look") {
                             composite.requestFixSourceInEditor(source: source, targetPage: .looks)
                         }
-                        Button("Picture") {
+                        Button("Styles › TouchUp") {
+                            composite.requestFixSourceInEditor(source: source, targetPage: .touchUp)
+                        }
+                        Button("Styles › Frame") {
                             composite.requestFixSourceInEditor(source: source, targetPage: .picture)
                         }
-                        Button("Audio") {
+                        Divider()
+                        Button("Video › Edit") {
+                            composite.requestFixSourceInEditor(source: source, targetPage: .video)
+                        }
+                        .disabled(!isVideoSource)
+                        Button("Video › Effects") {
+                            composite.requestFixSourceInEditor(source: source, targetPage: .videoEffects)
+                        }
+                        .disabled(!isVideoSource)
+                        Button("Video › Audio") {
                             composite.requestFixSourceInEditor(source: source, targetPage: .audio)
                         }
+                        .disabled(!hasAudioTrack)
                     }
                     .accessibilityIdentifier("lutty.composite.sources.fixInEditor")
                 }

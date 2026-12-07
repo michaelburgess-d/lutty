@@ -39,15 +39,17 @@ struct WorkspaceTray: View {
     struct TimelineMetrics {
         let isCompact: Bool
         let hasOverlays: Bool
+        let hasKeyframes: Bool
         let showsMoments: Bool
         let rulerHeight: CGFloat
         let momentsHeight: CGFloat
         let overlaysHeight: CGFloat
+        let keyframesHeight: CGFloat
         let videoHeight: CGFloat
         let audioHeight: CGFloat
 
         var totalHeight: CGFloat {
-            rulerHeight + momentsHeight + overlaysHeight + videoHeight + audioHeight
+            rulerHeight + momentsHeight + overlaysHeight + keyframesHeight + videoHeight + audioHeight
         }
     }
 
@@ -57,6 +59,9 @@ struct WorkspaceTray: View {
         showsMoments: Bool
     ) -> TimelineMetrics {
         let hasOverlays = !workspace.grade.textOverlays.isEmpty
+        let hasKeyframes = !workspace.grade.videoFX.isEmpty
+            || workspace.grade.clipMotion.hasKeyframes
+            || !(workspace.depthTimelineCoverage?.keyframes.isEmpty ?? true)
         let rulerHeight: CGFloat = 26
         let momentsHeight: CGFloat = showsMoments ? 28 : 0
         let overlayRowCount: Int
@@ -83,16 +88,19 @@ struct WorkspaceTray: View {
             overlayRowCount = 0
         }
         let overlaysHeight: CGFloat = hasOverlays ? (overlayRowCount > 1 ? 34 : 22) : 0
+        let keyframesHeight: CGFloat = hasKeyframes ? 24 : 0
         // UX-089: Video and Audio lane heights remain comfortable standard heights (Compact Timeline retired).
         let videoHeight: CGFloat = 58
         let audioHeight: CGFloat = 48
         return TimelineMetrics(
             isCompact: false,
             hasOverlays: hasOverlays,
+            hasKeyframes: hasKeyframes,
             showsMoments: showsMoments,
             rulerHeight: rulerHeight,
             momentsHeight: momentsHeight,
             overlaysHeight: overlaysHeight,
+            keyframesHeight: keyframesHeight,
             videoHeight: videoHeight,
             audioHeight: audioHeight
         )
@@ -476,6 +484,8 @@ private struct WorkspaceTrayTimelineStack: View {
         let freezeSilentSpans: [NLETimeRange]
         let audioItems: [NLEAudioItem]
         let overlayItems: [NLEOverlayItem]
+        let keyframeItems: [NLEOverlayItem]
+        let keyframesLaneTitle: String
         let momentActions: MomentsLaneActions
     }
 
@@ -517,6 +527,12 @@ private struct WorkspaceTrayTimelineStack: View {
             if case .overlay(let overlay) = item { return overlay }
             return nil
         } ?? []
+        let keyframesLane = snapshot.lane(for: .keyframes)
+        let keyframeItems: [NLEOverlayItem] = keyframesLane?.items.compactMap { item in
+            if case .overlay(let overlay) = item { return overlay }
+            return nil
+        } ?? []
+        let keyframesLaneTitle = keyframesLane?.title ?? "FX / KF"
         let momentActions = MomentsLaneActions(
             select: workspace.selectMoment,
             seek: { workspace.scrub(to: $0, precise: true) },
@@ -542,6 +558,8 @@ private struct WorkspaceTrayTimelineStack: View {
             freezeSilentSpans: freezeSilentSpans,
             audioItems: audioItems,
             overlayItems: overlayItems,
+            keyframeItems: keyframeItems,
+            keyframesLaneTitle: keyframesLaneTitle,
             momentActions: momentActions
         )
     }
@@ -580,9 +598,14 @@ private struct WorkspaceTrayTimelineStack: View {
             // UX-082: Escape clears timeline selection first, then clears timeline focus.
             if workspace.selectedTimelineSegment != nil
                 || nleState.selectedTransitionID != nil
+                || workspace.selectedTransitionSectionID != nil
+                || workspace.selectedVideoFXID != nil
                 || workspace.selectedMomentID != nil {
                 workspace.selectedTimelineSegment = nil
                 nleState.selectedTransitionID = nil
+                workspace.selectedTransitionSectionID = nil
+                workspace.selectedVideoFXID = nil
+                workspace.videoEditDrillTarget = .clip
                 workspace.selectedMomentID = nil
                 return .handled
             }
@@ -604,9 +627,10 @@ private struct WorkspaceTrayTimelineStack: View {
         }
     }
 
-    // 1. Compact vertical LHS rail (58 pt): Zoom −/+ cells, 2×2 edit icon cells, and Audio Mute cell.
+    // 1. Compact vertical LHS rail (58 pt): Zoom −/+ cells, edit icon cells (+ Moment / + Text), and Audio Mute cell.
     private func leadingTrackColumn(ctx: TrackContext) -> some View {
-        let upperRailHeight = max(0, ctx.metrics.totalHeight - ctx.metrics.audioHeight)
+        let audioSlotHeight: CGFloat = min(ctx.metrics.audioHeight, 28)
+        let upperRailHeight = max(0, ctx.metrics.totalHeight - audioSlotHeight)
         return VStack(alignment: .center, spacing: 0) {
             VStack(alignment: .center, spacing: 0) {
                 NLEZoomToolbarControls(
@@ -622,7 +646,7 @@ private struct WorkspaceTrayTimelineStack: View {
 
                 LuttyDivider()
                     .frame(width: 28)
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 1)
 
                 TimelineEditorLeadingControls(
                     workspace: workspace,
@@ -641,7 +665,7 @@ private struct WorkspaceTrayTimelineStack: View {
                 .frame(width: 28)
 
             AudioTimelineLeadingControls(workspace: workspace, compact: true)
-                .frame(width: ctx.leadingWidth, height: max(0, ctx.metrics.audioHeight - 1), alignment: .center)
+                .frame(width: ctx.leadingWidth, height: max(0, audioSlotHeight - 1), alignment: .center)
         }
         .frame(width: ctx.leadingWidth, height: ctx.metrics.totalHeight, alignment: .top)
         .clipped()
@@ -704,6 +728,10 @@ private struct WorkspaceTrayTimelineStack: View {
 
                     if ctx.metrics.hasOverlays {
                         timelineOverlayLane(ctx: ctx, pps: pps, contentWidth: contentWidth)
+                    }
+
+                    if ctx.metrics.hasKeyframes {
+                        timelineKeyframesLane(ctx: ctx, pps: pps, contentWidth: contentWidth)
                     }
 
                     timelineVideoLane(
@@ -776,6 +804,35 @@ private struct WorkspaceTrayTimelineStack: View {
                 textOverlayNativeMenu(for: overlay)
             }
         )
+    }
+
+    private func timelineKeyframesLane(
+        ctx: TrackContext,
+        pps: Double,
+        contentWidth: CGFloat
+    ) -> some View {
+        NLEOverlayLaneView(
+            items: ctx.keyframeItems,
+            duration: workspace.duration,
+            pixelsPerSecond: pps,
+            contentWidth: contentWidth,
+            height: ctx.metrics.keyframesHeight,
+            compact: true,
+            snapTargets: ctx.snapTargets,
+            snappingEnabled: nleState.snappingEnabled && ctx.snapshot.capabilities.canSnap,
+            state: nleState,
+            onSelectItem: { id in
+                timelineFocused = true
+                ctx.interaction.selectItem(id: id)
+            },
+            onMoveOverlay: { id, delta in
+                ctx.interaction.moveOverlay(id: id, delta: delta)
+            },
+            onTrimOverlay: { id, edge, delta in
+                ctx.interaction.trimOverlay(id: id, edge: edge, delta: delta)
+            }
+        )
+        .accessibilityLabel("\(ctx.keyframesLaneTitle) lane")
     }
 
     private func timelineVideoLane(
@@ -955,6 +1012,7 @@ private struct WorkspaceTrayTimelineStack: View {
             compact: ctx.metrics.isCompact,
             canToggleBypass: ctx.snapshot.capabilities.canToggleEffectBypass,
             silentSpans: ctx.freezeSilentSpans,
+            transitionJoins: ctx.videoJoins,
             showsSourceTag: true,
             laneNativeMenu: {
                 audioLaneNativeMenu()
@@ -1015,8 +1073,23 @@ private struct WorkspaceTrayTimelineStack: View {
                     .help(titleText)
             }
 
-            TimelineEditorTrailingControls(workspace: workspace, nleState: nleState, compact: true)
-                .frame(width: ctx.trailingWidth, height: ctx.metrics.videoHeight, alignment: .center)
+            if ctx.metrics.hasKeyframes {
+                Text(ctx.keyframesLaneTitle)
+                    .font(LuttyTheme.microFont.weight(.medium))
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .frame(width: ctx.trailingWidth, height: ctx.metrics.keyframesHeight, alignment: .center)
+                    .accessibilityLabel(ctx.keyframesLaneTitle)
+                    .help("Creative Video FX spans and clip motion keyframes.")
+            }
+
+            TimelineEditorTrailingControls(
+                workspace: workspace,
+                nleState: nleState,
+                compact: true,
+                showConformChip: true
+            )
+            .frame(width: ctx.trailingWidth, height: ctx.metrics.videoHeight, alignment: .center)
 
             Color.clear
                 .frame(width: ctx.trailingWidth, height: ctx.metrics.audioHeight)

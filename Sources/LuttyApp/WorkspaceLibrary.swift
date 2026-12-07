@@ -667,6 +667,8 @@ extension Workspace {
             audio: edit.audio,
             rendering: edit.rendering,
             stabilisation: edit.stabilisation,
+            clipMotion: edit.clipMotion,
+            videoFX: edit.videoFX,
             reelCover: edit.reelCover,
             hasUnknownFields: !edit.unknownFields.isEmpty
         )
@@ -743,6 +745,12 @@ extension Workspace {
         restored.audio = edit.audio ?? AudioEdits()
         if GradeEngine.isVideo(file), let stabilisation = edit.stabilisation {
             restored.stabilisation = stabilisation.clamped
+        }
+        if GradeEngine.isVideo(file), let clipMotion = edit.clipMotion {
+            restored.clipMotion = clipMotion
+        }
+        if GradeEngine.isVideo(file), let videoFX = edit.videoFX {
+            restored.videoFX = videoFX
         }
         restored.reelCover = edit.reelCover
         return restored
@@ -968,6 +976,8 @@ extension Workspace {
             audio: decision.audio.isNeutral ? nil : decision.audio,
             rendering: decision.rendering == .standard ? nil : decision.rendering.rawValue,
             stabilisation: decision.stabilisation.isDefault ? nil : decision.stabilisation.clamped,
+            clipMotion: decision.clipMotion.isNeutral ? nil : decision.clipMotion,
+            videoFX: decision.videoFX.isEmpty ? nil : decision.videoFX,
             reelCover: decision.reelCover,
             unknownFields: unknownFields
         )

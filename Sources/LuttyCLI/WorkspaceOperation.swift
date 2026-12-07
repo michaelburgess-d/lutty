@@ -75,6 +75,12 @@ struct WorkspaceOperation {
         if id == "timeline inspect" {
             return try await inspectTimeline()
         }
+        if id == "motion show" {
+            return try await MotionCommands.run(command, state: state)
+        }
+        if id == "fx list" {
+            return try VideoFXCommands.run(command, state: state)
+        }
         var operation = self
         // Unedited videos default to their camera log tag, so read new or changed tags before anything resolves
         // a decision, and again for media the command added. A read-only command saves only the tags.
@@ -269,8 +275,13 @@ struct WorkspaceOperation {
             try encoder.encode(recipe).write(to: output, options: .withoutOverwriting)
             return (["output": output.path, "recipe": try json(recipe)], nil)
         case "timeline list", "timeline split", "timeline speed", "timeline ramp", "timeline conform", "timeline freeze",
-             "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset":
+             "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset",
+             "timeline transition set", "timeline transition clear", "timeline audio-split set":
             return try await editTimeline()
+        case "motion preset", "motion keyframe set", "motion keyframe clear", "motion edge-clamp", "motion clear":
+            return try await MotionCommands.run(command, state: state)
+        case "fx add", "fx set", "fx remove", "fx clear":
+            return try VideoFXCommands.run(command, state: state)
         case "audio show", "audio set", "audio preset", "audio waveform":
             return try await editAudio()
         case "audio profile", "audio match":

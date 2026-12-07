@@ -15,21 +15,20 @@ enum TextCommands {
             break
         case "text add":
             var overlay: TextOverlay
+            var selectedPreset: TextPreset?
             if let name = command["preset"] {
                 guard let preset = TextPreset(rawValue: name) else {
                     throw CLIError.usage("Unknown text preset. Run text presets to list them.")
                 }
+                selectedPreset = preset
                 overlay = preset.overlay()
             } else {
                 overlay = TextOverlay()
             }
-            if let content = command["content"] { overlay.content = content }
-            if let x = command["x"] { overlay.position.x = try command.number(x, in: 0...1, label: "x") }
-            if let y = command["y"] { overlay.position.y = try command.number(y, in: 0...1, label: "y") }
-            if let start = command["start"] { overlay.start = try command.number(start, in: 0...Double.greatestFiniteMagnitude, label: "start") }
-            if let end = command["end"] { overlay.end = try command.number(end, in: 0...Double.greatestFiniteMagnitude, label: "end") }
+            _ = try applyOverlayFlags(command, to: &overlay)
             let source = URL(fileURLWithPath: file)
-            if overlay.kind == .title, overlay.start == nil, overlay.end == nil, GradeEngine.isVideo(source) {
+            let defaultsToTimed = overlay.kind == .title || (selectedPreset?.defaultsToTimedOnVideo == true)
+            if defaultsToTimed, overlay.start == nil, overlay.end == nil, GradeEngine.isVideo(source) {
                 let duration = try await GradeEngine.videoDuration(source)
                 let editedEnd = decision.timeline?.segments(sourceDuration: duration).last?.end ?? duration.seconds
                 if editedEnd > 0 {
@@ -44,13 +43,24 @@ enum TextCommands {
             changedOverlay = overlay
         case "text set":
             let index = try overlayIndex(command.arguments[0], in: overlays)
-            let data = Data(command.arguments[1].utf8)
-            guard let changes = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  changes["id"] == nil else {
-                throw CLIError.usage("Provide a JSON object of text settings without an id.")
-            }
             let original = overlays[index]
-            let overlay = try EditRecipe.updatingOverlay(original, with: changes)
+            var overlay = original
+            var hadUpdate = false
+            if command.arguments.count >= 2 {
+                let data = Data(command.arguments[1].utf8)
+                guard let changes = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      changes["id"] == nil else {
+                    throw CLIError.usage("Provide a JSON object of text settings without an id.")
+                }
+                overlay = try EditRecipe.updatingOverlay(overlay, with: changes)
+                hadUpdate = true
+            }
+            if try applyOverlayFlags(command, to: &overlay) {
+                hadUpdate = true
+            }
+            guard hadUpdate else {
+                throw CLIError.usage("Provide a JSON object of text settings or at least one text option flag.")
+            }
             try validate(overlay, previous: original, file: file)
             overlays[index] = overlay
             changedOverlay = overlay
@@ -147,6 +157,107 @@ enum TextCommands {
         return CGRect(origin: .zero, size: bounds.size)
     }
 
+    private static func applyOverlayFlags(_ command: Invocation, to overlay: inout TextOverlay) throws -> Bool {
+        var changed = false
+        if let content = command["content"] { overlay.content = content; changed = true }
+        if let x = command["x"] { overlay.position.x = try command.number(x, in: 0...1, label: "x"); changed = true }
+        if let y = command["y"] { overlay.position.y = try command.number(y, in: 0...1, label: "y"); changed = true }
+        if let start = command["start"] {
+            let trimmed = start.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            overlay.start = (trimmed == "none" || trimmed == "null") ? nil : try command.number(start, in: 0...Double.greatestFiniteMagnitude, label: "start")
+            changed = true
+        }
+        if let end = command["end"] {
+            let trimmed = end.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            overlay.end = (trimmed == "none" || trimmed == "null") ? nil : try command.number(end, in: 0...Double.greatestFiniteMagnitude, label: "end")
+            changed = true
+        }
+        if let rawBacking = command["backing"] {
+            overlay.backingStyle = try parseBackingStyle(rawBacking)
+            changed = true
+        }
+        if let rawBackingColor = command["backing-color"] {
+            overlay.backingColor = try parseOptionalHexColor(rawBackingColor, label: "backing-color")
+            changed = true
+        }
+        if let rawBackingOpacity = command["backing-opacity"] {
+            overlay.backingOpacity = try command.number(rawBackingOpacity, in: 0...1, label: "backing-opacity")
+            changed = true
+        }
+        if let rawAccentColor = command["accent-color"] {
+            overlay.accentColor = try parseOptionalHexColor(rawAccentColor, label: "accent-color")
+            changed = true
+        }
+        if let rawStrokeColor = command["stroke-color"] {
+            overlay.strokeColor = try parseOptionalHexColor(rawStrokeColor, label: "stroke-color")
+            changed = true
+        }
+        if let rawStrokeWidth = command["stroke-width"] {
+            overlay.strokeWidth = try command.number(rawStrokeWidth, in: 0...50, label: "stroke-width")
+            changed = true
+        }
+        if let rawShadowOpacity = command["shadow-opacity"] {
+            overlay.shadowOpacity = try command.number(rawShadowOpacity, in: 0...1, label: "shadow-opacity")
+            changed = true
+        }
+        if let rawEnter = command["enter-animation"] {
+            overlay.enterAnimation = try parseAnimationKind(rawEnter, label: "enter-animation")
+            changed = true
+        }
+        if let rawExit = command["exit-animation"] {
+            overlay.exitAnimation = try parseAnimationKind(rawExit, label: "exit-animation")
+            changed = true
+        }
+        if let rawEnterDur = command["enter-duration"] {
+            overlay.enterDuration = try command.number(rawEnterDur, in: 0...10, label: "enter-duration")
+            changed = true
+        }
+        if let rawExitDur = command["exit-duration"] {
+            overlay.exitDuration = try command.number(rawExitDur, in: 0...10, label: "exit-duration")
+            changed = true
+        }
+        return changed
+    }
+
+    private static func parseBackingStyle(_ raw: String) throws -> TextBackingStyle {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "none": return .none
+        case "pill": return .pill
+        case "lower-third-bar", "lowerthirdbar": return .lowerThirdBar
+        case "frosted": return .frosted
+        default:
+            throw CLIError.usage("Backing style must be one of none, pill, lower-third-bar, frosted.")
+        }
+    }
+
+    private static func parseAnimationKind(_ raw: String, label: String) throws -> TextAnimationKind {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "none": return .none
+        case "fade": return .fade
+        case "slide-up", "slideup": return .slideUp
+        case "slide-down", "slidedown": return .slideDown
+        case "slide-left", "slideleft": return .slideLeft
+        case "slide-right", "slideright": return .slideRight
+        case "pop": return .pop
+        case "blur-reveal", "blurreveal": return .blurReveal
+        case "typewriter": return .typewriter
+        default:
+            throw CLIError.usage("\(label) must be one of none, fade, slide-up, slide-down, slide-left, slide-right, pop, blur-reveal, typewriter.")
+        }
+    }
+
+    private static func parseOptionalHexColor(_ raw: String, label: String) throws -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowered = trimmed.lowercased()
+        if lowered == "none" || lowered == "null" {
+            return nil
+        }
+        guard OverlayColor(hex: trimmed) != nil else {
+            throw CLIError.usage("\(label) must be a hex colour such as #14141A (or none).")
+        }
+        return trimmed.hasPrefix("#") ? trimmed : "#\(trimmed)"
+    }
+
     private static func overlayIndex(_ raw: String, in overlays: [TextOverlay]) throws -> Int {
         guard let id = UUID(uuidString: raw), let index = overlays.firstIndex(where: { $0.id == id }) else {
             throw CLIError.failed("E_TEXT", "Choose an existing text overlay ID.")
@@ -164,6 +275,22 @@ enum TextCommands {
         guard previous?.content == overlay.content || overlay.content.utf8.count <= 16_384,
               previous?.fontName == overlay.fontName || overlay.fontName.utf8.count <= 512 else {
             throw CLIError.usage("Text and font name must fit in 16,384 and 512 bytes respectively.")
+        }
+        guard previous?.backingOpacity == overlay.backingOpacity || (overlay.backingOpacity.isFinite && (0...1).contains(overlay.backingOpacity)),
+              previous?.shadowOpacity == overlay.shadowOpacity || (overlay.shadowOpacity.isFinite && (0...1).contains(overlay.shadowOpacity)),
+              previous?.strokeWidth == overlay.strokeWidth || (overlay.strokeWidth.isFinite && (0...50).contains(overlay.strokeWidth)),
+              previous?.enterDuration == overlay.enterDuration || (overlay.enterDuration.isFinite && (0...10).contains(overlay.enterDuration)),
+              previous?.exitDuration == overlay.exitDuration || (overlay.exitDuration.isFinite && (0...10).contains(overlay.exitDuration)) else {
+            throw CLIError.usage("Backing/shadow opacity must be in 0...1, stroke width in 0...50, and animation durations in 0...10 seconds.")
+        }
+        if let hex = overlay.backingColor, previous?.backingColor != hex, OverlayColor(hex: hex) == nil {
+            throw CLIError.usage("backingColor must be a valid hex colour.")
+        }
+        if let hex = overlay.accentColor, previous?.accentColor != hex, OverlayColor(hex: hex) == nil {
+            throw CLIError.usage("accentColor must be a valid hex colour.")
+        }
+        if let hex = overlay.strokeColor, previous?.strokeColor != hex, OverlayColor(hex: hex) == nil {
+            throw CLIError.usage("strokeColor must be a valid hex colour.")
         }
         if previous?.start != overlay.start || previous?.end != overlay.end {
             guard overlay.start != nil || overlay.end != nil else { return }

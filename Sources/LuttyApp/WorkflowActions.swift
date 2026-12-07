@@ -207,9 +207,9 @@ enum CanonicalMediaThumbnailMenu {
         }
         LuttyNativeMenu.addItem(
             to: menu,
-            title: "Open in Picture",
-            symbol: "slider.horizontal.3",
-            toolTip: "Open this file in the Picture tab (same as double-clicking)."
+            title: "Open in Styles › Frame",
+            symbol: "crop",
+            toolTip: "Open this file in Styles › Frame (same as double-clicking)."
         ) {
             workspace.openExample(url)
             workspace.page = .picture
@@ -224,15 +224,21 @@ enum CanonicalMediaThumbnailMenu {
         }
         let isVideo = MediaFormats.isVideo(url)
         let isRaw = rawExtensions.contains(url.pathExtension.lowercased())
+        let compositeVisible = workspace.activeTabPolicy.isVisible(.composite)
+        let compositeBaseTitle = compositeVisible ? "Open in Composite" : "Open in Composite Project…"
         let compositeTitle = isVideo
-            ? "Open in Record › Composite"
-            : (isRaw ? "Open in Record › Composite (not for RAW)" : "Open in Record › Composite (video only)")
+            ? compositeBaseTitle
+            : (isRaw ? "\(compositeBaseTitle) (not for RAW)" : "\(compositeBaseTitle) (video only)")
         LuttyNativeMenu.addItem(
             to: menu,
             title: compositeTitle,
             symbol: "rectangle.3.group",
             enabled: isVideo,
-            toolTip: isVideo ? "Open this clip in Record › Composite." : "Record › Composite accepts video clips."
+            toolTip: isVideo
+                ? (compositeVisible
+                    ? "Open this clip in Composite."
+                    : "Create an unsaved Talk & Composite project with this clip and its edits.")
+                : "Composite accepts video clips."
         ) {
             workspace.openInComposite(url)
         }
@@ -479,19 +485,26 @@ enum CanonicalMediaThumbnailMenu {
         // 5. Make
         LuttyNativeMenu.addSeparator(to: menu)
         let canMakeReel = workspace.batchSelection.count >= 2
+        let reelVisible = workspace.activeTabPolicy.isVisible(.unify)
+        let reelMenuTitle = reelVisible ? "Make Reel from Selection" : "Make Reel from Selection…"
         LuttyNativeMenu.addItem(
             to: menu,
-            title: canMakeReel ? "Make Reel from Selection" : "Make Reel from Selection (select 2 or more files)",
+            title: canMakeReel ? reelMenuTitle : "\(reelMenuTitle) (select 2 or more files)",
             symbol: Page.unify.icon,
             enabled: canMakeReel,
             toolTip: canMakeReel
-                ? "Create a Unify reel from the \(workspace.batchSelection.count) selected files."
+                ? (reelVisible
+                    ? "Add the \(workspace.batchSelection.count) selected files to the Reel."
+                    : "Create an unsaved Reel project from the \(workspace.batchSelection.count) selected files.")
                 : "Select 2 or more files first."
         ) {
             workspace.makeReelFromSelection()
         }
         if workspace.batchSelection.count >= 2 {
-            LuttyNativeMenu.addItem(to: menu, title: "Compose Selected in Record › Composite…") {
+            let composeTitle = compositeVisible
+                ? "Compose Selected in Composite"
+                : "Open Selected in Composite Project…"
+            LuttyNativeMenu.addItem(to: menu, title: composeTitle) {
                 workspace.composeSelectedInComposite()
             }
         }

@@ -28,7 +28,8 @@ extension EnhanceStep {
     var barPage: Page {
         switch self {
         case .tone, .whiteBalance, .vibrance, .clarity: .looks
-        case .level, .stabilise: .picture
+        case .level: .picture
+        case .stabilise: .videoEffects
         case .audio, .audioClean: .audio
         }
     }
@@ -39,17 +40,18 @@ extension EnhanceStep {
         case .whiteBalance: "Colour in Styles"
         case .vibrance: "Colour in Styles"
         case .clarity: "Detail in Styles"
-        case .level: "Crop & Framing in Picture"
-        case .audio: "Loudness in Audio"
-        case .audioClean: "Cleanup in Audio"
-        case .stabilise: "Stabilisation in Picture"
+        case .level: "Crop & Framing in Styles › Frame"
+        case .audio: "Loudness in Video › Audio"
+        case .audioClean: "Cleanup in Video › Audio"
+        case .stabilise: "Stabilisation in Video › Effects"
         }
     }
 
     var editScope: EditScope {
         switch self {
         case .tone, .whiteBalance, .vibrance, .clarity: .styles
-        case .level, .stabilise: .picture
+        case .level: .picture
+        case .stabilise: .timeline
         case .audio, .audioClean: .audio
         }
     }
@@ -190,7 +192,7 @@ struct EnhanceReceipt {
 @MainActor
 extension Workspace {
     /// The editing tabs, where the preview shows one file and the controls above it offer Enhance.
-    static let enhanceTabs: Set<Page> = [.media, .looks, .touchUp, .picture, .audio, .text, .export]
+    static let enhanceTabs: Set<Page> = [.media, .looks, .touchUp, .picture, .video, .videoEffects, .audio, .text, .export]
 
     /// Why Enhance cannot run now, shared by the preview's Enhance control, the `E` shortcut and the palette. Nil
     /// means it can.

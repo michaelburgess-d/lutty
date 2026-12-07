@@ -150,9 +150,6 @@ struct PicturePanel: View {
 
         // 2. Perspective & Lens (promoted out of Geometry, UX-061)
         perspectiveAndLensSection
-
-        // 3. Stabilisation (last; visible and disabled "Video only" on stills, O-20)
-        StabilisationControls(workspace: workspace)
     }
 
     // MARK: - Section Summaries (UX-068, UXP-3)

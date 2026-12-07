@@ -3715,6 +3715,9 @@
         "timeline conform",
         "timeline freeze",
         "timeline delete",
+        "timeline transition set",
+        "timeline transition clear",
+        "timeline audio-split set",
         "timeline reset",
         "shots split",
         "automation apply"
@@ -3968,6 +3971,45 @@
       "cli": [
         "depth blur",
         "depth haze",
+        "automation apply",
+        "automation run"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "clipMotion",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:1003",
+      "cli": [
+        "motion preset",
+        "motion keyframe set",
+        "motion keyframe clear",
+        "motion edge-clamp",
+        "motion clear",
+        "motion show",
+        "automation apply",
+        "automation run"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "videoFX",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:1004",
+      "cli": [
+        "fx add",
+        "fx set",
+        "fx remove",
+        "fx list",
+        "fx clear",
         "automation apply",
         "automation run"
       ],
@@ -4295,6 +4337,9 @@
         "timeline conform",
         "timeline freeze",
         "timeline delete",
+        "timeline transition set",
+        "timeline transition clear",
+        "timeline audio-split set",
         "timeline reset",
         "shots split"
       ],
@@ -8301,6 +8346,76 @@
       "id": "project validate",
       "inCapabilities": true,
       "inCLIdoc": true
+    },
+    {
+      "id": "timeline transition set",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "timeline transition clear",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "timeline audio-split set",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "motion preset",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "motion keyframe set",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "motion keyframe clear",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "motion edge-clamp",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "motion clear",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "motion show",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "fx add",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "fx set",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "fx remove",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "fx list",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "fx clear",
+      "inCapabilities": true,
+      "inCLIdoc": false
     }
   ]
 }

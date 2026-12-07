@@ -1579,11 +1579,18 @@ struct MediaSelector: View {
             }
 
             Button {
-                workspace.openCompositeTab()
-                rec.composite.addSourceURL(url)
+                if workspace.activeTabPolicy.isVisible(.composite) {
+                    workspace.openCompositeTab()
+                    rec.composite.addSourceURL(url)
+                } else {
+                    Task { await workspace.spawnScratchProjectFromSelection(kind: .composite, urls: [url]) }
+                }
                 interaction.attachmentPopoverURL = nil
             } label: {
-                Label("Open in Composite", systemImage: "rectangle.3.group")
+                Label(
+                    workspace.activeTabPolicy.isVisible(.composite) ? "Open in Composite" : "Open in Composite Project…",
+                    systemImage: "rectangle.3.group"
+                )
             }
             .buttonStyle(.plain)
 
@@ -1678,19 +1685,42 @@ struct MediaSelector: View {
                MediaFormats.isVideo(url) || MediaFormats.isStill(url) || source.role.isAudioOnly {
                 LuttyNativeMenu.addSeparator(to: menu)
                 LuttyNativeMenu.addSubmenu(to: menu, title: "Fix in Editor…") { submenu in
-                    LuttyNativeMenu.addItem(to: submenu, title: "Styles", symbol: Page.looks.icon) {
+                    LuttyNativeMenu.addItem(to: submenu, title: "Styles › Look", symbol: Page.looks.icon) {
                         composite.requestFixSourceInEditor(source: source, targetPage: .looks)
                     }
-                    LuttyNativeMenu.addItem(to: submenu, title: "Picture", symbol: Page.picture.icon) {
+                    LuttyNativeMenu.addItem(to: submenu, title: "Styles › TouchUp", symbol: Page.touchUp.icon) {
+                        composite.requestFixSourceInEditor(source: source, targetPage: .touchUp)
+                    }
+                    LuttyNativeMenu.addItem(to: submenu, title: "Styles › Frame", symbol: Page.picture.icon) {
                         composite.requestFixSourceInEditor(source: source, targetPage: .picture)
                     }
-                    let hasAudioTrack = MediaFormats.isVideo(url) || source.role.isAudioOnly
+                    let isVideoSource = MediaFormats.isVideo(url)
+                    let hasAudioTrack = isVideoSource || source.role.isAudioOnly
+                    LuttyNativeMenu.addSeparator(to: submenu)
                     LuttyNativeMenu.addItem(
                         to: submenu,
-                        title: hasAudioTrack ? "Audio" : "Audio (video or audio only)",
+                        title: isVideoSource ? "Video › Edit" : "Video › Edit (video only)",
+                        symbol: Page.video.icon,
+                        enabled: isVideoSource,
+                        toolTip: isVideoSource ? "Open this clip in Video › Edit." : "Video editing applies to video clips."
+                    ) {
+                        composite.requestFixSourceInEditor(source: source, targetPage: .video)
+                    }
+                    LuttyNativeMenu.addItem(
+                        to: submenu,
+                        title: isVideoSource ? "Video › Effects" : "Video › Effects (video only)",
+                        symbol: Page.videoEffects.icon,
+                        enabled: isVideoSource,
+                        toolTip: isVideoSource ? "Open this clip in Video › Effects." : "Video effects apply to video clips."
+                    ) {
+                        composite.requestFixSourceInEditor(source: source, targetPage: .videoEffects)
+                    }
+                    LuttyNativeMenu.addItem(
+                        to: submenu,
+                        title: hasAudioTrack ? "Video › Audio" : "Video › Audio (video or audio only)",
                         symbol: Page.audio.icon,
                         enabled: hasAudioTrack,
-                        toolTip: hasAudioTrack ? "Open this source in Audio." : "Audio editing applies to video or audio clips."
+                        toolTip: hasAudioTrack ? "Open this source in Video › Audio." : "Audio editing applies to video or audio clips."
                     ) {
                         composite.requestFixSourceInEditor(source: source, targetPage: .audio)
                     }
@@ -1730,9 +1760,18 @@ struct MediaSelector: View {
                     rec.openTakeInReview(takeDirectory: takeDir)
                 }
             }
-            LuttyNativeMenu.addItem(to: menu, title: "Open in Composite", symbol: "rectangle.3.group") {
-                workspace.openCompositeTab()
-                rec.composite.addSourceURL(url)
+            let compositeVisible = workspace.activeTabPolicy.isVisible(.composite)
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: compositeVisible ? "Open in Composite" : "Open in Composite Project…",
+                symbol: "rectangle.3.group"
+            ) {
+                if compositeVisible {
+                    workspace.openCompositeTab()
+                    rec.composite.addSourceURL(url)
+                } else {
+                    Task { await workspace.spawnScratchProjectFromSelection(kind: .composite, urls: [url]) }
+                }
             }
             if rec.attachmentBadge(for: url) != nil {
                 LuttyNativeMenu.addSeparator(to: menu)

@@ -43,7 +43,7 @@ extension Workspace {
             return
         }
         guard activeTabPolicy.isVisible(.unify) else {
-            Task { await spawnProjectFromSelection(kind: .reel) }
+            Task { await spawnScratchProjectFromSelection(kind: .reel, urls: ordered) }
             return
         }
         let before = unify.selection.count

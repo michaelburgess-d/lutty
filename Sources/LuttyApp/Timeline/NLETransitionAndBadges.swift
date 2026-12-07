@@ -194,9 +194,9 @@ struct NLETransitionJoinView: View {
 
     private var transitionShape: AnyShape {
         switch join.kind {
-        case .dipToBlack:
+        case .dipToBlack, .dipToWhite, .flash, .filmBurn:
             AnyShape(NLEDiamondTransitionShape())
-        case .crossfade, .dissolve:
+        case .crossfade, .dissolve, .whipBlur, .zoomCut:
             AnyShape(NLEBowtieTransitionShape())
         case .cut, .slide, .wipe, .beatCut:
             AnyShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
@@ -208,7 +208,10 @@ struct NLETransitionJoinView: View {
         case .cut: .secondary
         case .crossfade, .dissolve: LuttyTheme.accent
         case .dipToBlack: .indigo
+        case .dipToWhite: LuttyTheme.primary
         case .slide, .wipe: .teal
+        case .whipBlur, .zoomCut: .purple
+        case .flash, .filmBurn: LuttyTheme.warning
         case .beatCut: .mint
         }
     }
@@ -441,6 +444,10 @@ struct NLEEffectBadgeStrip: View {
         case "picture.stabilisation": "Stabilisation"
         case "picture.retouch": "Retouch"
         case "picture.depth": "Depth Effects"
+        case "video.transitions": "Transitions"
+        case "video.motion": "Clip Motion"
+        case "video.fx": "Video FX"
+        case "video.frameProcessing": "Frame Processing"
         case "timeline.retime": "Shot Speed"
         case "audio.track": "Audio Track"
         case "audio.level": "Loudness"
