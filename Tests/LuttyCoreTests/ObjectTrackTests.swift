@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreMedia
 import Foundation
 import Testing
 @testable import LuttyCore
@@ -1075,6 +1076,260 @@ struct ObjectTrackTests {
         #expect(decoded == trackA.keyframes[0])
     }
 
+    // MARK: (n) Stage 3 — ObjectTrackSidecar Codable round-trip, lostRanges/coverageRanges & geometry helpers
+
+    @Test func sidecarCodableRoundTripLostRangesCoverageRangesAndHelpers() throws {
+        let frames: [ObjectTrackFrameConfidence] = [
+            ObjectTrackFrameConfidence(time: 0.00, state: .tracked, matteIoU: 1.0, boxConfidence: 1.0, flowValidFraction: nil),
+            ObjectTrackFrameConfidence(time: 0.05, state: .tracked, matteIoU: 0.94, boxConfidence: 0.91, flowValidFraction: 0.88),
+            ObjectTrackFrameConfidence(time: 0.10, state: .occluded, matteIoU: 0.80, boxConfidence: 0.25, flowValidFraction: 0.50),
+            ObjectTrackFrameConfidence(time: 0.15, state: .tracked, matteIoU: 0.92, boxConfidence: 0.89, flowValidFraction: 0.85),
+            ObjectTrackFrameConfidence(time: 0.20, state: .lost, matteIoU: nil, boxConfidence: 0.12, flowValidFraction: 0.08),
+            ObjectTrackFrameConfidence(time: 0.25, state: .lost, matteIoU: nil, boxConfidence: 0.10, flowValidFraction: 0.05),
+            ObjectTrackFrameConfidence(time: 0.30, state: .lost, matteIoU: nil, boxConfidence: 0.14, flowValidFraction: 0.09),
+            ObjectTrackFrameConfidence(time: 0.35, state: .tracked, matteIoU: 0.78, boxConfidence: 0.86, flowValidFraction: nil),
+            ObjectTrackFrameConfidence(time: 0.40, state: .tracked, matteIoU: 0.93, boxConfidence: 0.90, flowValidFraction: 0.84),
+            ObjectTrackFrameConfidence(time: 0.45, state: .cut, matteIoU: nil, boxConfidence: nil, flowValidFraction: nil),
+            ObjectTrackFrameConfidence(time: 0.50, state: .lost, matteIoU: nil, boxConfidence: 0.08, flowValidFraction: nil),
+            ObjectTrackFrameConfidence(time: 0.55, state: .lost, matteIoU: nil, boxConfidence: 0.09, flowValidFraction: nil),
+        ]
+        let sidecar = ObjectTrackSidecar(version: ObjectTrackSidecar.currentVersion, frames: frames)
+
+        let encoded = try JSONEncoder().encode(sidecar)
+        let raw = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(raw["version"] as? Int == 1)
+        let decoded = try JSONDecoder().decode(ObjectTrackSidecar.self, from: encoded)
+        #expect(decoded == sidecar)
+        #expect(decoded.frames.count == frames.count)
+
+        // Derived lostRanges returns the two distinct Lost spans (0.20...0.30 and 0.50...0.55).
+        let lost = decoded.lostRanges
+        #expect(lost.count == 2)
+        #expect(abs(lost[0].start - 0.20) < 1e-9 && abs(lost[0].end - 0.30) < 1e-9)
+        #expect(abs(lost[1].start - 0.50) < 1e-9 && abs(lost[1].end - 0.55) < 1e-9)
+
+        // Derived coverageRanges splits cleanly across Lost and Cut boundaries (0.00...0.15 and 0.35...0.40).
+        let covered = decoded.coverageRanges
+        #expect(covered.count == 2)
+        #expect(abs(covered[0].start - 0.00) < 1e-9 && abs(covered[0].end - 0.15) < 1e-9)
+        #expect(abs(covered[1].start - 0.35) < 1e-9 && abs(covered[1].end - 0.40) < 1e-9)
+
+        // Cut timestamps extracted cleanly.
+        #expect(decoded.cutTimes.count == 1)
+        #expect(abs(decoded.cutTimes[0] - 0.45) < 1e-9)
+
+        // shiftGray8 translates a synthetic rectangle accurately and zero-fills outside bounds.
+        let w = 16
+        let h = 12
+        var rect = [UInt8](repeating: 0, count: w * h)
+        for y in 2..<6 {
+            for x in 2..<6 {
+                rect[y * w + x] = 255
+            }
+        }
+        let shifted = ObjectTracker.shiftGray8(rect, width: w, height: h, dx: 4, dy: 2)
+        #expect(shifted[4 * w + 6] == 255)
+        #expect(shifted[7 * w + 9] == 255)
+        #expect(shifted[2 * w + 2] == 0)
+
+        // Vision bottom-left conversion round-trips cleanly with ObjectDetectionEngine.topLeftBox.
+        let originalBox = ObjectBox(x: 0.15, y: 0.25, width: 0.30, height: 0.40)
+        let visionRect = ObjectTracker.visionBoundingBox(from: originalBox)
+        let roundTripped = try #require(ObjectDetectionEngine.topLeftBox(fromVisionBoundingBox: visionRect))
+        #expect(abs(roundTripped.x - originalBox.x) < 1e-9)
+        #expect(abs(roundTripped.y - originalBox.y) < 1e-9)
+        #expect(abs(roundTripped.width - originalBox.width) < 1e-9)
+        #expect(abs(roundTripped.height - originalBox.height) < 1e-9)
+
+        // correctionInterval bounds work strictly to neighbouring keyframes.
+        let kfs = [
+            ObjectKeyframe(sourceTime: 0.2, seed: .detectedBox, bounds: originalBox),
+            ObjectKeyframe(sourceTime: 0.5, seed: .correction, bounds: originalBox),
+            ObjectKeyframe(sourceTime: 0.8, seed: .correction, bounds: originalBox),
+        ]
+        let firstInterval = try #require(ObjectTracker.correctionInterval(forKeyframeAt: 0.2, in: kfs, rangeStart: 0.0, rangeEnd: 1.0))
+        #expect(abs(firstInterval.interval.start - 0.0) < 1e-9)
+        #expect(abs(firstInterval.interval.end - 0.5) < 1e-9)
+        #expect(firstInterval.exclusiveEnd == true)
+
+        let middleInterval = try #require(ObjectTracker.correctionInterval(forKeyframeAt: 0.5, in: kfs, rangeStart: 0.0, rangeEnd: 1.0))
+        #expect(abs(middleInterval.interval.start - 0.5) < 1e-9)
+        #expect(abs(middleInterval.interval.end - 0.8) < 1e-9)
+        #expect(middleInterval.exclusiveEnd == true)
+
+        let lastInterval = try #require(ObjectTracker.correctionInterval(forKeyframeAt: 0.8, in: kfs, rangeStart: 0.0, rangeEnd: 1.0))
+        #expect(abs(lastInterval.interval.start - 0.8) < 1e-9)
+        #expect(abs(lastInterval.interval.end - 1.0) < 1e-9)
+        #expect(lastInterval.exclusiveEnd == false)
+    }
+
+    // MARK: (o) Stage 3 — ObjectTrackStateMachine deterministic Lost / occluded / resume / distractor / cut tests
+
+    @Test func stateMachineEnforcesFiveFrameLostRuleRedetectContinuityDistractorRejectionAndCuts() {
+        let w = 64
+        let h = 36
+        func rectMask(x0: Int, y0: Int, rw: Int, rh: Int) -> ([UInt8], ObjectBox) {
+            var pixels = [UInt8](repeating: 0, count: w * h)
+            for y in max(0, y0)..<min(h, y0 + rh) {
+                for x in max(0, x0)..<min(w, x0 + rw) {
+                    pixels[y * w + x] = 255
+                }
+            }
+            let box = ObjectBox(
+                x: Double(x0) / Double(w),
+                y: Double(y0) / Double(h),
+                width: Double(rw) / Double(w),
+                height: Double(rh) / Double(h)
+            )
+            return (pixels, box)
+        }
+
+        let (seedMask, seedBox) = rectMask(x0: 8, y0: 10, rw: 12, rh: 12)
+        var sm = ObjectTrackStateMachine(seedBox: seedBox, seedMatte: seedMask, width: w, height: h)
+
+        // 1. Four consecutive bad frames (< 5) followed by a good frame recover as `.occluded`, never `.lost`.
+        for i in 1...4 {
+            let step = sm.stepActive(
+                time: Double(i) * 0.05,
+                pts: CMTime(value: CMTimeValue(i), timescale: 20),
+                boxConfidence: 0.15,
+                flowValidFraction: 0.8,
+                matteIoU: 0.8,
+                box: seedBox,
+                pixels: seedMask,
+                usedSAMKeyframe: false
+            )
+            #expect(!sm.isLost)
+            #expect(step.committedFrames.isEmpty)
+            #expect(step.sidecarRecords.isEmpty)
+        }
+        let recovered = sm.stepActive(
+            time: 0.25,
+            pts: CMTime(value: 5, timescale: 20),
+            boxConfidence: 0.92,
+            flowValidFraction: 0.85,
+            matteIoU: 0.95,
+            box: seedBox,
+            pixels: seedMask,
+            usedSAMKeyframe: false
+        )
+        #expect(!sm.isLost)
+        #expect(recovered.committedFrames.count == 5)
+        #expect(recovered.sidecarRecords.count == 5)
+        #expect(recovered.sidecarRecords.prefix(4).allSatisfy { $0.state == .occluded })
+        #expect(recovered.sidecarRecords.last?.state == .tracked)
+
+        // 2. Five consecutive bad frames via low flow validity (< 20%) enter Lost starting at the FIRST bad frame
+        //    and commit ZERO frames (no smearing).
+        for i in 6...9 {
+            let step = sm.stepActive(
+                time: Double(i) * 0.05,
+                pts: CMTime(value: CMTimeValue(i), timescale: 20),
+                boxConfidence: 0.90,
+                flowValidFraction: 0.10,
+                matteIoU: 0.50,
+                box: seedBox,
+                pixels: seedMask,
+                usedSAMKeyframe: false
+            )
+            #expect(!sm.isLost)
+            #expect(step.committedFrames.isEmpty)
+        }
+        let enterLost = sm.stepActive(
+            time: 0.50,
+            pts: CMTime(value: 10, timescale: 20),
+            boxConfidence: 0.90,
+            flowValidFraction: 0.10,
+            matteIoU: 0.40,
+            box: seedBox,
+            pixels: seedMask,
+            usedSAMKeyframe: false
+        )
+        #expect(sm.isLost)
+        #expect(sm.lostFrameCount == 5)
+        #expect(enterLost.committedFrames.isEmpty)
+        #expect(enterLost.sidecarRecords.count == 5)
+        #expect(enterLost.sidecarRecords.allSatisfy { $0.state == .lost && $0.matteIoU == nil })
+        #expect(abs((enterLost.sidecarRecords.first?.time ?? -1) - 0.30) < 1e-9)
+
+        // 3. Lost frames 6..14 write no frames and do NOT trigger redetect before the 15-frame interval.
+        for i in 11...19 {
+            let lostStep = sm.stepWhileLost(time: Double(i) * 0.05)
+            #expect(lostStep.committedFrames.isEmpty)
+            #expect(!lostStep.shouldAttemptRedetect)
+            #expect(lostStep.sidecarRecords.count == 1 && lostStep.sidecarRecords[0].state == .lost)
+        }
+        // Frame 20 -> lostFrameCount == 15 -> triggers re-detect!
+        let checkpoint1 = sm.stepWhileLost(time: 1.00)
+        #expect(checkpoint1.shouldAttemptRedetect)
+
+        // 3a. Distractor square far away (box IoU = 0 < 0.3) is REJECTED -> stays Lost.
+        let (distractorMask, distractorBox) = rectMask(x0: 46, y0: 20, rw: 12, rh: 12)
+        let distractorCandidate = ObjectTrackStateMachine.RedetectCandidate(
+            box: distractorBox,
+            confidence: 0.95,
+            pixels: distractorMask
+        )
+        let rejectedDistractor = sm.resolveRedetect(
+            time: 1.00,
+            pts: CMTime(value: 20, timescale: 20),
+            candidates: [distractorCandidate]
+        )
+        #expect(sm.isLost)
+        #expect(rejectedDistractor.committedFrames.isEmpty)
+        #expect(rejectedDistractor.sidecarRecords.allSatisfy { $0.state == .lost })
+
+        // 3b. Advance to lostFrameCount == 30: candidate matches box IoU >= 0.3,
+        //     but matte has totally wrong shape (tiny 2x2 dot -> continuity IoU < 0.3) -> stays Lost.
+        for i in 21...34 {
+            _ = sm.stepWhileLost(time: Double(i) * 0.05)
+        }
+        let checkpoint2 = sm.stepWhileLost(time: 1.75)
+        #expect(checkpoint2.shouldAttemptRedetect)
+        let (tinyDotMask, _) = rectMask(x0: 12, y0: 14, rw: 2, rh: 2)
+        let badShapeCandidate = ObjectTrackStateMachine.RedetectCandidate(
+            box: seedBox,
+            confidence: 0.90,
+            pixels: tinyDotMask
+        )
+        let rejectedShape = sm.resolveRedetect(
+            time: 1.75,
+            pts: CMTime(value: 35, timescale: 20),
+            candidates: [badShapeCandidate]
+        )
+        #expect(sm.isLost)
+        #expect(rejectedShape.committedFrames.isEmpty)
+        #expect(rejectedShape.sidecarRecords.allSatisfy { $0.state == .lost })
+
+        // 3c. Advance to lostFrameCount == 45: both distractor AND real reappearing square present ->
+        //     ignores distractor, accepts real square (box IoU >= 0.3 & continuity IoU >= 0.3) -> RESUMES!
+        for i in 36...49 {
+            _ = sm.stepWhileLost(time: Double(i) * 0.05)
+        }
+        let checkpoint3 = sm.stepWhileLost(time: 2.50)
+        #expect(checkpoint3.shouldAttemptRedetect)
+        let (realMask, realBox) = rectMask(x0: 10, y0: 10, rw: 12, rh: 12)
+        let realCandidate = ObjectTrackStateMachine.RedetectCandidate(
+            box: realBox,
+            confidence: 0.88,
+            pixels: realMask
+        )
+        let resumed = sm.resolveRedetect(
+            time: 2.50,
+            pts: CMTime(value: 50, timescale: 20),
+            candidates: [distractorCandidate, realCandidate]
+        )
+        #expect(!sm.isLost)
+        #expect(resumed.committedFrames.count == 1)
+        #expect(resumed.committedFrames[0].pixels == realMask)
+        #expect(resumed.sidecarRecords.count == 1 && resumed.sidecarRecords[0].state == .tracked)
+
+        // 4. Cut emits `.cut` and signals stop immediately.
+        let cutResult = sm.recordCut(at: 2.55)
+        #expect(cutResult.shouldStop)
+        #expect(cutResult.sidecarRecords.last?.state == .cut)
+    }
+
     // MARK: - Synthetic Test Fixtures
 
     private static func makeSyntheticImage(width: Int = 64, height: Int = 36) throws -> CGImage {
@@ -1165,5 +1420,542 @@ private actor StubObjectSAM2Backend: SAM2InferenceBackend {
 
     func stats() -> (encodes: Int, decodes: Int, lastTokens: [SAM2PromptToken]) {
         (encodeCount, decodeCount, lastTokens)
+    }
+}
+
+/// Deterministic SAM 2.1 stub that draws a crisp binary matte matching the prompted `.box`
+/// (or a small square around the first positive point) with zero Core ML / model dependency.
+private actor BoxGuidedObjectSAM2Backend: SAM2InferenceBackend {
+    nonisolated let modelID: String
+    private var encodeCount = 0
+    private var decodeCount = 0
+
+    init(modelID: String = "stub.object-sam2.1") {
+        self.modelID = modelID
+    }
+
+    func currentModelVersion() async -> String {
+        "stub-box-v1"
+    }
+
+    func encodeImage(_ image: CGImage) async throws -> SAM2EncodedImage {
+        encodeCount += 1
+        return SAM2EncodedImage(
+            imageWidth: image.width,
+            imageHeight: image.height,
+            modelVersion: "stub-box-v1"
+        )
+    }
+
+    func decodeMask(
+        encoding: SAM2EncodedImage,
+        tokens: [SAM2PromptToken],
+        targetWidth: Int,
+        targetHeight: Int
+    ) async throws -> SmartMatteResult {
+        decodeCount += 1
+        var pixels = [UInt8](repeating: 0, count: targetWidth * targetHeight)
+        let side = Double(CoreMLSAM2Backend.encoderSide)
+
+        if let tl = tokens.first(where: { $0.label == 2.0 }),
+           let br = tokens.first(where: { $0.label == 3.0 }) {
+            let x0 = max(0, min(targetWidth - 1, Int((Double(tl.x) / side * Double(targetWidth)).rounded(.down))))
+            let y0 = max(0, min(targetHeight - 1, Int((Double(tl.y) / side * Double(targetHeight)).rounded(.down))))
+            let x1 = max(x0 + 1, min(targetWidth, Int((Double(br.x) / side * Double(targetWidth)).rounded(.up))))
+            let y1 = max(y0 + 1, min(targetHeight, Int((Double(br.y) / side * Double(targetHeight)).rounded(.up))))
+            for y in y0..<y1 {
+                for x in x0..<x1 {
+                    pixels[y * targetWidth + x] = 255
+                }
+            }
+        } else if let pt = tokens.first(where: { $0.label == 1.0 }) ?? tokens.first {
+            let cx = Int((Double(pt.x) / side * Double(targetWidth)).rounded())
+            let cy = Int((Double(pt.y) / side * Double(targetHeight)).rounded())
+            let r = max(2, min(targetWidth, targetHeight) / 8)
+            for y in max(0, cy - r)..<min(targetHeight, cy + r) {
+                for x in max(0, cx - r)..<min(targetWidth, cx + r) {
+                    pixels[y * targetWidth + x] = 255
+                }
+            }
+        }
+
+        let stats = SmartMatteResult.measure(gray8: pixels)
+        guard let image = SmartMatteResult.makeGray8Image(pixels: pixels, width: targetWidth, height: targetHeight) else {
+            throw LuttyError.message("Could not build box-guided stub SAM matte.")
+        }
+        return SmartMatteResult(
+            image: image,
+            instanceCount: stats.isEmpty ? 0 : 1,
+            coverage: stats.coverage,
+            isEmpty: stats.isEmpty
+        )
+    }
+
+    func counts() -> (encodes: Int, decodes: Int) {
+        (encodeCount, decodeCount)
+    }
+}
+
+private final class LockedFrameRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var times: [Double] = []
+
+    func record(_ time: Double) {
+        lock.withLock { times.append(time) }
+    }
+
+    func snapshot() -> [Double] {
+        lock.withLock { times }
+    }
+}
+
+@Suite(.serialized, .mediaTest, .tags(.media), .timeLimit(.minutes(2)))
+struct ObjectTrackMediaTests {
+    private static func makeTempDir(_ prefix: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "\(prefix)-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static func rectPixels(
+        width: Int,
+        height: Int,
+        box: ObjectBox
+    ) -> [UInt8] {
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        let x0 = max(0, min(width - 1, Int((box.x * Double(width)).rounded(.down))))
+        let y0 = max(0, min(height - 1, Int((box.y * Double(height)).rounded(.down))))
+        let x1 = max(x0 + 1, min(width, Int(((box.x + box.width) * Double(width)).rounded(.up))))
+        let y1 = max(y0 + 1, min(height, Int(((box.y + box.height) * Double(height)).rounded(.up))))
+        for y in y0..<y1 {
+            for x in x0..<x1 {
+                pixels[y * width + x] = 255
+            }
+        }
+        return pixels
+    }
+
+    // MARK: (a) Translating square + 10 occluded frames + reappear + distractor rejection
+
+    @Test func translatingSquareOcclusionMarksLostGapRejectsDistractorAndResumes() async throws {
+        let dir = try Self.makeTempDir("lutty-obj-track-occlusion")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 25 frames @ 20fps (1.25 s), 64x36:
+        // - Target square: 12x10 px moving smoothly +1 px/frame in X along y = 6..16.
+        // - Distractor square: stationary 12x10 px in bottom-right corner (x = 46..58, y = 22..32).
+        // - Frames 5..14 (10 frames): opaque dark bar occludes the target square.
+        // - Frames 15..24: target square reappears continuing its trajectory; default 15-frame redetect fires at frame 19.
+        let w = 64
+        let h = 36
+        let fps = 20
+        let frameCount = 25
+        let clipURL = dir.appending(path: "occlusion.mp4")
+
+        @Sendable func targetBox(atFrame idx: Int) -> ObjectBox {
+            let x0 = min(w - 14, 6 + idx)
+            return ObjectBox(
+                x: Double(x0) / Double(w),
+                y: 6.0 / Double(h),
+                width: 12.0 / Double(w),
+                height: 10.0 / Double(h)
+            )
+        }
+        let distractorBox = ObjectBox(
+            x: 46.0 / Double(w),
+            y: 22.0 / Double(h),
+            width: 12.0 / Double(w),
+            height: 10.0 / Double(h)
+        )
+
+        try await writeTestVideo(
+            to: clipURL,
+            width: w,
+            height: h,
+            frameRate: FrameRate(numerator: fps, denominator: 1),
+            frameCount: frameCount,
+            colorForPixel: { frameIndex, x, y in
+                // Distractor in bottom-right on all frames.
+                if x >= 46 && x < 58 && y >= 22 && y < 32 {
+                    return (220, 120, 240)
+                }
+                // Occluding vertical bar on frames 5..14.
+                if frameIndex >= 5 && frameIndex <= 14 && x >= 8 && x < 28 {
+                    return (10, 10, 14)
+                }
+                let sqX = min(w - 14, 6 + frameIndex)
+                if x >= sqX && x < sqX + 12 && y >= 6 && y < 16 {
+                    let checker = ((x - sqX) / 2 + (y - 6) / 2) % 2 == 0
+                    return checker ? (245, 230, 80) : (235, 160, 60)
+                }
+                return (24, 28, 34)
+            }
+        )
+
+        let cache = AnalysisCache(directory: dir.appending(path: "cache"))
+        let scheduler = AnalysisScheduler(cache: cache, observeSystemNotifications: false)
+        let samProvider = SAM2MatteProvider(backend: BoxGuidedObjectSAM2Backend())
+
+        let seedBox = targetBox(atFrame: 0)
+        let trackRef = ObjectTrackRef(
+            name: "Yellow Square",
+            label: "Object 1",
+            keyframes: [ObjectKeyframe(sourceTime: 0.0, seed: .detectedBox, bounds: seedBox)],
+            scope: .clip
+        )
+        let config = SmartMaskConfig(kind: .object, sourceTime: 0.0, objectTrack: trackRef)
+        var grade = Grade()
+        grade.autoMode = .off
+
+        let distractorPixels = Self.rectPixels(width: w, height: h, box: distractorBox)
+
+        // 1. Seam drives low confidence on occluded frames 5..14 and provides [distractor, realTarget] on redetect.
+        let resumeHooks = ObjectTrackHooks(
+            trackBox: { time, _, _ in
+                let idx = max(0, min(frameCount - 1, Int((time * Double(fps)).rounded())))
+                if idx >= 5 && idx <= 14 {
+                    return (targetBox(atFrame: idx), 0.10) // occluded -> triggers Lost after 5 consecutive frames
+                }
+                return (targetBox(atFrame: idx), 0.92)
+            },
+            computeFlow: { _, _, _ in nil }, // exercise deterministic pixel-shift fallback cleanly
+            redetect: { time, _, _ in
+                let idx = max(0, min(frameCount - 1, Int((time * Double(fps)).rounded())))
+                let distractor = ObjectTrackStateMachine.RedetectCandidate(
+                    box: distractorBox,
+                    confidence: 0.96,
+                    pixels: distractorPixels
+                )
+                if idx >= 15 {
+                    let realBox = targetBox(atFrame: idx)
+                    let realPixels = Self.rectPixels(width: w, height: h, box: realBox)
+                    let real = ObjectTrackStateMachine.RedetectCandidate(
+                        box: realBox,
+                        confidence: 0.90,
+                        pixels: realPixels
+                    )
+                    return [distractor, real]
+                }
+                return [distractor]
+            }
+        )
+
+        let result = try await ObjectTracker.track(
+            config: config,
+            source: clipURL,
+            grade: grade,
+            scope: .clip,
+            anchorSourceTime: 0.0,
+            cache: cache,
+            scheduler: scheduler,
+            samProvider: samProvider,
+            forceRetrack: true,
+            hooks: resumeHooks
+        )
+
+        // Sidecar marks occluded span (frames 5..14) as Lost.
+        #expect(!result.lostRanges.isEmpty)
+        let occludedSidecar = result.sidecar.frames.filter { $0.time >= 5.0 / 20.0 - 0.01 && $0.time <= 14.0 / 20.0 + 0.01 }
+        #expect(occludedSidecar.count == 10)
+        #expect(occludedSidecar.allSatisfy { $0.state == .lost })
+
+        // .lmask pack has ZERO frame records in the occluded span (true gap in coverage).
+        let recordsInOccluded = result.handle.records.filter {
+            $0.seconds >= 5.0 / 20.0 - 0.01 && $0.seconds <= 14.0 / 20.0 + 0.01
+        }
+        #expect(recordsInOccluded.isEmpty)
+        #expect(!result.handle.covers(rangeStart: 0.0, rangeEnd: 1.20))
+
+        // SmartMatte.resolvedImage returns nil inside the Lost span (layer inactive).
+        let resolver = SmartMaskResolver(samProvider: samProvider, cache: cache, scheduler: scheduler)
+        let resolvedMatte = try await resolver.matte(for: config, source: clipURL, grade: grade)
+        #expect(resolvedMatte.track != nil)
+        #expect(resolvedMatte.resolvedImage(atEditedTime: 0.50, timeline: TimelineEdits()) == nil)
+
+        // Track resumed at frame 19 (15th Lost frame) onto the real square, NEVER the distractor!
+        let resumedTime = 20.0 / 20.0
+        let resumedResolved = try #require(resolvedMatte.resolvedImage(atEditedTime: resumedTime, timeline: TimelineEdits()))
+        let resumedBytes = try #require(SmartMatteRefinement.extractGray8(from: resumedResolved.image))
+        let realAt20 = targetBox(atFrame: 20)
+        let realCX = Int(((realAt20.x + realAt20.width * 0.5) * Double(w)).rounded())
+        let realCY = Int(((realAt20.y + realAt20.height * 0.5) * Double(h)).rounded())
+        #expect(resumedBytes[realCY * w + realCX] > 200)
+        // Distractor center at (52, 27) MUST remain 0.
+        #expect(resumedBytes[27 * w + 52] == 0)
+
+        // Sidecar lookup from AnalysisCache round-trips identically.
+        let reloadedSidecar = try #require(await ObjectTracker.sidecar(
+            for: config, source: clipURL, grade: grade, cache: cache, samProvider: samProvider
+        ))
+        #expect(reloadedSidecar == result.sidecar)
+
+        // 2. When ONLY the distractor is present on re-detect, the track stays Lost and NEVER binds the distractor.
+        let distractorOnlyHooks = ObjectTrackHooks(
+            trackBox: resumeHooks.trackBox,
+            computeFlow: resumeHooks.computeFlow,
+            redetect: { _, _, _ in
+                [ObjectTrackStateMachine.RedetectCandidate(
+                    box: distractorBox,
+                    confidence: 0.98,
+                    pixels: distractorPixels
+                )]
+            }
+        )
+        let stayedLost = try await ObjectTracker.track(
+            config: config,
+            source: clipURL,
+            grade: grade,
+            scope: .clip,
+            anchorSourceTime: 0.0,
+            cache: cache,
+            scheduler: scheduler,
+            samProvider: samProvider,
+            forceRetrack: true,
+            hooks: distractorOnlyHooks
+        )
+        #expect(stayedLost.framesTracked == 5) // only frames 0..4 before Lost
+        let recordsAfterLost = stayedLost.handle.records.filter { $0.seconds >= 5.0 / 20.0 - 0.01 }
+        #expect(recordsAfterLost.isEmpty)
+        let tailSidecar = stayedLost.sidecar.frames.filter { $0.time >= 5.0 / 20.0 - 0.01 }
+        #expect(!tailSidecar.isEmpty)
+        #expect(tailSidecar.allSatisfy { $0.state == .lost })
+    }
+
+    // MARK: (b) Correction at t inside interval re-propagates ONLY neighbour interval
+
+    @Test func correctionKeyframeRepropagatesOnlyNeighborIntervalBoundedByFrameCounter() async throws {
+        let dir = try Self.makeTempDir("lutty-obj-track-correction")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 20 frames @ 20fps (1.0 s), 64x36: moving bright square.
+        let w = 64
+        let h = 36
+        let fps = 20
+        let frameCount = 20
+        let clipURL = dir.appending(path: "correction.mp4")
+
+        @Sendable func boxAt(frame idx: Int, yOffset: Int = 0) -> ObjectBox {
+            let x0 = min(w - 14, 4 + idx * 2)
+            let y0 = max(0, min(h - 12, 10 + yOffset))
+            return ObjectBox(
+                x: Double(x0) / Double(w),
+                y: Double(y0) / Double(h),
+                width: 12.0 / Double(w),
+                height: 10.0 / Double(h)
+            )
+        }
+
+        try await writeTestVideo(
+            to: clipURL,
+            width: w,
+            height: h,
+            frameRate: FrameRate(numerator: fps, denominator: 1),
+            frameCount: frameCount,
+            colorForPixel: { frameIndex, x, y in
+                let sqX = min(w - 14, 4 + frameIndex * 2)
+                if x >= sqX && x < sqX + 12 && y >= 10 && y < 20 {
+                    return (240, 210, 70)
+                }
+                return (20, 25, 35)
+            }
+        )
+
+        let cache = AnalysisCache(directory: dir.appending(path: "cache"))
+        let scheduler = AnalysisScheduler(cache: cache, observeSystemNotifications: false)
+        let samProvider = SAM2MatteProvider(backend: BoxGuidedObjectSAM2Backend())
+
+        let trackID = UUID()
+        let initialTrackRef = ObjectTrackRef(
+            trackID: trackID,
+            name: "Square",
+            label: "Object 1",
+            keyframes: [
+                ObjectKeyframe(sourceTime: 0.00, seed: .detectedBox, bounds: boxAt(frame: 0)),
+                ObjectKeyframe(sourceTime: 0.35, seed: .correction, bounds: boxAt(frame: 7)),
+                ObjectKeyframe(sourceTime: 0.70, seed: .correction, bounds: boxAt(frame: 14)),
+            ],
+            scope: .clip
+        )
+        let initialConfig = SmartMaskConfig(kind: .object, sourceTime: 0.0, objectTrack: initialTrackRef)
+        var grade = Grade()
+        grade.autoMode = .off
+
+        let initialRecorder = LockedFrameRecorder()
+        let initialHooks = ObjectTrackHooks(
+            onFrameProcessed: { initialRecorder.record($0) },
+            trackBox: { time, _, _ in
+                let idx = max(0, min(frameCount - 1, Int((time * Double(fps)).rounded())))
+                return (boxAt(frame: idx), 0.95)
+            },
+            computeFlow: { _, _, _ in nil }
+        )
+
+        let fullResult = try await ObjectTracker.track(
+            config: initialConfig,
+            source: clipURL,
+            grade: grade,
+            scope: .clip,
+            anchorSourceTime: 0.0,
+            cache: cache,
+            scheduler: scheduler,
+            samProvider: samProvider,
+            forceRetrack: true,
+            hooks: initialHooks
+        )
+        #expect(fullResult.framesTracked == frameCount)
+        #expect(initialRecorder.snapshot().count == frameCount)
+
+        // Now modify the middle keyframe at t = 0.35s (shifted down by +6px) and re-track ONLY its interval [0.35, 0.70).
+        let correctedTrackRef = ObjectTrackRef(
+            trackID: trackID,
+            name: "Square",
+            label: "Object 1",
+            keyframes: [
+                ObjectKeyframe(sourceTime: 0.00, seed: .detectedBox, bounds: boxAt(frame: 0)),
+                ObjectKeyframe(sourceTime: 0.35, seed: .correction, bounds: boxAt(frame: 7, yOffset: 6)),
+                ObjectKeyframe(sourceTime: 0.70, seed: .correction, bounds: boxAt(frame: 14)),
+            ],
+            scope: .clip
+        )
+        let correctedConfig = SmartMaskConfig(kind: .object, sourceTime: 0.0, objectTrack: correctedTrackRef)
+
+        let correctionRecorder = LockedFrameRecorder()
+        let correctionHooks = ObjectTrackHooks(
+            onFrameProcessed: { correctionRecorder.record($0) },
+            trackBox: { time, _, _ in
+                let idx = max(0, min(frameCount - 1, Int((time * Double(fps)).rounded())))
+                return (boxAt(frame: idx, yOffset: 6), 0.95)
+            },
+            computeFlow: { _, _, _ in nil }
+        )
+
+        let correctedResult = try await ObjectTracker.trackCorrection(
+            config: correctedConfig,
+            source: clipURL,
+            grade: grade,
+            correctionSourceTime: 0.35,
+            scope: .clip,
+            cache: cache,
+            scheduler: scheduler,
+            samProvider: samProvider,
+            existingTrack: fullResult.handle,
+            existingSidecar: fullResult.sidecar,
+            hooks: correctionHooks
+        )
+
+        // Assert strictly bounded work: ONLY frames in [0.35, 0.70) were processed (7 frames out of 20).
+        let processedTimes = correctionRecorder.snapshot()
+        #expect(processedTimes.count == 7)
+        #expect(processedTimes.allSatisfy { $0 >= 0.35 - 0.015 && $0 < 0.70 - 0.015 })
+
+        // Merged pack and sidecar still cover all 20 frames (untouched [0.00, 0.35) and [0.70, 0.95] preserved!).
+        #expect(correctedResult.framesTracked == frameCount)
+        #expect(correctedResult.sidecar.frames.count == frameCount)
+        #expect(correctedResult.handle.covers(rangeStart: 0.0, rangeEnd: 0.95))
+    }
+
+    // MARK: (c) Two-scene cut clip stops at cut + SmartMaskResolver forwarding & track attachment
+
+    @Test func twoSceneCutClipStopsAtCutAndResolverAttachesObjectTrack() async throws {
+        let dir = try Self.makeTempDir("lutty-obj-track-cut")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 16 frames @ 20fps (0.8 s):
+        // Frames 0..7: dark blue scene with bright moving square.
+        // Frames 8..15: hard cut to bright warm yellow scene at t = 0.40s.
+        let w = 64
+        let h = 36
+        let fps = 20
+        let frameCount = 16
+        let clipURL = dir.appending(path: "two-scene-object.mp4")
+
+        try await writeTestVideo(
+            to: clipURL,
+            width: w,
+            height: h,
+            frameRate: FrameRate(numerator: fps, denominator: 1),
+            frameCount: frameCount,
+            colorForPixel: { frameIndex, x, y in
+                if frameIndex < 8 {
+                    let sqX = 10 + frameIndex * 2
+                    if x >= sqX && x < sqX + 12 && y >= 10 && y < 22 {
+                        return (240, 210, 60)
+                    }
+                    return (15, 25, 70)
+                } else {
+                    return (245, 225, 145)
+                }
+            }
+        )
+
+        let cache = AnalysisCache(directory: dir.appending(path: "cache"))
+        let scheduler = AnalysisScheduler(cache: cache, observeSystemNotifications: false)
+        let samProvider = SAM2MatteProvider(backend: BoxGuidedObjectSAM2Backend())
+        let resolver = SmartMaskResolver(samProvider: samProvider, cache: cache, scheduler: scheduler)
+
+        let seedBox = ObjectBox(x: 10.0 / Double(w), y: 10.0 / Double(h), width: 12.0 / Double(w), height: 12.0 / Double(h))
+        let objectTrack = ObjectTrackRef(
+            name: "Shot 1 Object",
+            label: "Object 1",
+            keyframes: [ObjectKeyframe(sourceTime: 0.0, seed: .detectedBox, bounds: seedBox)],
+            scope: .clip
+        )
+        let config = SmartMaskConfig(kind: .object, sourceTime: 0.0, objectTrack: objectTrack)
+        var grade = Grade()
+        grade.autoMode = .off
+
+        // Forwarded through SmartMaskResolver.track(config:...) -> ObjectTracker!
+        let tracked = try await resolver.track(
+            config: config,
+            source: clipURL,
+            grade: grade,
+            scope: .clip,
+            anchorSourceTime: 0.0
+        )
+
+        #expect(!tracked.cutsDetected.isEmpty)
+        #expect(tracked.cutsDetected.contains { abs($0 - 0.40) <= 0.08 })
+        #expect(tracked.framesTracked >= 1 && tracked.framesTracked <= 8)
+        #expect(tracked.coverage.allSatisfy { $0.end < 0.40 + 1e-4 })
+
+        // Sidecar recorded `.cut` at ~0.40s and NO `.tracked` frames after the cut.
+        let sidecar = try #require(await resolver.objectTrackSidecar(for: config, source: clipURL, grade: grade))
+        #expect(sidecar.frames.contains { $0.state == .cut && abs($0.time - 0.40) <= 0.08 })
+        #expect(sidecar.frames.filter { $0.time > 0.42 }.allSatisfy { $0.state != .tracked })
+
+        // Resolver attaches cached object track on both matteStatus and cachedMatte; layer is inactive after cut!
+        let resolvedMatte = try await resolver.matte(for: config, source: clipURL, grade: grade)
+        #expect(resolvedMatte.track != nil)
+        #expect(resolvedMatte.resolvedImage(atEditedTime: 0.0, timeline: TimelineEdits()) != nil)
+        #expect(resolvedMatte.resolvedImage(atEditedTime: 0.65, timeline: TimelineEdits()) == nil)
+
+        let cached = try #require(await resolver.cachedMatte(for: config, source: clipURL, grade: grade))
+        #expect(cached.track != nil)
+        #expect(cached.resolvedImage(atEditedTime: 0.65, timeline: TimelineEdits()) == nil)
+
+        // Track cache key distinguishes distinct object boxes while leaving non-object keys unaffected.
+        let otherTrack = ObjectTrackRef(
+            trackID: objectTrack.trackID,
+            name: "Shot 1 Object",
+            label: "Object 1",
+            keyframes: [ObjectKeyframe(
+                sourceTime: 0.0,
+                seed: .detectedBox,
+                bounds: ObjectBox(x: 0.4, y: 0.3, width: 0.2, height: 0.2)
+            )],
+            scope: .clip
+        )
+        let otherConfig = SmartMaskConfig(kind: .object, sourceTime: 0.0, objectTrack: otherTrack)
+        let keyA = try await SmartMaskTracker.buildTrackCacheKey(
+            config: config, source: clipURL, grade: grade, scope: .clip,
+            anchorSourceTime: 0.0, visionProvider: VisionMatteProvider(), samProvider: samProvider
+        )
+        let keyB = try await SmartMaskTracker.buildTrackCacheKey(
+            config: otherConfig, source: clipURL, grade: grade, scope: .clip,
+            anchorSourceTime: 0.0, visionProvider: VisionMatteProvider(), samProvider: samProvider
+        )
+        #expect(keyA.cacheKey.digest != keyB.cacheKey.digest)
+        #expect(keyA.modelID == samProvider.modelID)
     }
 }

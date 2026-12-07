@@ -119,7 +119,25 @@ public actor SmartMaskResolver {
         forceRetrack: Bool = false,
         onProgress: (@Sendable (AnalysisProgress) -> Void)? = nil
     ) async throws -> MaskTrackResult {
-        try await SmartMaskTracker.track(
+        if config.kind == .object {
+            let result = try await ObjectTracker.track(
+                config: config,
+                source: source,
+                grade: grade,
+                scope: scope,
+                anchorSourceTime: anchorSourceTime,
+                priority: priority,
+                cache: cache,
+                scheduler: scheduler ?? self.scheduler,
+                visionProvider: provider,
+                samProvider: samProvider,
+                objectDetectionEngine: objectDetectionEngine,
+                forceRetrack: forceRetrack,
+                onProgress: onProgress
+            )
+            return result.maskTrackResult
+        }
+        return try await SmartMaskTracker.track(
             config: config,
             source: source,
             grade: grade,
@@ -135,9 +153,66 @@ public actor SmartMaskResolver {
         )
     }
 
+    /// Tracks a video object smart mask (`kind == .object`) using this resolver's configured
+    /// providers and cache, returning the full `ObjectTrackResult` including confidence sidecar.
+    package func trackObject(
+        config: SmartMaskConfig,
+        source: URL,
+        grade: Grade,
+        scope: MaskTrackScope = .segment,
+        anchorSourceTime: Double? = nil,
+        priority: AnalysisPriority = .interactive,
+        scheduler: AnalysisScheduler? = nil,
+        forceRetrack: Bool = false,
+        onProgress: (@Sendable (AnalysisProgress) -> Void)? = nil
+    ) async throws -> ObjectTrackResult {
+        try await ObjectTracker.track(
+            config: config,
+            source: source,
+            grade: grade,
+            scope: scope,
+            anchorSourceTime: anchorSourceTime,
+            priority: priority,
+            cache: cache,
+            scheduler: scheduler ?? self.scheduler,
+            visionProvider: provider,
+            samProvider: samProvider,
+            objectDetectionEngine: objectDetectionEngine,
+            forceRetrack: forceRetrack,
+            onProgress: onProgress
+        )
+    }
+
+    /// Looks up the cached confidence sidecar for an object track (`kind == .object`).
+    package func objectTrackSidecar(
+        for config: SmartMaskConfig,
+        source: URL,
+        grade: Grade
+    ) async -> ObjectTrackSidecar? {
+        guard let cache else { return nil }
+        return await ObjectTracker.sidecar(
+            for: config,
+            source: source,
+            grade: grade,
+            cache: cache,
+            visionProvider: provider,
+            samProvider: samProvider
+        )
+    }
+
     /// Looks up an existing cached `.lmask` track handle for `config` on `source`.
     package func cachedTrack(for config: SmartMaskConfig, source: URL, grade: Grade) async -> MaskTrackHandle? {
         guard let cache else { return nil }
+        if config.kind == .object {
+            return await ObjectTracker.cachedTrack(
+                config: config,
+                source: source,
+                grade: grade,
+                cache: cache,
+                visionProvider: provider,
+                samProvider: samProvider
+            )
+        }
         return await SmartMaskTracker.anyCachedTrack(
             config: config,
             source: source,
@@ -195,10 +270,17 @@ public actor SmartMaskResolver {
         let digest = prepared.key.digest
 
         let trackHandle: MaskTrackHandle? = if prepared.isVideo, let cache {
-            await SmartMaskTracker.anyCachedTrack(
-                config: config, source: source, grade: grade,
-                cache: cache, visionProvider: provider, samProvider: samProvider
-            )
+            if config.kind == .object {
+                await ObjectTracker.cachedTrack(
+                    config: config, source: source, grade: grade,
+                    cache: cache, visionProvider: provider, samProvider: samProvider
+                )
+            } else {
+                await SmartMaskTracker.anyCachedTrack(
+                    config: config, source: source, grade: grade,
+                    cache: cache, visionProvider: provider, samProvider: samProvider
+                )
+            }
         } else {
             nil
         }
@@ -476,10 +558,17 @@ public actor SmartMaskResolver {
             base = nil
         }
         let track: MaskTrackHandle? = if prepared.isVideo, let cache {
-            await SmartMaskTracker.anyCachedTrack(
-                config: config, source: source, grade: grade,
-                cache: cache, visionProvider: provider, samProvider: samProvider
-            )
+            if config.kind == .object {
+                await ObjectTracker.cachedTrack(
+                    config: config, source: source, grade: grade,
+                    cache: cache, visionProvider: provider, samProvider: samProvider
+                )
+            } else {
+                await SmartMaskTracker.anyCachedTrack(
+                    config: config, source: source, grade: grade,
+                    cache: cache, visionProvider: provider, samProvider: samProvider
+                )
+            }
         } else {
             nil
         }
@@ -763,7 +852,7 @@ public actor SmartMaskResolver {
         return prompts
     }
 
-    private static func objectTrackCacheFragment(for identity: ObjectTrackRef.Identity?) -> String {
+    package static func objectTrackCacheFragment(for identity: ObjectTrackRef.Identity?) -> String {
         guard let identity else { return "obj:v1:none" }
         let keyframesDesc = identity.keyframes.map { kf -> String in
             let box = "\(kf.box.x),\(kf.box.y),\(kf.box.width),\(kf.box.height)"
