@@ -244,6 +244,7 @@ extension Workspace {
             deliveryBudget.audio = .automatic
         }
         deliveryBudget.audioKbps = settings["audioKbps"].flatMap(Int.init)
+        exportFrameProcessing = isVideoKind ? ExportFrameProcessing.fromSettings(settings) : ExportFrameProcessing()
 
         // Reset preset-specific overrides cleanly before applying the selected base preset's values.
         printFormatOverride = nil
@@ -613,6 +614,11 @@ extension Workspace {
                         settings = batchCustomExport.settings(video: true)
                     } else {
                         settings = [:]
+                    }
+                    if presetID != ExportTarget.posterFrame.rawValue {
+                        for (key, value) in batchFrameProcessing.exportSettingsDictionary(includeTargetFps: false) where settings[key] == nil {
+                            settings[key] = value
+                        }
                     }
                     includeLocation = ExportSetMember.defaultLocation(forPreset: presetID)
                 } else {

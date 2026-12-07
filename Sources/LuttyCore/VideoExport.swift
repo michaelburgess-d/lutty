@@ -325,12 +325,37 @@ struct ExportVideoSource {
             let previousTime: CMTime?
             let nextPixels: CVPixelBuffer?
             let nextTime: CMTime?
+            let blurPreviousPixels: CVPixelBuffer?
+            let blurPreviousTime: CMTime?
             let blendPhase: Double
             let slowMotionMethod: SlowMotionMethod
             let isDiscontinuity: Bool
             let sourceTime: CMTime?
             let editedTime: CMTime
             let pictureOwner: UUID?
+
+            func withBlurNeighbors(
+                previousPixels: CVPixelBuffer?,
+                previousTime blurPrevTime: CMTime?,
+                nextPixels resolvedNextPixels: CVPixelBuffer?,
+                nextTime resolvedNextTime: CMTime?,
+                isDiscontinuity resolvedDiscontinuity: Bool
+            ) -> VideoFrameWorkItem {
+                VideoFrameWorkItem(
+                    pixels: pixels,
+                    previousTime: previousTime,
+                    nextPixels: resolvedNextPixels,
+                    nextTime: resolvedNextTime,
+                    blurPreviousPixels: previousPixels,
+                    blurPreviousTime: blurPrevTime,
+                    blendPhase: blendPhase,
+                    slowMotionMethod: slowMotionMethod,
+                    isDiscontinuity: resolvedDiscontinuity,
+                    sourceTime: sourceTime,
+                    editedTime: editedTime,
+                    pictureOwner: pictureOwner
+                )
+            }
         }
 
         let videoBuffer = BoundedSampleQueue<VideoFrameWorkItem>(capacity: 2)
@@ -342,6 +367,7 @@ struct ExportVideoSource {
         let finalizationQueue = DispatchQueue(label: "lutty.export.finalize", qos: .utility)
         let writerBox = UncheckedBox(writer)
         let opticalFlowBox = UncheckedBox(OpticalFlowSession())
+        let frameFXBox = UncheckedBox(VTFrameProcessorPipeline())
         // AVAssetWriter.cancelWriting() can delete a substituted path. Close the pumps on
         // abort and let the writer unwind once any append or finalization call releases it.
         let pipes = UncheckedBox(sound)
@@ -353,14 +379,14 @@ struct ExportVideoSource {
             for buffer in audioBuffers { buffer.close() }
         }
 
-        let readFrame: () throws -> VideoFrameWorkItem?
+        let baseReadFrame: () throws -> VideoFrameWorkItem?
         if let retimedSegments {
             let cursor = try RetimedPictureCursor(segments: retimedSegments, frameDuration: retimedStep,
                                                   sourceGaps: originalVideoGaps, truncateAt: end,
                                                   isAborted: { pumpState.isAborted }) {
                 try videoReader.next().map { RetimedPictureCursor.Sample(time: $0.sourceTime, pixels: $0.pixels) }
             }
-            readFrame = {
+            baseReadFrame = {
                 try cursor.next().map { frame in
                     let isInterpolated = frame.nextSample != nil && frame.blendPhase > 1e-4 && frame.blendPhase < 1.0 - 1e-4
                         && frame.slowMotionMethod != .nearest
@@ -371,6 +397,8 @@ struct ExportVideoSource {
                         previousTime: frame.sample?.time,
                         nextPixels: frame.nextSample?.pixels,
                         nextTime: frame.nextSample?.time,
+                        blurPreviousPixels: nil,
+                        blurPreviousTime: nil,
                         blendPhase: frame.blendPhase,
                         slowMotionMethod: frame.slowMotionMethod,
                         isDiscontinuity: frame.isDiscontinuity,
@@ -385,24 +413,154 @@ struct ExportVideoSource {
                                       gapStep: FrameRate.matching(fps).frameDuration, frameDuration: frameDuration,
                                       discardSlivers: timelineChangesPlayback, isAborted: { pumpState.isAborted })
             let segments = ownerSegments
-            readFrame = {
-                guard let frame = try frames.next() else { return nil }
-                let owner = frame.0 == nil ? nil : ShotFrameOwner.sectionID(at: frame.1, in: segments, mode: .stream)
-                return VideoFrameWorkItem(
-                    pixels: frame.0,
-                    previousTime: nil,
-                    nextPixels: nil,
-                    nextTime: nil,
-                    blendPhase: 0,
-                    slowMotionMethod: .nearest,
-                    isDiscontinuity: false,
-                    sourceTime: frame.2,
-                    editedTime: frame.1,
-                    pictureOwner: owner
-                )
+            let opticalFlowFRC = plan.frameProcessing?.frameRateMode == .opticalFlow && frameStep != nil
+            if opticalFlowFRC {
+                baseReadFrame = {
+                    guard let window = try frames.nextWindow() else { return nil }
+                    let owner = window.pixels == nil ? nil : ShotFrameOwner.sectionID(at: window.time, in: segments, mode: .stream)
+                    return VideoFrameWorkItem(
+                        pixels: window.pixels,
+                        previousTime: window.sourceTime,
+                        nextPixels: window.nextPixels,
+                        nextTime: window.nextTime,
+                        blurPreviousPixels: nil,
+                        blurPreviousTime: nil,
+                        blendPhase: window.phase,
+                        slowMotionMethod: .nearest,
+                        isDiscontinuity: window.isDiscontinuity,
+                        sourceTime: window.sourceTime,
+                        editedTime: window.time,
+                        pictureOwner: owner
+                    )
+                }
+            } else {
+                baseReadFrame = {
+                    guard let frame = try frames.next() else { return nil }
+                    let owner = frame.0 == nil ? nil : ShotFrameOwner.sectionID(at: frame.1, in: segments, mode: .stream)
+                    return VideoFrameWorkItem(
+                        pixels: frame.0,
+                        previousTime: nil,
+                        nextPixels: nil,
+                        nextTime: nil,
+                        blurPreviousPixels: nil,
+                        blurPreviousTime: nil,
+                        blendPhase: 0,
+                        slowMotionMethod: .nearest,
+                        isDiscontinuity: false,
+                        sourceTime: frame.2,
+                        editedTime: frame.1,
+                        pictureOwner: owner
+                    )
+                }
             }
         }
 
+        let motionBlurActive = PictureAdjustments.clamp(grade.picture.motionBlur, to: 0...1) > 0
+        let temporalActive = grade.picture.temporalNoiseReduction
+            && PictureAdjustments.clamp(grade.picture.noiseReduction, to: 0...1) > 0
+        let neighborsActive = motionBlurActive || temporalActive
+        let readFrame: () throws -> VideoFrameWorkItem?
+        if neighborsActive {
+            let nominalDuration = (frameDuration.isNumeric && frameDuration > .zero)
+                ? frameDuration
+                : CMTime(value: 1, timescale: 30)
+            let maxNeighborSpan = CMTimeMultiply(nominalDuration, multiplier: 2)
+            func isContinuousSpan(from earlier: CMTime, to later: CMTime) -> Bool {
+                guard earlier.isNumeric, later.isNumeric, later > earlier else { return false }
+                let delta = later - earlier
+                return delta.isNumeric && delta > .zero && delta <= maxNeighborSpan
+            }
+            var pending: VideoFrameWorkItem?
+            var lastEmittedPixels: CVPixelBuffer?
+            var lastEmittedSourceTime: CMTime?
+            var pendingDiscontinuity = false
+            var upstreamEnded = false
+            readFrame = {
+                if pending == nil {
+                    if upstreamEnded { return nil }
+                    guard let first = try baseReadFrame() else {
+                        upstreamEnded = true
+                        return nil
+                    }
+                    pending = first
+                }
+                guard let cur = pending else { return nil }
+                let nxt: VideoFrameWorkItem?
+                if upstreamEnded {
+                    nxt = nil
+                } else {
+                    nxt = try baseReadFrame()
+                    if nxt == nil {
+                        upstreamEnded = true
+                    }
+                }
+                let continuousNext: Bool
+                if cur.pixels != nil,
+                   let nxt, nxt.pixels != nil,
+                   let curTime = cur.sourceTime,
+                   let nxtTime = nxt.sourceTime {
+                    continuousNext = isContinuousSpan(from: curTime, to: nxtTime)
+                } else {
+                    continuousNext = false
+                }
+                let blurPrevPixels: CVPixelBuffer?
+                let blurPrevTime: CMTime?
+                if cur.pixels != nil,
+                   let prevPixels = lastEmittedPixels,
+                   let prevTime = lastEmittedSourceTime,
+                   let curTime = cur.sourceTime,
+                   isContinuousSpan(from: prevTime, to: curTime) {
+                    blurPrevPixels = prevPixels
+                    blurPrevTime = prevTime
+                } else {
+                    blurPrevPixels = nil
+                    blurPrevTime = nil
+                }
+                let resolvedNextPixels: CVPixelBuffer?
+                let resolvedNextTime: CMTime?
+                if cur.nextPixels != nil {
+                    resolvedNextPixels = cur.nextPixels
+                    resolvedNextTime = cur.nextTime
+                } else if continuousNext, let nxt {
+                    resolvedNextPixels = nxt.pixels
+                    resolvedNextTime = nxt.sourceTime
+                } else {
+                    resolvedNextPixels = nil
+                    resolvedNextTime = nil
+                }
+                let isDiscontinuity = cur.isDiscontinuity || pendingDiscontinuity
+                pendingDiscontinuity = !continuousNext && nxt != nil
+                if let curPixels = cur.pixels, let curTime = cur.sourceTime {
+                    if curTime != lastEmittedSourceTime {
+                        lastEmittedPixels = curPixels
+                        lastEmittedSourceTime = curTime
+                    }
+                } else if cur.pixels == nil {
+                    lastEmittedPixels = nil
+                    lastEmittedSourceTime = nil
+                }
+                pending = nxt
+                return cur.withBlurNeighbors(
+                    previousPixels: blurPrevPixels,
+                    previousTime: blurPrevTime,
+                    nextPixels: resolvedNextPixels,
+                    nextTime: resolvedNextTime,
+                    isDiscontinuity: isDiscontinuity
+                )
+            }
+        } else {
+            readFrame = baseReadFrame
+        }
+        // `plan.frameProcessing` is nil when only `frameProcessingQuality` is set (no FRC/SR/targetFps),
+        // so fall back to `configuration.frameProcessing.quality` for picture-level motion blur.
+        let frameProcessingQuality = plan.frameProcessing?.quality ?? configuration.frameProcessing.quality
+
+        try Task.checkCancellation()
+        if configuration.allowModelDownload,
+           Self.superResolutionEngages(plan: plan),
+           SuperResolutionAsset.status() != "ready" {
+            try await SuperResolutionAsset.download()
+        }
         try Task.checkCancellation()
         try staging.requireUnused(destination)
         let beforeStart = try staging.writerEntries()
@@ -419,8 +577,10 @@ struct ExportVideoSource {
             guard let writer else { throw CancellationError() }
             try append(sample.pixels, previousTime: sample.previousTime,
                        nextPixels: sample.nextPixels, nextTime: sample.nextTime,
+                       blurPreviousPixels: sample.blurPreviousPixels, blurPreviousTime: sample.blurPreviousTime,
                        blendPhase: sample.blendPhase, slowMotionMethod: sample.slowMotionMethod,
                        isDiscontinuity: sample.isDiscontinuity, opticalFlow: opticalFlowBox.value,
+                       frameFX: frameFXBox.value, frameProcessingQuality: frameProcessingQuality,
                        at: sample.editedTime, sourceTime: sample.sourceTime, pictureOwner: sample.pictureOwner,
                        frameIndex: frameIndex, isEightBit: isEightBit, plan: plan, grade: grade, engine: engine,
                        picture: picture, writer: writer)
@@ -493,6 +653,7 @@ struct ExportVideoSource {
             try await AudioCodecCeiling.verify(of: destination, expected: expected, timeout: stallTimeout,
                                                keeping: staging.holdForReadback())
         }
+        FrameProcessingCalibrationStore.record(frameFXBox.value.observedStats)
         return (sound.count, warnings)
     }
 
@@ -552,10 +713,18 @@ struct ExportVideoSource {
         return overlap.isValid && overlap.duration > .zero
     }
 
+    private static func superResolutionEngages(plan: ProductionExport.Plan) -> Bool {
+        plan.frameProcessing?.enhanceResolution == true
+            && (plan.width > Int(plan.crop.width.rounded()) || plan.height > Int(plan.crop.height.rounded()))
+    }
+
     private func append(_ pixels: CVPixelBuffer?, previousTime: CMTime?,
                         nextPixels: CVPixelBuffer?, nextTime: CMTime?,
+                        blurPreviousPixels: CVPixelBuffer?, blurPreviousTime: CMTime?,
                         blendPhase: Double, slowMotionMethod: SlowMotionMethod, isDiscontinuity: Bool,
                         opticalFlow: OpticalFlowSession,
+                        frameFX: VTFrameProcessorPipeline,
+                        frameProcessingQuality: FrameProcessingQuality,
                         at time: CMTime, sourceTime: CMTime?, pictureOwner: UUID?, frameIndex: Int,
                         isEightBit: Bool, plan: ProductionExport.Plan, grade: Grade,
                         engine: GradeEngine, picture: AVAssetWriterInputPixelBufferAdaptor,
@@ -567,12 +736,50 @@ struct ExportVideoSource {
         plan.dynamicRange.tag(buffer)
 
         let geometry = VideoFrameGeometry(orientation: orientation, bounds: bounds)
-        let image: CIImage
+        let sourceIsHDR = pixels.map { GradeEngine.receivesHDRInputTransform($0, input: grade.input) } ?? false
+        var image: CIImage
+        var presentedNextCI: CIImage?
+        var presentedBlurPrevCI: CIImage?
+        var temporalApplied = false
         if let pixels {
             // The viewer places frames through the same geometry, so both show the clean aperture at natural size.
+            var currentCI = geometry.present(pixels, using: engine, input: grade.input)
+            if grade.picture.temporalNoiseReduction,
+               PictureAdjustments.clamp(grade.picture.noiseReduction, to: 0...1) > 0,
+               !sourceIsHDR {
+                let prevNeighbor: (image: CIImage, time: CMTime)?
+                if let blurPreviousPixels, let blurPreviousTime, blurPreviousTime.isNumeric {
+                    let prevCI = geometry.present(blurPreviousPixels, using: engine, input: grade.input)
+                    presentedBlurPrevCI = prevCI
+                    prevNeighbor = (image: prevCI, time: blurPreviousTime)
+                } else {
+                    prevNeighbor = nil
+                }
+                let nextNeighbor: (image: CIImage, time: CMTime)?
+                if let nextPixels, let nextTime, nextTime.isNumeric {
+                    let nextCI = geometry.present(nextPixels, using: engine, input: grade.input)
+                    presentedNextCI = nextCI
+                    nextNeighbor = (image: nextCI, time: nextTime)
+                } else {
+                    nextNeighbor = nil
+                }
+                let denoised = frameFX.denoiseIfNeeded(
+                    current: currentCI,
+                    currentTime: previousTime ?? sourceTime ?? time,
+                    previous: prevNeighbor,
+                    next: nextNeighbor,
+                    picture: grade.picture,
+                    isDiscontinuity: isDiscontinuity,
+                    sourceIsHDR: sourceIsHDR,
+                    context: engine.context
+                )
+                currentCI = denoised.image
+                temporalApplied = denoised.applied
+            }
             if let nextPixels, blendPhase > 1e-4, blendPhase < 1.0 - 1e-4, slowMotionMethod != .nearest {
-                let prevCI = geometry.present(pixels, using: engine, input: grade.input)
-                let nextCI = geometry.present(nextPixels, using: engine, input: grade.input)
+                let prevCI = currentCI
+                let nextCI = presentedNextCI ?? geometry.present(nextPixels, using: engine, input: grade.input)
+                presentedNextCI = nextCI
                 if (slowMotionMethod == .opticalFlow || slowMotionMethod == .automatic),
                    let previousTime, let nextTime,
                    let synthesized = opticalFlow.interpolate(
@@ -585,18 +792,73 @@ struct ExportVideoSource {
                 } else {
                     image = SlowMotionSynthesizer.blendLinear(previous: prevCI, next: nextCI, phase: blendPhase)
                 }
+            } else if plan.frameProcessing?.frameRateMode == .opticalFlow,
+                      let nextPixels, blendPhase > 1e-4, blendPhase < 1.0 - 1e-4,
+                      let previousTime, let nextTime {
+                let prevCI = currentCI
+                let nextCI = presentedNextCI ?? geometry.present(nextPixels, using: engine, input: grade.input)
+                presentedNextCI = nextCI
+                if let synthesized = frameFX.interpolate(
+                    previous: prevCI, previousTime: previousTime,
+                    next: nextCI, nextTime: nextTime,
+                    phase: blendPhase, isDiscontinuity: isDiscontinuity,
+                    quality: frameProcessingQuality,
+                    context: engine.context
+                ) {
+                    image = synthesized
+                } else {
+                    image = SlowMotionSynthesizer.blendLinear(previous: prevCI, next: nextCI, phase: blendPhase)
+                }
             } else {
-                image = geometry.present(pixels, using: engine, input: grade.input)
+                image = currentCI
             }
         } else {
             image = CIImage(color: .black).cropped(to: bounds)
         }
-        let sourceIsHDR = pixels.map { GradeEngine.receivesHDRInputTransform($0, input: grade.input) } ?? false
+        if pixels != nil, PictureAdjustments.clamp(grade.picture.motionBlur, to: 0...1) > 0 {
+            let prevNeighbor: (image: CIImage, time: CMTime)?
+            if let blurPreviousPixels, let blurPreviousTime {
+                let prevCI = presentedBlurPrevCI ?? geometry.present(blurPreviousPixels, using: engine, input: grade.input)
+                presentedBlurPrevCI = prevCI
+                prevNeighbor = (image: prevCI, time: blurPreviousTime)
+            } else {
+                prevNeighbor = nil
+            }
+            let nextNeighbor: (image: CIImage, time: CMTime)?
+            if let nextPixels, let nextTime {
+                let nextCI = presentedNextCI ?? geometry.present(nextPixels, using: engine, input: grade.input)
+                presentedNextCI = nextCI
+                nextNeighbor = (image: nextCI, time: nextTime)
+            } else {
+                nextNeighbor = nil
+            }
+            image = frameFX.blurIfNeeded(
+                current: image,
+                currentTime: sourceTime ?? previousTime ?? time,
+                previous: prevNeighbor,
+                next: nextNeighbor,
+                picture: grade.picture,
+                isDiscontinuity: isDiscontinuity,
+                quality: frameProcessingQuality,
+                context: engine.context
+            )
+        }
+        let srEnhance: ((CIImage) -> CIImage)?
+        if pixels != nil, Self.superResolutionEngages(plan: plan) {
+            let srTime = sourceTime ?? previousTime ?? time
+            srEnhance = { graded in
+                frameFX.superResolve(graded, time: srTime, isDiscontinuity: isDiscontinuity, context: engine.context) ?? graded
+            }
+        } else {
+            srEnhance = nil
+        }
         let rendered = ProductionExport.render(image, plan: plan, grade: grade, engine: engine, opaque: true,
                                                time: time.seconds, pictureUnavailable: pixels == nil,
                                                pictureOwner: pixels == nil ? nil : pictureOwner,
                                                sourceTime: pixels == nil ? nil : sourceTime,
-                                               sourceIsHDR: sourceIsHDR)
+                                               sourceIsHDR: sourceIsHDR,
+                                               skipSpatialNoiseReduction: temporalApplied,
+                                               enhanceGraded: srEnhance)
         let quantized: CIImage
         switch plan.dynamicRange {
         case .hlg:
@@ -834,6 +1096,16 @@ private final class ExportPictureReader: @unchecked Sendable {
 /// A two-frame cursor holds the previous decoded picture on the target frame grid when converting fps,
 /// and drops sub-half-frame sliver frames that can appear at non-frame-aligned edit boundaries.
 private final class ExportFrames {
+    struct Window {
+        let pixels: CVPixelBuffer?
+        let time: CMTime
+        let sourceTime: CMTime?
+        let nextPixels: CVPixelBuffer?
+        let nextTime: CMTime?
+        let phase: Double
+        let isDiscontinuity: Bool
+    }
+
     private let reader: ExportPictureReader
     private let step: CMTime?
     private let end: CMTime
@@ -849,6 +1121,8 @@ private final class ExportFrames {
     private var nextGapTime: CMTime?
     private var gapIndex = 0
     private var started = false
+    private var emittedWindow = false
+    private var previousWindowWasGap = false
 
     init(reader: ExportPictureReader, step: CMTime?, end: CMTime, gaps: [CMTimeRange],
          gapStep: CMTime, frameDuration: CMTime, discardSlivers: Bool, isAborted: @escaping () -> Bool = { false }) {
@@ -870,25 +1144,14 @@ private final class ExportFrames {
             guard let frame = try readPicture(), frame.time < end else { return nil }
             return (frame.pixels, frame.time, frame.sourceTime)
         }
-        if !started {
-            following = try readPicture()
-            time = [following?.time, nextGapTime].compactMap { $0 }.min()
-            started = true
-        }
+        try ensureStarted()
         if let step {
-            guard let time, time < end else { return nil }
-            self.time = time + step
-            while let next = following, next.time <= time {
-                if isAborted() { throw CancellationError() }
-                current = next
-                following = try readPicture()
-            }
-            if isGap(time) {
-                current = nil
-                return (nil, time, nil)
+            guard let advanced = try advanceStep(step) else { return nil }
+            if advanced.isGap {
+                return (nil, advanced.tick, nil)
             }
             guard let frame = current ?? following else { return nil }
-            return (frame.pixels, time, frame.sourceTime)
+            return (frame.pixels, advanced.tick, frame.sourceTime)
         }
         if let gap = nextGapTime, gap < end,
            following.map({ gap <= $0.time }) ?? true {
@@ -898,6 +1161,118 @@ private final class ExportFrames {
         guard let frame = following, frame.time < end else { return nil }
         following = try readPicture()
         return (frame.pixels, frame.time, frame.sourceTime)
+    }
+
+    func nextWindow() throws -> Window? {
+        guard let step else {
+            guard let frame = try next() else { return nil }
+            let isGapFrame = frame.0 == nil
+            let isDiscontinuity = !emittedWindow || previousWindowWasGap || isGapFrame
+            emittedWindow = true
+            previousWindowWasGap = isGapFrame
+            return Window(
+                pixels: frame.0,
+                time: frame.1,
+                sourceTime: frame.2,
+                nextPixels: nil,
+                nextTime: nil,
+                phase: 0,
+                isDiscontinuity: isDiscontinuity
+            )
+        }
+        try ensureStarted()
+        guard let advanced = try advanceStep(step) else { return nil }
+        let tick = advanced.tick
+        if advanced.isGap {
+            emittedWindow = true
+            previousWindowWasGap = true
+            return Window(
+                pixels: nil,
+                time: tick,
+                sourceTime: nil,
+                nextPixels: nil,
+                nextTime: nil,
+                phase: 0,
+                isDiscontinuity: true
+            )
+        }
+        guard let chosen = current ?? following else { return nil }
+
+        let nextPixels: CVPixelBuffer?
+        let nextTime: CMTime?
+        let phase: Double
+        var largeSpan = false
+
+        if let current, let following,
+           current.pixels !== following.pixels,
+           current.time < tick, tick < following.time {
+            let span = following.time - current.time
+            let spanSeconds = span.seconds
+            let offsetSeconds = (tick - current.time).seconds
+            // A timeline cut keeps edited time contiguous while source time jumps;
+            // never bracket across it (interpolation would morph between shots).
+            let sourceSpanSeconds = (following.sourceTime - current.sourceTime).seconds
+            let sourceContinuous = sourceSpanSeconds.isFinite && spanSeconds.isFinite && spanSeconds > 0
+                && sourceSpanSeconds > 0.5 * spanSeconds && sourceSpanSeconds < 2.0 * spanSeconds
+            if span > .zero, spanSeconds.isFinite, spanSeconds > 0, offsetSeconds.isFinite, sourceContinuous {
+                let rawPhase = offsetSeconds / spanSeconds
+                if rawPhase.isFinite {
+                    nextPixels = following.pixels
+                    nextTime = following.sourceTime
+                    phase = min(1.0, max(0.0, rawPhase))
+                    // sliverThreshold is half the nominal frameDuration, so 4x equals 2x nominal frameDuration.
+                    largeSpan = span > CMTimeMultiply(sliverThreshold, multiplier: 4)
+                } else {
+                    nextPixels = nil
+                    nextTime = nil
+                    phase = 0
+                }
+            } else {
+                nextPixels = nil
+                nextTime = nil
+                phase = 0
+                if !sourceContinuous { largeSpan = true }
+            }
+        } else {
+            nextPixels = nil
+            nextTime = nil
+            phase = 0
+        }
+
+        let isDiscontinuity = !emittedWindow || previousWindowWasGap || largeSpan
+        emittedWindow = true
+        previousWindowWasGap = false
+        return Window(
+            pixels: chosen.pixels,
+            time: tick,
+            sourceTime: chosen.sourceTime,
+            nextPixels: nextPixels,
+            nextTime: nextTime,
+            phase: phase,
+            isDiscontinuity: isDiscontinuity
+        )
+    }
+
+    private func ensureStarted() throws {
+        guard !started else { return }
+        following = try readPicture()
+        time = [following?.time, nextGapTime].compactMap { $0 }.min()
+        started = true
+    }
+
+    private func advanceStep(_ step: CMTime) throws -> (tick: CMTime, isGap: Bool)? {
+        guard let tick = time, tick < end else { return nil }
+        self.time = tick + step
+        while let next = following, next.time <= tick {
+            if isAborted() { throw CancellationError() }
+            current = next
+            following = try readPicture()
+        }
+        if isGap(tick) {
+            current = nil
+            return (tick, true)
+        }
+        return (tick, false)
     }
 
     private func readPicture() throws -> ExportPicture? {

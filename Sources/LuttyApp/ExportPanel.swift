@@ -472,6 +472,7 @@ struct ExportPanel: View {
                                 revealed: workspace.grade.reelCover != nil) {
                     ReelCoverControls(workspace: workspace)
                 }
+                ExportFrameProcessingControls(workspace: workspace)
             }
 
             LuttyDisclosure("Format Details", id: "export.settings.format",
@@ -759,6 +760,21 @@ struct ExportPanel: View {
                 }
                 if let bytes = plan.estimatedBytes {
                     LuttyValueRow("Estimated size", value: bytes.formatted(.byteCount(style: .file)))
+                }
+                if let estimate = plan.frameProcessingEstimate {
+                    FrameProcessingEstimateReadout(
+                        estimate: estimate,
+                        quality: workspace.exportFrameProcessing.quality,
+                        onSwitchToBalanced: {
+                            workspace.exportFrameProcessing.quality = .balanced
+                        },
+                        onDisableFrameFX: {
+                            workspace.exportFrameProcessing = ExportFrameProcessing()
+                            if workspace.activeExportBaseTarget.isCustomPreset {
+                                workspace.customExport.targetFps = "source"
+                            }
+                        }
+                    )
                 }
             }
             .font(LuttyTheme.secondaryFont)

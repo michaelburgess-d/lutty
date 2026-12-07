@@ -401,12 +401,14 @@ public struct GradeEngine: Sendable {
                        pictureOwner: UUID? = nil, maskOverlay: StyleMaskOverlay? = nil,
                        sourceTime: CMTime? = nil,
                        depthOverlay: DepthOverlay? = nil, interactiveDepth: Bool = false,
-                       sourceIsHDR: Bool = false) -> CIImage {
+                       sourceIsHDR: Bool = false,
+                       skipSpatialNoiseReduction: Bool = false) -> CIImage {
         let rendered = renderPicture(image, with: grade, at: time, showFullCanvas: showFullCanvas,
                                      sourceScale: sourceScale, pictureOwner: pictureOwner,
                                      maskOverlay: maskOverlay, sourceTime: sourceTime,
                                      depthOverlay: depthOverlay, interactiveDepth: interactiveDepth,
-                                     sourceIsHDR: sourceIsHDR)
+                                     sourceIsHDR: sourceIsHDR,
+                                     skipSpatialNoiseReduction: skipSpatialNoiseReduction)
         let result = rendered.applyingGrain(at: time)
         guard includeText, !grade.textOverlays.isEmpty else { return result }
         if let frame = rendered.textFrame {
@@ -438,7 +440,8 @@ public struct GradeEngine: Sendable {
         sourceIsHDR: Bool,
         includeDepthOverlay: Bool,
         interactiveDepth: Bool,
-        resolveLayerStyle: ((String) -> Cube?)?
+        resolveLayerStyle: ((String) -> Cube?)?,
+        skipSpatialNoiseReduction: Bool = false
     ) -> PreStyleStageResult {
         let image = retouched(sourceImage, spots: sourceGrade.retouch,
                               operations: sourceGrade.retouchOperations, at: time)
@@ -580,7 +583,8 @@ public struct GradeEngine: Sendable {
             result = applyShotMatch(result, layer: activeShotMatch, postSceneOnly: grade.rendersScene,
                                     sourceIsHDR: sourceIsHDR)
         }
-        result = adjustPicture(result, with: picture, includeVignette: false)
+        result = adjustPicture(result, with: picture, includeVignette: false,
+                               skipSpatialNoiseReduction: skipSpatialNoiseReduction)
         if let look = grade.look, grade.lookStrength > 0 {
             result = look.apply(to: result, strength: grade.lookStrength, sceneExposureApplied: grade.sceneLookGain != nil)
         }
@@ -612,7 +616,8 @@ public struct GradeEngine: Sendable {
                        pictureOwner: UUID? = nil, maskOverlay: StyleMaskOverlay? = nil,
                        sourceTime: CMTime? = nil,
                        depthOverlay: DepthOverlay? = nil, interactiveDepth: Bool = false,
-                       sourceIsHDR: Bool = false) -> RenderedPicture {
+                       sourceIsHDR: Bool = false,
+                       skipSpatialNoiseReduction: Bool = false) -> RenderedPicture {
         let resolve: (String) -> Cube? = { key in sourceGrade.layerStyles[key] ?? StockLook.namedLayerStyles[key] }
         let stage = renderPreStyleStage(
             sourceImage,
@@ -623,7 +628,8 @@ public struct GradeEngine: Sendable {
             sourceIsHDR: sourceIsHDR,
             includeDepthOverlay: depthOverlay != nil && depthOverlay?.mode != .off,
             interactiveDepth: interactiveDepth,
-            resolveLayerStyle: resolve
+            resolveLayerStyle: resolve,
+            skipSpatialNoiseReduction: skipSpatialNoiseReduction
         )
         let grade = stage.grade
         let framing = stage.framing

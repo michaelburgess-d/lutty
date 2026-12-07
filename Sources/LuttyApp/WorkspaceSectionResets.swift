@@ -491,6 +491,7 @@ extension Workspace {
             && exportIncludeMetadata
             && exportDPI == nil
             && deliveryBudget == DeliveryBudget()
+            && exportFrameProcessing == ExportFrameProcessing()
             && printFormatOverride == nil
             && printOrientation == "auto"
             && printColorSpace == .sRGB
@@ -529,6 +530,7 @@ extension Workspace {
         exportIncludeMetadata = true
         exportDPI = nil
         deliveryBudget = DeliveryBudget()
+        exportFrameProcessing = ExportFrameProcessing()
         printFormatOverride = nil
         printOrientation = "auto"
         printColorSpace = .sRGB

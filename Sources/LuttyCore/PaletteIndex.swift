@@ -250,6 +250,8 @@ package struct PaletteIndex: Sendable {
                 keywords.append(contentsOf: ["smart mask", "smart masks", "subject", "mask", "foreground", "background", "invert"])
             case .depth:
                 keywords.append(contentsOf: ["depth", "blur", "haze", "bokeh", "focus", "lens blur", "portrait"])
+            case .frameFX:
+                keywords.append(contentsOf: ["frame processing", "motion blur", "super resolution", "upscale", "4k", "optical flow", "temporal denoise", "preview 2s"])
             default:
                 break
             }
@@ -548,6 +550,8 @@ package extension ShortcutAction {
         case .toggleStabilisation: ["stabilise", "stabilize", "shake", "smooth", "tripod", "rolling shutter"]
         case .pickFocusPoint: ["depth", "focus", "lens blur", "bokeh", "refocus"]
         case .toggleDepthOverlay: ["depth", "heatmap", "focus band", "depth map", "overlay"]
+        case .previewFrameEffects: ["frame fx", "preview 2s", "motion blur", "temporal denoise", "optical flow"]
+        case .toggleFrameEffectsPreview: ["live frame fx", "paused frame", "motion blur", "temporal denoise"]
 
         // Styles
         case .disableStyle: ["mute layer", "hide look", "toggle style"]

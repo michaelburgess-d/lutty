@@ -139,6 +139,10 @@ extension Workspace {
                     endChoosingCinematicFocus()
                     return true
                 }
+                if frameFXPreview.isPlayingLoop {
+                    frameFXPreview.exitLoop(workspace: self)
+                    return true
+                }
                 if page == .picture, isPickingDepthFocus {
                     endPickingDepthFocus()
                     return true
@@ -687,6 +691,10 @@ extension Workspace {
             requestedSettingsSection = .models
             if page != .settings { page = .settings }
             showLayoutRegion(.inspector)
+        case .previewFrameEffects:
+            toggleFrameFXPreviewLoop()
+        case .toggleFrameEffectsPreview:
+            cycleFrameFXPreviewMode()
         }
     }
 

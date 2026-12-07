@@ -93,6 +93,12 @@ enum TutorialTarget: Hashable {
     case maskObjectSelect
     /// Object mask seeded or refined with the Sticky Object brush (Plan 15).
     case maskSticky
+    /// Motion Blur raised in Styles › Motion (`Plans/40-frame-processing-NEXT.md`).
+    case motionBlur
+    /// Preview 2 s launched for Frame FX (`Plans/40-frame-processing-NEXT.md`).
+    case previewFrameFX
+    /// Enhance Resolution turned on in Export › Frame Processing (`Plans/40-frame-processing-NEXT.md`).
+    case enhanceResolution
 
     var area: TutorialArea {
         switch self {
@@ -125,7 +131,8 @@ enum TutorialTarget: Hashable {
         case .split, .speed, .freeze, .export, .select, .reelAdd, .batchExport, .reelExport, .mark,
              .selectMatchReference, .stabilise, .addStyleLayer, .maskSubject, .maskOverlay,
              .duplicateInvertedMask, .depthPickFocus, .depthBlur, .depthHaze,
-             .maskObjects, .maskObjectSelect, .maskSticky: false
+             .maskObjects, .maskObjectSelect, .maskSticky,
+             .motionBlur, .previewFrameFX, .enhanceResolution: false
         default: true
         }
     }
@@ -185,6 +192,9 @@ extension TutorialTarget {
         case .maskObjects: .init(.maskObjects)
         case .maskObjectSelect: .init(.maskObjectSelect)
         case .maskSticky: .init(.maskSticky)
+        case .motionBlur: .init(.motionBlur)
+        case .previewFrameFX: .init(.previewFrameFX)
+        case .enhanceResolution: .init(.enhanceResolution)
         }
     }
 
@@ -260,6 +270,9 @@ extension TutorialTarget {
         case .maskObjects: self = .maskObjects
         case .maskObjectSelect: self = .maskObjectSelect
         case .maskSticky: self = .maskSticky
+        case .motionBlur: self = .motionBlur
+        case .previewFrameFX: self = .previewFrameFX
+        case .enhanceResolution: self = .enhanceResolution
         }
     }
 }

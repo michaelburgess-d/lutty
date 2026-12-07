@@ -175,6 +175,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case pickFocusPoint, toggleDepthOverlay
     /// Plan 64: Record, Composite & Stream shared tray & cross-tab round-trip actions.
     case addSelectionToComposite, returnToComposite, switchTrayToTakes
+    /// Video Frame Processing (plan 40): 2-second FX preview loop and live/paused FX preview mode toggle.
+    case previewFrameEffects, toggleFrameEffectsPreview
 
     public var id: Self { self }
 
@@ -205,7 +207,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .media
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .zoomFit, .zoomActual, .toggleZoom, .compareCreative, .compareNormalized,
-             .toggleSafeZoneGuide, .toggleProfileGrid:
+             .toggleSafeZoneGuide, .toggleProfileGrid, .previewFrameEffects:
             .viewer
         case .split, .freezeFrame, .openSegmentSpeed, .resetSegmentSpeed, .detectShots, .deleteSection, .rippleDelete, .resetCuts,
              .addMoment, .findMoments, .previousMoment, .nextMoment, .keepMoment, .dismissMoment, .keepOnlyMoments,
@@ -216,7 +218,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture,
              .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush,
              .retouchSofterBrush, .retouchHarderBrush, .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool,
-             .toggleStabilisation, .pickFocusPoint, .toggleDepthOverlay:
+             .toggleStabilisation, .pickFocusPoint, .toggleDepthOverlay, .toggleFrameEffectsPreview:
             .picture
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .matchToReference,
              .toggleMatchReference, .toggleMaskOverlay, .invertMask,
@@ -404,6 +406,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .addSelectionToComposite: "Add Selection to Composite"
         case .returnToComposite: "Back to Composite"
         case .switchTrayToTakes: "Show Session Takes in Media Selector"
+        case .previewFrameEffects: "Preview Frame Effects (2 s)"
+        case .toggleFrameEffectsPreview: "Toggle Live Frame FX"
         }
     }
 
@@ -421,7 +425,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .asset
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .split, .freezeFrame, .detectShots, .rippleDelete, .resetCuts, .grabFrame, .copyFrame,
-             .addMoment, .findMoments, .previousMoment, .nextMoment, .keepOnlyMoments, .toggleStabilisation, .setReelCover:
+             .addMoment, .findMoments, .previousMoment, .nextMoment, .keepOnlyMoments, .toggleStabilisation, .setReelCover,
+             .previewFrameEffects, .toggleFrameEffectsPreview:
             .video
         case .deleteSection, .openSegmentSpeed, .resetSegmentSpeed: .timelineSelection
         case .keepMoment, .dismissMoment: .momentSelection

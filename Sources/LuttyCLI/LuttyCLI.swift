@@ -42,7 +42,8 @@ struct LuttyCLI {
                 try emit(["ok": true, "result": ["commands": Command.all.map {
                     ["command": $0.id, "status": $0.status, "usage": $0.usage]
                 }, "presets": try json(Preset.all),
-                    "unifyStyles": UnifyStyle.allCases.map { ["id": $0.rawValue, "title": $0.title, "icon": $0.icon] }]])
+                    "unifyStyles": UnifyStyle.allCases.map { ["id": $0.rawValue, "title": $0.title, "icon": $0.icon] },
+                    "frameProcessing": try json(FrameProcessingCapabilities.probe())]])
                 return
             }
             let legacyStyleAlias = args.first == "style" ? "look " + (args.dropFirst().first ?? "") : nil

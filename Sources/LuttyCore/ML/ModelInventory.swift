@@ -23,6 +23,9 @@ package enum ModelInventory {
             return true
         case .system(.soundIsolation):
             return VoiceIsolationUnit.isAvailable(channels: 1)
+        case .system(.videoToolbox):
+            // 15.4 frame-rate conversion is the baseline capability; per-effect detail lives in capabilities.
+            return FrameProcessingCapabilities.probe().frameRateConversion.available
         case .download:
             // Downloadable models are tracked asynchronously by ModelStore.
             return false

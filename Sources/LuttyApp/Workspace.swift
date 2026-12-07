@@ -540,6 +540,7 @@ final class Workspace: ObservableObject {
                         }
                     }
                 }
+                frameFXPreview.reset(jobs: jobs)
             }
         }
     }
@@ -1274,6 +1275,7 @@ final class Workspace: ObservableObject {
         let settings: [String: String]
         let includeMetadata: Bool
         let location: Bool
+        let superResolutionAssetStatus: String
     }
 
     /// Nil away from the Export tab or without a selection.
@@ -1287,7 +1289,8 @@ final class Workspace: ObservableObject {
                                 stabilisationRevision: stabilisationSession.solutionRevision,
                                 settings: exportSettings(for: selection),
                                 includeMetadata: exportIncludeMetadata,
-                                location: exportLocation)
+                                location: exportLocation,
+                                superResolutionAssetStatus: superResolutionAssetStatus)
     }
 
     @Published var status = "Open a folder or drop files to start."
@@ -1366,6 +1369,24 @@ final class Workspace: ObservableObject {
     @Published var deliveryBudget = DeliveryBudget() {
         didSet { if !isApplyingSavedExportPreset && oldValue != deliveryBudget { detachUserExportPresetIfNeeded() } }
     }
+    @Published var exportFrameProcessing = ExportFrameProcessing() {
+        didSet {
+            if !isApplyingSavedExportPreset && oldValue != exportFrameProcessing { detachUserExportPresetIfNeeded() }
+            if !oldValue.enhanceResolution && exportFrameProcessing.enhanceResolution,
+               tutorials.run?.source == selection {
+                tutorials.perform(.enhanceResolution)
+            }
+        }
+    }
+    @Published var batchFrameProcessing = ExportFrameProcessing()
+    @Published var superResolutionAssetStatus: String = SuperResolutionAsset.status()
+    @Published var superResolutionDownloadProgress: Double? = nil
+    @Published var superResolutionDownloadError: String? = nil
+    var superResolutionDownloadTask: Task<Void, Never>? {
+        didSet { teardownBag.track("superResolutionDownloadTask", task: superResolutionDownloadTask) }
+    }
+    var superResolutionDownloadJobID: UUID? = nil
+    let frameFXPreview = FrameFXPreviewSession()
     /// The one multi-selection. Media, the tray on every tab but Unify, Batch, Copy and Paste Edits, recipes, styles
     /// and workflows all use it; the UI calls it "the selection". A plain click on a tile never changes it.
     @Published var batchSelection: Set<URL> = [] {
@@ -1608,7 +1629,16 @@ final class Workspace: ObservableObject {
         timelineSegments = snappedShotSegments ?? grade.timeline.segments(sourceDuration: sourceDuration)
     }
 
-    @Published var playing = false
+    @Published var playing = false {
+        didSet {
+            if playing {
+                frameFXPreview.exitLoop(workspace: self, redraw: false)
+                frameFXPreview.cancelPausedRender()
+            } else if oldValue != playing {
+                frameFXPreview.schedulePausedPreviewIfNeeded(workspace: self)
+            }
+        }
+    }
 
     private(set) var profileTabRequest: UInt64?
     var profilePreviewRequest: UInt64?
@@ -1716,6 +1746,7 @@ final class Workspace: ObservableObject {
                 shotPictureGradesChanged()
             }
             shotMatchGradeDidChange(from: oldValue, to: grade)
+            frameFXPreview.handleEditChanged(workspace: self)
             if oldValue.retouch != grade.retouch, let selectedRetouchSpot {
                 selectRetouchSpot(selectedRetouchSpot)
             }
@@ -1792,7 +1823,13 @@ final class Workspace: ObservableObject {
     private let playbackPosition = PlaybackPosition()
     var playhead: Double {
         get { playbackPosition.seconds }
-        set { playbackPosition.seconds = newValue }
+        set {
+            let changed = playbackPosition.seconds != newValue
+            playbackPosition.seconds = newValue
+            if changed {
+                frameFXPreview.schedulePausedPreviewIfNeeded(workspace: self)
+            }
+        }
     }
     @Published var sourceSize = CGSize.zero
     @Published var cropEditing = false {
@@ -1870,6 +1907,7 @@ final class Workspace: ObservableObject {
         set {
             if viewportStore.scrubbing != newValue {
                 viewportStore.scrubbing = newValue
+                frameFXPreview.schedulePausedPreviewIfNeeded(workspace: self)
             }
         }
     }
@@ -2763,6 +2801,10 @@ final class Workspace: ObservableObject {
             let newAmount = current.picture.depth?.haze.amount ?? 0
             if newAmount > 0 && newAmount != oldAmount {
                 tutorials.perform(.depthHaze)
+            }
+        case .motionBlur:
+            if current.picture.motionBlur > 0 && current.picture.motionBlur != previous.picture.motionBlur {
+                tutorials.perform(.motionBlur)
             }
         default:
             break

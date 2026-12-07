@@ -126,6 +126,10 @@ extension Workspace {
             status = reason
             return false
         }
+        if let srBlocker = exportSuperResolutionBlocker {
+            status = srBlocker.detail
+            return false
+        }
         guard let selection else { return false }
         let tutorialSource: URL?
         if tutorials.expected == .export {
@@ -325,6 +329,11 @@ extension Workspace {
                 var settings = batch
                     ? (preset.isCustomPreset ? batchCustomExport.settings(video: GradeEngine.isVideo(source)) : [:])
                     : (quick?.settings(for: source) ?? exportSettings(for: source, includeCarouselSplit: false))
+                if batch && GradeEngine.isVideo(source) && preset != .posterFrame {
+                    settings.merge(batchFrameProcessing.exportSettingsDictionary(includeTargetFps: false)) { current, incoming in
+                        current.isEmpty ? incoming : current
+                    }
+                }
                 settings.removeValue(forKey: "carouselSlides")
                 settings.removeValue(forKey: "carouselAlign")
                 let formats = try ProductionExport.outputExtensions(source: source, preset: effectivePresetID, settings: settings)
@@ -528,6 +537,12 @@ extension Workspace {
         default:
             break
         }
+        if video && target != .posterFrame {
+            let fxSettings = exportFrameProcessing.exportSettingsDictionary(includeTargetFps: !target.isCustomPreset)
+            for (key, value) in fxSettings where settings[key] == nil {
+                settings[key] = value
+            }
+        }
         return settings
     }
 
@@ -698,8 +713,17 @@ extension Workspace {
         case .encoding(let fraction):
             let clamped = fraction.isFinite ? min(1, max(0, fraction)) : 0
             exportJobProgress[id] = clamped
-            detail = "Encoding video"
-            if let job = exportJobs.first(where: { $0.id == id }), job.isExportSetGroup, let groupID = job.groupID {
+            let job = exportJobs.first(where: { $0.id == id })
+            let hasFrameFX: Bool = if let job {
+                job.settings["frameRateMode"] == FrameRateConversionMode.opticalFlow.rawValue
+                    || job.settings["enhanceResolution"] == "true"
+                    || (job.grade?.picture.motionBlur ?? 0) > 0
+                    || (job.grade?.picture.temporalNoiseReduction == true && (job.grade?.picture.noiseReduction ?? 0) > 0)
+            } else {
+                false
+            }
+            detail = hasFrameFX ? "Encoding \(Int((clamped * 100).rounded()))% · Frame FX" : "Encoding video"
+            if let job, job.isExportSetGroup, let groupID = job.groupID {
                 syncExportGroupBackgroundJob(groupID, activeDetail: detail)
             } else {
                 jobs.updateFraction(id, fraction: clamped, detail: detail)
@@ -1154,6 +1178,9 @@ extension Workspace {
         if modelReport.isFullyBlocked, let summary = modelReport.headerSummary {
             return (summary, "Download the required ML model in Settings › Plugins before exporting.", "settings.models.available")
         }
+        if let srBlocker = exportSuperResolutionBlocker {
+            return srBlocker
+        }
         return nil
     }
 
@@ -1239,6 +1266,11 @@ extension Workspace {
             if let dpi = batchPhotoDPI { settings["dpi"] = String(dpi) }
             if BatchApplySessionStore.shared.batchStillAutoFit8MB && InstagramPreflight.isInstagramPreset(presetID) {
                 settings["targetBytes"] = String(InstagramPreflight.stillAutoFitTargetBytes)
+            }
+        }
+        if isVideo && presetID != ExportTarget.posterFrame.rawValue {
+            for (key, value) in batchFrameProcessing.exportSettingsDictionary(includeTargetFps: false) where settings[key] == nil {
+                settings[key] = value
             }
         }
         do {

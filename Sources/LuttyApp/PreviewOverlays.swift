@@ -161,6 +161,12 @@ struct PreviewOverlays: ViewModifier {
             .overlay(alignment: first?.alignment ?? .center) {
                 if let first { stack(at: first, overlays: shown) }
             }
+            .overlay(alignment: .bottomTrailing) {
+                if workspace.isVideo, workspace.selection != nil, !workspace.cropEditing {
+                    ViewerFrameFXPreviewPill(workspace: workspace)
+                        .padding(Self.inset)
+                }
+            }
             .onAppear {
                 fullscreenHint.setFullscreen(workspace.previewFullscreen, identity: workspace.fullscreenIdentityPillText)
             }

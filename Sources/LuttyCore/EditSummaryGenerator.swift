@@ -537,8 +537,10 @@ public enum EditSummaryGenerator {
         if !p.rgb.isIdentity { parts.append("RGB") }
         if p.definition != 0 { parts.append("Definition \(unsignedPercent(p.definition))") }
         if p.noiseReduction != 0 { parts.append("Noise Reduction \(unsignedPercent(p.noiseReduction))") }
+        if p.temporalNoiseReduction && p.noiseReduction != 0 { parts.append("Temporal Denoise") }
         if p.sharpness != 0 { parts.append("Sharpness \(unsignedPercent(p.sharpness))") }
         if p.vignette != 0 { parts.append("Vignette \(unsignedPercent(p.vignette))") }
+        if p.motionBlur != 0 { parts.append("Motion Blur \(unsignedPercent(p.motionBlur))") }
 
         if !grade.shotGrades.isEmpty {
             parts.append(plural(grade.shotGrades.count, singular: "shot grade", plural: "shot grades"))

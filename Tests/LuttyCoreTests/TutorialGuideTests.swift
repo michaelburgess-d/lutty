@@ -13,7 +13,7 @@ struct TutorialGuideTests {
     @Test func guidesKeepTheHelpOrderAndIds() {
         #expect(TutorialGuide.allCases.map(\.rawValue) == [
             "video", "photo", "batch", "workflows", "unify", "cull", "shot-match", "stabilise", "speed",
-            "smart-masks", "depth", "objectTracking",
+            "smart-masks", "depth", "objectTracking", "frame-fx",
         ])
         #expect(TutorialGuide.speed.title == "Slow Motion & Freeze Frames")
         #expect(TutorialGuide.speed.subtitle == "Change clip speed and hold a frame")
@@ -79,6 +79,7 @@ struct TutorialGuideTests {
         #expect(TutorialGuide.shotMatch.group == .photos)
         #expect(TutorialGuide.stabilise.group == .video)
         #expect(TutorialGuide.speed.group == .video)
+        #expect(TutorialGuide.frameFX.group == .video)
         #expect(TutorialGuide.smartMasks.group == .fixPart)
         #expect(TutorialGuide.depth.group == .fixPart)
         #expect(TutorialGuide.objectTracking.group == .fixPart)
@@ -95,7 +96,7 @@ struct TutorialGuideTests {
             #expect(chain.count <= TutorialGuide.allCases.count, "Cycle detected in nextSuggested")
         }
         #expect(chain == [
-            .video, .photo, .smartMasks, .depth, .objectTracking, .shotMatch, .stabilise, .speed, .cull, .batch, .unify, .workflows,
+            .video, .photo, .smartMasks, .depth, .objectTracking, .shotMatch, .stabilise, .speed, .frameFX, .cull, .batch, .unify, .workflows,
         ])
         #expect(Set(chain) == Set(TutorialGuide.allCases))
     }
@@ -164,6 +165,7 @@ struct TutorialGuideTests {
             .duplicateInvertedMask: "duplicate-inverted-mask", .depthPickFocus: "depth-pick-focus",
             .depthBlur: "depth-blur", .depthHaze: "depth-haze",
             .maskObjects: "mask-objects", .maskObjectSelect: "mask-object-select", .maskSticky: "mask-sticky",
+            .motionBlur: "motion-blur", .previewFrameFX: "preview-frame-fx", .enhanceResolution: "enhance-resolution",
         ]
         for (kind, raw) in expected { #expect(kind.rawValue == raw) }
         #expect(Set(TutorialAction.Kind.allCases.map(\.rawValue)).count == TutorialAction.Kind.allCases.count)

@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import LuttyCore
 
@@ -196,14 +197,19 @@ struct WorkspaceOperation {
             let recipe = try EditRecipe(encoded, groups: command["groups"], state: state)
             let files = try state.scope(command["scope"] ?? "current")
             var edits: [Decision] = []
+            var warnings: [String] = []
             var changed = false
             for file in files {
                 let original = state.decision(file)
+                let isVideo = GradeEngine.isVideo(URL(fileURLWithPath: file))
+                if let warning = recipe.videoOnlyFrameFXWarning(isVideo: isVideo), !warnings.contains(warning) {
+                    warnings.append(warning)
+                }
                 let edit = try await recipe.apply(
                     to: original,
                     state: state,
                     file: file,
-                    isVideo: GradeEngine.isVideo(URL(fileURLWithPath: file))
+                    isVideo: isVideo
                 )
                 if !WorkspaceHistory.decisionsEqual(original, edit) {
                     state.decisions[file] = edit
@@ -213,7 +219,9 @@ struct WorkspaceOperation {
                     edits.append(original)
                 }
             }
-            return (["files": files, "edits": try json(edits)], changed ? state : nil)
+            var response: [String: Any] = ["files": files, "edits": try json(edits)]
+            if !warnings.isEmpty { response["warnings"] = warnings }
+            return (response, changed ? state : nil)
         case "edit copy-from":
             return try await copyEdits(dryRun: false)
         case "automation dry-run":
@@ -334,6 +342,32 @@ struct WorkspaceOperation {
             let render = Render()
             var grade = try state.decision(source.path).grade(library: state.styleURLs)
             grade.textTokenContext = await TextCommands.tokenContext(for: source.path, in: state, overlays: grade.textOverlays)
+            if command["include-frame-fx"] != nil {
+                grade = try await render.prepare(grade, source: source.path)
+                let renderer = FrameFXPreviewRenderer()
+                let cmTime = CMTime(seconds: cursor, preferredTimescale: 60_000)
+                let fxFrame = try await renderer.renderPausedFrame(
+                    source: source,
+                    grade: grade,
+                    atEditedTime: cmTime,
+                    quality: .balanced,
+                    engine: render.engine
+                )
+                let renderGrade = fxFrame.isGap ? Grade() : grade
+                let rendered = render.engine.render(
+                    fxFrame.image,
+                    with: renderGrade,
+                    at: fxFrame.editedTime.seconds,
+                    pictureOwner: fxFrame.isGap ? nil : fxFrame.pictureOwner,
+                    sourceTime: fxFrame.isGap ? nil : fxFrame.sourceTime,
+                    skipSpatialNoiseReduction: fxFrame.temporalApplied
+                )
+                try Render.withNewOutput(output) { try render.engine.writeCapturedFrame(rendered, to: output) }
+                var result = render.stillResult(rendered, file: output.path, time: fxFrame.editedTime.seconds)
+                result["includeFrameFx"] = true
+                result["temporalDenoiseApplied"] = fxFrame.temporalApplied
+                return (result, nil)
+            }
             let captured = try await render.engine.captureVideoFrame(from: source, at: cursor, with: grade)
             try Render.withNewOutput(output) { try render.engine.writeCapturedFrame(captured.image, to: output) }
             return (render.stillResult(captured.image, file: output.path, time: captured.time), nil)

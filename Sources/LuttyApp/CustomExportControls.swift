@@ -18,6 +18,7 @@ struct CustomExportSettings: Equatable {
     var dpi: Int? = nil
     var viewing = ViewingTransform.standard
     var videoDynamicRange = DynamicRange.sdr
+    var targetFps = "source"
 
     var usesProRes: Bool { videoCodec == .proRes || videoCodec == .proResHQ }
     /// HLG needs 10-bit samples. Fit to Target Size picks HEVC 10-bit itself.
@@ -44,6 +45,10 @@ struct CustomExportSettings: Equatable {
             }
             if videoDynamicRange != .sdr && offersHLG(targetSize: targetSize) {
                 fields["dynamicRange"] = videoDynamicRange.rawValue
+            }
+            let normalizedFPS = targetFps.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !normalizedFPS.isEmpty && normalizedFPS != "source" {
+                fields["targetFps"] = normalizedFPS
             }
         } else {
             let output: MediaFormats.StillFormat = targetSize && imageFormat == .tiff ? .jpeg : imageFormat
@@ -95,6 +100,8 @@ struct CustomExportSettings: Equatable {
                 videoBitrate = "8"
             }
             videoDynamicRange = settings["dynamicRange"].flatMap { DynamicRange(rawValue: $0.lowercased()) } ?? .sdr
+            let rawFPS = settings["targetFps"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            targetFps = rawFPS.isEmpty ? "source" : rawFPS
         } else {
             imageFormat = settings["format"].flatMap(MediaFormats.StillFormat.init(name:)) ?? .jpeg
             jpegQuality = settings["quality"] ?? settings["jpegQuality"] ?? "0.9"
@@ -201,6 +208,10 @@ struct CustomExportControls: View {
             } else {
                 LuttyValueRow("Container", value: "MOV")
             }
+            LuttyPicker("Target frame rate", selection: $settings.targetFps, choices: Self.targetFPSChoices,
+                        accessibilityTitle: "Target frame rate")
+                .optionTooltip("Target Frame Rate",
+                               detail: "Leave on Source to keep the clip's native cadence, or choose a target rate.")
         }
         numberField("Long edge (pixels)", value: $settings.longEdge, prompt: "Source size")
         LuttyPicker("Frame", selection: $settings.aspect, choices: [.init("original", "Original")] +
@@ -213,6 +224,18 @@ struct CustomExportControls: View {
         .init(150, "150 DPI"),
         .init(300, "300 DPI"),
         .init(600, "600 DPI"),
+    ]
+
+    private static let targetFPSChoices: [LuttyChoice<String>] = [
+        .init("source", "Source"),
+        .init("23.976", "23.976 fps"),
+        .init("24", "24 fps"),
+        .init("25", "25 fps"),
+        .init("29.97", "29.97 fps"),
+        .init("30", "30 fps"),
+        .init("50", "50 fps"),
+        .init("59.94", "59.94 fps"),
+        .init("60", "60 fps"),
     ]
 
     private func numberField(_ title: String, value: Binding<String>, prompt: String? = nil) -> some View {

@@ -517,7 +517,7 @@ public struct ShortcutContext: Equatable, Sendable {
              .resetGeometry, .autoFrame, .resetPicture, .resetEdits, .quickLookOriginal,
              .pickFocusPoint, .toggleDepthOverlay, .findSimilar:
             hasSelection
-        case .toggleStabilisation:
+        case .toggleStabilisation, .previewFrameEffects, .toggleFrameEffectsPreview:
             isVideo && hasSelection
         case .addGenerationReference:
             hasSelection && isStill

@@ -984,6 +984,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
     private let picture: [String: Double]?
     private let depth: DepthChange?
+    private let temporalNoiseReduction: Bool?
     private let retouch: RetouchChange?
     private let retouchOperations: RetouchOperationsChange?
     private let crop: CropChange?
@@ -1016,7 +1017,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     let lutDependencies: [String: [String: String]]?
 
     fileprivate enum CodingKeys: String, CodingKey, CaseIterable {
-        case id, title, picture, depth, crop, stabilisation, auto, autoBias, input, rendering, technical, look, strength
+        case id, title, picture, depth, temporalNoiseReduction, crop, stabilisation, auto, autoBias, input, rendering, technical, look, strength
         case styles, text, timeline, shotGrades, shotMatch, audio, reelCover, moments, momentsAction, styleAuto, enhance, retouch, retouchOperations, dependencyNames, lutDependencies
     }
 
@@ -1041,6 +1042,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         title = try fields.decode(String.self, forKey: .title)
         picture = try fields.decodeIfPresent([String: Double].self, forKey: .picture)
         depth = try DepthChange(from: fields, forKey: .depth)
+        temporalNoiseReduction = try fields.decodeIfPresent(Bool.self, forKey: .temporalNoiseReduction)
         retouch = fields.contains(.retouch) ? try fields.decode(RetouchChange.self, forKey: .retouch) : nil
         retouchOperations = fields.contains(.retouchOperations) ? try fields.decode(RetouchOperationsChange.self, forKey: .retouchOperations) : nil
         crop = try fields.decodeIfPresent(CropChange.self, forKey: .crop)
@@ -1367,6 +1369,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
     public var requiresVideo: Bool {
         timeline != nil || shotGrades != nil || audio != nil || stabilisation != nil || moments != nil ||
+            temporalNoiseReduction != nil || picture?.keys.contains("motionBlur") == true ||
             input.flatMap(InputProfile.init(rawValue:))?.requiresVideo == true ||
             text?.upserts.contains { $0.start != nil || $0.end != nil } == true ||
             retouch?.after.contains(where: \.isTimed) == true ||
@@ -1464,6 +1467,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         let beforeDepth = before.picture.depth?.normalized()
         let afterDepth = after.picture.depth?.normalized()
         depth = beforeDepth == afterDepth ? nil : DepthChange(value: afterDepth)
+        temporalNoiseReduction = before.picture.temporalNoiseReduction == after.picture.temporalNoiseReduction
+            ? nil : after.picture.temporalNoiseReduction
         let reframed = before.geometry.normalized != after.geometry.normalized
         let variantsChanged = before.cropVariants != after.cropVariants
         if let autoFrameMode {
@@ -1664,6 +1669,9 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         if let depth {
             parts.append(depth.value == nil ? "Clear Depth" : "Depth Effects")
         }
+        if let temporalNoiseReduction {
+            parts.append(temporalNoiseReduction ? "Temporal Denoise" : "Spatial Denoise")
+        }
         if stabilisation != nil {
             parts.append("Stabilisation")
         }
@@ -1727,6 +1735,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         case "noiseReduction": "Noise Reduction"
         case "sharpness": "Sharpness"
         case "vignette": "Vignette"
+        case "motionBlur": "Motion Blur"
         default:
             key.hasPrefix("rgb.") ? "Tonal RGB" : key.capitalized
         }
@@ -1738,6 +1747,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             title: title,
             picture: picture,
             depth: depth,
+            temporalNoiseReduction: temporalNoiseReduction,
             retouch: retouch,
             retouchOperations: retouchOperations,
             crop: crop,
@@ -1770,6 +1780,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         title: String,
         picture: [String: Double]?,
         depth: DepthChange?,
+        temporalNoiseReduction: Bool?,
         retouch: RetouchChange?,
         retouchOperations: RetouchOperationsChange?,
         crop: CropChange?,
@@ -1799,6 +1810,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         self.title = title
         self.picture = picture
         self.depth = depth
+        self.temporalNoiseReduction = temporalNoiseReduction
         self.retouch = retouch
         self.retouchOperations = retouchOperations
         self.crop = crop
@@ -1826,7 +1838,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     fileprivate var hasGradeOperations: Bool {
-        picture != nil || depth != nil || crop != nil || stabilisation != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
+        picture != nil || depth != nil || temporalNoiseReduction != nil || crop != nil || stabilisation != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
             technical != nil || look != nil || strength != nil || styles != nil || text != nil ||
             timeline != nil || shotGrades != nil || shotMatch != nil || audio != nil || reelCover != nil || styleAuto != nil || enhance != nil || changesRetouch || changesRetouchOperations
     }
@@ -1984,6 +1996,9 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         if let depth {
             grade.picture.depth = depth.value?.normalized()
         }
+        if let temporalNoiseReduction {
+            grade.picture.temporalNoiseReduction = temporalNoiseReduction
+        }
         if let text {
             let overlays = text.applying(to: grade.textOverlays, fields: Self.textFields)
             let affected = Set(text.upserts.map(\.id))
@@ -2040,6 +2055,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             ("warmth", \.warmth, -1...1), ("tint", \.tint, -1...1),
             ("definition", \.definition, 0...1), ("noiseReduction", \.noiseReduction, 0...1),
             ("sharpness", \.sharpness, 0...1), ("vignette", \.vignette, 0...1),
+            ("motionBlur", \.motionBlur, 0...1),
             ("rgb.all.red", \.rgb.all.red, -1...1),
             ("rgb.all.green", \.rgb.all.green, -1...1),
             ("rgb.all.blue", \.rgb.all.blue, -1...1),
@@ -2163,6 +2179,7 @@ extension AutomationStep: Equatable {
         guard lhs.id == rhs.id,
               lhs.title == rhs.title,
               lhs.picture == rhs.picture,
+              lhs.temporalNoiseReduction == rhs.temporalNoiseReduction,
               lhs.input == rhs.input,
               lhs.rendering == rhs.rendering,
               lhs.strength == rhs.strength,

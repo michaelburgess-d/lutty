@@ -19,6 +19,10 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
     public var rgb = TonalRGBAdjustments()
     /// Depth-driven optical effects (Lens Blur & Atmospheric Haze), nil when defaults/inactive.
     public var depth: DepthAdjustments? = nil
+    /// Use temporal video denoising instead of spatial noise reduction (video only).
+    public var temporalNoiseReduction = false
+    /// Synthetic optical-flow motion blur strength in `0...1` (`0.5` ≈ 180° shutter; video only).
+    public var motionBlur = 0.0
 
     public init() {}
 
@@ -43,7 +47,7 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case exposure, contrast, brilliance, blackPoint, saturation, vibrance
         case highlights, shadows, warmth, tint, definition, noiseReduction, sharpness, vignette
-        case rgb, depth
+        case rgb, depth, temporalNoiseReduction, motionBlur
     }
 
     public init(from decoder: Decoder) throws {
@@ -64,6 +68,8 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         vignette = try values.decodeIfPresent(Double.self, forKey: .vignette) ?? 0
         rgb = try values.decodeIfPresent(TonalRGBAdjustments.self, forKey: .rgb) ?? TonalRGBAdjustments()
         depth = try values.decodeIfPresent(DepthAdjustments.self, forKey: .depth)?.normalized()
+        temporalNoiseReduction = try values.decodeIfPresent(Bool.self, forKey: .temporalNoiseReduction) ?? false
+        motionBlur = Self.clamp(try values.decodeIfPresent(Double.self, forKey: .motionBlur) ?? 0, to: 0...1)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -88,11 +94,18 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         if let depth = depth?.normalized() {
             try values.encode(depth, forKey: .depth)
         }
+        if temporalNoiseReduction {
+            try values.encode(temporalNoiseReduction, forKey: .temporalNoiseReduction)
+        }
+        let normalizedMotionBlur = Self.clamp(motionBlur, to: 0...1)
+        if normalizedMotionBlur != 0 {
+            try values.encode(normalizedMotionBlur, forKey: .motionBlur)
+        }
     }
 
     public var isValid: Bool {
         [exposure, contrast, brilliance, blackPoint, saturation, vibrance,
-         highlights, shadows, warmth, tint, definition, noiseReduction, sharpness, vignette]
+         highlights, shadows, warmth, tint, definition, noiseReduction, sharpness, vignette, motionBlur]
             .allSatisfy(\.isFinite) && rgb.isValid && (depth?.isValid ?? true)
     }
 
@@ -111,6 +124,7 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
             && noiseReduction.isFinite && (0...1).contains(noiseReduction)
             && sharpness.isFinite && (0...1).contains(sharpness)
             && vignette.isFinite && (0...1).contains(vignette)
+            && motionBlur.isFinite && (0...1).contains(motionBlur)
             && rgb.isValid
             && (depth?.hasValidBounds ?? true)
     }
@@ -147,12 +161,13 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
     }
 
     public func hasDetailAdjustments(includeVignette: Bool = true) -> Bool {
-        definition != 0 || noiseReduction != 0 || sharpness != 0 || (includeVignette && vignette != 0)
+        definition != 0 || noiseReduction != 0 || temporalNoiseReduction || sharpness != 0 || (includeVignette && vignette != 0)
     }
 
     public mutating func resetDetail(includeVignette: Bool = true) {
         definition = 0
         noiseReduction = 0
+        temporalNoiseReduction = false
         sharpness = 0
         if includeVignette { vignette = 0 }
     }
@@ -160,6 +175,7 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
     public func normalized() -> PictureAdjustments {
         var copy = self
         copy.depth = depth?.normalized()
+        copy.motionBlur = Self.clamp(motionBlur, to: 0...1)
         return copy
     }
 
@@ -192,13 +208,16 @@ extension GradeEngine {
     /// Adjust picture tone and detail. When `includeVignette` is false, the caller applies
     /// `applyVignette` after geometry and crop so the vignette centres on the delivered frame.
     public func adjustPicture(_ source: CIImage, with adjustments: PictureAdjustments,
-                              includeVignette: Bool = true) -> CIImage {
+                              includeVignette: Bool = true,
+                              skipSpatialNoiseReduction: Bool = false) -> CIImage {
         guard adjustments.withoutDepth != PictureAdjustments() else { return source }
         let extent = source.extent
         var image = source
-        let denoise = PictureAdjustments.clamp(adjustments.noiseReduction, to: 0...1)
-        if denoise > 0 {
-            image = reduceNoise(image, amount: denoise)
+        if !skipSpatialNoiseReduction {
+            let denoise = PictureAdjustments.clamp(adjustments.noiseReduction, to: 0...1)
+            if denoise > 0 {
+                image = reduceNoise(image, amount: denoise)
+            }
         }
         let contrast = PictureAdjustments.clamp(adjustments.contrast, to: -1...1)
         let brilliance = PictureAdjustments.clamp(adjustments.brilliance, to: -1...1)

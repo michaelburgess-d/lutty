@@ -159,9 +159,14 @@ struct PictureAdjustmentControls: View {
                 slider("Definition", value: $adjustments.definition, control: .definition, scale: .amount,
                        palette: .definition,
                        detail: "Adds local contrast to midtones without clipping blacks or whites.")
-                slider("Noise Reduction", value: $adjustments.noiseReduction, control: .noiseReduction, scale: .amount,
-                       palette: .noiseReduction,
-                       detail: "Smooths grain and colour noise.")
+                VStack(alignment: .leading, spacing: 4) {
+                    if isVideo && mode == .clip {
+                        temporalNoiseReductionControls
+                    }
+                    slider("Noise Reduction", value: $adjustments.noiseReduction, control: .noiseReduction, scale: .amount,
+                           palette: .noiseReduction,
+                           detail: "Smooths grain and colour noise.")
+                }
                 slider("Sharpness", value: $adjustments.sharpness, control: .sharpness, scale: .amount,
                        palette: .sharpness,
                        detail: "Brings out fine edges and detail.")
@@ -215,6 +220,48 @@ struct PictureAdjustmentControls: View {
         }
     }
 
+    @ViewBuilder
+    private var temporalNoiseReductionControls: some View {
+        let available = FrameFXSupport.capabilities.temporalDenoise.available
+        let selection: Binding<Bool> = available
+            ? Binding(
+                get: { adjustments.temporalNoiseReduction },
+                set: { next in
+                    guard adjustments.temporalNoiseReduction != next else { return }
+                    onEditingChanged(false)
+                    adjustments.temporalNoiseReduction = next
+                }
+            )
+            : .constant(false)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Spacer(minLength: 0)
+                Picker("Noise reduction mode", selection: selection) {
+                    Text("Spatial").tag(false)
+                    Text("Temporal").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(!available)
+                .accessibilityLabel("Noise reduction mode")
+                .optionTooltip(
+                    "Noise Reduction",
+                    detail: available
+                        ? "Temporal compares neighboring frames to remove video noise without softening static detail. On-device."
+                        : "Requires macOS 26 on Apple silicon. Using Spatial noise reduction."
+                )
+            }
+            if !available {
+                Text("Requires macOS 26 on Apple silicon. Using Spatial noise reduction.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     private var lightDetail: String? {
         adjustedDetail([
             adjustments.exposure, adjustments.brilliance, adjustments.contrast,
@@ -237,7 +284,11 @@ struct PictureAdjustmentControls: View {
     private var detailDetail: String? {
         var values = [adjustments.definition, adjustments.noiseReduction, adjustments.sharpness]
         if mode != .adjustmentLayer { values.append(adjustments.vignette) }
-        return adjustedDetail(values)
+        var count = values.filter { $0 != 0 }.count
+        if mode == .clip && adjustments.temporalNoiseReduction { count += 1 }
+        guard count > 0 else { return nil }
+        let base = count == 1 ? "Adjusted" : "\(count) adjusted"
+        return isShotDelta ? "Shot · \(base)" : base
     }
 
     private func adjustedDetail(_ values: [Double]) -> String? {

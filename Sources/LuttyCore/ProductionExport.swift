@@ -258,6 +258,10 @@ public enum ProductionExport {
         public let contentComplexity: Double?
         /// Seamless panoramic carousel split geometry when exporting a multi-slide strip.
         public let carouselSplit: CarouselSplitPlan?
+        /// Export-time video frame processing settings, nil when default or still.
+        public let frameProcessing: ExportFrameProcessing?
+        /// Pre-export render-time and backend estimate for active frame processing stages, nil when inactive or still.
+        public let frameProcessingEstimate: FrameProcessingEstimate?
 
         var frameStep: CMTime? {
             regridsFrameRate ? frameRate?.frameDuration : nil
@@ -280,6 +284,7 @@ public enum ProductionExport {
             case dynamicRange, stillColorSpace, stillBitDepth, viewingTransform
             case dpi, includeMetadata, stripGPS, tiffCompression, stillHDR
             case contentComplexity, carouselSplit
+            case frameProcessing, frameProcessingEstimate
         }
 
         public init(from decoder: Decoder) throws {
@@ -323,6 +328,8 @@ public enum ProductionExport {
             stillHDR = try container.decodeIfPresent(Bool.self, forKey: .stillHDR) ?? false
             contentComplexity = try container.decodeIfPresent(Double.self, forKey: .contentComplexity)
             carouselSplit = try container.decodeIfPresent(CarouselSplitPlan.self, forKey: .carouselSplit)
+            frameProcessing = try container.decodeIfPresent(ExportFrameProcessing.self, forKey: .frameProcessing)
+            frameProcessingEstimate = try container.decodeIfPresent(FrameProcessingEstimate.self, forKey: .frameProcessingEstimate)
         }
 
         init(width: Int, height: Int, crop: CGRect, normalizedCrop: CGRect, codec: String, container: String,
@@ -338,7 +345,9 @@ public enum ProductionExport {
              stillBitDepth: Int? = nil, viewingTransform: ViewingTransform = .standard,
              dpi: Int? = nil, includeMetadata: Bool = true, stripGPS: Bool = false,
              tiffCompression: Int? = nil, stillHDR: Bool = false,
-             contentComplexity: Double? = nil, carouselSplit: CarouselSplitPlan? = nil) {
+             contentComplexity: Double? = nil, carouselSplit: CarouselSplitPlan? = nil,
+             frameProcessing: ExportFrameProcessing? = nil,
+             frameProcessingEstimate: FrameProcessingEstimate? = nil) {
             self.width = width
             self.height = height
             self.crop = crop
@@ -378,6 +387,8 @@ public enum ProductionExport {
             self.stillHDR = stillHDR
             self.contentComplexity = contentComplexity
             self.carouselSplit = carouselSplit
+            self.frameProcessing = frameProcessing
+            self.frameProcessingEstimate = frameProcessingEstimate
         }
 
         /// True when the picture does not cover the whole output: its aspect differs from the frame, or a matte
@@ -418,7 +429,8 @@ public enum ProductionExport {
     }
 
     /// The parts of an edit that planning reads: framing and crop, text overlays (font warnings), the timeline,
-    /// audio (track count, validity and loudness) and the input profile (the complexity floor for log footage).
+    /// audio (track count, validity and loudness), the input profile (the complexity floor for log footage) and
+    /// whether video frame FX (temporal denoise, motion blur) are active, which feed the render-time estimate.
     /// `plan` sees only these, so anything keyed on them, such as the Export tab's readout, refreshes whenever
     /// the plan could change.
     public struct PlanInputs: Equatable, Sendable {
@@ -432,6 +444,8 @@ public enum ProductionExport {
         public var textOverlays: [TextOverlay]
         public var timeline: TimelineEdits
         public var audio: AudioEdits
+        public var temporalDenoiseActive: Bool
+        public var motionBlurActive: Bool
 
         public init(_ grade: Grade) {
             input = grade.input
@@ -444,6 +458,9 @@ public enum ProductionExport {
             textOverlays = grade.textOverlays
             timeline = grade.timeline
             audio = grade.audio
+            temporalDenoiseActive = grade.picture.temporalNoiseReduction
+                && grade.picture.noiseReduction.isFinite && grade.picture.noiseReduction > 0
+            motionBlurActive = grade.picture.motionBlur.isFinite && grade.picture.motionBlur > 0
         }
 
         /// A grade carrying only these inputs, which is all planning uses.
@@ -459,6 +476,15 @@ public enum ProductionExport {
             grade.textOverlays = textOverlays
             grade.timeline = timeline
             grade.audio = audio
+            // Planning reads only whether frame FX are active, never their magnitudes:
+            // restore activeness with sentinel strengths.
+            if temporalDenoiseActive {
+                grade.picture.temporalNoiseReduction = true
+                grade.picture.noiseReduction = 1
+            }
+            if motionBlurActive {
+                grade.picture.motionBlur = 1
+            }
             return grade
         }
     }
@@ -1244,11 +1270,13 @@ public enum ProductionExport {
                                      time: Double? = nil, pictureUnavailable: Bool = false,
                                      size: CGSize? = nil, sourceScale: CGFloat = 1,
                                      pictureOwner: UUID? = nil, sourceTime: CMTime? = nil,
-                                     sourceIsHDR: Bool = false) -> CIImage {
+                                     sourceIsHDR: Bool = false,
+                                     skipSpatialNoiseReduction: Bool = false) -> CIImage {
         render(image, plan: plan, grade: grade, engine: engine, opaque: !plan.preservesAlpha,
                time: time, pictureUnavailable: pictureUnavailable,
                size: size, sourceScale: sourceScale, pictureOwner: pictureOwner,
-               sourceTime: sourceTime, sourceIsHDR: sourceIsHDR)
+               sourceTime: sourceTime, sourceIsHDR: sourceIsHDR,
+               skipSpatialNoiseReduction: skipSpatialNoiseReduction)
     }
 
     /// How the graded picture sits in the output frame. The picture and its grain map are placed the same way.
@@ -1278,7 +1306,9 @@ public enum ProductionExport {
                        opaque: Bool, time: Double? = nil, pictureUnavailable: Bool = false,
                        size: CGSize? = nil, sourceScale: CGFloat = 1,
                        pictureOwner: UUID? = nil, sourceTime: CMTime? = nil,
-                       sourceIsHDR: Bool = false) -> CIImage {
+                       sourceIsHDR: Bool = false,
+                       skipSpatialNoiseReduction: Bool = false,
+                       enhanceGraded: ((CIImage) -> CIImage)? = nil) -> CIImage {
         let outputSize = CGSize(width: plan.width, height: plan.height)
         let size = size ?? outputSize
         let bounds = CGRect(origin: .zero, size: size)
@@ -1291,8 +1321,9 @@ public enum ProductionExport {
             adjusted.cropRectangle = plan.normalizedCrop
             let rendered = engine.renderPicture(image, with: adjusted, at: time, sourceScale: sourceScale,
                                                 pictureOwner: pictureOwner, sourceTime: sourceTime,
-                                                sourceIsHDR: sourceIsHDR)
-            let graded = rendered.picture
+                                                sourceIsHDR: sourceIsHDR,
+                                                skipSpatialNoiseReduction: skipSpatialNoiseReduction)
+            let graded = enhanceGraded?(rendered.picture) ?? rendered.picture
             let background = opaque ? jpegBackground(plan.jpegBackground) : .clear
             // The cover rule is measured in output pixels, so a scaled preview makes the same choice.
             let coverTolerance = 2.0 * min(1, size.width / outputSize.width)
@@ -1320,8 +1351,15 @@ public enum ProductionExport {
                 let surround = surround(graded, size: size, plan: plan, opaque: opaque, picture: pictureRect)
                 canvas = picture.map { $0.composited(over: surround).cropped(to: bounds) } ?? surround
             }
-            if let grain = rendered.grain, let placedGrain = placement.place(grain, size: size) {
-                canvas = StyleTexture.applyGrain(to: canvas, amount: placedGrain, reference: pictureRect, at: time)
+            if let grain = rendered.grain {
+                let grainPlacement: Placement = if case .same = placement, grain.extent.size != size {
+                    .fit(bounds)
+                } else {
+                    placement
+                }
+                if let placedGrain = grainPlacement.place(grain, size: size) {
+                    canvas = StyleTexture.applyGrain(to: canvas, amount: placedGrain, reference: pictureRect, at: time)
+                }
             }
         }
         return engine.compositeText(over: canvas, overlays: grade.textOverlays, at: time,
@@ -1510,6 +1548,8 @@ extension ProductionExport {
         var carouselSlides: Int?
         var carouselAlign = 0.0
         var autoTrackMasks = false
+        var frameProcessing = ExportFrameProcessing()
+        var allowModelDownload = false
 
         init(source: URL, preset: String, settings: [String: String]) throws {
             self.source = source
@@ -1578,6 +1618,38 @@ extension ProductionExport {
                 }
                 if let rawStripGPS = settings.removeValue(forKey: "stripGPS") {
                     stripGPS = try Self.parseBoolFlag(rawStripGPS, label: "stripGPS")
+                }
+                if let rawFrameRateMode = settings.removeValue(forKey: "frameRateMode") {
+                    guard let mode = FrameRateConversionMode(rawValue: rawFrameRateMode.lowercased()) else {
+                        throw LuttyError.message("Frame rate mode must be cadence or optical-flow.")
+                    }
+                    frameProcessing.frameRateMode = mode
+                }
+                if let rawTargetFPS = settings.removeValue(forKey: "targetFps") {
+                    let trimmed = rawTargetFPS.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.lowercased() == "source" {
+                        frameProcessing.targetFrameRate = nil
+                    } else if let numeric = Double(trimmed),
+                              let matched = FrameRate.closestMatch(
+                                  to: numeric,
+                                  in: [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30, .rate50, .ntsc59_94, .rate60]
+                              ) {
+                        frameProcessing.targetFrameRate = matched
+                    } else {
+                        throw LuttyError.message("Target frame rate must be source, 23.976, 24, 25, 29.97, 30, 50, 59.94, or 60.")
+                    }
+                }
+                if let rawEnhanceResolution = settings.removeValue(forKey: "enhanceResolution") {
+                    frameProcessing.enhanceResolution = try Self.parseBoolFlag(rawEnhanceResolution, label: "enhanceResolution")
+                }
+                if let rawQuality = settings.removeValue(forKey: "frameProcessingQuality") {
+                    guard let quality = FrameProcessingQuality(rawValue: rawQuality.lowercased()) else {
+                        throw LuttyError.message("Frame processing quality must be balanced or high.")
+                    }
+                    frameProcessing.quality = quality
+                }
+                if let rawAllowModelDownload = settings.removeValue(forKey: "allowModelDownload") {
+                    allowModelDownload = try Self.parseBoolFlag(rawAllowModelDownload, label: "allowModelDownload")
                 }
             }
             if let userSavedPreset, userSavedPreset.mediaKind != (isVideo ? .video : .photo) {
@@ -2161,6 +2233,23 @@ extension ProductionExport {
             }
             var outputRate = resolvedRate?.rate
             var regridsFrameRate = resolvedRate?.regrids ?? false
+            var targetFrameRateWarning: String?
+            if isVideo, let target = frameProcessing.targetFrameRate {
+                let sourceRate = effectiveFPS.map {
+                    FrameRate.resolve(sourceFPS: $0, acceptedRates: nil, frameDuration: effectiveFrameDuration).rate
+                }
+                let allowed = acceptedRates.map { $0.contains(target) } ?? true
+                if allowed {
+                    outputRate = target
+                    regridsFrameRate = sourceRate.map { target != $0 } ?? true
+                } else {
+                    let targetLabel = ProductionExport.formatPOSIXDecimal(target.value, maxFractionDigits: 3)
+                    let fallbackLabel = outputRate.map {
+                        "\(ProductionExport.formatPOSIXDecimal($0.value, maxFractionDigits: 3)) fps"
+                    } ?? "the source frame rate"
+                    targetFrameRateWarning = "Target frame rate \(targetLabel) fps is not supported by this preset; using \(fallbackLabel)."
+                }
+            }
             let outputDuration = id == "prototype" ? duration.map { min(3, $0) } : duration
             var bitrate = isVideo ? videoBitrate : nil
             let hasAudio = audioTrackCount > 0 && id != "prototype" && delivery.audio != .none
@@ -2170,6 +2259,9 @@ extension ProductionExport {
             if audioMode == .mono, let rate = aac { aac = min(160_000, rate) }
             var estimatedBytes: Int64?
             var warnings = sourceWarnings
+            if let targetFrameRateWarning {
+                warnings.append(targetFrameRateWarning)
+            }
             if ext == "mkv" {
                 warnings.append("MKV export needs temporary disk space for the encoded MP4 and the final MKV.")
             }
@@ -2391,6 +2483,57 @@ extension ProductionExport {
             } else {
                 nil
             }
+            let resolvedFrameProcessing: ExportFrameProcessing?
+            let resolvedFrameProcessingEstimate: FrameProcessingEstimate?
+            if isVideo {
+                // Quality alone still governs picture-level frame FX (motion blur), so a
+                // non-default quality keeps the settings visible on the plan.
+                let activeFrameProcessing = (frameProcessing.isDefault && frameProcessing.quality == .balanced)
+                    ? nil : frameProcessing
+                let temporalDenoiseActive = grade.picture.temporalNoiseReduction
+                    && grade.picture.noiseReduction.isFinite && grade.picture.noiseReduction > 0
+                let motionBlurActive = grade.picture.motionBlur.isFinite && grade.picture.motionBlur > 0
+                resolvedFrameProcessing = activeFrameProcessing
+                if activeFrameProcessing != nil || temporalDenoiseActive || motionBlurActive {
+                    let frameCaps = FrameProcessingCapabilities.probe()
+                    let frameProcessingTargetFPS = outputFPS
+                    resolvedFrameProcessingEstimate = FrameProcessingEstimator.estimate(
+                        frameProcessing: frameProcessing,
+                        temporalDenoiseActive: temporalDenoiseActive,
+                        motionBlurActive: motionBlurActive,
+                        outputWidth: width,
+                        outputHeight: height,
+                        cropWidth: Double(crop.width),
+                        cropHeight: Double(crop.height),
+                        duration: outputDuration,
+                        sourceFPS: effectiveFPS,
+                        targetFPS: frameProcessingTargetFPS,
+                        capabilities: frameCaps
+                    )
+                    if let activeFrameProcessing {
+                        if activeFrameProcessing.frameRateMode == .opticalFlow,
+                           let srcFPS = effectiveFPS, srcFPS.isFinite, srcFPS > 0,
+                           let tgtFPS = frameProcessingTargetFPS, tgtFPS.isFinite, tgtFPS > 0,
+                           abs(tgtFPS - srcFPS) > 0.01,
+                           !frameCaps.frameRateConversion.available {
+                            warnings.append("Optical-flow frame rate conversion is unavailable on this Mac; export will use frame blending.")
+                        }
+                        let upscaling = width > Int(crop.width.rounded()) || height > Int(crop.height.rounded())
+                        if activeFrameProcessing.enhanceResolution, upscaling {
+                            if !frameCaps.superResolution.available {
+                                warnings.append("Resolution enhancement is unavailable on this Mac; export will use standard scaling.")
+                            } else if frameCaps.superResolution.assetStatus != "ready" {
+                                warnings.append("The Super Resolution model must be downloaded before export.")
+                            }
+                        }
+                    }
+                } else {
+                    resolvedFrameProcessingEstimate = nil
+                }
+            } else {
+                resolvedFrameProcessing = nil
+                resolvedFrameProcessingEstimate = nil
+            }
             return Plan(width: width, height: height, crop: crop, normalizedCrop: normalizedCrop,
                         codec: isVideo ? (videoCodec ?? "h264") : stillFormat.rawValue,
                         container: isVideo ? ext : stillFormat.rawValue,
@@ -2421,7 +2564,9 @@ extension ProductionExport {
                         tiffCompression: !isVideo && stillFormat == .tiff ? (tiffCompression ?? 8) : nil,
                         stillHDR: !isVideo && stillFormat == .heif && stillHDR,
                         contentComplexity: isVideo && delivery.targetBytes != nil ? contentComplexity : nil,
-                        carouselSplit: carouselSplit)
+                        carouselSplit: carouselSplit,
+                        frameProcessing: resolvedFrameProcessing,
+                        frameProcessingEstimate: resolvedFrameProcessingEstimate)
         }
 
         private static func evenDimensions(for size: CGSize, maxWidth: Int?, maxHeight: Int?) -> (width: Int, height: Int) {

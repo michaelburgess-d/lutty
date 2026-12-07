@@ -45,12 +45,71 @@ extension WorkspaceOperation {
 
     func exportPreview() async throws -> [String: Any] {
         let file = URL(fileURLWithPath: try state.item())
+        let output = WorkspaceState.path(args[0])
+        let outputURL = URL(fileURLWithPath: output)
+        let outputExt = outputURL.pathExtension.lowercased()
+        let isVideoLoopPreview = command["duration"] != nil || outputExt == "mp4" || outputExt == "mov"
+        if isVideoLoopPreview {
+            guard GradeEngine.isVideo(file) else {
+                throw CLIError.usage("Video preview clips require a video file.")
+            }
+            try Render.requireNewFile(outputURL)
+            let centerSeconds = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") } ?? state.transport.time
+            let previewDuration = try command["duration"].map { try command.number($0, in: 0.1...10.0, label: "duration") } ?? 2.0
+            let rawSettings = try exportSettings().mapValues { String(describing: $0) }
+            let preset = try Preset.named(command["preset"] ?? "custom-video")
+            let aspect = try command.choice(command["aspect"] ?? preset.aspectMode ?? "keep", from: ["keep", "set"], label: "aspect")
+            let render = Render()
+            var grade = try state.decision(file.path).grade(library: state.styleURLs)
+            grade.textTokenContext = await TextCommands.tokenContext(for: file.path, in: state, overlays: grade.textOverlays)
+            grade = try await render.prepare(grade, source: file.path)
+
+            let plan = try await ProductionExport.plan(
+                source: file,
+                grade: grade,
+                destination: outputURL,
+                preset: preset.id,
+                aspect: aspect,
+                settings: rawSettings
+            )
+            let frameProcessing = plan.frameProcessing ?? ExportFrameProcessing()
+            let targetRate = plan.frameRate ?? FrameRate.matching(plan.framesPerSecond ?? 30)
+            let renderer = FrameFXPreviewRenderer()
+            let previewResult = try await renderer.renderLoopToVideo(
+                source: file,
+                grade: grade,
+                plan: plan,
+                center: CMTime(seconds: centerSeconds, preferredTimescale: 60_000),
+                duration: previewDuration,
+                frameRate: targetRate,
+                frameRateMode: frameProcessing.frameRateMode,
+                enhanceResolution: frameProcessing.enhanceResolution,
+                quality: frameProcessing.quality,
+                destination: outputURL,
+                engine: render.engine
+            )
+            return [
+                "file": outputURL.path,
+                "width": previewResult.width,
+                "height": previewResult.height,
+                "frames": previewResult.frames,
+                "duration": previewResult.duration,
+                "framesPerSecond": previewResult.framesPerSecond,
+                "centerTime": centerSeconds,
+                "frameRateMode": frameProcessing.frameRateMode.rawValue,
+                "enhanceResolution": frameProcessing.enhanceResolution,
+                "quality": frameProcessing.quality.rawValue,
+                "temporalDenoiseApplied": previewResult.temporalDenoiseApplied,
+                "superResolutionApplied": previewResult.superResolutionApplied,
+            ]
+        }
+
         let preset = try Preset.named(command["preset"])
         let render = Render()
         var grade = try state.decision(file.path).grade(library: state.styleURLs)
         grade.textTokenContext = await TextCommands.tokenContext(for: file.path, in: state, overlays: grade.textOverlays)
         grade = try await render.prepare(grade, source: file.path)
-        let output = WorkspaceState.path(args[0])
+        let previewTimeOverride = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
         let frame: Render.Frame
         let frameImage: CIImage
         var padding = false
@@ -64,7 +123,7 @@ extension WorkspaceOperation {
                 || rawSettings["carouselSlides"] != nil || rawSettings["carouselAlign"] != nil {
                 throw CLIError.usage("Carousel split requires preset instagram-feed or instagram-portrait.")
             }
-            let time = GradeEngine.isVideo(file) ? state.transport.time : nil
+            let time = GradeEngine.isVideo(file) ? (previewTimeOverride ?? state.transport.time) : nil
             frame = try await render.frame(file.path, at: time, grade: grade)
             frameImage = render.graded(frame, with: grade)
         } else {
@@ -93,7 +152,7 @@ extension WorkspaceOperation {
                 frame = Render.Frame(image: poster.image, time: poster.time, sourceTime: poster.sourceTime,
                                      isGap: poster.isGap, pictureOwner: poster.pictureOwner, sourceIsHDR: posterIsHDR)
             } else {
-                let time = GradeEngine.isVideo(file) ? state.transport.time : nil
+                let time = GradeEngine.isVideo(file) ? (previewTimeOverride ?? state.transport.time) : nil
                 frame = try await render.frame(file.path, at: time, grade: grade)
             }
             // A matte borders the picture even when the aspects match.
