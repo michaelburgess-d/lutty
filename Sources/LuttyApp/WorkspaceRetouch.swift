@@ -55,6 +55,77 @@ extension RetouchToolKind {
         case .smooth, .blur, .sharpen, .clarity: .detail
         }
     }
+
+    /// Plain-English display title used across TouchUp UI controls, menus, and status announcements (Plan 108).
+    var touchUpTitle: String {
+        switch self {
+        case .spotHeal: "Spot Heal"
+        case .patch: "Patch"
+        case .heal: "Blend Texture"
+        case .clone: "Exact Copy"
+        case .smooth: "Skin Smooth"
+        case .redEye: "Red-Eye"
+        default: title
+        }
+    }
+}
+
+/// Category grouping for the collapsible Retouch history list (Plan 108).
+enum RetouchHistoryGroup: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case spotRemoval
+    case cloneAndRepair
+    case skinAndEyes
+    case legacyTonal
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .spotRemoval: "Spot Removal"
+        case .cloneAndRepair: "Clone & Repair"
+        case .skinAndEyes: "Skin & Eyes"
+        case .legacyTonal: "Legacy Tonal Strokes"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .spotRemoval: "sparkles"
+        case .cloneAndRepair: "bandage"
+        case .skinAndEyes: "face.smiling"
+        case .legacyTonal: "wand.and.stars"
+        }
+    }
+
+    func countLabel(for count: Int) -> String {
+        switch self {
+        case .spotRemoval: count == 1 ? "1 spot" : "\(count) spots"
+        case .cloneAndRepair, .legacyTonal: count == 1 ? "1 stroke" : "\(count) strokes"
+        case .skinAndEyes: count == 1 ? "1 edit" : "\(count) edits"
+        }
+    }
+
+    func contains(operation: RetouchOperation) -> Bool {
+        switch self {
+        case .spotRemoval:
+            switch operation {
+            case .spot, .patch: return true
+            case .stroke(let stroke): return stroke.tool == .spotHeal
+            }
+        case .cloneAndRepair:
+            if case .stroke(let stroke) = operation {
+                return stroke.tool == .heal || stroke.tool == .clone
+            }
+            return false
+        case .skinAndEyes:
+            if case .stroke(let stroke) = operation {
+                return stroke.tool == .smooth || stroke.tool == .redEye
+            }
+            return false
+        case .legacyTonal:
+            return operation.tool.isMigratedTonalBrush
+        }
+    }
 }
 
 /// Identifies a placed circular Retouch spot that supports direct on-canvas move/resize (UX-281):
@@ -185,6 +256,9 @@ struct RetouchBrush: Equatable {
     }
 
     static let detailTools: [RetouchToolKind] = [.smooth, .sharpen, .blur, .clarity]
+
+    /// The active pixel-repair tools hosted in `Styles › TouchUp › Retouch` (Plan 108).
+    static let pixelRepairTools: [RetouchToolKind] = [.spotHeal, .patch, .heal, .clone, .smooth, .redEye]
 
     /// One `[` or `]` press, or one scroll step: about 15% larger or smaller, inside the range.
     func resized(by steps: Int, forLegacySpot: Bool = false) -> Double {
@@ -335,6 +409,7 @@ final class RetouchSession: ObservableObject {
     var dustTask: Task<Void, Never>?
     var dustRequest = 0
     var candidates: [UUID: Candidates] = [:]
+    var hiddenSpotOpacities: [UUID: Double] = [:]
     var queuedSpots: [(center: CGPoint, brush: RetouchBrush)] = []
     var overlayPreviewKey: SourceOverlayPreviewKey?
 
@@ -409,6 +484,7 @@ final class RetouchSession: ObservableObject {
         cancelDustSearch()
         cancelPress()
         candidates = [:]
+        hiddenSpotOpacities = [:]
         pointerState = RetouchPointerState(
             config: pointerState.config,
             sampling: RetouchAlignedSampling(
@@ -430,7 +506,7 @@ final class RetouchSession: ObservableObject {
     }
 }
 
-/// Picture › Retouch: Photoshop-style retouch brushes, patches, Find Dust, timed video retouch, and legacy spots.
+/// Styles › TouchUp › Retouch: pixel-repair brushes, patches, Find Dust, timed video retouch, and legacy spots.
 @MainActor
 extension Workspace {
     /// Whether the selected media can be retouched now: a decoded photo or video on the Styles › TouchUp tab.
@@ -438,7 +514,7 @@ extension Workspace {
         page == .touchUp && retouchUnavailableReason == nil
     }
 
-    /// Why Retouch is unavailable, for the Picture panel, or nil when it can open.
+    /// Why Retouch is unavailable, for the TouchUp panel, or nil when it can open.
     var retouchUnavailableReason: String? {
         guard let selection else { return "Select a photo or video to retouch." }
         if isVideo {
@@ -486,6 +562,10 @@ extension Workspace {
         if depthSession.isPickingFocus { endPickingDepthFocus() }
         if depthSession.cinematicFocus.isPickingSubject { endChoosingCinematicFocus() }
         retouchSession.reset()
+        // Plan 108: never land silently on a migrated tonal brush when entering Retouch.
+        if retouchBrush.tool.isMigratedTonalBrush {
+            retouchBrush.tool = .spotHeal
+        }
         retouchBrush.apply(
             LuttySettings.shared.retouchBrushDefaults(for: retouchBrush.tool.brushFamily),
             sourceSize: sourceSize
@@ -496,8 +576,8 @@ extension Workspace {
         retouchEditing = true
         let hasEdits = !grade.retouch.isEmpty || !grade.retouchOperations.isEmpty
         reportRetouch(hasEdits
-            ? "Retouch: paint strokes, Option-click or Right-click to pick a source, or select an edit in the list."
-            : "Retouch: drag across blemishes with Spot Healing, or Option-click / Right-click to pick a source.")
+            ? "Retouch: paint to remove spots, Option-click or Right-click to pick a source, or inspect edits in TouchUp."
+            : "Retouch: click or drag across blemishes with Spot Heal, or switch modes in TouchUp.")
     }
 
     /// Applies or live-rebases `retouchBrush` from `LuttySettings.shared.retouchBrushDefaults` for the active tool's family
@@ -566,12 +646,12 @@ extension Workspace {
         retouchSession.clearSourceOverlayPreview()
         retouchSession.revision &+= 1
         requestViewerRedraw()
-        reportRetouch("Retouch tool: \(tool.title).")
+        reportRetouch("Retouch tool: \(tool.touchUpTitle).")
     }
 
     func selectNextRetouchTool() {
-        let all = RetouchToolKind.allCases
-        let currentIndex = all.firstIndex(of: retouchBrush.tool) ?? 0
+        let all = RetouchBrush.pixelRepairTools
+        let currentIndex = all.firstIndex(of: retouchBrush.tool) ?? -1
         let next = all[(currentIndex + 1) % all.count]
         selectRetouchTool(next)
     }
@@ -600,10 +680,12 @@ extension Workspace {
     }
 
     func clearRetouchDonorSource() {
+        guard retouchSession.activeDonorSource != nil else { return }
         retouchSession.pointerState.sampling.donorOrigin = nil
         retouchSession.pointerState.sampling.resetAlignment()
         retouchSession.clearSourceOverlayPreview()
         retouchSession.revision &+= 1
+        reportRetouch("Cleared source area.")
     }
 
     func toggleRetouchTemporaryCompare() {
@@ -992,9 +1074,92 @@ extension Workspace {
         next.retouchOperations = []
         edit("Clear Retouch Edits", scope: .picture, grade: next)
         retouchSession.candidates = [:]
+        retouchSession.hiddenSpotOpacities = [:]
         selectedRetouchSpot = nil
         selectedRetouchOperation = nil
         reportRetouch("Removed all retouch edits.")
+    }
+
+    /// True if at least one edit in `group` is currently visible.
+    func isRetouchGroupEnabled(_ group: RetouchHistoryGroup) -> Bool {
+        if grade.retouchOperations.contains(where: { group.contains(operation: $0) && $0.visible }) {
+            return true
+        }
+        if group == .spotRemoval, grade.retouch.contains(where: { $0.opacity > 0 }) {
+            return true
+        }
+        return false
+    }
+
+    /// Shows or hides every edit in `group` as one undoable `EditScope.picture` transaction (Plan 108).
+    func setRetouchGroupEnabled(_ group: RetouchHistoryGroup, enabled: Bool) {
+        var next = grade
+        for index in next.retouchOperations.indices where group.contains(operation: next.retouchOperations[index]) {
+            next.retouchOperations[index].visible = enabled
+        }
+        if group == .spotRemoval {
+            for index in next.retouch.indices {
+                let spot = next.retouch[index]
+                if enabled {
+                    if spot.opacity == 0 {
+                        next.retouch[index].opacity = retouchSession.hiddenSpotOpacities[spot.id] ?? 1.0
+                    }
+                } else if spot.opacity > 0 {
+                    retouchSession.hiddenSpotOpacities[spot.id] = spot.opacity
+                    next.retouch[index].opacity = 0
+                }
+            }
+        }
+        guard next.retouchOperations != grade.retouchOperations || next.retouch != grade.retouch else { return }
+        edit("\(enabled ? "Show" : "Hide") \(group.title)", scope: .picture, grade: next)
+        reportRetouch("\(enabled ? "Shown" : "Hidden") \(group.title).")
+    }
+
+    /// Removes every edit in `group` as one undoable `EditScope.picture` transaction (Plan 108).
+    func clearRetouchGroup(_ group: RetouchHistoryGroup) {
+        var next = grade
+        next.retouchOperations.removeAll { group.contains(operation: $0) }
+        if group == .spotRemoval {
+            next.retouch = []
+        }
+        guard next.retouchOperations != grade.retouchOperations || next.retouch != grade.retouch else { return }
+        edit("Clear \(group.title)", scope: .picture, grade: next)
+        if let opID = selectedRetouchOperation, !next.retouchOperations.contains(where: { $0.id == opID }) {
+            selectedRetouchOperation = nil
+        }
+        if group == .spotRemoval {
+            retouchSession.candidates = [:]
+            retouchSession.hiddenSpotOpacities = [:]
+            selectedRetouchSpot = nil
+        }
+        reportRetouch("Removed \(group.title).")
+    }
+
+    /// Toggles visibility of a single legacy `RetouchSpot` as one undoable step.
+    func toggleRetouchSpotVisibility(_ id: UUID) {
+        guard let index = grade.retouch.firstIndex(where: { $0.id == id }) else { return }
+        var next = grade
+        let currentlyVisible = next.retouch[index].opacity > 0
+        if currentlyVisible {
+            retouchSession.hiddenSpotOpacities[id] = next.retouch[index].opacity
+            next.retouch[index].opacity = 0
+        } else {
+            next.retouch[index].opacity = retouchSession.hiddenSpotOpacities[id] ?? 1.0
+        }
+        edit(currentlyVisible ? "Hide Retouch Spot" : "Show Retouch Spot", scope: .picture, grade: next)
+    }
+
+    /// Updates inline opacity on a legacy `RetouchSpot` so slider drags coalesce cleanly.
+    func setRetouchSpotOpacity(_ id: UUID, opacity: Double) {
+        guard let index = grade.retouch.firstIndex(where: { $0.id == id }) else { return }
+        let clamped = min(1, max(0, opacity))
+        guard grade.retouch[index].opacity != clamped else { return }
+        var next = grade
+        next.retouch[index].opacity = clamped
+        if clamped > 0 {
+            retouchSession.hiddenSpotOpacities[id] = clamped
+        }
+        grade = next
     }
 
     /// `X` or `/` in Retouch: cycle source candidates on a selected spot or Spot Heal stroke, or reset aligned offset.

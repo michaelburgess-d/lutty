@@ -530,7 +530,7 @@ extension Workspace {
         return CanvasModeBarModel(
             kind: .retouch,
             title: "Retouching",
-            state: "\(retouchBrush.tool.title) · \(sizeText)",
+            state: "\(retouchBrush.tool.touchUpTitle) · \(sizeText)",
             secondaryAction: .init(
                 overlaysShown ? "Hide Overlays" : "Show Overlays",
                 systemImage: overlaysShown ? "eye.slash" : "eye",

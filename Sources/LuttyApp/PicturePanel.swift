@@ -75,6 +75,7 @@ extension FrameCrop {
     }
 }
 
+/// Inspector panel for `Styles › Frame` (`Page.picture`): hosts Crop & Framing, Perspective & Lens, and Stabilisation.
 struct PicturePanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var tutorials: GuidedTutorials

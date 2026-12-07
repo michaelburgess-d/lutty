@@ -141,7 +141,7 @@ struct RetouchCanvas: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Retouch")
         .accessibilityValue(accessibilityValue)
-        .accessibilityHint("Option-click or Right-click to pick a source, then drag to paint. Use Picture, Retouch to switch tools or manage edits.")
+        .accessibilityHint("Option-click or Right-click to pick a source, then drag to paint. Use TouchUp, Retouch to switch tools or manage edits.")
         .accessibilityAction(named: "Next Source") { workspace.cycleOrResetRetouchSource() }
         .accessibilityAction(named: "Delete Selected Edit") {
             if let opID = workspace.selectedRetouchOperation {
@@ -157,7 +157,7 @@ struct RetouchCanvas: View {
     private var accessibilityValue: String {
         let total = workspace.grade.retouch.count + workspace.grade.retouchOperations.count
         let summary = total == 1 ? "1 edit" : "\(total) edits"
-        return "\(workspace.retouchBrush.tool.title), \(summary)"
+        return "\(workspace.retouchBrush.tool.touchUpTitle), \(summary)"
     }
 
     // MARK: Hit Testing (UX-281 direct spot move & edge-resize)
@@ -497,15 +497,15 @@ struct RetouchCanvas: View {
             session.clearSourceOverlayPreview()
             workspace.updateRetouchSourceOverlayPreview(at: destination, mapping: mapping)
             session.revision &+= 1
-            workspace.reportRetouch("Donor source set. Drag to paint.")
+            workspace.reportRetouch("Source area set. Drag to paint with \(workspace.retouchBrush.tool.touchUpTitle).")
         case .missingDonorPrompt:
             session.clearActiveOperation()
             session.revision &+= 1
-            workspace.reportRetouch(RetouchOverlayCursor.missingDonorMessage + ".")
+            workspace.reportRetouch("Option-click or Right-click on the picture to pick a clean source area.")
         case .sameAsDonorPrompt:
             session.clearActiveOperation()
             session.revision &+= 1
-            workspace.reportRetouch("Click away from the donor source to paint.")
+            workspace.reportRetouch("Click away from the source area to paint.")
         case .updatedDraft:
             let draft = buildLiveOperation(from: session.pointerState)
             session.updateActiveOperation(draft)
@@ -577,9 +577,9 @@ struct RetouchCanvas: View {
         let submenu = NSMenu(title: "Switch Tool")
         let target = RetouchContextMenuTarget.shared
         target.workspace = workspace
-        for tool in RetouchToolKind.allCases {
+        for tool in RetouchBrush.pixelRepairTools {
             let item = NSMenuItem(
-                title: tool.title,
+                title: tool.touchUpTitle,
                 action: #selector(RetouchContextMenuTarget.selectTool(_:)),
                 keyEquivalent: ""
             )

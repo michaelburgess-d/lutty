@@ -753,7 +753,7 @@ struct RetouchBrushesTests {
         #expect(migrated.bindings(for: .retouchSofterBrush).isEmpty)
 
         // PaletteDestination.retouch
-        #expect(PaletteDestination.retouch.pageName == "picture")
+        #expect(PaletteDestination.retouch.pageName == "touchup")
         #expect(PaletteDestination.retouch.unavailableReason(hasSelection: true, isVideo: false) == nil)
         #expect(PaletteDestination.retouch.unavailableReason(hasSelection: true, isVideo: true) == nil)
     }

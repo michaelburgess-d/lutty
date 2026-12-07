@@ -248,7 +248,7 @@ struct DepthTaskKey: Equatable {
 
 @MainActor
 extension Workspace {
-    /// True while viewer focus picking (`F`) is active on Picture.
+    /// True while viewer focus picking (`F`) is active on `Styles › TouchUp`.
     var isPickingDepthFocus: Bool {
         get { depthSession.isPickingFocus }
         set {
@@ -281,7 +281,7 @@ extension Workspace {
         depthSession.hasCameraAuxiliaryDepth || models.isReady(CoreMLDepthBackend.manifestModelID)
     }
 
-    /// True when any active Picture depth effect, Depth Mask, focus picker, depth mask picker, or Depth View needs a depth map.
+    /// True when any active TouchUp depth effect, Depth Mask, focus picker, depth mask picker, or Depth View needs a depth map.
     var workspaceNeedsDepthMap: Bool {
         DepthResolver.gradeRequiresDepth(grade)
             || (page == .touchUp && (depthSession.overlayMode != .off || depthSession.isPickingFocus))

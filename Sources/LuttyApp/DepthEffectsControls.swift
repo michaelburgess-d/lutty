@@ -1,7 +1,7 @@
 import LuttyCore
 import SwiftUI
 
-/// Picture › Depth Effects inspector section (`id: "picture.depth"`).
+/// Styles › TouchUp › Depth Effects inspector section (`id: "picture.depth"`).
 /// Staged disclosure (UX-066): leads with simple Background Blur (`Off | Light | Strong`) and Atmospheric Haze
 /// (`Amount`) ahead of a nested `Fine-Tune` disclosure, plus Cinematic Focus on Cinematic-mode clips (`UX-253`).
 /// Video depth analysis buttons appear only on video clips once Blur or Haze > 0 (`UX-066`, `UX-067`).
@@ -100,6 +100,10 @@ struct DepthEffectsControls: View {
 
                 // Level 2 (UX-066): advanced Focus, Focus Range, Bokeh Options, and Haze tuning
                 fineTuneDisclosure
+
+                if showsLookDepthMaskLink {
+                    lookDepthMaskCrossLink
+                }
             }
             .disabled(workspace.selection == nil)
             .task { await models.refreshIfNeeded() }
@@ -720,6 +724,39 @@ struct DepthEffectsControls: View {
                 onEditingChanged: workspace.depthSliderEditing
             )
             .optionTooltip("Tint", detail: "Colour temperature of the scattered atmospheric light (cool to warm).")
+        }
+    }
+
+    private var showsLookDepthMaskLink: Bool {
+        guard workspace.selection != nil else { return false }
+        if workspace.grade.picture.hasDepthEffects
+            || workspace.grade.depthMap != nil
+            || session.hasCameraAuxiliaryDepth {
+            return true
+        }
+        if case .ready = workspace.effectiveDepthStatus { return true }
+        return modelReady
+    }
+
+    private var lookDepthMaskCrossLink: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            LuttyDivider()
+            LuttyRowNote(
+                "Want to colour-grade foreground or background separately? Add a Depth Mask in Look — both share the same cached depth map.",
+                font: LuttyTheme.captionFont
+            )
+            Button {
+                workspace.page = .looks
+            } label: {
+                Text("Go to Look")
+                    .font(LuttyTheme.captionFont.weight(.semibold))
+            }
+            .buttonStyle(LuttyLinkButtonStyle())
+            .accessibilityLabel("Go to Look to add a Depth Mask")
+            .optionTooltip(
+                "Go to Look",
+                detail: "Switch to Styles › Look to add a Depth Mask for foreground or background colour grading, reusing the cached Depth Anything V2 map with no recomputation."
+            )
         }
     }
 
