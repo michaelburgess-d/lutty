@@ -1552,10 +1552,52 @@ public enum SmartMaskTracker {
         let anchorPrompts = SmartMaskResolver.partitionedPrompts(
             prompts, forFrameTime: anchorFrame.pts.seconds
         )
-        guard let anchorPixels = try await samPixels(
+        guard var anchorPixels = try await samPixels(
             prompts: anchorPrompts, image: anchorFrame.image, seconds: anchorFrame.pts.seconds
         ) else {
             throw LuttyError.message("Click mask tracking requires a positive point or box prompt at the anchor frame.")
+        }
+
+        // On real video (>= 256 px), use the ROI-zoomed SAM 2.1 + VNTrackObjectRequest +
+        // discriminative appearance tracker so small objects (e.g., a 40 px bee) get magnified
+        // inside SAM's 64×64 feature grid and automatically recover after brief occlusions.
+        if width >= ClickROIVideoTracker.minimumFrameDimension,
+           height >= ClickROIVideoTracker.minimumFrameDimension,
+           let initialBounds = ClickROIVideoTracker.tightBoundsAndArea(of: anchorPixels, width: width, height: height) {
+            if max(initialBounds.box.width, initialBounds.box.height) < 0.38,
+               let refined = try await ClickROIVideoTracker.samPixelsWithROI(
+                   prompts: anchorPrompts,
+                   focusBox: initialBounds.box,
+                   image: anchorFrame.image,
+                   imageKey: imageKey(at: anchorFrame.pts.seconds),
+                   samProvider: samProvider
+               ),
+               MaskOpticalFlow.foregroundArea(refined) > 0 {
+                anchorPixels = refined
+            }
+            if let anchorRGBA = ClickROIVideoTracker.extractRGBA(from: anchorFrame.image),
+               let appearance = ClickROIVideoTracker.AppearanceModel.extract(
+                   from: anchorRGBA, width: width, height: height, mask: anchorPixels
+               ) {
+                return try await trackClickROIStreaming(
+                    stream: stream,
+                    anchorFrame: anchorFrame,
+                    anchorPixels: anchorPixels,
+                    anchorSig: anchorSig,
+                    appearance: appearance,
+                    rangeStart: rangeStart,
+                    rangeEnd: rangeEnd,
+                    prompts: prompts,
+                    explicitCuts: explicitCuts,
+                    scope: scope,
+                    samProvider: samProvider,
+                    keyframeTolerance: keyframeTolerance,
+                    imageKey: imageKey,
+                    reanchorPixels: reanchorPixels,
+                    context: context,
+                    report: report
+                )
+            }
         }
 
         var compressed: [MaskTrackCompressedFrame] = [
@@ -1916,6 +1958,197 @@ public enum SmartMaskTracker {
             }
             if effectiveStart <= rangeStart + 1e-5 { break }
             chunkEnd = min(effectiveStart, lastProcessedTime)
+        }
+
+        let ordered = compressed.sorted { $0.pts < $1.pts }
+        return StreamTrackOutput(
+            width: width,
+            height: height,
+            frames: ordered,
+            cuts: deduplicateCuts(detectedCuts),
+            ranges: coverageRanges(from: ordered)
+        )
+    }
+
+    private static func trackClickROIStreaming(
+        stream: VideoStreamSource,
+        anchorFrame: DecodedVideoFrame,
+        anchorPixels: [UInt8],
+        anchorSig: MaskCutDetector.Signature?,
+        appearance: ClickROIVideoTracker.AppearanceModel,
+        rangeStart: Double,
+        rangeEnd: Double,
+        prompts: [SmartMaskPrompt],
+        explicitCuts: [Double],
+        scope: MaskTrackScope,
+        samProvider: SAM2MatteProvider,
+        keyframeTolerance: Double,
+        imageKey: (Double) -> String,
+        reanchorPixels: (DecodedVideoFrame) async throws -> [UInt8]?,
+        context: AnalysisJobContext,
+        report: @Sendable (AnalysisProgress) -> Void
+    ) async throws -> StreamTrackOutput {
+        let width = anchorFrame.image.width
+        let height = anchorFrame.image.height
+        let totalSpan = max(stream.nominalFrameDuration, rangeEnd - rangeStart)
+        let emptyPixels = [UInt8](repeating: 0, count: width * height)
+
+        var compressed: [MaskTrackCompressedFrame] = [
+            MaskTrackStore.compressFrame(pts: anchorFrame.pts, shotIndex: 0, pixels: anchorPixels)
+        ]
+        var detectedCuts: [Double] = []
+
+        // 1. Forward pass: anchor -> rangeEnd
+        let forwardPass = ClickROIVideoTracker.DirectionalPass(
+            width: width, height: height, appearance: appearance, anchorPixels: anchorPixels
+        )
+        var prevSig = anchorSig
+        var prevTime = anchorFrame.pts.seconds
+        var shotIndex: Int32 = 0
+        var awaitingReanchor = false
+
+        try await stream.forEachFrame(from: anchorFrame.pts.seconds, to: rangeEnd, context: context) { currFrame in
+            let currTime = currFrame.pts.seconds
+            if currTime <= anchorFrame.pts.seconds + 1e-5 { return true }
+            let currSig = MaskCutDetector.signature(for: currFrame.image)
+            let isExplicitCut = explicitCuts.contains(where: { $0 > prevTime + 1e-4 && $0 <= currTime + 1e-4 })
+            let isVisualCut = (prevSig != nil && currSig != nil && MaskCutDetector.isCut(prevSig!, currSig!))
+            if isExplicitCut || isVisualCut {
+                detectedCuts.append(currTime)
+                if scope == .segment { return false }
+                shotIndex += 1
+                if let seeded = try await reanchorPixels(currFrame),
+                   let (box, area) = ClickROIVideoTracker.tightBoundsAndArea(of: seeded, width: width, height: height),
+                   area > 0 {
+                    awaitingReanchor = false
+                    forwardPass.reseed(box: box, pixels: seeded)
+                    compressed.append(MaskTrackStore.compressFrame(pts: currFrame.pts, shotIndex: shotIndex, pixels: seeded))
+                } else {
+                    awaitingReanchor = true
+                    compressed.append(MaskTrackStore.compressFrame(pts: currFrame.pts, shotIndex: shotIndex, pixels: emptyPixels))
+                }
+                prevSig = currSig
+                prevTime = currTime
+                return true
+            }
+
+            let pixels: [UInt8]
+            if awaitingReanchor {
+                if let seeded = try await reanchorPixels(currFrame),
+                   let (box, area) = ClickROIVideoTracker.tightBoundsAndArea(of: seeded, width: width, height: height),
+                   area > 0 {
+                    awaitingReanchor = false
+                    forwardPass.reseed(box: box, pixels: seeded)
+                    pixels = seeded
+                } else {
+                    pixels = emptyPixels
+                }
+            } else {
+                pixels = try await forwardPass.step(
+                    frame: currFrame,
+                    prompts: prompts,
+                    keyframeTolerance: keyframeTolerance,
+                    samProvider: samProvider,
+                    imageKey: imageKey(currTime)
+                )
+            }
+            compressed.append(MaskTrackStore.compressFrame(pts: currFrame.pts, shotIndex: shotIndex, pixels: pixels))
+            prevSig = currSig
+            prevTime = currTime
+            let frac = min(1.0, max(0.0, (currTime - rangeStart) / totalSpan))
+            report(AnalysisProgress(
+                fraction: 0.05 + 0.45 * frac,
+                stage: "Tracking frame \(compressed.count)"
+            ))
+            return true
+        }
+
+        // 2. Bounded-chunk backward pass: anchor -> rangeStart
+        let backwardPass = ClickROIVideoTracker.DirectionalPass(
+            width: width, height: height, appearance: appearance, anchorPixels: anchorPixels
+        )
+        prevSig = anchorSig
+        shotIndex = 0
+        awaitingReanchor = false
+        var lastProcessedTime = anchorFrame.pts.seconds
+        let chunkSpan = max(0.5, Double(backwardChunkFrames) * stream.nominalFrameDuration)
+        var chunkEnd = lastProcessedTime
+        var hitBackwardCut = false
+
+        while chunkEnd > rangeStart + 1e-5 && !hitBackwardCut {
+            try await context.checkpoint()
+            let chunkStart = max(rangeStart, chunkEnd - chunkSpan)
+            let decoded = try await stream.decodeBackwardChunk(
+                from: chunkStart,
+                to: chunkEnd,
+                maxFrames: backwardChunkFrames + 16,
+                context: context
+            )
+            let earlier = decoded.frames.filter { $0.pts.seconds < lastProcessedTime - 1e-5 }
+            if earlier.isEmpty {
+                if decoded.effectiveStart <= rangeStart + 1e-5 { break }
+                chunkEnd = decoded.effectiveStart
+                continue
+            }
+            for currFrame in earlier.reversed() {
+                try await context.checkpoint()
+                let currTime = currFrame.pts.seconds
+                let currSig = MaskCutDetector.signature(for: currFrame.image)
+                let isVisualCut = (currSig != nil && prevSig != nil && MaskCutDetector.isCut(currSig!, prevSig!))
+                let isExplicitCut = explicitCuts.contains(where: { $0 > currTime + 1e-4 && $0 <= lastProcessedTime + 1e-4 })
+                if isVisualCut || isExplicitCut {
+                    detectedCuts.append(lastProcessedTime)
+                    if scope == .segment {
+                        hitBackwardCut = true
+                        break
+                    }
+                    shotIndex -= 1
+                    if let seeded = try await reanchorPixels(currFrame),
+                       let (box, area) = ClickROIVideoTracker.tightBoundsAndArea(of: seeded, width: width, height: height),
+                       area > 0 {
+                        awaitingReanchor = false
+                        backwardPass.reseed(box: box, pixels: seeded)
+                        compressed.append(MaskTrackStore.compressFrame(pts: currFrame.pts, shotIndex: shotIndex, pixels: seeded))
+                    } else {
+                        awaitingReanchor = true
+                        compressed.append(MaskTrackStore.compressFrame(pts: currFrame.pts, shotIndex: shotIndex, pixels: emptyPixels))
+                    }
+                    prevSig = currSig
+                    lastProcessedTime = currTime
+                    continue
+                }
+
+                let pixels: [UInt8]
+                if awaitingReanchor {
+                    if let seeded = try await reanchorPixels(currFrame),
+                       let (box, area) = ClickROIVideoTracker.tightBoundsAndArea(of: seeded, width: width, height: height),
+                       area > 0 {
+                        awaitingReanchor = false
+                        backwardPass.reseed(box: box, pixels: seeded)
+                        pixels = seeded
+                    } else {
+                        pixels = emptyPixels
+                    }
+                } else {
+                    pixels = try await backwardPass.step(
+                        frame: currFrame,
+                        prompts: prompts,
+                        keyframeTolerance: keyframeTolerance,
+                        samProvider: samProvider,
+                        imageKey: imageKey(currTime)
+                    )
+                }
+                compressed.append(MaskTrackStore.compressFrame(pts: currFrame.pts, shotIndex: shotIndex, pixels: pixels))
+                prevSig = currSig
+                lastProcessedTime = currTime
+                let frac = min(1.0, max(0.0, (anchorFrame.pts.seconds - currTime) / totalSpan))
+                report(AnalysisProgress(
+                    fraction: 0.50 + 0.45 * frac,
+                    stage: "Tracking frame \(compressed.count)"
+                ))
+            }
+            if decoded.effectiveStart <= rangeStart + 1e-5 { break }
+            chunkEnd = min(decoded.effectiveStart, lastProcessedTime)
         }
 
         let ordered = compressed.sorted { $0.pts < $1.pts }

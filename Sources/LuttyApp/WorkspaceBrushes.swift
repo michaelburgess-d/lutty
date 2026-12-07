@@ -35,10 +35,21 @@ extension Workspace {
         page == .looks && styleBrush.enabled && selectedStyleLayerDecision != nil
     }
 
-    /// True when the pinned Styles target bar should appear (`UX-049`): only when there is a target choice
-    /// (at least one adjustment layer or multiple shots / active shot offsets) or while brush painting.
+    /// Selected non-adjustment masked style layer (e.g., Click/Object/Subject/Person/Depth/Brush)
+    /// that Style Library hover and single-click target directly instead of wiping the layer stack.
+    var styleTileMaskedTargetLayer: StyleLayerDecision? {
+        guard page == .looks,
+              let layer = selectedStyleLayerDecision,
+              !layer.isAdjustmentLayer,
+              layer.mask != .whole else { return nil }
+        return layer
+    }
+
+    /// True when the pinned Styles target bar should appear (`UX-049`): when there is a target choice
+    /// (masked style layer, adjustment layer, multiple shots / active shot offsets) or while brush painting.
     var showsStylesTargetHeader: Bool {
         isStyleBrushTargetActive
+            || styleTileMaskedTargetLayer != nil
             || grade.styleLayers.contains(where: \.isAdjustmentLayer)
             || shotPictureShots.count > 1
             || isEditingShotPicture
@@ -281,6 +292,9 @@ extension Workspace {
         if isStyleBrushTargetActive, let layer = selectedStyleLayerDecision {
             return layer.name
         }
+        if let masked = styleTileMaskedTargetLayer {
+            return masked.name
+        }
         if let layer = selectedAdjustmentLayer {
             return layer.name
         }
@@ -297,6 +311,9 @@ extension Workspace {
     var editingTargetSymbol: String {
         if isStyleBrushTargetActive {
             return "paintbrush.pointed.fill"
+        }
+        if let masked = styleTileMaskedTargetLayer {
+            return masked.mask == .smart ? "scope" : "paintbrush.pointed"
         }
         if isEditingAdjustmentLayer {
             return "slider.horizontal.3"

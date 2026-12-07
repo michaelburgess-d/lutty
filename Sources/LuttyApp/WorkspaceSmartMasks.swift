@@ -1289,13 +1289,19 @@ extension Workspace {
         }) else { return }
         viewerRedraw.send()
         let committedLayer = displayedStyleLayer(withID: targetID) ?? current
+        let autoTrackVideo = isVideo
         runSmartMaskResolution(
             layerID: targetID,
             expectedLayer: committedLayer,
             choice: .click,
             config: config,
             asset: asset,
-            label: label
+            label: label,
+            onCommitted: autoTrackVideo ? { [weak self] committedID, committedConfig in
+                guard let self,
+                      self.grade.smartMattes.matte(for: committedConfig)?.isEmpty == false else { return }
+                self.trackSmartMask(layerID: committedID, scope: .clip, anchorAtPlayhead: true)
+            } : nil
         )
     }
 
@@ -1339,13 +1345,19 @@ extension Workspace {
         }) else { return }
         viewerRedraw.send()
         let committedLayer = displayedStyleLayer(withID: targetID) ?? current
+        let autoTrackVideo = isVideo
         runSmartMaskResolution(
             layerID: targetID,
             expectedLayer: committedLayer,
             choice: .click,
             config: config,
             asset: asset,
-            label: "Move Mask Point"
+            label: "Move Mask Point",
+            onCommitted: autoTrackVideo ? { [weak self] committedID, committedConfig in
+                guard let self,
+                      self.grade.smartMattes.matte(for: committedConfig)?.isEmpty == false else { return }
+                self.trackSmartMask(layerID: committedID, scope: .clip, anchorAtPlayhead: true)
+            } : nil
         )
     }
 
@@ -1483,14 +1495,60 @@ extension Workspace {
         }) else { return }
         viewerRedraw.send()
         let committedLayer = displayedStyleLayer(withID: targetID) ?? current
+        let autoTrackVideo = isVideo
         runSmartMaskResolution(
             layerID: targetID,
             expectedLayer: committedLayer,
             choice: .click,
             config: config,
             asset: asset,
-            label: label
+            label: label,
+            onCommitted: autoTrackVideo ? { [weak self] committedID, committedConfig in
+                guard let self,
+                      self.grade.smartMattes.matte(for: committedConfig)?.isEmpty == false else { return }
+                self.trackSmartMask(layerID: committedID, scope: .clip, anchorAtPlayhead: true)
+            } : nil
         )
+    }
+
+    /// One-click entry from Style Library / Target header: creates (or re-activates) a Click object-mask layer,
+    /// enters viewer Click selection immediately, and keeps Style Library visible so the user can click any style
+    /// (e.g. Mono) onto the selected object while video auto-tracking runs in the background.
+    func beginSelectObjectForStyle() {
+        guard selection != nil else { return }
+        if styleBrush.enabled { endBrushing() }
+        if cropEditing { finishCrop() }
+        if retouchEditing { endRetouch() }
+        if activeClickMaskLayer != nil {
+            setClickMaskEditing(!smartMaskSession.clickMaskEditing)
+            if smartMaskSession.clickMaskEditing {
+                status = "Click an object in the preview, then pick any style"
+            }
+            return
+        }
+        var settings = grade
+        promoteLegacyStyle(in: &settings)
+        var newLayer = StyleLayerDecision(
+            name: "Object",
+            styleKey: nil,
+            strength: 1.0,
+            enabled: true,
+            mask: .smart
+        )
+        newLayer.smartMask = SmartMaskConfig(kind: .click)
+        settings.styleLayers.append(newLayer)
+        selectedStyleLayer = newLayer.id
+        edit("Select Object", scope: .styles, grade: settings)
+        LuttySectionRegistry.open("styles.library")
+        if !models.isReady(CoreMLSAM2Backend.manifestModelID) {
+            smartMaskSession.clickDownloadPromptLayerID = newLayer.id
+            LuttySectionRegistry.open("styles.mask")
+            status = "Download Subject Masks (SAM 2.1) to select objects by clicking"
+            return
+        }
+        smartMaskSession.overlayExplicitlySet = false
+        setClickMaskEditing(true)
+        status = "Click an object in the preview, then pick any style"
     }
 
     /// Seeks the video playhead back to the frame where `layerID`'s smart mask is anchored.
@@ -2738,8 +2796,9 @@ extension Workspace {
             var updated = grade.smartMattes
             var changed = false
             var trackChanged = false
-            for layer in grade.styleLayers where layer.enabled && layer.mask == .smart && layer.hasActiveContent {
+            for layer in grade.styleLayers where layer.enabled && layer.mask == .smart {
                 guard let config = layer.smartMask, config.kind.isSupported,
+                      layer.hasActiveContent || (config.kind == .click && !config.prompts.isEmpty),
                       activeSet.contains(config.identity),
                       let matte = resolved.smartMattes.matte(for: config) else { continue }
                 let existing = updated.matte(for: config)
@@ -2781,8 +2840,9 @@ extension Workspace {
             smartMaskSession.lastResolvedTaskKey = nil
             let reason = error.localizedDescription
             let activeSet = Set(SmartMatteSet.activeIdentities(in: grade.styleLayers))
-            for layer in grade.styleLayers where layer.enabled && layer.mask == .smart && layer.hasActiveContent {
+            for layer in grade.styleLayers where layer.enabled && layer.mask == .smart {
                 guard let config = layer.smartMask, config.kind.isSupported,
+                      layer.hasActiveContent || (config.kind == .click && !config.prompts.isEmpty),
                       activeSet.contains(config.identity),
                       grade.smartMattes.matte(for: config) == nil,
                       smartMaskSession.pending[layer.id] == nil else { continue }
@@ -4039,7 +4099,8 @@ extension Workspace {
         if let matte = grade.smartMattes.matte(for: config) {
             return status(for: config, matte: matte, isVideo: isVideo)
         }
-        if layer.enabled, layer.hasActiveContent,
+        if layer.enabled,
+           layer.hasActiveContent || (config.kind == .click && !config.prompts.isEmpty),
            Self.clampSmartMaskValue(layer.strength, to: 0...1) > 0,
            config.kind.isSupported,
            SmartMatteSet.activeIdentities(in: grade.styleLayers).contains(config.identity) {

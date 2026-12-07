@@ -51,10 +51,18 @@ struct StyleTile: View {
 
     var body: some View {
         let layer = look.flatMap(workspace.tileStyle)
+        let maskedTarget = workspace.styleTileMaskedTargetLayer
+        let matchesMaskedTarget: Bool = {
+            guard let maskedTarget else { return false }
+            if let look {
+                return workspace.styleToken(look) == maskedTarget.styleKey
+            }
+            return maskedTarget.styleKey == nil
+        }()
         let membership = workspace.tileMembership(look, whole: layer)
         let inUsePill = workspace.tileInUsePill(for: look, whole: layer)
-        let enabled = layer?.enabled ?? (look == nil && !workspace.applyingCreativeStyles)
-        let selected = layer.map { $0.id == workspace.selectedStyleLayer } ?? false
+        let enabled = matchesMaskedTarget || (layer?.enabled ?? (look == nil && !workspace.applyingCreativeStyles))
+        let selected = matchesMaskedTarget || (layer.map { $0.id == workspace.selectedStyleLayer } ?? false)
         let hidden = membership?.whole == .hidden
         let isInUse = enabled || membership?.isEmpty == false
 
@@ -210,6 +218,9 @@ struct StyleTile: View {
         let state = membership.map(\.spokenValue).flatMap { $0.isEmpty ? nil : "\nIn the stack: \($0)." } ?? ""
         if workspace.brushEditing {
             return intent + state + "\nFinish painting (Done or Esc) to change styles. Hover still previews."
+        }
+        if let maskedTarget = workspace.styleTileMaskedTargetLayer {
+            return intent + state + "\nClick to apply \(title) to \(maskedTarget.name) (keeps mask & video track). Hover previews on the object."
         }
         return intent + state
             + "\nClick to use it alone; double-click to add it as a layer. ⌥-click applies to selected files. ⌘Z undoes a replace."

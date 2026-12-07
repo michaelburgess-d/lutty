@@ -1489,4 +1489,71 @@ struct SmartMaskTrackingMediaTests {
         }
         #expect(!published.warnings.contains(where: { $0.contains("found no subject") }))
     }
+
+    @Test(.fastTest) func clickROIAppearanceReacquiresMovedSmallTargetAndStylelessClickResolves() throws {
+        // 1. Style-less prompted Click layer still resolves in SmartMatteSet.activeIdentities
+        //    so "Select Object → click bee → pick B&W style" works cleanly.
+        var unstyledClick = StyleLayerDecision(name: "Object", styleKey: nil, strength: 1.0, mask: .smart)
+        unstyledClick.smartMask = SmartMaskConfig(
+            kind: .click,
+            prompts: [SmartMaskPrompt(kind: .point(x: 0.5, y: 0.5, positive: true), sourceTime: 0.0)]
+        )
+        #expect(SmartMatteSet.activeIdentities(in: [unstyledClick]).count == 1)
+
+        // 2. ClickROIVideoTracker.AppearanceModel locates a dark fuzzy "bee" moved across green/lavender clutter.
+        let w = 256
+        let h = 144
+        func makeFrame(beeX: Int, beeY: Int) -> [UInt8] {
+            var rgba = [UInt8](repeating: 0, count: w * h * 4)
+            for y in 0..<h {
+                for x in 0..<w {
+                    let off = (y * w + x) * 4
+                    // Bright green bokeh + pale lavender vertical stalks
+                    let stalk = ((x / 16) % 2 == 0)
+                    rgba[off]     = stalk ? 190 : 85
+                    rgba[off + 1] = stalk ? 185 : 135
+                    rgba[off + 2] = stalk ? 210 : 60
+                    rgba[off + 3] = 255
+                }
+            }
+            for y in max(0, beeY - 10)..<min(h, beeY + 10) {
+                for x in max(0, beeX - 8)..<min(w, beeX + 8) {
+                    let off = (y * w + x) * 4
+                    let stripe = ((y - beeY) & 3) == 0
+                    rgba[off]     = stripe ? 140 : 18
+                    rgba[off + 1] = stripe ? 100 : 15
+                    rgba[off + 2] = stripe ? 20 : 12
+                    rgba[off + 3] = 255
+                }
+            }
+            return rgba
+        }
+
+        let frame0 = makeFrame(beeX: 120, beeY: 90)
+        var mask0 = [UInt8](repeating: 0, count: w * h)
+        for y in 80..<100 {
+            for x in 112..<128 { mask0[y * w + x] = 255 }
+        }
+        let appearance = try #require(ClickROIVideoTracker.AppearanceModel.extract(from: frame0, width: w, height: h, mask: mask0))
+
+        // Move bee by (+32, -24) px across cluttered background and verify O(1) integral search finds it.
+        let frame1 = makeFrame(beeX: 152, beeY: 66)
+        let found = try #require(appearance.searchLocal(
+            in: frame1,
+            width: w,
+            height: h,
+            predictedCenter: CGPoint(x: 120.0 / Double(w), y: 90.0 / Double(h)),
+            referenceBox: appearance.anchorBox,
+            searchRadiusNorm: 0.25
+        ))
+        #expect(abs(found.box.midX - 152.0 / Double(w)) < 0.04)
+        #expect(abs(found.box.midY - 66.0 / Double(h)) < 0.06)
+        #expect(found.score > 0.45)
+
+        // 3. Box-to-box silhouette warp shifts mask cleanly onto the new box.
+        let warped = ClickROIVideoTracker.warpMaskByBox(mask0, width: w, height: h, from: appearance.anchorBox, to: found.box)
+        let warpedBounds = try #require(ClickROIVideoTracker.tightBoundsAndArea(of: warped, width: w, height: h))
+        #expect(abs(warpedBounds.box.midX - found.box.midX) < 0.02)
+        #expect(abs(warpedBounds.box.midY - found.box.midY) < 0.02)
+    }
 }

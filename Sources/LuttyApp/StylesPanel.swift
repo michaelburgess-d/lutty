@@ -123,6 +123,15 @@ struct StylesPanel: View {
                         DispatchQueue.main.async { searchFocused = true }
                     }
                 LuttyIconButton(
+                    title: workspace.clickMaskEditing ? "Done" : "Select Object",
+                    systemImage: "viewfinder",
+                    detail: "Click any object in the preview (e.g. a moving bee) to isolate and auto-track it across video, then click any style tile to style just that object.",
+                    prominent: workspace.clickMaskEditing || workspace.styleTileMaskedTargetLayer != nil,
+                    showsTitle: true,
+                    action: workspace.beginSelectObjectForStyle
+                )
+                .disabled(workspace.selection == nil)
+                LuttyIconButton(
                     title: "Import…",
                     systemImage: "square.and.arrow.down",
                     detail: "Adds LUT files (.cube, .3dl) or Lightroom and darktable presets to the library.",
@@ -1143,7 +1152,8 @@ struct StylesEditingTargetHeader: View {
 
     var body: some View {
         if workspace.showsStylesTargetHeader {
-            let active = workspace.isStyleBrushTargetActive || workspace.isEditingAdjustmentLayer || workspace.isEditingShotPicture
+            let maskedLayer = workspace.styleTileMaskedTargetLayer
+            let active = workspace.isStyleBrushTargetActive || maskedLayer != nil || workspace.isEditingAdjustmentLayer || workspace.isEditingShotPicture
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     if workspace.isStyleBrushTargetActive {
@@ -1167,6 +1177,38 @@ struct StylesEditingTargetHeader: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .accessibilityLabel("Done painting")
                         .optionTooltip("Done Painting", detail: "Exits brush paint mode and keeps this layer selected. Painted strokes stay.", action: .toggleBrush)
+                    } else if let masked = maskedLayer {
+                        Image(systemName: workspace.editingTargetSymbol)
+                            .font(LuttyTheme.secondaryFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.accent)
+                            .accessibilityHidden(true)
+                        Text(masked.styleKey == nil
+                             ? "\(masked.name) · Pick a style below"
+                             : "\(masked.name) · Styles target mask")
+                            .font(LuttyTheme.secondaryFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.accent)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .layoutPriority(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .optionTooltip("Masked Style Target", detail: "Clicking any tile in Style Library applies that look directly to \(masked.name) without replacing other layers.")
+                        if workspace.clickMaskEditing {
+                            Button("Done") {
+                                workspace.setClickMaskEditing(false)
+                            }
+                            .font(LuttyTheme.secondaryFont.weight(.semibold))
+                            .buttonStyle(LuttyButtonStyle(prominent: true))
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+                        Button("Whole Image") {
+                            workspace.setClickMaskEditing(false)
+                            workspace.selectWholeImageTarget()
+                        }
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .buttonStyle(LuttyButtonStyle())
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityIdentifier("lutty.styles.target.wholeImage")
+                        .optionTooltip("Whole Image", detail: "Deselects this mask so Style Library tiles style the whole picture.")
                     } else {
                         targetMenu(active: active)
                         if workspace.isEditingAdjustmentLayer {
@@ -1181,11 +1223,11 @@ struct StylesEditingTargetHeader: View {
                         }
                     }
                 }
-                .padding(.horizontal, workspace.isStyleBrushTargetActive ? 8 : 0)
-                .padding(.vertical, workspace.isStyleBrushTargetActive ? 4 : 0)
+                .padding(.horizontal, (workspace.isStyleBrushTargetActive || maskedLayer != nil) ? 8 : 0)
+                .padding(.vertical, (workspace.isStyleBrushTargetActive || maskedLayer != nil) ? 4 : 0)
                 .frame(minHeight: LuttyTheme.formControlHeight)
                 .background {
-                    if workspace.isStyleBrushTargetActive {
+                    if workspace.isStyleBrushTargetActive || maskedLayer != nil {
                         LuttyTheme.optionSurface(selected: active, cornerRadius: LuttyTheme.fieldCornerRadius)
                     }
                 }

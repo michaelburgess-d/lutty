@@ -366,6 +366,26 @@ struct SmartMaskOverlay: View {
                                 .padding(.top, 10)
                                 .allowsHitTesting(false)
                                 .accessibilityHidden(true)
+                        } else {
+                            let pillText: String = if config.prompts.isEmpty {
+                                workspace.isVideo
+                                    ? "Click an object to isolate & auto-track · Then pick any style"
+                                    : "Click an object to isolate · Then pick any style"
+                            } else if layer.styleKey == nil && !layer.isAdjustmentLayer {
+                                "Object selected · Click any style in Style Library (e.g. Mono)"
+                            } else {
+                                "Click to refine, ⌥-click to exclude · Esc when done"
+                            }
+                            Text(pillText)
+                                .font(LuttyTheme.secondaryFont.weight(.medium))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(.black.opacity(0.72), in: Capsule())
+                                .overlay(Capsule().strokeBorder(Color.cyan.opacity(0.75), lineWidth: 1))
+                                .padding(.top, 10)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
                         }
                     } else {
                         canvasView

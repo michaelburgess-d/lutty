@@ -1197,6 +1197,45 @@ final class Workspace: ObservableObject {
             return
         }
         if styleBrush.enabled { styleBrush.enabled = false }
+        // When a masked style layer (e.g., Click/Object/Subject/Person/Brush) is selected,
+        // single-clicking a Style Library tile applies that style directly to the selected object/mask
+        // (preserving its mask, prompts, refinements, and `.lmask` video track) instead of wiping the stack.
+        if mode == .only, let target = styleTileMaskedTargetLayer {
+            var settings = grade
+            promoteLegacyStyle(in: &settings)
+            if let index = settings.styleLayers.firstIndex(where: { $0.id == target.id }) {
+                if let look {
+                    guard let key = styleToken(look) else { return }
+                    let priorKey = settings.styleLayers[index].styleKey
+                    let priorTitle = priorKey.flatMap { token -> String? in
+                        if let stock = StockLook(rawValue: token) { return stock.title }
+                        return looks.first(where: { styleToken($0) == token })?.title
+                    }
+                    settings.styleLayers[index].styleKey = key
+                    settings.styleLayers[index].enabled = true
+                    let currentName = settings.styleLayers[index].name
+                    let isGenericName = currentName == "Object"
+                        || currentName == "Click"
+                        || currentName == "Layer \(index + 1)"
+                        || (priorTitle.map { currentName == $0 || currentName == "\($0) Object" || currentName == "\($0) · Click" } ?? false)
+                    if isGenericName {
+                        let maskSuffix = settings.styleLayers[index].smartMask?.kind == .click ? "Object" : nil
+                        settings.styleLayers[index].name = maskSuffix.map { "\(look.title) \($0)" } ?? look.title
+                    }
+                    if smartMaskSession.clickMaskEditing {
+                        setClickMaskEditing(false)
+                    }
+                    edit("Apply \(look.title) to \(settings.styleLayers[index].name)", scope: .styles, grade: settings)
+                    return
+                } else {
+                    if settings.styleLayers[index].styleKey != nil {
+                        settings.styleLayers[index].styleKey = nil
+                        edit("Clear Style on \(target.name)", scope: .styles, grade: settings)
+                    }
+                    return
+                }
+            }
+        }
         var settings = grade
         if let look {
             guard let key = styleToken(look) else { return }
@@ -1278,9 +1317,10 @@ final class Workspace: ObservableObject {
         let key = styleToken(preview.look)
         if preview.look != nil, key == nil { return }
         promoteLegacyStyle(in: &settings)
+        let maskedTargetID = (brushEditing || styleTileMaskedTargetLayer != nil) ? selectedStyleLayer : nil
         settings.styleLayers = StyleStackEditing.audition(
             key: key, name: preview.look?.title ?? "Original", previewID: preview.id,
-            brushTarget: brushEditing ? selectedStyleLayer : nil, in: settings.styleLayers)
+            brushTarget: maskedTargetID, in: settings.styleLayers)
     }
 
     var visibleStyles: [Cube] {

@@ -2,6 +2,11 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## v1.1.2 — 2026-12-07
+
+- **One-Click Object Style & Automatic Full-Clip Video Tracking** — Click Select Object in Style Library, click any moving object (such as the bee in the lavender example clip) to isolate and automatically track it across the entire video, then hover and click any style tile (like Mono) to style just that tracked object without wiping your layers. <!-- whats-new try:page:looks -->
+- **ROI-Zoomed SAM 2.1 & Appearance Re-Acquisition Tracker** — Tracks small, fast-moving objects across cluttered backgrounds and brief occlusions by combining Vision box tracking, O(1) foreground-vs-background colour appearance re-acquisition, and zoomed native-resolution SAM 2.1 keyframes.
+
 ## v1.1.1 — 2026-12-07
 
 - **Motion-Tracked Brush & Smart Brush Selection** — Track painted Style and Adjustment Brushes across moving video subjects with a zero-download native-resolution motion tracker, or scribble directly inside Click selection to snap SAM 2.1 masks to small and fast-moving objects. <!-- whats-new try:page:looks -->
