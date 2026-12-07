@@ -40,22 +40,55 @@ struct RetouchEditingTests {
         edited.retouch = [try spot()]
         let capture = try AutomationStep.capture(before: original, after: edited, title: "Add spot")
         let step = try #require(capture)
+        #expect(!step.requiresVideo)
         let encoded = try JSONEncoder().encode(AutomationWorkflow(name: "Retouch", steps: [step]))
         let workflow = try JSONDecoder().decode(AutomationWorkflow.self, from: encoded)
         #expect(workflow.version == 7)
         let prepared = try workflow.prepared(availableStyles: [:])
         #expect(try prepared.apply(to: original, isVideo: false).retouch == edited.retouch)
         #expect(try prepared.apply(to: edited, isVideo: false).retouch == edited.retouch)
+        #expect(try prepared.apply(to: original, isVideo: true).retouch == edited.retouch)
         var conflicting = original
         conflicting.retouch = [try spot()]
         #expect(throws: LuttyError.self) { try prepared.apply(to: conflicting, isVideo: false) }
-        #expect(throws: LuttyError.self) { try prepared.apply(to: original, isVideo: true) }
 
         var object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         object["version"] = 6
         let mislabeled = try JSONDecoder().decode(AutomationWorkflow.self,
                                                  from: JSONSerialization.data(withJSONObject: object))
         #expect(throws: LuttyError.self) { try mislabeled.validate() }
+    }
+
+    @Test func workflowReplaysTimedSpotsOnVideoRefusesStillsAndSkipsStillDonorCheckOnVideo() async throws {
+        let original = Grade()
+        var edited = original
+        let timedSpot = try RetouchSpot(
+            mode: .heal,
+            center: CGPoint(x: 0.4, y: 0.5),
+            radius: 0.04,
+            sourceOffset: CGPoint(x: 0.2, y: 0),
+            start: 0.25,
+            end: 1.5
+        )
+        edited.retouch = [timedSpot]
+        let step = try #require(try AutomationStep.capture(before: original, after: edited, title: "Add timed spot"))
+        #expect(step.requiresVideo)
+
+        let workflow = AutomationWorkflow(name: "Timed Spot", steps: [step])
+        #expect(workflow.version == 7)
+        #expect(workflow.requiresVideo)
+        let encoded = try JSONEncoder().encode(workflow)
+        let decoded = try JSONDecoder().decode(AutomationWorkflow.self, from: encoded)
+        let prepared = try decoded.prepared(availableStyles: [:])
+        #expect(prepared.requiresVideo)
+
+        #expect(try prepared.apply(to: original, isVideo: true).retouch == [timedSpot])
+        #expect(throws: LuttyError.self) { try prepared.apply(to: original, isVideo: false) }
+
+        // Video source replay skips still-only image-donor validation (does not attempt openStill).
+        let videoURL = URL(fileURLWithPath: "/videos/nonexistent-clip.mov")
+        let replayed = try await prepared.apply(to: original, source: videoURL, shotMatchCache: nil)
+        #expect(replayed.retouch == [timedSpot])
     }
 
     @Test func portablePictureRecipeLeavesTargetSpotsInPlace() throws {

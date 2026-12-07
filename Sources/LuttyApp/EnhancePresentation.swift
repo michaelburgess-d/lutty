@@ -14,7 +14,7 @@ struct EnhanceOutcomeLine: Identifiable, Equatable, Sendable {
 
 extension EnhanceStep {
     /// Unified en-GB step title across Enhance popover, chips, Settings, Batch, and History (`O-6`, `O-12`).
-    var displayTitle: String { title }
+    var displayTitle: String { displayName }
 
     /// Plain-language owner name opened by the chip's trailing arrow (`O-6`, `O-12`).
     var displayOwner: String { barOwner }
@@ -162,63 +162,25 @@ struct EnhancePresentation {
         declined: Set<EnhanceStep>,
         loudnessTarget: AudioEdits.LoudnessTarget
     ) -> [EnhanceOutcomeLine] {
-        let offered = EnhanceStep.offered(video: video)
-        let chosenSet = Set(chosenSteps)
-        let knownByStep: [EnhanceStep: EnhanceOutcome]
+        let known: [EnhanceOutcome]
         if let source {
             let options = Enhance.Options(
                 steps: chosenSteps,
                 declined: declined,
                 automaticLoudnessTarget: loudnessTarget
             )
-            let outcomes = Enhance.status(for: grade, source: source, options: options)
-            knownByStep = Dictionary(uniqueKeysWithValues: outcomes.map { ($0.step, $0) })
+            known = Enhance.status(for: grade, source: source, options: options)
         } else {
-            knownByStep = [:]
+            known = []
         }
-
-        let orderedSteps = offered
-
-        return orderedSteps.map { step in
-            let isOn = chosenSet.contains(step)
-            if !isOn {
-                let offCopy: String = switch step {
-                case .tone: "off: balances exposure, contrast, highlights and shadows. Turn on in Settings ›"
-                case .whiteBalance: "off: neutralises colour casts. Turn on in Settings ›"
-                case .vibrance: "off: lifts muted colours gently. Turn on in Settings ›"
-                case .clarity: "off: adds subtle local contrast and crispness. Turn on in Settings ›"
-                case .level: "off: straightens tilted horizons without auto-framing. Turn on in Settings ›"
-                case .audio: "off: normalises loudness to the export target. Turn on in Settings ›"
-                case .audioClean: "off: reduces background noise and low rumble. Turn on in Settings ›"
-                case .stabilise: "off: smooths camera shake. Turn on in Settings ›"
-                }
-                return EnhanceOutcomeLine(step: step, title: step.displayTitle, summary: offCopy, isEnabled: false)
-            }
-            if let known = knownByStep[step] {
-                let cleaned = known.summary
-                    .replacingOccurrences(of: "normalization", with: "normalisation")
-                    .replacingOccurrences(of: "Normalization", with: "Normalisation")
-                return EnhanceOutcomeLine(step: step, title: step.displayTitle, summary: cleaned, isEnabled: true)
-            }
-            let plannedCopy: String = switch step {
-            case .tone:
-                "balances exposure, contrast, highlights and shadows"
-            case .whiteBalance:
-                "neutralises colour casts with Warmth and Tint"
-            case .vibrance:
-                "lifts muted colours without oversaturating skin tones"
-            case .clarity:
-                "adds gentle adaptive clarity and detail"
-            case .level:
-                "straightens tilted horizons with minimal edge crop"
-            case .audio:
-                "normalise to \(loudnessTarget.title) \(Int(loudnessTarget.lufs)) LUFS (follows the export preset)"
-            case .audioClean:
-                "reduces background noise and filters rumble below 80 Hz"
-            case .stabilise:
-                "turns on smooth video stabilisation"
-            }
-            return EnhanceOutcomeLine(step: step, title: step.displayTitle, summary: plannedCopy, isEnabled: true)
+        return Enhance.planLines(
+            offered: EnhanceStep.offered(forVideo: video),
+            chosen: chosenSteps,
+            video: video,
+            loudnessTarget: loudnessTarget,
+            known: known
+        ).map { line in
+            EnhanceOutcomeLine(step: line.step, title: line.title, summary: line.summary, isEnabled: line.isEnabled)
         }
     }
 

@@ -567,7 +567,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             if audio != nil && isVideo { groups.insert(.audio) }
             if text != nil { groups.insert(.text) }
             if shotMatch != nil { groups.insert(.match) }
-            if (retouch != nil && !isVideo) || retouchOperations != nil { groups.insert(.retouch) }
+            if retouch != nil || retouchOperations != nil { groups.insert(.retouch) }
             return groups
         }
 
@@ -583,7 +583,6 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
 
         private func applying(to existing: Grade, mediaIsVideo: Bool?) -> Grade {
             let includeVideoOnly = mediaIsVideo ?? true
-            let includeStillOnly = !(mediaIsVideo ?? false)
             var grade = existing
             if let layers {
                 grade.look = creative?.style
@@ -599,7 +598,11 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             if let audio, includeVideoOnly { grade.audio = audio }
             if let text { grade.textOverlays = text }
             if let shotMatch { grade.shotMatch = shotMatch }
-            if let retouch, includeStillOnly { grade.retouch = retouch }
+            if let retouch {
+                grade.retouch = (mediaIsVideo == false)
+                    ? retouch.filter { !$0.isTimed }
+                    : retouch
+            }
             if let retouchOperations {
                 grade.retouchOperations = (mediaIsVideo == false)
                     ? retouchOperations.filter { !$0.isTimed }

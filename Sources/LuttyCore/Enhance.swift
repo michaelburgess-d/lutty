@@ -59,6 +59,9 @@ public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
         }
     }
 
+    /// Unified en-GB step title across Enhance popover, chips, Settings, Batch, History, and CLI (`O-6`, `O-12`).
+    public var displayName: String { title }
+
     /// Strictly disjoint `Grade` field names owned by this step.
     public var ownedFieldNames: [String] {
         switch self {
@@ -171,8 +174,8 @@ public struct EnhanceOutcome: Sendable {
     public let changed: [String]
     public let frameMode: AutoFrameMode?
 
-    fileprivate init(_ step: EnhanceStep, _ state: State, _ summary: String,
-                     changed: [String] = [], frameMode: AutoFrameMode? = nil) {
+    init(_ step: EnhanceStep, _ state: State, _ summary: String,
+         changed: [String] = [], frameMode: AutoFrameMode? = nil) {
         self.step = step
         self.state = state
         self.summary = summary
@@ -303,6 +306,112 @@ public enum Enhance {
                 }
             )
         }
+    }
+
+    /// One plain-English planned outcome line shared by the app's Enhance popover and `lutty-cli edit enhance` (`UX-028`).
+    public struct PlanLine: Identifiable, Equatable, Sendable {
+        public let step: EnhanceStep
+        public let title: String
+        public let summary: String
+        public let isEnabled: Bool
+        public var id: EnhanceStep { step }
+
+        public init(step: EnhanceStep, title: String, summary: String, isEnabled: Bool) {
+            self.step = step
+            self.title = title
+            self.summary = summary
+            self.isEnabled = isEnabled
+        }
+    }
+
+    /// Steps offered for a kind of media. Video-only steps never apply to a still.
+    public static func offeredSteps(video: Bool) -> [EnhanceStep] {
+        EnhanceStep.offered(forVideo: video)
+    }
+
+    /// Builds plain-English planned outcome lines shared by the Enhance popover and `lutty-cli edit enhance` (`UX-028`).
+    /// Lines follow canonical `EnhanceStep.allCases` order filtered by `offered` and media kind.
+    public static func planLines(
+        offered: [EnhanceStep]? = nil,
+        chosen: [EnhanceStep],
+        video: Bool,
+        loudnessTarget: AudioEdits.LoudnessTarget = .podcast,
+        known: [EnhanceOutcome] = []
+    ) -> [PlanLine] {
+        let baseOffered = offered ?? offeredSteps(video: video)
+        let offeredSet = Set(baseOffered.filter { video || !$0.isVideoOnly })
+        let chosenSet = Set(chosen)
+        let knownByStep = Dictionary(known.map { ($0.step, $0) }, uniquingKeysWith: { first, _ in first })
+        let orderedSteps = EnhanceStep.allCases.filter { offeredSet.contains($0) }
+
+        return orderedSteps.map { step in
+            guard chosenSet.contains(step) else {
+                return PlanLine(
+                    step: step,
+                    title: step.displayName,
+                    summary: offSummary(for: step),
+                    isEnabled: false
+                )
+            }
+            if let outcome = knownByStep[step] {
+                return PlanLine(
+                    step: step,
+                    title: step.displayName,
+                    summary: normaliseSummarySpelling(outcome.summary),
+                    isEnabled: true
+                )
+            }
+            return PlanLine(
+                step: step,
+                title: step.displayName,
+                summary: plannedSummary(for: step, video: video, loudnessTarget: loudnessTarget),
+                isEnabled: true
+            )
+        }
+    }
+
+    private static func offSummary(for step: EnhanceStep) -> String {
+        switch step {
+        case .tone: "off: balances exposure, contrast, highlights and shadows. Turn on in Settings ›"
+        case .whiteBalance: "off: neutralises colour casts. Turn on in Settings ›"
+        case .vibrance: "off: lifts muted colours gently. Turn on in Settings ›"
+        case .clarity: "off: adds subtle local contrast and crispness. Turn on in Settings ›"
+        case .level: "off: straightens tilted horizons without auto-framing. Turn on in Settings ›"
+        case .audio: "off: normalises loudness to the export target. Turn on in Settings ›"
+        case .audioClean: "off: reduces background noise and low rumble. Turn on in Settings ›"
+        case .stabilise: "off: smooths camera shake. Turn on in Settings ›"
+        }
+    }
+
+    private static func plannedSummary(
+        for step: EnhanceStep,
+        video: Bool,
+        loudnessTarget: AudioEdits.LoudnessTarget
+    ) -> String {
+        switch step {
+        case .tone:
+            "balances exposure, contrast, highlights and shadows"
+        case .whiteBalance:
+            "neutralises colour casts with Warmth and Tint"
+        case .vibrance:
+            "lifts muted colours without oversaturating skin tones"
+        case .clarity:
+            "adds gentle adaptive clarity and detail"
+        case .level:
+            "straightens tilted horizons with minimal edge crop"
+        case .audio:
+            "normalise to \(loudnessTarget.title) \(Int(loudnessTarget.lufs)) LUFS (follows the export preset)"
+        case .audioClean:
+            "reduces background noise and filters rumble below 80 Hz"
+        case .stabilise:
+            "turns on smooth video stabilisation"
+        }
+    }
+
+    private static func normaliseSummarySpelling(_ summary: String) -> String {
+        summary
+            .replacingOccurrences(of: "normalization", with: "normalisation")
+            .replacingOccurrences(of: "Normalization", with: "Normalisation")
     }
 
     /// Outcomes that can be determined from the edit alone. Steps that still need analysis are omitted.

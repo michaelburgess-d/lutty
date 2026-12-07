@@ -167,6 +167,17 @@ extension WorkspaceOperation {
             let original = state.decision(file)
             let grade = try original.grade(library: state.styleURLs)
             let options = Enhance.Options(steps: requested, declined: record.declined, styleAutoMethod: styleAutoMethod)
+            let isVideo = GradeEngine.isVideo(source)
+            let known = Enhance.status(for: grade, source: source, options: options)
+            let plan: [[String: Any]] = Enhance.planLines(
+                offered: Enhance.offeredSteps(video: isVideo),
+                chosen: requested,
+                video: isVideo,
+                loudnessTarget: options.automaticLoudnessTarget,
+                known: known
+            ).map {
+                ["step": $0.step.rawValue, "title": $0.title, "summary": $0.summary, "enabled": $0.isEnabled]
+            }
             let result = try await Enhance.run(grade, source: source, options: options, analyzers: analyzers)
             if unedited {
                 record.markAttempted(result.outcomes.map(\.step), revision: revision)
@@ -223,7 +234,7 @@ extension WorkspaceOperation {
             let reports: [[String: Any]] = result.outcomes.map {
                 ["step": $0.step.rawValue, "state": $0.state.rawValue, "summary": $0.summary, "changed": $0.changed]
             }
-            rows.append(["file": file, "steps": reports, "decision": try json(decision)])
+            rows.append(["file": file, "steps": reports, "plan": plan, "decision": try json(decision)])
         }
         try Task.checkCancellation()
         for (source, revision) in revisions where UnifyFileFingerprint.resolved(source) != revision {

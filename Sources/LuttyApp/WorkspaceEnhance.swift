@@ -9,7 +9,7 @@ import SwiftUI
 
 extension EnhanceStep {
     /// The chip and menu name. Prefixed so it cannot collide with members LuttyCore may add.
-    var barTitle: String { title }
+    var barTitle: String { displayName }
 
     var barSymbol: String {
         switch self {
@@ -227,6 +227,13 @@ extension Workspace {
             chips = EnhanceStep.allCases.compactMap { step in chips.first { $0.step == step } }
         }
         return chips
+    }
+
+    /// Whether the selected file's Normalise Loudness is currently on because an Enhance run in this session
+    /// enabled it and its Loudness step still matches what Enhance applied (`UX-028`). Session-only provenance:
+    /// Undo, toggling the Loudness chip off, hand-editing Normalise off, or relaunching clears it.
+    var enhanceEnabledLoudness: Bool {
+        grade.audio.normalizeLoudness && enhanceChips.contains { $0.step == .audio && $0.state == .applied }
     }
 
     /// Chips core Enhance can decide from the edit alone. Existing hand edits take precedence over an
