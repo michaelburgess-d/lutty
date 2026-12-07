@@ -147,7 +147,7 @@ enum LuttySectionRegistry {
     /// Every disclosure in an inspector, in panel order within each scope. A new `LuttyDisclosure` in an inspector
     /// is added here with the same id and level.
     static let entries: [LuttySectionEntry] = Array([
-        media, styles, touchUp, picture, audio, text, export, exportReel, exportComposite, record, recordStream, composite, unify, batch, generation, workflows, help, updates, settings,
+        media, styles, touchUp, picture, video, videoEffects, audio, text, export, exportReel, exportComposite, record, recordStream, composite, unify, batch, generation, workflows, help, updates, settings,
     ].joined())
 
     private static let media: [LuttySectionEntry] = [
@@ -162,7 +162,6 @@ enum LuttySectionRegistry {
         .section("media.selection", .page(.media)),
         .section("media.info", .page(.media)),
         .group("media.info.technical", .page(.media)),
-        .section("media.moments", .page(.media)),
         .section("media.examples", .page(.media)),
     ]
 
@@ -183,7 +182,6 @@ enum LuttySectionRegistry {
         .group("styles.controls.color", .page(.looks)),
         .group("styles.controls.rgb", .page(.looks)),
         .group("styles.controls.detail", .page(.looks)),
-        .group("styles.controls.motion", .page(.looks)),
         .group("styles.autoNotes", .page(.looks)),
         .group("styles.matchFineTune", .page(.looks)),
     ]
@@ -203,8 +201,23 @@ enum LuttySectionRegistry {
         .group("picture.crop.guides", .page(.picture)),
         .section("picture.perspective", .page(.picture)),
         .group("picture.perspective.lens", .page(.picture)),
-        .section("picture.stabilisation", .page(.picture)),
-        .group("picture.stabilisation.advanced", .page(.picture)),
+    ]
+
+    private static let video: [LuttySectionEntry] = [
+        .section("video.clip", .page(.video)),
+        .section("video.shot", .page(.video)),
+        .section("video.transitions", .page(.video)),
+        .section("video.shots", .page(.video)),
+        .section("media.moments", .page(.video)),
+    ]
+
+    private static let videoEffects: [LuttySectionEntry] = [
+        .section("video.fx", .page(.videoEffects)),
+        .section("video.motion", .page(.videoEffects)),
+        .section("picture.stabilisation", .page(.videoEffects)),
+        .group("picture.stabilisation.advanced", .page(.videoEffects)),
+        .group("styles.controls.motion", .page(.videoEffects)),
+        .section("video.frameProcessing", .page(.videoEffects)),
     ]
 
     private static let audio: [LuttySectionEntry] = [
@@ -487,6 +500,8 @@ enum LuttySectionRegistry {
         case .page(.looks): return ["styles.library"]
         case .page(.touchUp): return ["picture.retouch"]
         case .page(.picture): return ["picture.crop"]
+        case .page(.video): return ["video.clip"]
+        case .page(.videoEffects): return ["video.fx"]
         case .page(.audio): return ["audio.level"]
         case .page(.text): return ["text.presets"]
         case .page(.export): return ["export.presets"]

@@ -337,9 +337,12 @@ struct AudioCalibrationCache {
     private(set) var boundaryPlans: [CMPersistentTrackID: AudioEditing.BoundaryPlan] = [:]
     private var calibrated: [CMPersistentTrackID: (key: Key, result: Result)] = [:]
 
-    mutating func boundaries(for track: AVAssetTrack) async throws -> AudioEditing.BoundaryPlan {
+    mutating func boundaries(
+        for track: AVAssetTrack,
+        transitions: [ResolvedTransitionSpan] = []
+    ) async throws -> AudioEditing.BoundaryPlan {
         if let existing = boundaryPlans[track.trackID] { return existing }
-        let plan = try await AudioEditing.boundaryPlan(for: track)
+        let plan = try await AudioEditing.boundaryPlan(for: track, transitions: transitions)
         boundaryPlans[track.trackID] = plan
         return plan
     }

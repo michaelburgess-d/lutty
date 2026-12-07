@@ -233,6 +233,8 @@ public struct ShortcutContext: Equatable, Sendable {
             scopes.insert(.styles)
         case "picture", "touchup":
             scopes.insert(.picture)
+        case "video", "video-effects":
+            break
         case "audio":
             scopes.insert(.audio)
         case "text":

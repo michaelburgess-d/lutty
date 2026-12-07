@@ -85,7 +85,7 @@ def project_lifecycle(cli, root):
     assert edit_proj.is_dir() and Path(renamed_pkg["path"]).resolve() == edit_proj.resolve()
 
     tabs_before = _pcall(cli, edit_proj, "project", "tabs", "list")
-    assert "audio" in tabs_before["visibleTabs"] and "audio" in tabs_before["toggleableTabs"], tabs_before
+    assert "video" in tabs_before["visibleTabs"] and "audio" in tabs_before["visibleTabs"] and "video" in tabs_before["toggleableTabs"], tabs_before
 
     tabs_disabled = _pcall(cli, edit_proj, "project", "tabs", "set", "--disable", "audio", "--disable", "text")
     assert "audio" not in tabs_disabled["visibleTabs"] and "text" not in tabs_disabled["visibleTabs"], tabs_disabled

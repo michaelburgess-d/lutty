@@ -20,7 +20,7 @@ struct EditRecipe {
             self.fields = [:]
         } else {
             guard groups == nil else { throw CLIError.usage("--groups requires a portable edit recipe.") }
-            try Self.checkKeys(fields, allowed: ["look", "strength", "picture", "geometry", "stabilisation", "styleLayers", "textOverlays", "audio", "shotMatch"])
+            try Self.checkKeys(fields, allowed: ["look", "strength", "picture", "geometry", "stabilisation", "clipMotion", "videoFX", "styleLayers", "textOverlays", "audio", "shotMatch"])
             self.fields = fields
             portable = nil
         }
@@ -105,6 +105,7 @@ struct EditRecipe {
                 decision.look = edited.look
                 decision.styleLayers = edited.styleLayers
                 decision.strength = edited.strength
+                if isVideo { decision.videoFX = edited.videoFX }
             }
             if groups.contains(.crop) {
                 decision.crop = grade.crop == .original && grade.cropRectangle != nil ? "free" : edited.crop
@@ -121,7 +122,10 @@ struct EditRecipe {
             }
             if groups.contains(.picture) {
                 decision.picture = edited.picture
-                if isVideo { decision.stabilisation = edited.stabilisation }
+                if isVideo {
+                    decision.stabilisation = edited.stabilisation
+                    decision.clipMotion = edited.clipMotion
+                }
             }
             if groups.contains(.audio) { decision.audio = edited.audio }
             if groups.contains(.text) { decision.textOverlays = edited.textOverlays }
@@ -176,6 +180,42 @@ struct EditRecipe {
                 let updated = try Self.updatingStabilisation(input.stabilisation ?? StabilisationSettings(), with: stabilisation)
                 if isVideo {
                     result.stabilisation = updated.isDefault ? nil : updated
+                }
+            }
+        }
+        if let clipMotion = fields["clipMotion"] {
+            if clipMotion is NSNull {
+                if isVideo { result.clipMotion = nil }
+            } else {
+                guard clipMotion is [String: Any] else {
+                    throw CLIError.usage("Recipe clipMotion must be a JSON object or null.")
+                }
+                do {
+                    let encoded = try JSONSerialization.data(withJSONObject: clipMotion)
+                    let decoded = try JSONDecoder().decode(ClipMotion.self, from: encoded)
+                    if isVideo {
+                        result.clipMotion = (decoded.isNeutral && decoded.autoEdgeClamp) ? nil : decoded
+                    }
+                } catch {
+                    throw CLIError.usage("Invalid clipMotion in recipe: \(error.localizedDescription)")
+                }
+            }
+        }
+        if let videoFX = fields["videoFX"] {
+            if videoFX is NSNull {
+                if isVideo { result.videoFX = nil }
+            } else {
+                guard videoFX is [[String: Any]] else {
+                    throw CLIError.usage("Recipe videoFX must be an array or null.")
+                }
+                do {
+                    let encoded = try JSONSerialization.data(withJSONObject: videoFX)
+                    let decoded = try JSONDecoder().decode([VideoFXSpan].self, from: encoded)
+                    if isVideo {
+                        result.videoFX = decoded.isEmpty ? nil : decoded
+                    }
+                } catch {
+                    throw CLIError.usage("Invalid videoFX in recipe: \(error.localizedDescription)")
                 }
             }
         }
@@ -405,7 +445,16 @@ struct EditRecipe {
     }
 
     static func updatingOverlay(_ overlay: TextOverlay, with object: Any) throws -> TextOverlay {
-        let value = try updating(overlay, with: object, optional: ["background", "start", "end", "scaleX", "scaleY", "presetID"])
+        let value = try updating(
+            overlay,
+            with: object,
+            optional: [
+                "background", "start", "end", "scaleX", "scaleY", "presetID",
+                "backingStyle", "backingColor", "backingOpacity", "accentColor",
+                "strokeColor", "strokeWidth", "shadowOpacity",
+                "enterAnimation", "exitAnimation", "enterDuration", "exitDuration",
+            ]
+        )
         guard (value.scaleX.map(TextOverlay.canvasScaleRange.contains) ?? true),
               (value.scaleY.map(TextOverlay.canvasScaleRange.contains) ?? true) else {
             throw CLIError.usage("Text scaleX and scaleY must be between 0.125 and 8.")

@@ -120,8 +120,9 @@ final class CanvasView: MTKView {
             return
         }
         let point = textPoint(for: event)
+        let allowsDirectTextEdit = workspace.page == .text || workspace.isEditingTextOnCanvas
         if let hit = TextOverlayHitTest.topmost(at: point, in: hoverTextTargets),
-           workspace.page != .text || hit.overlay.id != workspace.selectedTextOverlay {
+           !allowsDirectTextEdit || hit.overlay.id != workspace.selectedTextOverlay {
             hoverDecoration.hoverOutline = hit.bounds
         } else {
             hoverDecoration.hoverOutline = nil
@@ -192,7 +193,8 @@ final class CanvasView: MTKView {
             super.mouseDown(with: event)
             return
         }
-        if (workspace.page == .text || event.clickCount == 2),
+        let allowsDirectTextEdit = workspace.page == .text || workspace.isEditingTextOnCanvas
+        if (allowsDirectTextEdit || event.clickCount == 2),
            textInteraction.begin(at: textPoint(for: event), clickCount: event.clickCount, workspace: workspace) {
             hoverDecoration.hoverOutline = nil
             window?.makeFirstResponder(self)
@@ -602,6 +604,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         let trackedDepthTime: Double?
         let overlays: [TextOverlay]
         let textTokenContext: TextTokenContext?
+        let clipMotion: ClipMotion
+        let videoFX: [VideoFXSpan]
+        let animatedTime: Double?
+        let transitionKey: String?
+        let clipDuration: Double?
         let fullResolution: Bool
         let viewing: ViewingTransform
         let highDynamicRange: Bool
@@ -829,6 +836,23 @@ final class Renderer: NSObject, MTKViewDelegate {
             ? workspace.retouchSession.activeOperation : nil
         let activeRetouchRevision = workspace.retouchSession.liveStrokeRevision
         let hasTimedRetouch = workspace.grade.retouchOperations.contains(where: \.isTimed)
+        let isAnimated = workspace.grade.hasAnimatedGrade
+        let activeTransition: TransitionFramePayload? = if workspace.isVideo,
+            !workspace.showingTimelineGap,
+            workspace.compareMode == nil,
+            workspace.grade.timeline.hasTransitions {
+            workspace.transitionMailbox.latest(
+                near: time ?? workspace.playhead,
+                tolerance: workspace.scrubbing ? 0.12 : 0.05
+            )
+        } else {
+            nil
+        }
+        let transitionKey: String? = activeTransition.map { payload in
+            let quantizedProgress = Int((payload.progress * 1000.0).rounded())
+            return "\(payload.incomingSectionID.uuidString)|\(payload.transition.kind.rawValue)|\(payload.transition.direction.rawValue)|\(quantizedProgress)"
+        }
+        let clipDuration: Double? = workspace.videoDuration > 0 ? workspace.videoDuration : nil
         // Reuse the render decision when neither its source nor its presentation changed.
         if !controlsChanged, !capture, let lastRender, lastRender.frame == workspace.frameRevision,
            lastRender.size == bounds.size, lastRender.backingScale == backingScale,
@@ -845,7 +869,8 @@ final class Renderer: NSObject, MTKViewDelegate {
            lastRender.depthOverlay == activeDepthOverlay,
            lastRender.interactiveDepth == interactiveDepthNow,
            lastRender.frameFXRevision == frameFXRevision,
-           (workspace.grade.textOverlays.isEmpty && !textHoverHost.hasActivePreview && !hasTrackedSmartMask && !hasTrackedDepthMap && !hasTimedRetouch) || lastOverlayTime == time { return }
+           lastRender.transitionKey == transitionKey,
+           (!isAnimated && workspace.grade.textOverlays.isEmpty && !textHoverHost.hasActivePreview && !hasTrackedSmartMask && !hasTrackedDepthMap && !hasTimedRetouch) || lastOverlayTime == time { return }
         controlsChanged = true
         var grade = workspace.grade
         if !workspace.isVideo {
@@ -956,7 +981,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 && !workspace.cinematicFocusOverlayActive && !(workspace.clickMaskOverlayActive && workspace.clickMaskEditing)
                 && !workspace.hasInteractiveObjectBoxes
                 && workspace.compareMode == nil && activeReferenceCompare == nil
-            if allowsTextInteraction, (workspace.page == .text || !interactiveOverlays.isEmpty),
+            let directTextEdit = workspace.page == .text || workspace.isEditingTextOnCanvas
+            if allowsTextInteraction, (directTextEdit || !interactiveOverlays.isEmpty),
                let source, let asset = workspace.selection {
                 let canvas: CGRect = if let exportSize {
                     CGRect(origin: .zero, size: exportSize)
@@ -969,7 +995,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                                                       transform: projected.transform,
                                                       selected: workspace.selectedTextOverlay,
                                                       tokenContext: tokenContext,
-                                                      showSelectionDecoration: workspace.page == .text)
+                                                      showSelectionDecoration: directTextEdit)
                     canvasView.hoverTextTargets = TextOverlayHitTest.targets(
                         for: interactiveOverlays,
                         canvas: canvas,
@@ -1040,6 +1066,11 @@ final class Renderer: NSObject, MTKViewDelegate {
                             interactiveDepth: interactiveDepth,
                             trackedDepthTime: hasTrackedDepthMap ? time : nil,
                             overlays: overlays, textTokenContext: tokenContext,
+                            clipMotion: grade.clipMotion,
+                            videoFX: grade.videoFX,
+                            animatedTime: isAnimated ? time : nil,
+                            transitionKey: transitionKey,
+                            clipDuration: clipDuration,
                             fullResolution: fullResolution,
                             viewing: effectiveViewing, highDynamicRange: compositeIsHDR, headroom: headroom,
                             anchor: anchor, backingScale: backingScale,
@@ -1120,6 +1151,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                                       sourceIsHDR: workspace.showingTimelineGap ? false : sourceIsHDR,
                                       skipSpatialNoiseReduction: skipSpatialDenoise)
         let frameCompare = key.referenceCompare
+        let transitionGeometry = workspace.videoGeometry
+        let transitionOrientation = workspace.orientation
         let version = renderVersion.withLock { $0 }
         let captureHandler: (@Sendable (CGImage?) -> Void)?
         if capture, source != nil {
@@ -1243,7 +1276,19 @@ final class Renderer: NSObject, MTKViewDelegate {
                         )
                         : nil
                 } else {
-                    let display = effectiveFrame.image(using: engine)
+                    let display: CIImage
+                    if effectiveFrame.exportPlan == nil {
+                        display = Self.renderStageImage(
+                            frame: effectiveFrame,
+                            transition: activeTransition,
+                            videoGeometry: transitionGeometry,
+                            orientation: transitionOrientation,
+                            clipDuration: clipDuration,
+                            using: engine
+                        )
+                    } else {
+                        display = effectiveFrame.image(using: engine)
+                    }
                     guard renderVersion.withLock({ $0.source == version.source }) else {
                         if trace != nil { profile?.record("viewer.discard", trace: trace, since: queuedAt, outcome: "source changed") }
                         discard()
@@ -1310,6 +1355,74 @@ final class Renderer: NSObject, MTKViewDelegate {
         controlsChanged = false
         lastRender = key
         lastSubmittedVersion = version
+    }
+
+    /// Renders a stage frame directly through `GradeEngine`, handling dual-branch live transitions
+    /// (`TransitionFramePayload`) and forwarding `clipDuration` for animated text / Video FX envelopes.
+    private nonisolated static func renderStageImage(
+        frame: ViewerRenderFrame,
+        transition: TransitionFramePayload?,
+        videoGeometry: VideoFrameGeometry?,
+        orientation: CGAffineTransform,
+        clipDuration: Double?,
+        using engine: GradeEngine
+    ) -> CIImage {
+        let graded: CIImage
+        if let payload = transition {
+            let input = frame.grade.input
+            let outgoingImage = videoGeometry.map { $0.present(payload.outgoingPixelBuffer, using: engine, input: input) }
+                ?? engine.videoFrame(payload.outgoingPixelBuffer, orientation: orientation, input: input)
+            let incomingImage = videoGeometry.map { $0.present(payload.incomingPixelBuffer, using: engine, input: input) }
+                ?? engine.videoFrame(payload.incomingPixelBuffer, orientation: orientation, input: input)
+            graded = engine.renderTransition(
+                outgoing: outgoingImage,
+                incoming: incomingImage,
+                outgoingOwner: payload.outgoingSectionID,
+                incomingOwner: payload.incomingSectionID,
+                outgoingSourceTime: frame.sourceTime,
+                incomingSourceTime: frame.sourceTime,
+                transition: payload.transition,
+                progress: payload.progress,
+                with: frame.grade,
+                at: frame.time ?? payload.editedTime,
+                includeText: true,
+                showFullCanvas: frame.showFullCanvas,
+                sourceScale: frame.sourceScale,
+                sourceIsHDR: frame.sourceIsHDR,
+                skipSpatialNoiseReduction: frame.skipSpatialNoiseReduction,
+                clipDuration: clipDuration
+            )
+        } else if let source = frame.source {
+            graded = engine.render(
+                source,
+                with: frame.grade,
+                at: frame.time,
+                showFullCanvas: frame.showFullCanvas,
+                sourceScale: frame.sourceScale,
+                pictureOwner: frame.pictureOwner,
+                maskOverlay: frame.maskOverlay,
+                sourceTime: frame.sourceTime,
+                depthOverlay: frame.depthOverlay,
+                interactiveDepth: frame.interactiveDepth,
+                sourceIsHDR: frame.sourceIsHDR,
+                skipSpatialNoiseReduction: frame.skipSpatialNoiseReduction,
+                clipDuration: clipDuration
+            )
+        } else {
+            return CIImage(color: .black).cropped(to: frame.bounds)
+        }
+        guard frame.usesLanczos,
+              let fit = PictureFit(extent: graded.extent, in: frame.bounds.size, zoom: frame.zoom, pan: frame.pan,
+                                   anchor: frame.pictureAnchor),
+              fit.scaleX < 1 || fit.scaleY < 1 else {
+            return engine.viewport(graded, size: frame.bounds.size, zoom: frame.zoom, pan: frame.pan,
+                                   anchor: frame.pictureAnchor)
+        }
+        let rasterBounds = CGRect(origin: .zero, size: fit.viewSize)
+        let scaled = PreviewMedia.downscale(graded, scaleX: fit.scaleX, scaleY: fit.scaleY,
+                                            targetSize: fit.frame.size)
+        let positioned = scaled.transformed(by: CGAffineTransform(translationX: fit.frame.minX, y: fit.frame.minY))
+        return positioned.composited(over: CIImage(color: .black).cropped(to: rasterBounds)).cropped(to: rasterBounds)
     }
 }
 

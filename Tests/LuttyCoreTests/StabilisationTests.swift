@@ -1246,17 +1246,17 @@ struct StabilisationTests {
         var enabled = before
         enabled.stabilisation = StabilisationSettings(enabled: true, mode: .smooth, strength: 0.6, maxZoom: 1.25)
         let enableChange = EditHistoryChange(media: clipURL, before: before, after: enabled)
-        #expect(enableChange.inferredScope == .picture)
+        #expect(enableChange.inferredScope == .timeline)
         #expect(enableChange.inferredLabel == "Enable Stabilisation")
-        let recordedEnable = history.record([enableChange], label: enableChange.inferredLabel, scope: .picture)
+        let recordedEnable = history.record([enableChange], label: enableChange.inferredLabel, scope: .timeline)
         #expect(recordedEnable)
 
         var adjusted = enabled
         adjusted.stabilisation.strength = 0.8
         let adjustChange = EditHistoryChange(media: clipURL, before: enabled, after: adjusted)
-        #expect(adjustChange.inferredScope == .picture)
+        #expect(adjustChange.inferredScope == .timeline)
         #expect(adjustChange.inferredLabel == "Adjust Stabilisation")
-        let recordedAdjust = history.record([adjustChange], label: adjustChange.inferredLabel, scope: .picture)
+        let recordedAdjust = history.record([adjustChange], label: adjustChange.inferredLabel, scope: .timeline)
         #expect(recordedAdjust)
 
         var disabled = adjusted
@@ -1265,7 +1265,7 @@ struct StabilisationTests {
         #expect(disableChange.inferredLabel == "Disable Stabilisation")
 
         let undoResult = history.perform(
-            .undo, scope: .picture,
+            .undo, scope: .timeline,
             current: { _ in adjusted },
             currentMark: { _ in .unmarked }
         )

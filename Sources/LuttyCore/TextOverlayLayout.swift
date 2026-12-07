@@ -37,6 +37,44 @@ public struct TextOverlayLayout: Sendable {
     public let canvas: CGRect
     private let naturalSize: CGSize
 
+    /// Shared geometry metrics for text backing containers (`.pill`, `.lowerThirdBar`, `.frosted`).
+    public static func backingMetrics(
+        for style: TextBackingStyle,
+        textRect: CGRect
+    ) -> (rect: CGRect, stripeWidth: CGFloat) {
+        guard style != .none, !textRect.isEmpty else {
+            return (textRect, 0)
+        }
+        let padX = max(6.0, textRect.height * 0.42)
+        let padY = max(3.0, textRect.height * 0.24)
+        switch style {
+        case .none:
+            return (textRect, 0)
+        case .pill:
+            let pillPadX = max(8.0, textRect.height * 0.56)
+            return (textRect.insetBy(dx: -pillPadX, dy: -padY), 0)
+        case .lowerThirdBar:
+            let stripeWidth = max(3.0, textRect.height * 0.16)
+            let leadingExtra = stripeWidth + max(4.0, textRect.height * 0.24)
+            let rect = CGRect(
+                x: textRect.minX - padX - leadingExtra,
+                y: textRect.minY - padY,
+                width: textRect.width + padX * 2.0 + leadingExtra,
+                height: textRect.height + padY * 2.0
+            )
+            return (rect, stripeWidth)
+        case .frosted:
+            return (textRect.insetBy(dx: -padX, dy: -padY), 0)
+        }
+    }
+
+    /// Expanded bounding box including `overlay.backingStyle` padding, clamped within `canvas`.
+    public func backingRect(for overlay: TextOverlay) -> CGRect {
+        let raw = Self.backingMetrics(for: overlay.backingStyle, textRect: rect).rect
+        let clipped = raw.intersection(canvas)
+        return clipped.isNull ? rect : clipped
+    }
+
     init(overlay: TextOverlay, canvas: CGRect, naturalSize: CGSize) {
         self.canvas = canvas
         self.naturalSize = naturalSize

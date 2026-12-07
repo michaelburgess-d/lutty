@@ -34,17 +34,22 @@ public struct TimelineTimeMap: Equatable, Sendable {
     public let sourceDuration: CMTime
     public let editedDuration: CMTime
     public let conformedFrameRate: FrameRate?
+    public let transitions: [ResolvedTransitionSpan]
 
     private let hasOverlaps: Bool
+    private let videoTransitions: [ResolvedTransitionSpan]
 
     public init(
         segments: [TimelineSegment],
         sourceDuration: CMTime,
-        conformedFrameRate: FrameRate? = nil
+        conformedFrameRate: FrameRate? = nil,
+        transitions: [ResolvedTransitionSpan] = []
     ) {
         self.segments = segments
         self.sourceDuration = sourceDuration
         self.conformedFrameRate = conformedFrameRate
+        self.transitions = transitions.sorted { $0.joinEditedTime < $1.joinEditedTime }
+        self.videoTransitions = self.transitions.filter { $0.effectiveDuration > 1e-6 }
 
         var maxEnd = CMTime.zero
         var previousEnd: CMTime?
@@ -71,6 +76,29 @@ public struct TimelineTimeMap: Equatable, Sendable {
         conformedFrameRate?.frameDuration
     }
 
+    /// Returns the active resolved video transition and normalized progress (`0...1`) at `editedTime`,
+    /// or `nil` if `editedTime` lies outside all `[join - d/2, join + d/2)` transition windows.
+    public func activeTransition(atEditedTime editedTime: Double) -> (resolved: ResolvedTransitionSpan, progress: Double)? {
+        guard editedTime.isFinite, !videoTransitions.isEmpty else { return nil }
+        for span in videoTransitions {
+            let start = span.windowStartEditedTime
+            let end = span.windowEndEditedTime
+            if editedTime < start { break }
+            if editedTime >= start && editedTime < end {
+                let raw = (editedTime - start) / span.effectiveDuration
+                let progress = min(1.0, max(0.0, raw.isFinite ? raw : 0.5))
+                return (span, progress)
+            }
+        }
+        return nil
+    }
+
+    /// Returns the active resolved video transition and normalized progress (`0...1`) at an edited `CMTime`.
+    public func activeTransition(atEditedTime editedTime: CMTime) -> (resolved: ResolvedTransitionSpan, progress: Double)? {
+        guard TimelineTimeMath.isTimelineTime(editedTime) else { return nil }
+        return activeTransition(atEditedTime: editedTime.seconds)
+    }
+
     /// Full branch evaluation at an edited time (0 branches in a gap or outside bounds,
     /// 1 normally, 2 across overlapping crossfade branches with weights summing to 1.0).
     public func samples(atEditedTime editedTime: CMTime) -> [TimelineTimeSample] {
@@ -79,6 +107,32 @@ public struct TimelineTimeMap: Equatable, Sendable {
               editedTime >= .zero,
               editedTime <= editedDuration else {
             return []
+        }
+
+        if let active = activeTransition(atEditedTime: editedTime),
+           let outgoing = segments.first(where: { $0.id == active.resolved.outgoingSectionID }),
+           let incoming = segments.first(where: { $0.id == active.resolved.incomingSectionID }),
+           outgoing.kind != .gap,
+           incoming.kind != .gap {
+            let outEval = Self.evaluateSourceTimeWithHandles(in: outgoing, at: editedTime, sourceDuration: sourceDuration)
+            let inEval = Self.evaluateSourceTimeWithHandles(in: incoming, at: editedTime, sourceDuration: sourceDuration)
+            let progress = active.progress
+            return [
+                TimelineTimeSample(
+                    segmentID: outgoing.id,
+                    kind: outgoing.kind,
+                    sourceTime: outEval.sourceTime,
+                    instantaneousRate: outEval.rate,
+                    weight: 1.0 - progress
+                ),
+                TimelineTimeSample(
+                    segmentID: incoming.id,
+                    kind: incoming.kind,
+                    sourceTime: inEval.sourceTime,
+                    instantaneousRate: inEval.rate,
+                    weight: progress
+                ),
+            ]
         }
 
         if !hasOverlaps {
@@ -358,6 +412,47 @@ public struct TimelineTimeMap: Equatable, Sendable {
     }
 
     // MARK: Segment Evaluation (Extension Hook for SpeedRamp)
+
+    private static func evaluateSourceTimeWithHandles(
+        in segment: TimelineSegment,
+        at editedTime: CMTime,
+        sourceDuration: CMTime
+    ) -> (sourceTime: CMTime, rate: Double) {
+        switch segment.kind {
+        case .gap:
+            return (.invalid, 0)
+        case .freeze:
+            return (segment.sourceStartTime, 0)
+        case .clip:
+            if editedTime >= segment.startTime && editedTime <= segment.endTime {
+                return evaluateSourceTime(in: segment, at: editedTime)
+            }
+            let maxSource = TimelineTimeMath.isTimelineTime(sourceDuration) ? sourceDuration : segment.sourceEndTime
+            if editedTime < segment.startTime {
+                let delta = segment.startTime - editedTime
+                let headRate = ResolvedTransitionSpan.incomingHeadPlaybackRate(for: segment)
+                let sourceDelta: CMTime
+                if segment.rationalRate == nil && segment.ramp == nil {
+                    sourceDelta = delta
+                } else {
+                    sourceDelta = TimelineEdits.roundedTime(delta.seconds * headRate)
+                }
+                let raw = segment.sourceStartTime - sourceDelta
+                return (min(max(.zero, raw), maxSource), headRate)
+            } else {
+                let delta = editedTime - segment.endTime
+                let tailRate = ResolvedTransitionSpan.outgoingTailPlaybackRate(for: segment)
+                let sourceDelta: CMTime
+                if segment.rationalRate == nil && segment.ramp == nil {
+                    sourceDelta = delta
+                } else {
+                    sourceDelta = TimelineEdits.roundedTime(delta.seconds * tailRate)
+                }
+                let raw = segment.sourceEndTime + sourceDelta
+                return (min(max(.zero, raw), maxSource), tailRate)
+            }
+        }
+    }
 
     private static func evaluateSourceTime(in segment: TimelineSegment,
                                            at editedTime: CMTime) -> (sourceTime: CMTime, rate: Double) {

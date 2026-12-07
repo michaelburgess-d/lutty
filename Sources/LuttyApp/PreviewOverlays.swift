@@ -272,6 +272,9 @@ extension Workspace {
         if cropEditing {
             return "Finish the crop first — Apply or Esc"
         }
+        if isEditingTextOnCanvas && page != .text {
+            return "Finish editing text first — Done or Esc"
+        }
         if retouchEditing && page == .touchUp && selection != nil {
             return "Finish retouching first — Done or Esc"
         }

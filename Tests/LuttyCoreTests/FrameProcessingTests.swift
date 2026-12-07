@@ -815,7 +815,7 @@ struct FrameProcessingTests {
     }
 
     @Test(.fastTest) func automationCaptureReplayAndLegacyDecodeForFrameFX() throws {
-        #expect(AutomationWorkflow.currentVersion == 18)
+        #expect(AutomationWorkflow.currentVersion == 19)
 
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()

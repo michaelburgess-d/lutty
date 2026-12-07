@@ -536,7 +536,7 @@ struct NLETimelineTests {
             #expect(videos[index].timeRange.end <= videos[index + 1].timeRange.start + 1e-9)
         }
         #expect(snapshot.transitions.count == videos.count - 1)
-        #expect(snapshot.transitions.allSatisfy { $0.kind == .cut && !$0.isEditable })
+        #expect(snapshot.transitions.allSatisfy { $0.kind == .cut && $0.isEditable })
 
         // Verify expected categories across activeEffectSummary (masks fold into their owning style layer badge)
         let categories = Set(snapshot.activeEffectSummary.map(\.category))

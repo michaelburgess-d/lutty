@@ -422,4 +422,115 @@ extension Workspace {
         lastCommandNotice = notice
         status = notice
     }
+
+    // MARK: - Cut-Boundary Transitions, Audio J/L Cuts, Clip Motion & Video FX (Plans 110 & 111)
+
+    /// Sets or updates a cut-boundary transition on `transition.incomingSectionID` via EditHistory & Automation.
+    func setTimelineTransition(_ transition: TimelineTransition) {
+        guard let url = selection, isVideo, sourceDuration > 0 else { return }
+        stopTransport()
+        var next = grade
+        next.timeline.setTransition(transition)
+        guard next.timeline != grade.timeline else { return }
+        let label = "Set \(transition.kind.displayName) Transition"
+        edit(label, scope: .timeline, grade: next)
+        selectedTransitionSectionID = transition.incomingSectionID
+        videoEditDrillTarget = .transition(transition.incomingSectionID)
+        transitionMailbox.clear()
+        reloadTimeline(url, at: playhead)
+        let notice = "\(transition.kind.displayName) applied — ⌘Z restores it."
+        lastCommandNotice = notice
+        status = notice
+    }
+
+    /// Removes any cut-boundary transition on `incomingSectionID` via EditHistory & Automation.
+    func clearTimelineTransition(forIncomingSectionID sectionID: UUID) {
+        guard let url = selection, isVideo, sourceDuration > 0 else { return }
+        guard grade.timeline.transition(forIncomingSectionID: sectionID) != nil else { return }
+        stopTransport()
+        var next = grade
+        next.timeline.clearTransition(forIncomingSectionID: sectionID)
+        edit("Remove Transition", scope: .timeline, grade: next)
+        transitionMailbox.clear()
+        reloadTimeline(url, at: playhead)
+        let notice = "Removed transition — ⌘Z restores it."
+        lastCommandNotice = notice
+        status = notice
+    }
+
+    /// Updates the audio J-Cut (negative) / L-Cut (positive) split offset at `incomingSectionID`.
+    func setTimelineAudioSplitOffset(_ offset: Double, forIncomingSectionID sectionID: UUID) {
+        guard let url = selection, isVideo, sourceDuration > 0 else { return }
+        let hadTransitions = grade.timeline.hasTransitions
+        var next = grade
+        next.timeline.setAudioSplitOffset(offset, forIncomingSectionID: sectionID)
+        guard next.timeline != grade.timeline else { return }
+        let label: String = if abs(offset) <= TimelineTransition.activeSplitThreshold {
+            "Reset Audio Split Offset"
+        } else if offset < 0 {
+            "Set J-Cut Audio Offset"
+        } else {
+            "Set L-Cut Audio Offset"
+        }
+        edit(label, scope: .timeline, grade: next)
+        if next.timeline.hasTransitions != hadTransitions {
+            stopTransport()
+            transitionMailbox.clear()
+            reloadTimeline(url, at: playhead)
+        } else {
+            refreshAudioMix()
+        }
+    }
+
+    /// Commits a `ClipMotion` update through EditHistory & Automation and redraws the viewer.
+    func setClipMotion(_ motion: ClipMotion, label: String = "Adjust Clip Motion") {
+        guard selection != nil, isVideo else { return }
+        guard grade.clipMotion != motion else { return }
+        var next = grade
+        next.clipMotion = motion
+        edit(label, scope: .timeline, grade: next)
+        requestViewerRedraw()
+    }
+
+    /// Applies a 1-click `ClipMotionPreset` as editable keyframes on the active clip.
+    func applyClipMotionPreset(_ preset: ClipMotionPreset) {
+        guard selection != nil, isVideo else { return }
+        let motion = ClipMotion.makePreset(preset, duration: max(0.1, duration), playhead: playhead)
+        let label = preset == .none ? "Reset Clip Motion" : "Apply \(preset.displayName)"
+        setClipMotion(motion, label: label)
+    }
+
+    /// Appends a creative `VideoFXSpan` to the current video clip via EditHistory & Automation.
+    func addVideoFXSpan(_ span: VideoFXSpan) {
+        guard selection != nil, isVideo else { return }
+        var next = grade
+        next.videoFX.append(span)
+        edit("Add \(span.kind.displayName)", scope: .timeline, grade: next)
+        selectedVideoFXID = span.id
+        requestViewerRedraw()
+    }
+
+    /// Updates an existing `VideoFXSpan` by ID via EditHistory & Automation.
+    func updateVideoFXSpan(_ span: VideoFXSpan, label: String? = nil) {
+        guard selection != nil, isVideo,
+              let index = grade.videoFX.firstIndex(where: { $0.id == span.id }) else { return }
+        guard grade.videoFX[index] != span else { return }
+        var next = grade
+        next.videoFX[index] = span
+        edit(label ?? "Adjust \(span.kind.displayName)", scope: .timeline, grade: next)
+        requestViewerRedraw()
+    }
+
+    /// Removes a `VideoFXSpan` by ID via EditHistory & Automation.
+    func removeVideoFXSpan(id: UUID) {
+        guard selection != nil, isVideo,
+              let existing = grade.videoFX.first(where: { $0.id == id }) else { return }
+        var next = grade
+        next.videoFX.removeAll { $0.id == id }
+        if selectedVideoFXID == id {
+            selectedVideoFXID = next.videoFX.first?.id
+        }
+        edit("Remove \(existing.kind.displayName)", scope: .timeline, grade: next)
+        requestViewerRedraw()
+    }
 }

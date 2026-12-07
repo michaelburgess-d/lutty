@@ -64,6 +64,8 @@ enum LuttyTheme {
         case .looks: rgb(0xB599DB)      // TabStyles.svg lavender
         case .touchUp: rgb(0x81ABAA)    // TabPicture.svg sea-glass teal
         case .picture: rgb(0x81ABAA)    // TabPicture.svg sea-glass teal
+        case .video: rgb(0x8AC4CE)      // Video aqua-cyan
+        case .videoEffects: rgb(0x8AC4CE)
         case .audio: rgb(0x8AC4CE)      // TabAudio.svg aqua-cyan
         case .text: rgb(0xAF9D7F)       // TabText.svg warm parchment
         case .record: rgb(0xD98282)     // Record muted coral-rose

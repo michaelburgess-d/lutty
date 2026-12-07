@@ -166,6 +166,18 @@ public struct EditHistoryChange: Sendable {
                 return after.stabilisation.enabled ? "Enable Stabilisation" : "Disable Stabilisation"
             }
             return "Adjust Stabilisation"
+        case .clipMotion:
+            if after.clipMotion.isNeutral { return "Reset Clip Motion" }
+            if after.clipMotion.preset != before.clipMotion.preset, after.clipMotion.preset != .none {
+                return "Apply \(after.clipMotion.preset.displayName)"
+            }
+            return "Adjust Clip Motion"
+        case .videoFX:
+            if after.videoFX.count > before.videoFX.count, let added = after.videoFX.last {
+                return "Add \(added.kind.displayName)"
+            }
+            if after.videoFX.count < before.videoFX.count { return "Remove Video FX" }
+            return "Adjust Video FX"
         case .timeline: return "Edit Timeline"
         case .reelCover:
             if after.reelCover == nil { return "Clear Reel Cover" }
@@ -769,8 +781,8 @@ private struct MediaPatch: Sendable {
         return deltas.contains { ours in
             other.deltas.contains { theirs in
                 ours.field == theirs.field ||
-                    (ours.field == .timeline && (theirs.changesTimedText || theirs.field == .shotGrades)) ||
-                    (theirs.field == .timeline && (ours.changesTimedText || ours.field == .shotGrades))
+                    (ours.field == .timeline && (theirs.changesTimedText || theirs.changesTimedVideoFX || theirs.changesMotionKeyframes || theirs.field == .shotGrades)) ||
+                    (theirs.field == .timeline && (ours.changesTimedText || ours.changesTimedVideoFX || ours.changesMotionKeyframes || ours.field == .shotGrades))
             }
         }
     }
@@ -810,18 +822,29 @@ private struct FieldDelta: Sendable {
         guard case .text(let before) = before, case .text(let after) = after else { return false }
         return before.filter { $0.start != nil || $0.end != nil } != after.filter { $0.start != nil || $0.end != nil }
     }
+
+    var changesTimedVideoFX: Bool {
+        guard case .videoFX(let before) = before, case .videoFX(let after) = after else { return false }
+        return before.filter { $0.startTime != nil || $0.endTime != nil } != after.filter { $0.startTime != nil || $0.endTime != nil }
+    }
+
+    var changesMotionKeyframes: Bool {
+        guard case .clipMotion(let before) = before, case .clipMotion(let after) = after else { return false }
+        return before.hasKeyframes || after.hasKeyframes
+    }
 }
 
 private enum Field: CaseIterable, Sendable {
-    case input, auto, autoBias, match, styles, picture, shotGrades, retouch, crop, stabilisation, text, timeline, audio, reelCover
+    case input, auto, autoBias, match, styles, picture, shotGrades, retouch, crop, stabilisation, clipMotion, videoFX, text, timeline, audio, reelCover
 
     var scope: EditScope {
         switch self {
-        // Style Controls (the tone and colour sliders) live on the Styles tab; crop, geometry and stabilisation stay on Picture.
+        // Style Controls (the tone and colour sliders) live on the Styles tab; crop and retouch stay on Picture;
+        // video timing, stabilisation, clip motion and video FX map to the Video tab via `.timeline`.
         case .input, .auto, .autoBias, .match, .styles, .picture, .shotGrades: .styles
-        case .crop, .retouch, .stabilisation: .picture
+        case .crop, .retouch: .picture
         case .text: .text
-        case .timeline, .reelCover: .timeline
+        case .stabilisation, .clipMotion, .videoFX, .timeline, .reelCover: .timeline
         case .audio: .audio
         }
     }
@@ -838,6 +861,8 @@ private enum Field: CaseIterable, Sendable {
         case .retouch: return .retouch(grade.retouch, grade.retouchOperations)
         case .crop: return .crop(grade.crop, grade.cropRectangle, grade.customCropRatio, grade.cropVariants, grade.geometry.normalized)
         case .stabilisation: return .stabilisation(grade.stabilisation)
+        case .clipMotion: return .clipMotion(grade.clipMotion)
+        case .videoFX: return .videoFX(grade.videoFX)
         case .text: return .text(grade.textOverlays)
         case .audio: return .audio(grade.audio)
         case .timeline:
@@ -860,6 +885,8 @@ private enum Value: Sendable, Equatable {
     case retouch([RetouchSpot], [RetouchOperation])
     case crop(FrameCrop, CGRect?, Double?, [String: CGRect], PictureGeometry)
     case stabilisation(StabilisationSettings)
+    case clipMotion(ClipMotion)
+    case videoFX([VideoFXSpan])
     case text([TextOverlay])
     case timeline(TimelineEdits)
     case audio(AudioEdits)
@@ -885,6 +912,8 @@ private enum Value: Sendable, Equatable {
         case let (.retouch(a, opsA), .retouch(b, opsB)): a == b && opsA == opsB
         case let (.crop(a, x, r, v, i), .crop(b, y, s, w, j)): a == b && x == y && r == s && v == w && i == j
         case let (.stabilisation(a), .stabilisation(b)): a == b
+        case let (.clipMotion(a), .clipMotion(b)): a == b
+        case let (.videoFX(a), .videoFX(b)): a == b
         case let (.text(a), .text(b)): a == b
         case let (.timeline(a), .timeline(b)): a == b
         case let (.audio(a), .audio(b)): a == b
@@ -928,6 +957,8 @@ private enum Value: Sendable, Equatable {
         case .stabilisation(let settings):
             grade.stabilisation = settings
             grade.stabilisationSolution = nil
+        case .clipMotion(let motion): grade.clipMotion = motion
+        case .videoFX(let spans): grade.videoFX = spans
         case .text(let overlays): grade.textOverlays = overlays
         case .audio(let edits): grade.audio = edits
         case .timeline(var timeline):

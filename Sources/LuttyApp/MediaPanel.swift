@@ -114,7 +114,6 @@ struct MediaPanel: View {
         if workspace.selection != nil {
             MediaInfoSection(workspace: workspace)
         }
-        MomentsInspectorSection(workspace: workspace, moments: moments)
         examplesSection
     }
 

@@ -91,6 +91,8 @@ extension Workspace {
         audioEngines = nil
         audioPlaybackSession = nil
         audioPlaybackItem = nil
+        audioPlaybackTransitions = []
+        transitionMailbox.clear()
         retimedCarrier = nil
         audioWaveform = nil
         audioChannelCount = 0
@@ -175,9 +177,20 @@ extension Workspace {
             ? loudnessAnalysis.flatMap { $0.matches(source, edits: edits) ? $0 : nil }
             : nil
 
+        let resolvedTransitions: [ResolvedTransitionSpan] = if sourceDurationTime.isNumeric, sourceDurationTime > .zero {
+            grade.timeline.resolvedTransitions(
+                segments: snappedShotSegments ?? timelineSegments,
+                sourceDuration: sourceDurationTime
+            )
+        } else {
+            grade.timeline.resolvedTransitions(sourceDuration: sourceDuration)
+        }
+
         // RNNoise and Apple Sound Isolation set the chain's latency, so turning one on for the
-        // first time builds a new session instead of updating this one in place.
-        let currentSession = audioPlaybackItem === item ? audioPlaybackSession : nil
+        // first time builds a new session instead of updating this one in place. Changing cut
+        // transitions or J/L split offsets also rebuilds the tap's boundary crossfade plan.
+        let transitionsMatch = audioPlaybackTransitions == resolvedTransitions
+        let currentSession = (audioPlaybackItem === item && transitionsMatch) ? audioPlaybackSession : nil
         let existingSession = currentSession?.update(edits: edits, analysis: cachedAnalysis) == true ? currentSession : nil
         let needsAnalysis = edits.normalizeLoudness && !edits.silencesTrack && cachedAnalysis == nil
         guard existingSession == nil || needsAnalysis else { return }
@@ -196,12 +209,18 @@ extension Workspace {
                         try await carrier.replacingAudio(edits: initialEdits, analysis: cachedAnalysis,
                                                          startingAt: queuedSeek?.time ?? activeSeek ?? item.currentTime())
                     } else {
-                        try await AudioEditing.playbackSession(for: source, edits: initialEdits, analysis: cachedAnalysis)
+                        try await AudioEditing.playbackSession(
+                            for: item.asset,
+                            edits: initialEdits,
+                            analysis: cachedAnalysis,
+                            transitions: resolvedTransitions
+                        )
                     }
                     guard !Task.isCancelled, player.currentItem === item else { return }
                     if carrier == nil || built != nil { item.audioMix = built?.mix }
                     audioPlaybackItem = item
                     audioPlaybackSession = built?.session
+                    audioPlaybackTransitions = resolvedTransitions
                     guard let built else { return }
                     session = built.session
                     reportAudioPreviewIssue(of: session, item: item)
@@ -351,6 +370,7 @@ extension Workspace {
             self.endObservation = nil
         }
         itemStatusObservation = nil
+        transitionMailbox.clear()
         player.replaceCurrentItem(with: nil)
         videoOutput = nil
         lastPixels = nil

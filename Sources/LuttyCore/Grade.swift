@@ -210,6 +210,10 @@ public struct Grade: Sendable {
     public var stabilisation = StabilisationSettings()
     /// Runtime-only solved stabilisation warps; never persisted, not in undo history, never recorded by Automation.
     public var stabilisationSolution: StabilisationSolution? = nil
+    /// Keyframed clip transform motion (Ken Burns, Punch-In, Follow Subject, Plan 111).
+    public var clipMotion = ClipMotion()
+    /// Time-ranged creative video effects spans (Plan 111).
+    public var videoFX: [VideoFXSpan] = []
     public var picture = PictureAdjustments()
     public var retouch: [RetouchSpot] = [] {
         didSet {
@@ -307,6 +311,17 @@ public struct Grade: Sendable {
     /// The scene level the rendering takes to display white before any gain.
     var sceneWhite: Float { input == .cameraRaw ? SceneRendering.rawWhite : SceneRendering.defaultWhite }
 
+    /// True when this grade produces time-varying pixels across playback frames (motion keyframes,
+    /// active video FX, animated text, time-ranged style layers, cut transitions, or depth focus racks).
+    public var hasAnimatedGrade: Bool {
+        !clipMotion.isNeutral
+            || videoFX.contains(where: \.enabled)
+            || textOverlays.hasAnimation
+            || styleLayers.contains(where: { $0.enabled && $0.isTimeRanged })
+            || timeline.hasTransitions
+            || (picture.depth?.blur.keyframes.isEmpty == false)
+    }
+
     /// Resolves the active per-frame stabilisation warp at `sourceTime` in `sourceExtent` coordinates.
     public func stabilisationWarp(
         atSourceTime sourceTime: CMTime?,
@@ -402,13 +417,15 @@ public struct GradeEngine: Sendable {
                        sourceTime: CMTime? = nil,
                        depthOverlay: DepthOverlay? = nil, interactiveDepth: Bool = false,
                        sourceIsHDR: Bool = false,
-                       skipSpatialNoiseReduction: Bool = false) -> CIImage {
+                       skipSpatialNoiseReduction: Bool = false,
+                       clipDuration: Double? = nil) -> CIImage {
         let rendered = renderPicture(image, with: grade, at: time, showFullCanvas: showFullCanvas,
                                      sourceScale: sourceScale, pictureOwner: pictureOwner,
                                      maskOverlay: maskOverlay, sourceTime: sourceTime,
                                      depthOverlay: depthOverlay, interactiveDepth: interactiveDepth,
                                      sourceIsHDR: sourceIsHDR,
-                                     skipSpatialNoiseReduction: skipSpatialNoiseReduction)
+                                     skipSpatialNoiseReduction: skipSpatialNoiseReduction,
+                                     clipDuration: clipDuration)
         let result = rendered.applyingGrain(at: time)
         guard includeText, !grade.textOverlays.isEmpty else { return result }
         if let frame = rendered.textFrame {
@@ -416,10 +433,69 @@ public struct GradeEngine: Sendable {
             // Lay the text out on a clear frame and composite it once, so a translucent picture inside the
             // frame is not composited over itself.
             let text = compositeText(over: CIImage(color: .clear).cropped(to: frame), overlays: grade.textOverlays,
-                                     at: time, context: grade.textTokenContext)
+                                     at: time, context: grade.textTokenContext, clipDuration: clipDuration)
             return text.composited(over: result)
         }
-        return compositeText(over: result, overlays: grade.textOverlays, at: time, context: grade.textTokenContext)
+        return compositeText(over: result, overlays: grade.textOverlays, at: time,
+                             context: grade.textTokenContext, clipDuration: clipDuration)
+    }
+
+    /// Renders a live cut-boundary transition between two source frames (`outgoing` and `incoming`), grading
+    /// each side with its respective `pictureOwner` and `sourceTime`, blending in extended linear light via
+    /// `TransitionCompositor`, applying film grain once post-transition, and compositing text overlays on top.
+    public func renderTransition(
+        outgoing: CIImage,
+        incoming: CIImage,
+        outgoingOwner: UUID?,
+        incomingOwner: UUID?,
+        outgoingSourceTime: CMTime?,
+        incomingSourceTime: CMTime?,
+        transition: TimelineTransition,
+        progress: Double,
+        with grade: Grade,
+        at time: Double,
+        includeText: Bool = true,
+        showFullCanvas: Bool = false,
+        sourceScale: CGFloat = 1,
+        sourceIsHDR: Bool = false,
+        skipSpatialNoiseReduction: Bool = false,
+        clipDuration: Double? = nil
+    ) -> CIImage {
+        let renderedA = renderPicture(
+            outgoing, with: grade, at: time, showFullCanvas: showFullCanvas,
+            sourceScale: sourceScale, pictureOwner: outgoingOwner,
+            sourceTime: outgoingSourceTime, sourceIsHDR: sourceIsHDR,
+            skipSpatialNoiseReduction: skipSpatialNoiseReduction,
+            clipDuration: clipDuration
+        )
+        let renderedB = renderPicture(
+            incoming, with: grade, at: time, showFullCanvas: showFullCanvas,
+            sourceScale: sourceScale, pictureOwner: incomingOwner,
+            sourceTime: incomingSourceTime, sourceIsHDR: sourceIsHDR,
+            skipSpatialNoiseReduction: skipSpatialNoiseReduction,
+            clipDuration: clipDuration
+        )
+        let canvasExtent = renderedA.picture.extent
+        var blended = TransitionCompositor.composite(
+            outgoing: renderedA.picture,
+            incoming: renderedB.picture,
+            transition: transition,
+            progress: progress,
+            canvasExtent: canvasExtent
+        )
+        let grainAmount = progress < 0.5 ? renderedA.grain : (renderedB.grain ?? renderedA.grain)
+        if let grainAmount {
+            blended = StyleTexture.applyGrain(to: blended, amount: grainAmount, reference: canvasExtent, at: time)
+        }
+        guard includeText, !grade.textOverlays.isEmpty else { return blended }
+        if let frame = renderedA.textFrame {
+            guard !frame.isNull, !frame.isEmpty else { return blended }
+            let text = compositeText(over: CIImage(color: .clear).cropped(to: frame), overlays: grade.textOverlays,
+                                     at: time, context: grade.textTokenContext, clipDuration: clipDuration)
+            return text.composited(over: blended)
+        }
+        return compositeText(over: blended, overlays: grade.textOverlays, at: time,
+                             context: grade.textTokenContext, clipDuration: clipDuration)
     }
 
     private struct PreStyleStageResult {
@@ -642,7 +718,8 @@ public struct GradeEngine: Sendable {
                        sourceTime: CMTime? = nil,
                        depthOverlay: DepthOverlay? = nil, interactiveDepth: Bool = false,
                        sourceIsHDR: Bool = false,
-                       skipSpatialNoiseReduction: Bool = false) -> RenderedPicture {
+                       skipSpatialNoiseReduction: Bool = false,
+                       clipDuration: Double? = nil) -> RenderedPicture {
         let resolve: (String) -> Cube? = { key in sourceGrade.layerStyles[key] ?? StockLook.namedLayerStyles[key] }
         let coverageMemo = StyleCoverageMemo()
         let stage = renderPreStyleStage(
@@ -715,17 +792,33 @@ public struct GradeEngine: Sendable {
             atSourceTime: resolvedSourceTime,
             sourceExtent: result.extent
         )
-        if !stabilisationWarp.isIdentity {
+        let evalTime = (time?.isFinite == true) ? (time ?? 0) : 0
+        let baseMotion = grade.clipMotion.isNeutral ? ClipMotionSample.identity : grade.clipMotion.sample(at: evalTime)
+        let fxMotion = grade.videoFX.isEmpty
+            ? ClipMotionSample.identity
+            : VideoFXSpan.combinedTransformOffset(spans: grade.videoFX, at: evalTime, clipDuration: clipDuration)
+        let combinedMotion = baseMotion.combining(fxMotion)
+        if !stabilisationWarp.isIdentity || !combinedMotion.isIdentity {
             let stack = FrameTransformStack(
                 sourceExtent: result.extent,
                 stabilisation: stabilisationWarp,
                 pictureTransform: framing,
-                cropBounds: crop
+                cropBounds: crop,
+                clipMotion: combinedMotion.isIdentity ? nil : combinedMotion
             )
-            result = stack.warpSourceImage(result, cropToOutput: true)
+            result = stack.warpSourceImage(result, cropToOutput: true, applyOpacity: true)
             grain = grain.map { stack.warpSourceImage($0, cropToOutput: true) }
-            // Vignette applies after geometry and crop so it is centred on the delivered frame.
+            // Vignette and post-crop Video FX apply after geometry and crop so they centre on the delivered frame.
             result = applyVignette(result, amount: grade.picture.vignette)
+            if !grade.videoFX.isEmpty {
+                result = VideoFXRenderer.apply(
+                    spans: grade.videoFX,
+                    to: result,
+                    at: evalTime,
+                    clipDuration: clipDuration,
+                    canvasExtent: result.extent
+                )
+            }
             let textFrame = showFullCanvas && grade.cropRectangle != nil
                 ? delivered.offsetBy(dx: -crop.minX, dy: -crop.minY).intersection(result.extent) : nil
             return RenderedPicture(picture: result, grain: grain, textFrame: textFrame)
@@ -736,8 +829,17 @@ public struct GradeEngine: Sendable {
         }
         let toOrigin = CGAffineTransform(translationX: -crop.minX, y: -crop.minY)
         result = result.cropped(to: crop).transformed(by: toOrigin)
-        // Vignette applies after geometry and crop so it is centred on the delivered frame.
+        // Vignette and post-crop Video FX apply after geometry and crop so they centre on the delivered frame.
         result = applyVignette(result, amount: grade.picture.vignette)
+        if !grade.videoFX.isEmpty {
+            result = VideoFXRenderer.apply(
+                spans: grade.videoFX,
+                to: result,
+                at: evalTime,
+                clipDuration: clipDuration,
+                canvasExtent: result.extent
+            )
+        }
         // While the whole canvas is shown for editing, text is laid out in the frame it will be delivered in, so it
         // does not jump when the crop is applied.
         let textFrame = showFullCanvas && grade.cropRectangle != nil

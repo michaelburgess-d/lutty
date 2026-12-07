@@ -439,6 +439,8 @@ struct LuttyCLI {
         "depth analyze",
         "depth export",
         "timeline inspect",
+        "motion show",
+        "fx list",
         "history list",
         "notes get",
         "audio profile",

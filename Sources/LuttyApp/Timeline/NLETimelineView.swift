@@ -32,6 +32,8 @@ enum NLETimelinePalette {
         case .moment: LuttyTheme.accent
         case .beat: .mint
         case .focusKeyframe: .cyan
+        case .fxSpan: LuttyTheme.warning
+        case .motionKeyframe: LuttyTheme.accent
         }
     }
 }

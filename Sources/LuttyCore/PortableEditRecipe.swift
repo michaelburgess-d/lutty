@@ -66,7 +66,9 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
     /// Version 7 adds optional video stabilisation settings under Picture.
     /// Version 8 adds Depth Effects (Lens Blur & Atmospheric Haze) and Depth Masks.
     /// Version 9 adds optional Retouch spots and brush/patch operations under the `.retouch` group.
-    /// Version 10 adds optional Source Profile settings (Input Profile, Log Rendering, Technical Look LUT) under `.source`.
+    /// Version 10 adds optional Clip Motion keyframes, creative Video FX spans, time-ranged Style Layers,
+    /// styled/animated Text overlay properties, and optional Source Profile settings (Input Profile, Log Rendering,
+    /// Technical Look LUT) under `.source`.
     /// New recipes use the oldest format that can represent their edits.
     public static let currentVersion = 10
     package static let defaultCopyGroups: Set<RecipeGroup> = [.styles, .picture, .auto, .match]
@@ -79,6 +81,10 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
     private var picture: PictureAdjustments?
     /// Video stabilisation settings (version 7, Picture group). Raw motion tracks are never persisted.
     private var stabilisation: StabilisationSettings?
+    /// Keyframed clip motion (version 10, Picture group). Omitted when neutral.
+    private var clipMotion: ClipMotion?
+    /// Creative video FX spans (version 10, Styles group). Omitted when empty.
+    private var videoFX: [VideoFXSpan]?
     private var crop: Crop?
     private var auto: AutoMode?
     private var autoBias: AutoBiasChange?
@@ -104,7 +110,7 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
     private var lutDependencies: [String: [String: String]]?
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, version, styleLayers, picture, stabilisation, crop, auto, autoBias, audio, text, shotMatch
+        case id, name, version, styleLayers, picture, stabilisation, clipMotion, videoFX, crop, auto, autoBias, audio, text, shotMatch
         case retouch, retouchOperations, source
         case copiedEdits, references, look, lutDependencies
     }
@@ -117,6 +123,8 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
         styleLayers = try fields.decodeIfPresent([StyleLayerDecision].self, forKey: .styleLayers)
         picture = try fields.decodeIfPresent(PictureAdjustments.self, forKey: .picture)
         stabilisation = try fields.decodeIfPresent(StabilisationSettings.self, forKey: .stabilisation)
+        clipMotion = try fields.decodeIfPresent(ClipMotion.self, forKey: .clipMotion)
+        videoFX = try fields.decodeIfPresent([VideoFXSpan].self, forKey: .videoFX)
         crop = try fields.decodeIfPresent(Crop.self, forKey: .crop)
         auto = try fields.decodeIfPresent(AutoMode.self, forKey: .auto)
         autoBias = try AutoBiasChange(from: fields, forKey: .autoBias)
@@ -137,7 +145,7 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
         look = try fields.decodeIfPresent(CreativeSlot.self, forKey: .look)
         lutDependencies = try fields.decodeIfPresent([String: [String: String]].self, forKey: .lutDependencies)
         // A newer envelope without its newer features can still be written in an older format.
-        if version == 10 && source == nil {
+        if version == 10 && source == nil && !usesV10VideoFXOrMotion {
             version = 9
         }
         if version == 9 && retouch == nil && retouchOperations == nil {
@@ -213,6 +221,13 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
         picture?.hasDepthEffects == true ||
             picture?.depth != nil ||
             styleLayers?.contains(where: { $0.smartMask?.kind == .depth }) == true
+    }
+
+    private var usesV10VideoFXOrMotion: Bool {
+        (clipMotion?.isNeutral == false)
+            || (videoFX?.isEmpty == false)
+            || (styleLayers?.contains(where: { $0.isTimeRanged || $0.blendMode != .normal }) == true)
+            || (text?.contains(where: { $0.hasAnimation || $0.backingStyle != .none || $0.strokeWidth > 0 || $0.shadowOpacity > 0 }) == true)
     }
 
     public var hasPointFocusDepth: Bool {
@@ -315,6 +330,9 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
         if groups.contains(.text) {
             try Self.validateText(grade.textOverlays)
             text = grade.textOverlays
+            if grade.textOverlays.contains(where: { $0.hasAnimation || $0.backingStyle != .none || $0.strokeWidth > 0 || $0.shadowOpacity > 0 }) {
+                version = max(version, 10)
+            }
         }
         if text != nil || copiedEdits != nil { version = max(version, 3) }
         if groups.contains(.picture) {
@@ -329,6 +347,10 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
                 }
                 stabilisation = grade.stabilisation
                 version = max(version, 7)
+            }
+            if !grade.clipMotion.isNeutral {
+                clipMotion = grade.clipMotion
+                version = max(version, 10)
             }
             if grade.picture.hasDepthEffects { version = max(version, 8) }
         }
@@ -431,12 +453,17 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
         if let key = slot?.styleKey { slot?.styleKey = try portable(key) }
         styleLayers = layers
         look = slot
+        if !grade.videoFX.isEmpty {
+            videoFX = grade.videoFX
+            version = max(version, 10)
+        }
         if !titles.isEmpty { references = titles }
         if !dependencies.isEmpty { lutDependencies = dependencies }
         if version == 1 && (look != nil || lutDependencies != nil) { version = 2 }
         if layers.contains(where: { $0.mask == .smart }) { version = max(version, 5) }
         if usesAdjustmentLayers || usesTonalRGB { version = max(version, 6) }
         if usesDepth { version = max(version, 8) }
+        if layers.contains(where: { $0.isTimeRanged || $0.blendMode != .normal }) { version = max(version, 10) }
     }
 
     public func prepared(groups requestedGroups: Set<RecipeGroup>, availableStyles: [String: Cube]) throws -> Prepared {
@@ -491,6 +518,9 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
         }
         guard version >= 10 || source == nil else {
             throw LuttyError.message("Source profile settings need a version 10 recipe.")
+        }
+        guard version >= 10 || !usesV10VideoFXOrMotion else {
+            throw LuttyError.message("Clip motion, video FX, time-ranged layers, and animated text need a version 10 recipe.")
         }
         let groups = groups.intersection(requestedGroups)
         guard !groups.isEmpty else { throw LuttyError.message("This recipe has none of the selected edit groups.") }
@@ -643,6 +673,8 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
         return Prepared(layers: layers, creative: creative, styles: resolvedStyles,
                         picture: groups.contains(.picture) ? picture : nil,
                         stabilisation: resolvedStabilisation,
+                        clipMotion: groups.contains(.picture) ? clipMotion : nil,
+                        videoFX: groups.contains(.styles) ? videoFX : nil,
                         framing: framing, auto: groups.contains(.auto) ? auto : nil,
                         autoBias: groups.contains(.auto) ? autoBias : nil, audio: sound,
                         text: overlays, shotMatch: resolvedMatch,
@@ -694,6 +726,8 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
         fileprivate let styles: [String: Cube]
         fileprivate let picture: PictureAdjustments?
         fileprivate let stabilisation: StabilisationSettings?
+        fileprivate let clipMotion: ClipMotion?
+        fileprivate let videoFX: [VideoFXSpan]?
         fileprivate let framing: Framing?
         fileprivate let auto: AutoMode?
         fileprivate let autoBias: AutoBiasChange?
@@ -714,8 +748,8 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
 
         package func applicableGroups(isVideo: Bool, sourceURL: URL?) -> Set<RecipeGroup> {
             var groups: Set<RecipeGroup> = []
-            if layers != nil { groups.insert(.styles) }
-            if picture != nil || (stabilisation != nil && isVideo) { groups.insert(.picture) }
+            if layers != nil || (videoFX != nil && isVideo) { groups.insert(.styles) }
+            if picture != nil || ((stabilisation != nil || clipMotion != nil) && isVideo) { groups.insert(.picture) }
             if framing != nil { groups.insert(.crop) }
             if auto != nil { groups.insert(.auto) }
             if audio != nil && isVideo { groups.insert(.audio) }
@@ -772,6 +806,12 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
             if let stabilisation, includeVideoOnly {
                 grade.stabilisation = stabilisation
                 grade.stabilisationSolution = nil
+            }
+            if let clipMotion, includeVideoOnly {
+                grade.clipMotion = clipMotion
+            }
+            if let videoFX, includeVideoOnly {
+                grade.videoFX = videoFX
             }
             if let audio, includeVideoOnly { grade.audio = audio }
             if let text { grade.textOverlays = text }

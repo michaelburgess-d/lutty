@@ -302,9 +302,11 @@ extension GradeEngine {
         let extent = image.extent
         guard !extent.isInfinite, !extent.isEmpty else { return nil }
         let effectiveGuide = guideSource ?? maskGuideImage(image, with: grade)
-        let activeLayers: [(layer: StyleLayerDecision, coverage: StyleLayerCoverage)] = grade.styleLayers.compactMap { layer in
+        let activeLayers: [(layer: StyleLayerDecision, coverage: StyleLayerCoverage, envelope: Double)] = grade.styleLayers.compactMap { layer in
+            let envelope = layer.timeEnvelope(at: time)
             guard layer.enabled, layer.texture?.blooms == true,
-                  PictureAdjustments.clamp(layer.strength, to: 0...1) > 0 else { return nil }
+                  envelope > 0,
+                  PictureAdjustments.clamp(layer.strength, to: 0...1) * envelope > 0 else { return nil }
             let coverage: StyleLayerCoverage
             if let cached = coverageMemo?[layer.id] {
                 coverage = cached
@@ -318,7 +320,7 @@ extension GradeEngine {
                 coverage = computed
             }
             if case .none = coverage { return nil }
-            return (layer, coverage)
+            return (layer, coverage, envelope)
         }
         guard !activeLayers.isEmpty else { return nil }
         let light = precomputedSceneLight ?? sceneLight(image, with: grade, auto: auto, shotMatch: shotMatch)
@@ -326,9 +328,9 @@ extension GradeEngine {
         guard let blurs = StyleTexture.highlightBlurs(of: light, threshold: StyleTexture.sceneThreshold,
                                                       bounds: extent, reference: reference) else { return nil }
         var total: CIImage?
-        for (layer, coverage) in activeLayers {
+        for (layer, coverage, envelope) in activeLayers {
             guard let texture = layer.texture else { continue }
-            let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
+            let strength = PictureAdjustments.clamp(layer.strength, to: 0...1) * envelope
             guard var contribution = StyleTexture.bloomLight(
                 blurs, glow: StyleTexture.sceneIntensity.glow * StyleTexture.unit(texture.glow) * strength,
                 halation: StyleTexture.sceneIntensity.halation * StyleTexture.unit(texture.halation) * strength,

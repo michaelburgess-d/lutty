@@ -92,6 +92,7 @@ public enum LibraryCapability: Sendable {
     public static let reelCoverV1 = "reelCover.v1"
     public static let depthEffectsV1 = "depthEffects.v1"
     public static let retouchOperationsV1 = "retouchOperations.v1"
+    public static let videoFXAndMotionV1 = "videoFXAndMotion.v1"
 
     public static let supported: Set<String> = [
         smartMasksV1,
@@ -102,6 +103,7 @@ public enum LibraryCapability: Sendable {
         reelCoverV1,
         depthEffectsV1,
         retouchOperationsV1,
+        videoFXAndMotionV1,
     ]
 
     public static func required(for edit: LibrarySnapshot.Edit) -> Set<String> {
@@ -125,6 +127,9 @@ public enum LibraryCapability: Sendable {
         }
         if let ops = edit.retouchOperations, !ops.isEmpty {
             result.insert(retouchOperationsV1)
+        }
+        if (edit.clipMotion?.isNeutral == false) || (edit.videoFX?.isEmpty == false) {
+            result.insert(videoFXAndMotionV1)
         }
         return result
     }
@@ -266,6 +271,8 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
         public var audio: AudioEdits?
         public var rendering: String?
         public var stabilisation: StabilisationSettings?
+        public var clipMotion: ClipMotion?
+        public var videoFX: [VideoFXSpan]?
         public var reelCover: ReelCover?
         /// Unknown additive fields preserved losslessly across decode/encode round-trips.
         public var unknownFields: [String: LibraryJSONValue]
@@ -295,6 +302,8 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
             audio: AudioEdits? = nil,
             rendering: String? = nil,
             stabilisation: StabilisationSettings? = nil,
+            clipMotion: ClipMotion? = nil,
+            videoFX: [VideoFXSpan]? = nil,
             reelCover: ReelCover? = nil,
             unknownFields: [String: LibraryJSONValue] = [:]
         ) {
@@ -322,6 +331,8 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
             self.audio = audio
             self.rendering = rendering
             self.stabilisation = stabilisation
+            self.clipMotion = clipMotion
+            self.videoFX = videoFX
             self.reelCover = reelCover
             self.unknownFields = unknownFields
         }
@@ -351,6 +362,8 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
             case audio
             case rendering
             case stabilisation
+            case clipMotion
+            case videoFX
             case reelCover
         }
 
@@ -382,6 +395,8 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
             audio = try container.decodeIfPresent(AudioEdits.self, forKey: .audio)
             rendering = try container.decodeIfPresent(String.self, forKey: .rendering)
             stabilisation = try container.decodeIfPresent(StabilisationSettings.self, forKey: .stabilisation)
+            clipMotion = try container.decodeIfPresent(ClipMotion.self, forKey: .clipMotion)
+            videoFX = try container.decodeIfPresent([VideoFXSpan].self, forKey: .videoFX)
             reelCover = try container.decodeIfPresent(ReelCover.self, forKey: .reelCover)
 
             let dynamic = try decoder.container(keyedBy: AnyCodingKey.self)
@@ -418,6 +433,12 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
             try container.encodeIfPresent(audio, forKey: .audio)
             try container.encodeIfPresent(rendering, forKey: .rendering)
             try container.encodeIfPresent(stabilisation, forKey: .stabilisation)
+            if let clipMotion, !clipMotion.isNeutral {
+                try container.encode(clipMotion, forKey: .clipMotion)
+            }
+            if let videoFX, !videoFX.isEmpty {
+                try container.encode(videoFX, forKey: .videoFX)
+            }
             try container.encodeIfPresent(reelCover, forKey: .reelCover)
 
             if !unknownFields.isEmpty {

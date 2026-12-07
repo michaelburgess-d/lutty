@@ -7,7 +7,13 @@ import SwiftUI
 
 extension PaletteDestination {
     /// The tab that holds the control.
-    var page: Page? { Page.allCases.first { $0.automationName == pageName } }
+    var page: Page? {
+        switch self {
+        case .stabilisation: .videoEffects
+        case .mediaMoments: .video
+        default: Page.allCases.first { $0.automationName == pageName }
+        }
+    }
 
     var settingsSection: SettingsSection? {
         switch self {
@@ -537,7 +543,9 @@ extension Workspace {
             }
         }()
         if sectionID == "timeline" {
-            if !WorkspaceSurface.stagePages.contains(page.automationName) {
+            if activeTabPolicy.isVisible(.video), isVideo {
+                page = .video
+            } else if !WorkspaceSurface.stagePages.contains(page.automationName) {
                 // Switching tabs leaves full screen through `page`'s didSet, as switching does for a palette jump.
                 page = .media
             } else if previewFullscreen {

@@ -76,7 +76,7 @@ extension Workspace {
             return
         }
         guard activeTabPolicy.isVisible(.composite) else {
-            Task { await spawnProjectFromSelection(kind: .composite) }
+            Task { await spawnScratchProjectFromSelection(kind: .composite, urls: ordered) }
             return
         }
         openCompositeTab()

@@ -68,6 +68,10 @@ extension Workspace {
         selectedStyleLayer = nil
         selectedTextOverlay = nil
         selectedTimelineSegment = nil
+        selectedTransitionSectionID = nil
+        selectedVideoFXID = nil
+        videoEditDrillTarget = .clip
+        isEditingTextOnCanvas = false
         styleBrush.enabled = false
         let historySequenceBefore = editHistory.entries.last?.sequence
         edit("Revert Edits", scope: .media, grade: reset, resetCuts: true)
@@ -87,7 +91,7 @@ extension Workspace {
     func addTextOverlay(_ preset: TextPreset) {
         guard selection != nil else { return }
         var overlay = preset.overlay()
-        if preset.kind == .title, isVideo, duration > 0 {
+        if preset.defaultsToTimedOnVideo, isVideo, duration > 0 {
             let start = min(playhead, max(0, duration - 0.05))
             overlay.start = start
             overlay.end = min(duration, start + LuttySettings.shared.titleDefaultDurationSeconds)
@@ -111,6 +115,7 @@ extension Workspace {
         case .media: .media
         case .looks: .styles
         case .touchUp, .picture: .picture
+        case .video, .videoEffects: .timeline
         case .audio: .audio
         case .text: .text
         case .batch: .batch
@@ -461,8 +466,29 @@ extension Workspace {
 
     private func repairEditSelection() {
         repairStyleSelection()
-        if !grade.textOverlays.contains(where: { $0.id == selectedTextOverlay }) { selectedTextOverlay = nil }
+        if !grade.textOverlays.contains(where: { $0.id == selectedTextOverlay }) {
+            selectedTextOverlay = nil
+            isEditingTextOnCanvas = false
+        }
         if !timelineSegments.contains(where: { $0.id == selectedTimelineSegment }) { selectedTimelineSegment = nil }
+        if let transID = selectedTransitionSectionID,
+           !timelineSegments.contains(where: { $0.sectionID == transID }) {
+            selectedTransitionSectionID = nil
+        }
+        if let fxID = selectedVideoFXID,
+           !grade.videoFX.contains(where: { $0.id == fxID }) {
+            selectedVideoFXID = nil
+        }
+        switch videoEditDrillTarget {
+        case .clip:
+            break
+        case .shot(let id):
+            if !timelineSegments.contains(where: { $0.id == id }) { videoEditDrillTarget = .clip }
+        case .transition(let id):
+            if !timelineSegments.contains(where: { $0.sectionID == id }) { videoEditDrillTarget = .clip }
+        case .textOverlay(let id):
+            if !grade.textOverlays.contains(where: { $0.id == id }) { videoEditDrillTarget = .clip }
+        }
         if !grade.retouch.contains(where: { $0.id == selectedRetouchSpot }) { selectedRetouchSpot = nil }
         if !grade.retouchOperations.contains(where: { $0.id == selectedRetouchOperation }) { selectedRetouchOperation = nil }
         syncMatchReferenceSession()

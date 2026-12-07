@@ -75,6 +75,8 @@ struct LuttyPaneMasthead: View {
             mediaMastheadTitle(policy: policy)
         case .looks, .touchUp, .picture:
             stylesMastheadTitle(policy: policy)
+        case .video, .videoEffects, .audio:
+            videoMastheadTitle(policy: policy)
         case .unify:
             composeMastheadTitle(policy: policy)
         case .record:
@@ -227,6 +229,41 @@ struct LuttyPaneMasthead: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Styles sections")
             .accessibilityIdentifier("lutty.sections.looks")
+        }
+    }
+
+    @ViewBuilder
+    private func videoMastheadTitle(policy: ProjectTabPolicy) -> some View {
+        let allWords: [(tab: ProjectTab, word: LuttyWord<Page>)] = [
+            (.video, LuttyWord(.video, title: "Edit", accessibilityTitle: Page.video.accessibilityTitle,
+                               detail: Page.video.detail, shortcut: Page.video.shortcut,
+                               identifier: "lutty.section.video")),
+            (.videoEffects, LuttyWord(.videoEffects, title: "Effects", accessibilityTitle: Page.videoEffects.accessibilityTitle,
+                                      detail: Page.videoEffects.detail, shortcut: Page.videoEffects.shortcut,
+                                      identifier: "lutty.section.videoEffects")),
+            (.audio, LuttyWord(.audio, title: "Audio", accessibilityTitle: Page.audio.accessibilityTitle,
+                               detail: Page.audio.detail, shortcut: .audioTab,
+                               identifier: "lutty.section.audio")),
+        ]
+        let words = allWords.filter { policy.isVisible($0.tab) }.map(\.word)
+        if words.count <= 1 {
+            let only = words.first
+            singleMastheadTitle(
+                only?.title ?? "Edit",
+                accessibilityTitle: only?.accessibilityTitle ?? Page.video.accessibilityTitle,
+                identifier: only?.identifier ?? "lutty.section.video"
+            )
+        } else {
+            fittedSwitcher { fit in
+                LuttyWordSwitcher(words: words, current: page, fit: fit, currentValue: "Current page") { chosen in
+                    guard workspace.page != chosen else { return }
+                    workspace.page = chosen
+                    workspace.tutorials.perform(.tab(chosen))
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Video sections")
+            .accessibilityIdentifier("lutty.sections.video")
         }
     }
 
@@ -760,7 +797,7 @@ struct TabArtwork: View {
 
     private static let names: [Page: String] = [
         .media: "TabMedia", .looks: "TabStyles", .touchUp: "TabPicture", .picture: "TabPicture",
-        .audio: "TabAudio", .text: "TabText",
+        .video: "TabAudio", .videoEffects: "TabAudio", .audio: "TabAudio", .text: "TabText",
         .export: "TabExport", .unify: "TabUnify", .batch: "TabBatch", .settings: "TabSettings",
         .generation: "TabGeneration", .automation: "TabWorkflows", .help: "TabHelp", .updates: "TabHelp",
     ]
