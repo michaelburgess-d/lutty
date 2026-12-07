@@ -30,6 +30,8 @@ struct StylesPanel: View {
         }
 
         @Published var activeSheet: Sheet?
+        @Published var showAddMaskPopover = false
+        @Published var addMaskInitialTab: AddMaskChooserTab = .subject
     }
 
     init(workspace: Workspace) {
@@ -47,22 +49,41 @@ struct StylesPanel: View {
     var body: some View {
         Group {
             // section-inventory: header
-            if let problem = workspace.sourceInputProblem {
+            if workspace.drilledLocalMaskLayer == nil, let problem = workspace.sourceInputProblem {
                 sourceProblemBanner(problem)
             }
 
-            librarySection
-            ObjectTrackingSection(workspace: workspace)
-            adjustmentsSection
-            layersSection
-            if let layer = workspace.selectedStyleLayerDecision,
-               workspace.selectedTrackedObjectLayer?.id != layer.id || tutorials.expected != nil {
-                selectedLayerSections(layer)
+            if let drilledMask = workspace.drilledLocalMaskLayer {
+                level2DrilledMaskSections(drilledMask)
+            } else {
+                librarySection(forMask: nil)
+                LookLocalMasksSection(
+                    workspace: workspace,
+                    showAddMaskPopover: $modals.showAddMaskPopover,
+                    addMaskInitialTab: $modals.addMaskInitialTab,
+                    onSaveCustomStyle: { target in
+                        modals.activeSheet = .saveCustomStyle(
+                            layerID: target.id,
+                            defaultName: target.name,
+                            adjustments: target.adjustments ?? PictureAdjustments()
+                        )
+                    }
+                )
+                wholeImageAdjustmentsSection
+                sourceSection
+                recipesSection
             }
-            sourceSection
-            recipesSection
         }
         .undoNoticeBanner(StylesUndoNotices.shared)
+        .onChange(of: workspace.pendingOpenBrushPresets, initial: true) { _, pending in
+            guard pending else { return }
+            workspace.pendingOpenBrushPresets = false
+            LuttySectionRegistry.open("styles.layers")
+            modals.addMaskInitialTab = .brush
+            DispatchQueue.main.async {
+                modals.showAddMaskPopover = true
+            }
+        }
         .onChange(of: workspace.selection) { _, _ in
             workspace.endBrushing()
             StyleTileHoverController.shared.cancel(in: workspace)
@@ -97,6 +118,43 @@ struct StylesPanel: View {
         }
     }
 
+    // MARK: - Level 2 (Drilled Into One Local Mask)
+
+    @ViewBuilder
+    private func level2DrilledMaskSections(_ layer: StyleLayerDecision) -> some View {
+        let fallbackMaskTarget = activeMaskTutorialTarget
+        StyleMaskSection(
+            layer: layer,
+            layers: workspace.displayedStyleLayers,
+            brush: $workspace.styleBrush,
+            smartMasks: workspace.smartMaskRowContext,
+            onEditingChanged: workspace.sliderEditing,
+            onFillMask: { workspace.fillStyleLayerMask($0) },
+            onClearMask: { workspace.clearStyleLayerMask($0) },
+            onDuplicateInverted: { workspace.duplicateStyleLayerWithInvertedMask($0) },
+            onOpenBrushSettings: { workspace.openBrushDefaultSettings() },
+            canResetMask: workspace.canResetSmartMaskRefinement(layer) || !layer.strokes.isEmpty,
+            onResetMask: {
+                if layer.mask == .smart {
+                    workspace.resetSmartMaskRefinement(layer.id)
+                } else {
+                    workspace.clearStyleLayerMask(layer.id)
+                }
+            }
+        )
+        .disabled(workspace.selection == nil)
+        .tutorialTarget(activeMaskSectionTutorialTarget)
+        .transformAnchorPreference(key: TutorialTargetPreference.self, value: .bounds) { markers, anchor in
+            if let fallbackMaskTarget, markers[.target(fallbackMaskTarget)] == nil {
+                markers[.target(fallbackMaskTarget)] = anchor
+            }
+        }
+
+        librarySection(forMask: layer)
+
+        maskAdjustmentsSection(for: layer)
+    }
+
     private func sourceProblemBanner(_ problem: SourceInputProblem) -> some View {
         LuttyErrorBanner(problem.bannerMessage) {
             Button("Fix in Source") {
@@ -110,11 +168,18 @@ struct StylesPanel: View {
         .accessibilityIdentifier("lutty.styles.sourceProblemBanner")
     }
 
-    // 1. Style Library — starting section on first visit and after Reset UI (`UX-047`, `O-1`, `O-22`).
-    private var librarySection: some View {
-        LuttyDisclosure("Style Library", id: "styles.library", systemImage: "camera.filters",
-                        detail: libraryDetail,
-                        revealed: tutorialStyle != nil) {
+    // MARK: - 1. Style Library (Level 1) / Style on Mask (Level 2)
+
+    private func librarySection(forMask maskLayer: StyleLayerDecision?) -> some View {
+        let title = maskLayer == nil ? "Style Library" : "Style on Mask"
+        let detail = maskLayer.map(maskStyleDetail(for:)) ?? libraryDetail
+        return LuttyDisclosure(
+            title,
+            id: "styles.library",
+            systemImage: "camera.filters",
+            detail: detail,
+            revealed: tutorialStyle != nil
+        ) {
             HStack(spacing: 6) {
                 LuttySearchField("Search styles", text: $workspace.styleSearch, focusBinding: $searchFocused)
                     .frame(minWidth: 72)
@@ -124,49 +189,66 @@ struct StylesPanel: View {
                         workspace.searchFocusRequest = nil
                         DispatchQueue.main.async { searchFocused = true }
                     }
-                LuttyIconButton(
-                    title: "Import…",
-                    systemImage: "square.and.arrow.down",
-                    detail: "Adds LUT files (.cube, .3dl) or Lightroom and darktable presets to the library.",
-                    shortcut: .importStyles,
-                    showsTitle: true,
-                    action: workspace.importLooks
-                )
-                applyToOtherFilesMenu
+                if maskLayer == nil {
+                    LuttyIconButton(
+                        title: "Import…",
+                        systemImage: "square.and.arrow.down",
+                        detail: "Adds LUT files (.cube, .3dl) or Lightroom and darktable presets to the library.",
+                        shortcut: .importStyles,
+                        showsTitle: true,
+                        action: workspace.importLooks
+                    )
+                    applyToOtherFilesMenu
+                }
             }
 
-            LuttyPicker("Collection", selection: $workspace.styleCollection,
-                        choices: [.init(nil, "All Styles")] + StyleCollection.allCases.map { .init($0, $0.rawValue) },
-                        isActive: workspace.styleCollection != nil)
-                .optionTooltip("Collection", detail: collectionTooltip(workspace.styleCollection))
+            LuttyPicker(
+                "Collection",
+                selection: $workspace.styleCollection,
+                choices: [.init(nil, "All Styles")] + StyleCollection.allCases.map { .init($0, $0.rawValue) },
+                isActive: workspace.styleCollection != nil
+            )
+            .optionTooltip("Collection", detail: collectionTooltip(workspace.styleCollection))
 
             if let firstWarning = workspace.grade.lutWarnings.first {
                 let extra = workspace.grade.lutWarnings.count - 1
-                Label(extra > 0 ? "\(firstWarning) (+\(extra) more)" : firstWarning,
-                      systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .optionTooltip("Style Warnings", detail: workspace.grade.lutWarnings.joined(separator: "\n"))
+                Label(
+                    extra > 0 ? "\(firstWarning) (+\(extra) more)" : firstWarning,
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.warning)
+                .fixedSize(horizontal: false, vertical: true)
+                .optionTooltip("Style Warnings", detail: workspace.grade.lutWarnings.joined(separator: "\n"))
             } else if let notice = workspace.styleNotice {
                 LuttyRowNote(notice)
             }
 
             if workspace.styleCollection == .custom && workspace.visibleCustomStyles.isEmpty {
-                LuttyRowNote(workspace.customStyles.isEmpty
-                             ? "No saved custom styles yet. Move any slider in Adjustments, then click Save as Custom Style…."
-                             : "No custom styles match “\(workspace.styleSearch)”.")
+                LuttyRowNote(
+                    workspace.customStyles.isEmpty
+                        ? "No saved custom styles yet. Move any slider in Adjustments, then click Save as Custom Style…."
+                        : "No custom styles match “\(workspace.styleSearch)”."
+                )
             }
 
-            if workspace.selection != nil && workspace.styleSearch.isEmpty {
+            if maskLayer == nil && workspace.selection != nil && workspace.styleSearch.isEmpty {
                 SuggestedStylesRow(workspace: workspace)
             }
 
             let tilePhoto = tilePreviewMode.wrappedValue == .thisPicture ? workspace.styleLibraryThumbnailPhoto : nil
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: StyleTile.libraryWidth, maximum: StyleTile.libraryWidth),
-                                        spacing: 7)], alignment: .leading, spacing: 7) {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: StyleTile.libraryWidth, maximum: StyleTile.libraryWidth), spacing: 7)],
+                alignment: .leading,
+                spacing: 7
+            ) {
                 if workspace.styleCollection != .custom {
-                    StyleTile(title: "Original", look: nil, workspace: workspace, photo: tilePhoto)
+                    StyleTile(
+                        title: maskLayer == nil ? "Original" : "None",
+                        look: nil,
+                        workspace: workspace,
+                        photo: tilePhoto
+                    )
                 }
                 ForEach(workspace.visibleCustomStyles) { customStyle in
                     CustomStyleTile(
@@ -178,8 +260,13 @@ struct StylesPanel: View {
                 if workspace.styleCollection != .custom {
                     let repeated = EditorLabels.repeatedTitles(styles.map(\.title))
                     ForEach(styles) { look in
-                        StyleTile(title: look.title, look: look, workspace: workspace, photo: tilePhoto,
-                                  qualifier: workspace.styleKindQualifier(look, repeated: repeated))
+                        StyleTile(
+                            title: look.title,
+                            look: look,
+                            workspace: workspace,
+                            photo: tilePhoto,
+                            qualifier: workspace.styleKindQualifier(look, repeated: repeated)
+                        )
                     }
                     ForEach(workspace.unsupportedStyles.keys.sorted { $0.path < $1.path }, id: \.self) { url in
                         Image(systemName: "exclamationmark.triangle")
@@ -191,13 +278,35 @@ struct StylesPanel: View {
                 }
             }
 
-            LuttyDisclosure("Display", id: "styles.library.display",
-                            detail: libraryDisplayDetail,
-                            level: .group) {
-                LuttyPicker("Tile Preview", selection: tilePreviewMode,
-                            choices: StyleTilePreviewMode.allCases.map { .init($0, $0.title) })
-                    .optionTooltip("Tile Preview",
-                                   detail: "Shows styles on this picture by default, or switches to the shared sample scene as a cross-file reference.")
+            // Level 1: Multi-LUT Active Looks Stack directly beneath the Styles Palette (`Plan 107`).
+            if maskLayer == nil {
+                LookBaseStackView(workspace: workspace)
+            } else if let maskLayer, maskLayer.styleKey != nil || maskLayer.texture != nil {
+                // Level 2: Texture (Glow / Halation / Film Grain) for this mask, supporting hybrid masks too.
+                StyleLayerTextureDisclosure(
+                    layer: maskLayer,
+                    layers: workspace.displayedStyleLayers,
+                    onEditingChanged: workspace.sliderEditing,
+                    onResetTexture: { workspace.resetStyleLayerTexture(maskLayer.id) }
+                )
+                .disabled(workspace.selection == nil)
+            }
+
+            LuttyDisclosure(
+                "Display",
+                id: "styles.library.display",
+                detail: libraryDisplayDetail,
+                level: .group
+            ) {
+                LuttyPicker(
+                    "Tile Preview",
+                    selection: tilePreviewMode,
+                    choices: StyleTilePreviewMode.allCases.map { .init($0, $0.title) }
+                )
+                .optionTooltip(
+                    "Tile Preview",
+                    detail: "Shows styles on this picture by default, or switches to the shared sample scene as a cross-file reference."
+                )
                 if workspace.canResetStyleLibraryFilters {
                     Button("Clear Search & Collection") {
                         workspace.resetStyleLibraryFilters()
@@ -222,237 +331,224 @@ struct StylesPanel: View {
         }
     }
 
-    // 2. Adjustments (`UX-047`, `UX-049`, `UX-052`, `UX-053`, `UX-054`, `UX-055`, `UX-058`).
-    private var adjustmentsSection: some View {
-        LuttyDisclosure("Adjustments", id: "styles.controls", systemImage: "slider.horizontal.3",
-                        detail: adjustmentsDetail,
-                        revealed: [.openMatchPicker, .selectMatchReference].contains(tutorials.expected)) {
-            if let layer = workspace.selectedAdjustmentLayer {
-                PictureAdjustmentControls(adjustments: workspace.activeAdjustmentLayerBinding,
-                                          onEditingChanged: workspace.sliderEditing,
-                                          onAuto: nil, autoNotes: [:], paletteAnchors: true,
-                                          mode: .adjustmentLayer,
-                                          headerTitle: layer.name,
-                                          resetTitle: "Reset \(layer.name)",
-                                          showsHeader: false,
-                                          showsHeaderReset: false,
-                                          onResetAll: { workspace.resetAdjustmentLayer(layer.id) },
-                                          onResetRGB: { workspace.resetTonalRGB(range: $0, channel: $1, forLayer: layer.id) },
-                                          onResetGroup: { workspace.resetPictureAdjustmentGroup($0, mode: .adjustmentLayer, layerID: layer.id) },
-                                          rendersScene: workspace.grade.rendersScene,
-                                          isVideo: workspace.isVideo)
-                    .disabled(workspace.selection == nil)
+    // MARK: - 2. Adjustments (Level 1 — Whole Picture)
 
-                if layer.hasEffectiveAdjustments {
-                    saveCustomStyleFooterButton(
-                        layerID: layer.id,
-                        defaultName: layer.name,
-                        adjustments: layer.adjustments ?? PictureAdjustments()
-                    )
+    private var wholeImageAdjustmentsSection: some View {
+        LuttyDisclosure(
+            "Adjustments",
+            id: "styles.controls",
+            systemImage: "slider.horizontal.3",
+            detail: wholeImageAdjustmentsDetail,
+            revealed: [.openMatchPicker, .selectMatchReference].contains(tutorials.expected)
+        ) {
+            VStack(alignment: .leading, spacing: 6) {
+                ShotPictureScopeHeader(workspace: workspace)
+                HStack(spacing: 6) {
+                    autoRow
+                        .disabled(workspace.isEditingShotPicture)
+                    Spacer(minLength: 4)
+                    MatchToReferenceButton(workspace: workspace)
+                        .paletteTarget(.shotMatch)
                 }
+                adjustmentsStatusSlot
+                if !workspace.isEditingShotPicture { autoNotes }
+            }
+
+            LuttyDivider()
+
+            if workspace.isEditingShotPicture {
+                PictureAdjustmentControls(
+                    adjustments: workspace.shotPictureAdjustmentsBinding,
+                    onEditingChanged: workspace.shotPictureSliderEditing,
+                    onAuto: nil,
+                    autoNotes: [:],
+                    paletteAnchors: true,
+                    mode: .shotDelta,
+                    headerTitle: workspace.activeShotPictureShot.map { "Shot \($0.index) Offsets" } ?? "Shot Offsets",
+                    showsHeader: false,
+                    showsHeaderReset: false,
+                    onResetControl: { workspace.resetShotPictureControl($0, title: $1) },
+                    onResetGroup: { workspace.resetPictureAdjustmentGroup($0, mode: .shotDelta) },
+                    isVideo: workspace.isVideo
+                )
+                .disabled(workspace.selection == nil || !workspace.canEditActiveShotPicture)
             } else {
-                // Whole-image group separated from the target sliders by a divider (`UX-058`, Plan 100 `A2-19`).
-                VStack(alignment: .leading, spacing: 6) {
-                    ShotPictureScopeHeader(workspace: workspace)
-                    HStack(spacing: 6) {
-                        autoRow
-                            .disabled(workspace.isEditingShotPicture)
-                        Spacer(minLength: 4)
-                        MatchToReferenceButton(workspace: workspace)
-                            .paletteTarget(.shotMatch)
-                    }
-                    adjustmentsStatusSlot
-                    if !workspace.isEditingShotPicture { autoNotes }
+                PictureAdjustmentControls(
+                    adjustments: $workspace.grade.picture,
+                    onEditingChanged: workspace.sliderEditing,
+                    onAuto: { workspace.runAutoStyleControls([$0]) },
+                    autoNotes: currentAutoNotes,
+                    paletteAnchors: true,
+                    showsHeader: false,
+                    onResetRGB: { workspace.resetTonalRGB(range: $0, channel: $1, forLayer: nil) },
+                    onResetGroup: { workspace.resetPictureAdjustmentGroup($0, mode: .clip) },
+                    isVideo: workspace.isVideo
+                )
+                .disabled(workspace.selection == nil)
+
+                if workspace.isVideo && FrameFXSupport.capabilities.motionBlur.available {
+                    MotionFrameFXControls(
+                        workspace: workspace,
+                        adjustments: $workspace.grade.picture,
+                        onEditingChanged: workspace.sliderEditing
+                    )
+                    .disabled(workspace.selection == nil)
                 }
 
-                LuttyDivider()
-
-                if workspace.isEditingShotPicture {
-                    PictureAdjustmentControls(adjustments: workspace.shotPictureAdjustmentsBinding,
-                                              onEditingChanged: workspace.shotPictureSliderEditing,
-                                              onAuto: nil, autoNotes: [:], paletteAnchors: true,
-                                              mode: .shotDelta,
-                                              headerTitle: workspace.activeShotPictureShot.map { "Shot \($0.index) Offsets" }
-                                                  ?? "Shot Offsets",
-                                              showsHeader: false,
-                                              showsHeaderReset: false,
-                                              onResetControl: { workspace.resetShotPictureControl($0, title: $1) },
-                                              onResetGroup: { workspace.resetPictureAdjustmentGroup($0, mode: .shotDelta) },
-                                              isVideo: workspace.isVideo)
-                        .disabled(workspace.selection == nil || !workspace.canEditActiveShotPicture)
-                } else {
-                    PictureAdjustmentControls(adjustments: $workspace.grade.picture,
-                                              onEditingChanged: workspace.sliderEditing,
-                                              onAuto: { workspace.runAutoStyleControls([$0]) },
-                                              autoNotes: currentAutoNotes, paletteAnchors: true,
-                                              showsHeader: false,
-                                              onResetRGB: { workspace.resetTonalRGB(range: $0, channel: $1, forLayer: nil) },
-                                              onResetGroup: { workspace.resetPictureAdjustmentGroup($0, mode: .clip) },
-                                              isVideo: workspace.isVideo)
-                        .disabled(workspace.selection == nil)
-
-                    if workspace.isVideo && FrameFXSupport.capabilities.motionBlur.available {
-                        MotionFrameFXControls(
-                            workspace: workspace,
-                            adjustments: $workspace.grade.picture,
-                            onEditingChanged: workspace.sliderEditing
-                        )
-                        .disabled(workspace.selection == nil)
-                    }
-
-                    if workspace.grade.picture.withoutVignette != PictureAdjustments() {
-                        saveCustomStyleFooterButton(
-                            layerID: nil,
-                            defaultName: "Custom Style",
-                            adjustments: workspace.grade.picture.withoutVignette
-                        )
-                    }
+                if workspace.grade.picture.withoutVignette != PictureAdjustments() {
+                    saveCustomStyleFooterButton(
+                        layerID: nil,
+                        defaultName: "Custom Style",
+                        adjustments: workspace.grade.picture.withoutVignette
+                    )
                 }
             }
         }
         .accessory { adjustmentsActionsMenu }
-        .resetAction(title: adjustmentsResetTitle,
-                     detail: "Resets the active adjustment sliders to neutral. ⌘Z restores them.",
-                     target: "neutral",
-                     disabled: !workspace.canResetActiveAdjustments) {
+        .resetAction(
+            title: wholeImageAdjustmentsResetTitle,
+            detail: "Resets Whole Picture adjustment sliders to neutral. ⌘Z restores them.",
+            target: "neutral",
+            disabled: !workspace.canResetActiveAdjustments
+        ) {
             workspace.resetActiveAdjustments()
         }
     }
 
-    // 3. Style Layers (with conditional Layer and Mask sections directly underneath, `UX-047`).
-    private var layersSection: some View {
-        LuttyDisclosure("Style Layers", id: "styles.layers", systemImage: "square.3.layers.3d",
-                        detail: layersDetail,
-                        revealed: [.adjustMatchStrength, .addStyleLayer, .maskSubject, .maskOverlay, .maskObjects, .maskObjectSelect, .maskSticky, .duplicateInvertedMask].contains(tutorials.expected)) {
-            MatchLayerCard(workspace: workspace)
-            StyleLayerControls(layers: workspace.displayedStyleLayers, selectedID: $workspace.selectedStyleLayer,
-                               brush: $workspace.styleBrush,
-                               smartMasks: workspace.smartMaskRowContext,
-                               rowMenu: { layer in
-                                   StyleLayerMenu(workspace: workspace, layer: layer, onSaveCustomStyle: { target in
-                                       modals.activeSheet = .saveCustomStyle(
-                                           layerID: target.id,
-                                           defaultName: target.name,
-                                           adjustments: target.adjustments ?? PictureAdjustments()
-                                       )
-                                   })
-                               },
-                               onRowFocusChanged: { workspace.styleLayerRowFocused = $0 },
-                               rowNativeMenu: { layer in
-                                   StyleLayerMenu.nsMenu(workspace: workspace, layer: layer, onSaveCustomStyle: { target in
-                                       modals.activeSheet = .saveCustomStyle(
-                                           layerID: target.id,
-                                           defaultName: target.name,
-                                           adjustments: target.adjustments ?? PictureAdjustments()
-                                       )
-                                   })
-                               },
-                               onDeleteLayer: { layer in
-                                   workspace.removeStyleLayer(layer.id)
-                               })
-                .disabled(workspace.selection == nil)
-        }
-        .accessory { addLayerMenu }
-        .resetAction(title: "Remove All Layers",
-                     detail: "Removes every style layer and the base style. ⌘Z restores them.",
-                     disabled: !workspace.canResetStyleLayers) {
-            workspace.resetStyleLayers()
-        }
-        .paletteTarget(.styleLayers)
-        .onChange(of: workspace.selectedStyleLayer) { _, _ in
-            if workspace.isEditingAdjustmentLayer {
-                LuttySectionRegistry.open("styles.controls")
+    // MARK: - Level 2 Adjustments on Mask (Hybrid Style + Adjustments)
+
+    private func maskAdjustmentsSection(for layer: StyleLayerDecision) -> some View {
+        let items = layer.adjustments.map { AdjustmentSummaryFormatter.summaryItems(for: $0, includeVignette: false) } ?? []
+        let detail: String? = items.isEmpty ? nil : (items.count == 1 ? "1 adjusted" : "\(items.count) adjusted")
+
+        return LuttyDisclosure(
+            "Adjustments on Mask",
+            id: "styles.controls",
+            systemImage: "slider.horizontal.3",
+            detail: detail
+        ) {
+            PictureAdjustmentControls(
+                adjustments: workspace.activeAdjustmentLayerBinding,
+                onEditingChanged: workspace.sliderEditing,
+                onAuto: nil,
+                autoNotes: [:],
+                paletteAnchors: true,
+                mode: .adjustmentLayer,
+                headerTitle: layer.name,
+                resetTitle: "Reset \(layer.name)",
+                showsHeader: false,
+                showsHeaderReset: false,
+                onResetAll: { workspace.resetAdjustmentLayer(layer.id) },
+                onResetRGB: { workspace.resetTonalRGB(range: $0, channel: $1, forLayer: layer.id) },
+                onResetGroup: { workspace.resetPictureAdjustmentGroup($0, mode: .adjustmentLayer, layerID: layer.id) },
+                rendersScene: workspace.grade.rendersScene,
+                isVideo: workspace.isVideo
+            )
+            .disabled(workspace.selection == nil)
+
+            if layer.hasEffectiveAdjustments {
+                saveCustomStyleFooterButton(
+                    layerID: layer.id,
+                    defaultName: layer.name,
+                    adjustments: layer.adjustments ?? PictureAdjustments()
+                )
             }
+        }
+        .resetAction(
+            title: "Reset \(layer.name) Adjustments",
+            detail: "Resets this mask's adjustment sliders to neutral while keeping its style and mask. ⌘Z restores them.",
+            target: "neutral",
+            disabled: !layer.hasEffectiveAdjustments
+        ) {
+            workspace.resetAdjustmentLayer(layer.id)
         }
     }
 
-    @ViewBuilder
-    private func selectedLayerSections(_ layer: StyleLayerDecision) -> some View {
-        StyleLayerSettingsSection(
-            layer: layer,
-            layers: workspace.displayedStyleLayers,
-            brush: $workspace.styleBrush,
-            choices: workspace.qualifiedStyleLayerChoices,
-            wholeImageAdjustmentsTarget: workspace.isEditingShotPicture
-                ? (workspace.activeShotPictureShot.map { "Shot \($0.index) offsets" } ?? "the active shot")
-                : "the whole image",
-            onEditingChanged: workspace.sliderEditing,
-            canResetSettings: workspace.canResetStyleLayerSettings(layer),
-            onResetSettings: { workspace.resetStyleLayerSettings(layer.id) },
-            onResetTexture: { workspace.resetStyleLayerTexture(layer.id) }
-        )
-        .disabled(workspace.selection == nil)
+    // MARK: - 4. Source
 
-        let fallbackMaskTarget = activeMaskTutorialTarget
-        StyleMaskSection(
-            layer: layer,
-            layers: workspace.displayedStyleLayers,
-            brush: $workspace.styleBrush,
-            smartMasks: workspace.smartMaskRowContext,
-            onEditingChanged: workspace.sliderEditing,
-            onFillMask: { workspace.fillStyleLayerMask($0) },
-            onClearMask: { workspace.clearStyleLayerMask($0) },
-            onDuplicateInverted: { workspace.duplicateStyleLayerWithInvertedMask($0) },
-            onOpenBrushSettings: { workspace.openBrushDefaultSettings() },
-            canResetMask: workspace.canResetStyleLayerMask(layer),
-            onResetMask: { workspace.resetStyleLayerMask(layer.id) }
-        )
-        .disabled(workspace.selection == nil)
-        .tutorialTarget(activeMaskSectionTutorialTarget)
-        .transformAnchorPreference(key: TutorialTargetPreference.self, value: .bounds) { markers, anchor in
-            if let fallbackMaskTarget, markers[.target(fallbackMaskTarget)] == nil {
-                markers[.target(fallbackMaskTarget)] = anchor
-            }
-        }
-    }
-
-    // 4. Source — configuration section; always shows collapsed decoding summary (`UX-050`).
     private var sourceSection: some View {
-        LuttyDisclosure("Source", id: "styles.source", systemImage: "gearshape.2",
-                        detail: sourceDetail) {
+        LuttyDisclosure(
+            "Source",
+            id: "styles.source",
+            systemImage: "gearshape.2",
+            detail: sourceDetail
+        ) {
             if workspace.isRawStill {
-                LuttyPicker("RAW Rendering", selection: $workspace.grade.input,
-                            choices: [.init(.display, "Camera"), .init(.cameraRaw, "Lutty (scene light)")])
-                    .optionTooltip("RAW Rendering",
-                                   detail: "Camera keeps macOS's RAW rendering. Lutty (scene light) develops linear light and renders it with Lutty's scene curve, so Light adjustments act on scene light.")
+                LuttyPicker(
+                    "RAW Rendering",
+                    selection: $workspace.grade.input,
+                    choices: [.init(.display, "Camera"), .init(.cameraRaw, "Lutty (scene light)")]
+                )
+                .optionTooltip(
+                    "RAW Rendering",
+                    detail: "Camera keeps macOS's RAW rendering. Lutty (scene light) develops linear light and renders it with Lutty's scene curve, so Light adjustments act on scene light."
+                )
                 if workspace.grade.input == .cameraRaw {
-                    LuttyPicker("Base Contrast", selection: $workspace.grade.rendering,
-                                choices: LogRendering.allCases.map { .init($0, $0.title) })
-                        .optionTooltip("Base Contrast", detail: workspace.grade.rendering.detail)
+                    LuttyPicker(
+                        "Base Contrast",
+                        selection: $workspace.grade.rendering,
+                        choices: LogRendering.allCases.map { .init($0, $0.title) }
+                    )
+                    .optionTooltip("Base Contrast", detail: workspace.grade.rendering.detail)
                 }
             }
             if workspace.isVideo {
-                LuttyPicker("Input Profile", selection: $workspace.grade.input,
-                            choices: InputProfile.videoProfiles.map { .init($0, $0.title) })
-                    .focused($inputProfileFocused)
-                    .id("lutty.styles.source.inputProfile")
-                    .optionTooltip("Input Profile",
-                                   detail: "Tells Lutty how the file was recorded. Display means it needs no conversion.")
+                LuttyPicker(
+                    "Input Profile",
+                    selection: $workspace.grade.input,
+                    choices: InputProfile.videoProfiles.map { .init($0, $0.title) }
+                )
+                .focused($inputProfileFocused)
+                .id("lutty.styles.source.inputProfile")
+                .optionTooltip(
+                    "Input Profile",
+                    detail: "Tells Lutty how the file was recorded. Display means it needs no conversion."
+                )
                 if workspace.grade.input.isLog {
-                    LuttyPicker("Conversion", selection: Binding(
-                        get: { workspace.grade.technicalLook?.id },
-                        set: { id in workspace.grade.technicalLook = workspace.looks.first { $0.id == id } }
-                    ), choices: [.init(nil, "Built-in")] +
-                        workspace.looks.filter(\.canBeTechnical).map { .init($0.id, $0.title) })
-                        .optionTooltip("Conversion",
-                                       detail: "Chooses the LUT that converts camera log for display. Built-in uses Lutty's scene rendering.")
+                    LuttyPicker(
+                        "Conversion",
+                        selection: Binding(
+                            get: { workspace.grade.technicalLook?.id },
+                            set: { id in workspace.grade.technicalLook = workspace.looks.first { $0.id == id } }
+                        ),
+                        choices: [.init(nil, "Built-in")] +
+                            workspace.looks.filter(\.canBeTechnical).map { .init($0.id, $0.title) }
+                    )
+                    .optionTooltip(
+                        "Conversion",
+                        detail: "Chooses the LUT that converts camera log for display. Built-in uses Lutty's scene rendering."
+                    )
                     if workspace.grade.rendersScene {
-                        LuttyPicker("Base Contrast", selection: $workspace.grade.rendering,
-                                    choices: LogRendering.allCases.map { .init($0, $0.title) })
-                            .optionTooltip("Base Contrast", detail: workspace.grade.rendering.detail)
+                        LuttyPicker(
+                            "Base Contrast",
+                            selection: $workspace.grade.rendering,
+                            choices: LogRendering.allCases.map { .init($0, $0.title) }
+                        )
+                        .optionTooltip("Base Contrast", detail: workspace.grade.rendering.detail)
                     }
                 }
             }
-            LuttyPicker("Normalise Source", selection: Binding(get: { workspace.grade.autoMode },
-                                                               set: { workspace.setSourceAutoMode($0) }),
-                        choices: AutoMode.allCases.map { .init($0, Self.normaliseSourceTitle($0)) })
-                .optionTooltip("Normalise Source",
-                               detail: "Normalises source exposure and white balance before Adjustments without moving any slider. Auto Adjust sets editable sliders instead.")
-                .paletteTarget(.sourceAuto)
+            LuttyPicker(
+                "Normalise Source",
+                selection: Binding(
+                    get: { workspace.grade.autoMode },
+                    set: { workspace.setSourceAutoMode($0) }
+                ),
+                choices: AutoMode.allCases.map { .init($0, Self.normaliseSourceTitle($0)) }
+            )
+            .optionTooltip(
+                "Normalise Source",
+                detail: "Normalises source exposure and white balance before Adjustments without moving any slider. Auto Adjust sets editable sliders instead."
+            )
+            .paletteTarget(.sourceAuto)
             if workspace.currentFolder != nil {
-                LuttyIconButton(title: "Use Settings for New Files", systemImage: "folder.badge.gearshape",
-                                detail: "Uses these source settings as the default for new files added to this folder.",
-                                showsTitle: true, action: workspace.saveFolderDefaults)
+                LuttyIconButton(
+                    title: "Use Settings for New Files",
+                    systemImage: "folder.badge.gearshape",
+                    detail: "Uses these source settings as the default for new files added to this folder.",
+                    showsTitle: true,
+                    action: workspace.saveFolderDefaults
+                )
             }
             PersonalAutoControls(workspace: workspace)
                 .paletteTarget(.personalAuto)
@@ -467,49 +563,40 @@ struct StylesPanel: View {
                     .optionTooltip("Source Normalised", detail: wbDetail)
             }
         }
-        .resetAction(title: "Reset Source Settings",
-                     detail: "Restores the default Input Profile, Base Contrast and Normalise Source. Does not touch Recipes. ⌘Z restores them.",
-                     target: "defaults",
-                     disabled: !workspace.canResetSourceSettings) {
+        .resetAction(
+            title: "Reset Source Settings",
+            detail: "Restores the default Input Profile, Base Contrast and Normalise Source. Does not touch Recipes. ⌘Z restores them.",
+            target: "defaults",
+            disabled: !workspace.canResetSourceSettings
+        ) {
             workspace.resetSourceSettings()
         }
     }
 
-    // 5. Recipes — split out from Source (`UX-050`); UXP-7 exception with no ↺ reset button.
+    // MARK: - 5. Recipes
+
     private var recipesSection: some View {
-        LuttyDisclosure("Recipes", id: "styles.recipes", systemImage: "doc.text",
-                        detail: recipesDetail) {
+        LuttyDisclosure(
+            "Recipes",
+            id: "styles.recipes",
+            systemImage: "doc.text",
+            detail: recipesDetail
+        ) {
             RecipeControls(workspace: workspace, batch: false)
         }
     }
 
+    // MARK: - Tutorials & Modals
+
     private func handleTutorialExpected(_ expected: TutorialTarget?) {
         switch expected {
-        case .maskSubject, .maskOverlay, .maskObjects:
-            if workspace.selectedStyleLayer == nil,
-               let lastID = workspace.displayedStyleLayers.wrappedValue.last?.id {
-                workspace.selectStyleLayer(lastID)
+        case .maskSubject, .maskOverlay, .maskObjects, .maskObjectSelect, .maskSticky:
+            if workspace.drilledLocalMaskLayer == nil,
+               let localID = workspace.localMaskLayers.last?.id {
+                workspace.drillIntoLocalMask(localID)
             }
             LuttySectionRegistry.open("styles.mask")
-        case .maskObjectSelect:
-            if workspace.selectedStyleLayer == nil,
-               let lastID = workspace.displayedStyleLayers.wrappedValue.last?.id {
-                workspace.selectStyleLayer(lastID)
-            }
-            LuttySectionRegistry.open("styles.mask")
-            LuttySectionRegistry.open("styles.mask.controls")
-        case .maskSticky:
-            if workspace.selectedStyleLayer == nil,
-               let lastID = workspace.displayedStyleLayers.wrappedValue.last?.id {
-                workspace.selectStyleLayer(lastID)
-            }
-            LuttySectionRegistry.open("styles.mask")
-            LuttySectionRegistry.open("styles.layer.maskRefine")
         case .duplicateInvertedMask:
-            if workspace.selectedStyleLayer == nil,
-               let lastID = workspace.displayedStyleLayers.wrappedValue.last?.id {
-                workspace.selectStyleLayer(lastID)
-            }
             LuttySectionRegistry.open("styles.layers")
         default:
             break
@@ -539,17 +626,26 @@ struct StylesPanel: View {
         }
     }
 
-    // MARK: Collapsed Header Summaries (`UX-048`, `UX-049`, `UX-050`, `UX-132`)
+    // MARK: - Collapsed Header Summaries
 
     private var libraryDisplayDetail: String {
         let mode = tilePreviewMode.wrappedValue.title
         return workspace.canResetStyleLibraryFilters ? "\(mode) · Filtered" : mode
     }
 
+    private func maskStyleDetail(for layer: StyleLayerDecision) -> String? {
+        guard let key = layer.styleKey else { return "None" }
+        return workspace.titleForStyleKey(key) ?? URL(fileURLWithPath: key).deletingPathExtension().lastPathComponent
+    }
+
     private var libraryDetail: String? {
         var parts: [String] = []
-        if let activeStyle = workspace.headerSummary(for: .styleLibrary), !activeStyle.isEmpty {
-            parts.append(activeStyle)
+        let baseLooks = workspace.baseLookLayers
+        if baseLooks.count == 1, let only = baseLooks.first {
+            let pct = only.enabled ? StyleStackEditing.percent(only.strength) : "Hidden"
+            parts.append("\(only.name) \(pct)")
+        } else if baseLooks.count >= 2 {
+            parts.append("\(baseLooks.count) looks stacked")
         }
         let importedCount = workspace.looks.count
         if importedCount > 0 {
@@ -558,14 +654,7 @@ struct StylesPanel: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    /// Never repeats `"Whole Image"` (`UX-049`): blank (`nil`) at neutral, adjusted count when dirty,
-    /// or `"Shot N offsets"` in shot scope.
-    private var adjustmentsDetail: String? {
-        if let layer = workspace.selectedAdjustmentLayer {
-            let items = layer.adjustments.map { AdjustmentSummaryFormatter.summaryItems(for: $0, includeVignette: false) } ?? []
-            guard !items.isEmpty else { return nil }
-            return items.count == 1 ? "1 adjusted" : "\(items.count) adjusted"
-        }
+    private var wholeImageAdjustmentsDetail: String? {
         if workspace.isEditingShotPicture {
             let shotLabel = workspace.activeShotPictureShot.map { "Shot \($0.index) offsets" } ?? "Shot offsets"
             let items = AdjustmentSummaryFormatter.summaryItems(for: workspace.shotPictureAdjustmentsBinding.wrappedValue, includeVignette: true)
@@ -574,24 +663,11 @@ struct StylesPanel: View {
         return workspace.headerSummary(for: .adjustments)
     }
 
-    private var adjustmentsResetTitle: String {
-        if let layer = workspace.selectedAdjustmentLayer {
-            return "Reset \(layer.name)"
-        }
+    private var wholeImageAdjustmentsResetTitle: String {
         if workspace.isEditingShotPicture {
             return workspace.activeShotPictureShot.map { "Reset Shot \($0.index) Offsets" } ?? "Reset Shot Offsets"
         }
-        return "Reset Adjustments (Whole Image)"
-    }
-
-    private var layersDetail: String? {
-        let layers = workspace.displayedStyleLayers.wrappedValue
-        guard !layers.isEmpty else { return nil }
-        if layers.count == 1, let only = layers.first {
-            let state = only.enabled ? StyleStackEditing.percent(only.strength) : "Hidden"
-            return "1 layer · \(only.name) \(state)"
-        }
-        return "\(layers.count) layers"
+        return "Reset Adjustments (Whole Picture)"
     }
 
     private var sourceDetail: String {
@@ -620,7 +696,7 @@ struct StylesPanel: View {
         return count == 1 ? "1 saved" : "\(count) saved"
     }
 
-    // MARK: Style Library Controls (`UX-051`, `UX-056`)
+    // MARK: - Style Library Controls
 
     private var applyToOtherFilesMenu: some View {
         let counts = workspace.fileScopeCounts
@@ -692,7 +768,7 @@ struct StylesPanel: View {
         }
     }
 
-    // MARK: Section Accessories & Auto Adjust (`UX-052`, `UX-053`, `UX-054`, `UX-055`)
+    // MARK: - Section Accessories & Auto Adjust
 
     private static func normaliseSourceTitle(_ mode: AutoMode) -> String {
         switch mode {
@@ -708,39 +784,6 @@ struct StylesPanel: View {
         guard let adjustment = workspace.grade.autoAdjustment, adjustment.mode != .off else { return nil }
         let exposure = adjustment.exposureStops.formatted(.number.sign(strategy: .always()).precision(.fractionLength(1)))
         return "Source normalised (\(exposure) EV) —"
-    }
-
-    private var addLayerMenu: some View {
-        LuttyTitleMenu(
-            "Add",
-            systemImage: "plus",
-            detail: "Creates a new adjustment brush or style layer, or jumps to Style Library.",
-            accessibilityLabel: "Add layer"
-        ) {
-            Button("New Adjustment Brush") {
-                // A fresh brush needs Mask + Adjustments co-visible first; Layer settings stay collapsed.
-                UserDefaults.standard.set(false, forKey: StyleLayerMenu.settingsExpandedKey)
-                workspace.newAdjustmentBrush()
-            }
-                .disabled(workspace.selection == nil)
-                .accessibilityIdentifier("lutty.styles.target.newBrush")
-            Menu("Brush In a Style") {
-                ForEach(workspace.qualifiedStyleLayerChoices) { choice in
-                    Button(choice.title) { workspace.brushInStyle(key: choice.id, title: choice.title) }
-                }
-            }
-            .disabled(workspace.selection == nil)
-            Button("Add Style Layer") { addPlainStyleLayer() }
-                .disabled(workspace.selection == nil)
-            Divider()
-            Button("Browse Style Library") {
-                LuttySectionRegistry.open("styles.library")
-                workspace.styleLibraryScrollRequest += 1
-            }
-            .accessibilityIdentifier("lutty.styles.target.library")
-        }
-        .fixedSize()
-        .tutorialTarget(.addStyleLayer)
     }
 
     private var activeMaskSectionTutorialTarget: TutorialTarget? {
@@ -764,24 +807,9 @@ struct StylesPanel: View {
         }
     }
 
-    private func addPlainStyleLayer() {
-        var layers = workspace.displayedStyleLayers.wrappedValue
-        let usedNames = Set(layers.map(\.name))
-        var number = layers.count + 1
-        while usedNames.contains("Layer \(number)") { number += 1 }
-        let new = StyleLayerDecision(name: "Layer \(number)")
-        layers.append(new)
-        workspace.displayedStyleLayers.wrappedValue = layers
-        workspace.selectStyleLayer(new.id)
-        UserDefaults.standard.set(true, forKey: StyleLayerMenu.settingsExpandedKey)
-        LuttySectionRegistry.open("styles.layers")
-    }
-
-    /// Secondary overflow actions for Adjustments (`UX-053`, `UX-054`): Save as Custom Style… is promoted to
-    /// the section foot and Reset lives solely on the header `↺`, leaving `⋯` for Move Adjustments to Brush….
     @ViewBuilder
     private var adjustmentsActionsMenu: some View {
-        if !workspace.isEditingAdjustmentLayer && !workspace.isEditingShotPicture {
+        if !workspace.isEditingShotPicture {
             let moveAvailability = ActionAvailability.when(
                 workspace.selection != nil && workspace.adjustmentBrushTransferPlan.canMoveAny,
                 item: "Move Adjustments to Brush…",
@@ -792,13 +820,13 @@ struct StylesPanel: View {
             LuttyIconMenu(
                 title: "Adjustment Actions",
                 systemImage: "ellipsis",
-                detail: moveAvailability.tooltip(whenEnabled: "Moves Whole Image adjustments onto a brush layer.")
+                detail: moveAvailability.tooltip(whenEnabled: "Moves Whole Picture adjustments onto a brush mask.")
             ) {
                 Button(moveAvailability.inlineLabel("Move Adjustments to Brush…")) {
                     modals.activeSheet = .moveToBrush
                 }
                 .disabled(moveAvailability.isDisabled)
-                .help(moveAvailability.menuHelpTag ?? "Transfer Whole Image adjustments into a new adjustment brush layer.")
+                .help(moveAvailability.menuHelpTag ?? "Transfer Whole Picture adjustments into a new local brush mask.")
             }
         }
     }
@@ -823,8 +851,6 @@ struct StylesPanel: View {
         .disabled(workspace.selection == nil)
     }
 
-    /// Single priority status line under Auto + Match (`Plan 100 A2-19`):
-    /// running/error match status > active match link > source normalised link > starter tip.
     @ViewBuilder
     private var adjustmentsStatusSlot: some View {
         let matchState = workspace.shotMatchState
@@ -851,7 +877,7 @@ struct StylesPanel: View {
                         LuttySectionRegistry.open("styles.layers")
                     }
                     .buttonStyle(LuttyLinkButtonStyle())
-                    .optionTooltip("Adjust Shot Match", detail: "Opens Style Layers to adjust this file's Shot Match card.")
+                    .optionTooltip("Adjust Shot Match", detail: "Opens Local Masks to adjust this file's Shot Match card.")
                 }
             } else if let sourceNormalisedPrefix {
                 HStack(spacing: 4) {
@@ -908,14 +934,20 @@ struct StylesPanel: View {
         let shotScope = workspace.isEditingShotPicture
         let shotReason = "Auto Adjust sets the clip's Adjustments. Switch the scope to Clip to run it."
         return HStack(spacing: 6) {
-            LuttyIconButton(title: "Auto Adjust", systemImage: "wand.and.stars",
-                            detail: shotScope ? shotReason : "Sets Exposure, Warmth & Tint, Brilliance and tone from this picture using "
-                                + "the \(settings.styleAutoMethod.title) method, leaving the values editable. ⌘Z restores them.",
-                            showsTitle: true) {
+            LuttyIconButton(
+                title: "Auto Adjust",
+                systemImage: "wand.and.stars",
+                detail: shotScope ? shotReason : "Sets Exposure, Warmth & Tint, Brilliance and tone from this picture using "
+                    + "the \(settings.styleAutoMethod.title) method, leaving the values editable. ⌘Z restores them.",
+                showsTitle: true
+            ) {
                 workspace.runAutoStyleControls(method: settings.styleAutoMethod)
             }
-            LuttyIconMenu(title: "Auto Adjust Options", systemImage: "chevron.down",
-                          detail: shotScope ? shotReason : "Choose Auto Adjust method (\(settings.styleAutoMethod.title)) or run on a single control.") {
+            LuttyIconMenu(
+                title: "Auto Adjust Options",
+                systemImage: "chevron.down",
+                detail: shotScope ? shotReason : "Choose Auto Adjust method (\(settings.styleAutoMethod.title)) or run on a single control."
+            ) {
                 Section("Method") {
                     ForEach(StyleAutoMethod.allCases) { method in
                         Button {
@@ -951,15 +983,19 @@ struct StylesPanel: View {
         .disabled(workspace.selection == nil || workspace.styleAutoRunning)
     }
 
-    /// Visible one-line Auto Adjust summary with expandable Details (`UX-052`), keeping `styles.autoNotes` registered.
     @ViewBuilder
     private var autoNotes: some View {
         if let report = currentReport, !report.notes.isEmpty {
             let summaryLine = report.notes.prefix(3)
                 .map { "\($0.control.title) \(Self.format($0))" }
                 .joined(separator: " · ")
-            LuttyDisclosure(summaryLine, id: "styles.autoNotes",
-                            detail: "Details", level: .group, defaultExpanded: false) {
+            LuttyDisclosure(
+                summaryLine,
+                id: "styles.autoNotes",
+                detail: "Details",
+                level: .group,
+                defaultExpanded: false
+            ) {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(report.notes, id: \.control) { note in
                         Text("\(note.control.title) \(Self.format(note)): \(note.reason)")
@@ -1002,8 +1038,8 @@ struct StylesPanel: View {
     }
 }
 
-/// Library tile for a saved `CustomAdjustmentStyle`: single-click replaces the stack, double-click adds
-/// to stack, and right-click offers Use Only, Add to Stack, Brush In, Apply Then Brush Out, Rename… and Delete.
+/// Library tile for a saved `CustomAdjustmentStyle`: single-click applies as base look (or onto the drilled mask),
+/// double-click stacks on the base band, and right-click offers Use Only, Stack, Brush In, Rename… and Delete.
 private struct CustomStyleTile: View {
     let style: CustomAdjustmentStyle
     @ObservedObject var workspace: Workspace
@@ -1065,20 +1101,33 @@ private struct CustomStyleTile: View {
             if workspace.selection != nil {
                 StyleTilePointer(
                     single: { _ in useOnly() },
-                    double: { workspace.applyCustomAdjustmentStyle(style, mode: .stack) }
+                    double: {
+                        if workspace.drilledLocalMaskLayer != nil {
+                            workspace.applyCustomAdjustmentStyle(style, mode: .only)
+                        } else {
+                            workspace.applyCustomAdjustmentStyle(style, mode: .stack)
+                        }
+                    }
                 )
                 .accessibilityHidden(true)
             }
         }
         .contextMenu {
-            Button("Use Only \(style.name)") { workspace.applyCustomAdjustmentStyle(style, mode: .only) }
+            if let drilled = workspace.drilledLocalMaskLayer {
+                Button("Apply \(style.name) to \(drilled.name)") {
+                    workspace.applyCustomAdjustmentStyle(style, mode: .only)
+                }
                 .disabled(workspace.selection == nil)
-            Button("Add \(style.name) as Layer") { workspace.applyCustomAdjustmentStyle(style, mode: .stack) }
-                .disabled(workspace.selection == nil)
-            Button("Brush In \(style.name)") { workspace.applyCustomAdjustmentStyle(style, mode: .brush) }
-                .disabled(workspace.selection == nil)
-            Button("Apply \(style.name), Then Brush Out") { workspace.applyCustomAdjustmentStyle(style, mode: .brushOut) }
-                .disabled(workspace.selection == nil)
+            } else {
+                Button("Use Only \(style.name)") { workspace.applyCustomAdjustmentStyle(style, mode: .only) }
+                    .disabled(workspace.selection == nil)
+                Button("Stack on Base Look") { workspace.applyCustomAdjustmentStyle(style, mode: .stack) }
+                    .disabled(workspace.selection == nil)
+                Button("Brush In \(style.name)") { workspace.applyCustomAdjustmentStyle(style, mode: .brush) }
+                    .disabled(workspace.selection == nil)
+                Button("Apply \(style.name), Then Brush Out") { workspace.applyCustomAdjustmentStyle(style, mode: .brushOut) }
+                    .disabled(workspace.selection == nil)
+            }
             Divider()
             Button("Rename…", action: onRename)
             Button("Delete", role: .destructive) { workspace.deleteCustomAdjustmentStyle(style.id) }
@@ -1087,8 +1136,8 @@ private struct CustomStyleTile: View {
             style.name,
             detail: (summary.isEmpty ? "Custom adjustment style." : summary.joined(separator: ", ") + ".")
                 + (workspace.brushEditing
-                    ? "\nFinish painting (Done or Esc) to use it alone. Double-click adds it as a layer and stops painting."
-                    : "\nClick to use it alone; double-click to add it as a layer. Right-click to brush it in, rename or delete. ⌘Z undoes a replace.")
+                    ? "\nFinish painting (Done or Esc) to apply styles."
+                    : "\nClick to apply; double-click to stack on the base look. Right-click to brush in, rename or delete.")
         )
         .focusable(workspace.selection != nil)
         .onKeyPress(keys: [.return, .space]) { event in
@@ -1103,7 +1152,7 @@ private struct CustomStyleTile: View {
             .accessibilityValue("Custom style")
             .accessibilityActions {
                 if workspace.selection != nil {
-                    Button("Add as Layer") { workspace.applyCustomAdjustmentStyle(style, mode: .stack) }
+                    Button("Stack on Base Look") { workspace.applyCustomAdjustmentStyle(style, mode: .stack) }
                     Button("Brush In") { workspace.applyCustomAdjustmentStyle(style, mode: .brush) }
                     Button("Apply, Then Brush Out") { workspace.applyCustomAdjustmentStyle(style, mode: .brushOut) }
                 }
@@ -1113,7 +1162,6 @@ private struct CustomStyleTile: View {
         }
     }
 
-    /// Single-click "use alone" commit, blocked with a target-bar pulse while brush painting.
     private func useOnly() {
         guard workspace.selection != nil else { return }
         if workspace.brushEditing {
@@ -1121,189 +1169,5 @@ private struct CustomStyleTile: View {
             return
         }
         workspace.applyCustomAdjustmentStyle(style, mode: .only)
-    }
-}
-
-/// Conditional pinned header directly below the Styles inspector masthead (`UX-049`, `UX-057`):
-/// shown ONLY when there is a target choice (an adjustment layer or multiple shots exist) or while brush painting.
-/// Turns the target pill into a real target-switching menu while keeping `Done` separate during painting.
-struct StylesEditingTargetHeader: View {
-    @ObservedObject var workspace: Workspace
-    @ObservedObject private var conflict = StylesBrushConflictNotice.shared
-
-    /// Target-bar title with an explicit slider scope while painting: Adjustments edit this layer
-    /// only for Adjustment Brushes; a plain Style Layer's sliders still edit the Whole Image.
-    private var targetScopeTitle: String {
-        guard workspace.isStyleBrushTargetActive,
-              let layer = workspace.selectedStyleLayerDecision else {
-            return workspace.editingTargetTitle
-        }
-        return layer.isAdjustmentLayer
-            ? "Painting \(layer.name) · Sliders: This Layer"
-            : "Painting \(layer.name) · Sliders: Whole Image"
-    }
-
-    var body: some View {
-        if workspace.showsStylesTargetHeader {
-            let maskedLayer = workspace.styleTileMaskedTargetLayer
-            let active = workspace.isStyleBrushTargetActive || maskedLayer != nil || workspace.isEditingAdjustmentLayer || workspace.isEditingShotPicture
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    if workspace.isStyleBrushTargetActive {
-                        Image(systemName: workspace.editingTargetSymbol)
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.accent)
-                            .accessibilityHidden(true)
-                        Text(targetScopeTitle)
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.accent)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .layoutPriority(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .optionTooltip("Editing Target", detail: targetScopeTitle)
-                        Button("Done") {
-                            workspace.endBrushing()
-                        }
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .buttonStyle(LuttyButtonStyle(prominent: true))
-                        .fixedSize(horizontal: true, vertical: false)
-                        .accessibilityLabel("Done painting")
-                        .optionTooltip("Done Painting", detail: "Exits brush paint mode and keeps this layer selected. Painted strokes stay.", action: .toggleBrush)
-                    } else if let masked = maskedLayer {
-                        Image(systemName: workspace.editingTargetSymbol)
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.accent)
-                            .accessibilityHidden(true)
-                        Text(masked.styleKey == nil
-                             ? "\(masked.name) · Pick a style below"
-                             : "\(masked.name) · Styles target mask")
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.accent)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .layoutPriority(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .optionTooltip("Masked Style Target", detail: "Clicking any tile in Style Library applies that look directly to \(masked.name) without replacing other layers.")
-                        if workspace.clickMaskEditing {
-                            Button("Done") {
-                                workspace.setClickMaskEditing(false)
-                            }
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
-                            .buttonStyle(LuttyButtonStyle(prominent: true))
-                            .fixedSize(horizontal: true, vertical: false)
-                        }
-                        Button("Whole Image") {
-                            workspace.setClickMaskEditing(false)
-                            workspace.selectWholeImageTarget()
-                        }
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .buttonStyle(LuttyButtonStyle())
-                        .fixedSize(horizontal: true, vertical: false)
-                        .accessibilityIdentifier("lutty.styles.target.wholeImage")
-                        .optionTooltip("Whole Image", detail: "Deselects this mask so Style Library tiles style the whole picture.")
-                    } else {
-                        targetMenu(active: active)
-                        if workspace.isEditingAdjustmentLayer {
-                            Button("Whole Image") {
-                                workspace.selectWholeImageTarget()
-                            }
-                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                            .buttonStyle(LuttyButtonStyle())
-                            .fixedSize(horizontal: true, vertical: false)
-                            .accessibilityIdentifier("lutty.styles.target.wholeImage")
-                            .optionTooltip("Whole Image", detail: "Returns Adjustments sliders to Whole Image.")
-                        }
-                    }
-                }
-                .padding(.horizontal, (workspace.isStyleBrushTargetActive || maskedLayer != nil) ? 8 : 0)
-                .padding(.vertical, (workspace.isStyleBrushTargetActive || maskedLayer != nil) ? 4 : 0)
-                .frame(minHeight: LuttyTheme.formControlHeight)
-                .background {
-                    if workspace.isStyleBrushTargetActive || maskedLayer != nil {
-                        LuttyTheme.optionSurface(selected: active, cornerRadius: LuttyTheme.fieldCornerRadius)
-                    }
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("Editing target")
-                .accessibilityValue(targetScopeTitle)
-                .accessibilityIdentifier("lutty.styles.targetHeader")
-
-                if let guardNotice = workspace.brushTileGuardNotice {
-                    Label(guardNotice, systemImage: "exclamationmark.circle")
-                        .font(LuttyTheme.captionFont.weight(.medium))
-                        .foregroundStyle(LuttyTheme.warning)
-                        .lineLimit(1)
-                        .accessibilityLabel(guardNotice)
-                }
-
-                if let conflictMessage = conflict.message, workspace.isStyleBrushTargetActive,
-                   conflictMessage != workspace.brushTileGuardNotice {
-                    Label(conflictMessage, systemImage: "exclamationmark.circle")
-                        .font(LuttyTheme.captionFont.weight(.medium))
-                        .foregroundStyle(LuttyTheme.warning)
-                        .lineLimit(1)
-                }
-            }
-        }
-    }
-
-    private func targetMenu(active: Bool) -> some View {
-        let isWholeImage = !workspace.isEditingAdjustmentLayer && !workspace.isEditingShotPicture
-        let hasShots = workspace.shotPictureShots.count > 1 || workspace.isEditingShotPicture
-
-        return LuttyTitleMenu(
-            workspace.editingTargetTitle,
-            systemImage: workspace.editingTargetSymbol,
-            isActive: active,
-            fillsWidth: true,
-            detail: "Chooses whether Adjustments sliders change Whole Image, an adjustment layer, or the shot under the playhead.",
-            accessibilityLabel: "Editing target"
-        ) {
-            Button {
-                workspace.selectWholeImageTarget()
-            } label: {
-                if isWholeImage {
-                    Label("Whole Image", systemImage: "checkmark")
-                } else {
-                    Text("Whole Image")
-                }
-            }
-            .accessibilityIdentifier("lutty.styles.target.wholeImage")
-
-            let layers = workspace.adjustmentLayersTopFirst
-            if !layers.isEmpty {
-                Divider()
-                Section("Adjustment Layers") {
-                    ForEach(layers) { layer in
-                        Button {
-                            workspace.selectAdjustmentTarget(layer.id)
-                        } label: {
-                            if workspace.selectedAdjustmentLayer?.id == layer.id {
-                                Label(layer.name, systemImage: "checkmark")
-                            } else {
-                                Text(layer.name)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if hasShots {
-                let shotTitle = workspace.activeShotPictureShot.map { "Shot \($0.index) offsets" } ?? "Current shot offsets"
-                Divider()
-                Button {
-                    workspace.selectShotOffsetsTarget()
-                } label: {
-                    if workspace.isEditingShotPicture {
-                        Label(shotTitle, systemImage: "checkmark")
-                    } else {
-                        Text(shotTitle)
-                    }
-                }
-                .disabled(workspace.showingTimelineGap)
-            }
-        }
-        .accessibilityValue(workspace.editingTargetTitle)
     }
 }

@@ -1140,7 +1140,12 @@ extension Workspace {
         SmartMaskEditing.setInverted(!copy.maskInverted, on: &copy)
         settings.styleLayers.insert(copy, at: index + 1)
         edit("Duplicate \(current.name) with Inverted Mask", scope: .styles, grade: settings)
-        selectedStyleLayer = copy.id
+        if stylesDrilledMaskID != nil || copy.isLocalMask {
+            drillIntoLocalMask(copy.id)
+            LuttySectionRegistry.open("styles.mask")
+        } else {
+            selectedStyleLayer = copy.id
+        }
         styleBrush.enabled = false
         clearClickHoverPreview()
         viewerRedraw.send()
@@ -1528,22 +1533,66 @@ extension Workspace {
         return selected
     }
 
-    /// Creates a brand-new Click object-mask layer, selects it, opens Object Tracking, and arms viewer picking.
+    /// Creates a brand-new Click object-mask layer, drills into it, and arms viewer picking (`Plan 107`).
     func addTrackedObjectLayer() {
-        guard selection != nil else { return }
-        if styleBrush.enabled { endBrushing() }
-        if cropEditing { finishCrop() }
-        if retouchEditing { endRetouch() }
+        addSelectObjectLocalMask()
+    }
+
+    /// Unified `+ Add Mask` Choice 1: Subject mask. Creates a Subject Local Mask, drills straight into it,
+    /// and automatically starts full-clip tracking (`Follow Motion` ON) on video.
+    func addSubjectLocalMask() {
+        guard let asset = selection else { return }
+        prepareForNewLocalMask()
 
         var settings = grade
         promoteLegacyStyle(in: &settings)
-        let usedNames = Set(settings.styleLayers.map(\.name))
-        var name = "Object"
-        var index = 2
-        while usedNames.contains(name) {
-            name = "Object \(index)"
-            index += 1
-        }
+        let name = StyleStackEditing.uniqueLayerName(base: "Subject Mask", in: settings.styleLayers)
+        let config = SmartMaskConfig(
+            kind: .subject,
+            instances: nil,
+            sourceTime: smartMaskSourceTime(),
+            refinement: SmartMaskRefinement()
+        )
+        let newLayer = StyleLayerDecision(
+            name: name,
+            styleKey: nil,
+            strength: 1.0,
+            enabled: true,
+            mask: .smart,
+            smartMask: config
+        )
+        settings.styleLayers.append(newLayer)
+        edit("Add Subject Mask", scope: .styles, grade: settings)
+        drillIntoLocalMask(newLayer.id)
+        if page != .looks { page = .looks }
+        LuttySectionRegistry.open("styles.mask")
+        LuttySectionRegistry.open("styles.library")
+
+        let autoTrackVideo = isVideo
+        runSmartMaskResolution(
+            layerID: newLayer.id,
+            expectedLayer: newLayer,
+            choice: .subject,
+            config: config,
+            asset: asset,
+            label: "Mask Subject on \(name)",
+            onCommitted: autoTrackVideo ? { [weak self] committedID, committedConfig in
+                guard let self,
+                      self.grade.smartMattes.matte(for: committedConfig)?.isEmpty == false else { return }
+                self.trackSmartMask(layerID: committedID, scope: .clip, anchorAtPlayhead: false)
+            } : nil
+        )
+    }
+
+    /// Unified `+ Add Mask` Choice 2: Select Object mask. Creates a Click/Object Local Mask, drills into it,
+    /// activates interactive canvas selection, and auto-tracks on video once seeded.
+    func addSelectObjectLocalMask() {
+        guard selection != nil else { return }
+        prepareForNewLocalMask()
+
+        var settings = grade
+        promoteLegacyStyle(in: &settings)
+        let name = StyleStackEditing.uniqueLayerName(base: "Object Mask", in: settings.styleLayers)
         var newLayer = StyleLayerDecision(
             name: name,
             styleKey: nil,
@@ -1553,9 +1602,11 @@ extension Workspace {
         )
         newLayer.smartMask = SmartMaskConfig(kind: .click)
         settings.styleLayers.append(newLayer)
-        selectedStyleLayer = newLayer.id
-        edit("Add Tracked Object", scope: .styles, grade: settings)
-        LuttySectionRegistry.open("styles.objectTracking")
+        edit("Add Object Mask", scope: .styles, grade: settings)
+        drillIntoLocalMask(newLayer.id)
+        if page != .looks { page = .looks }
+        LuttySectionRegistry.open("styles.mask")
+        LuttySectionRegistry.open("styles.library")
         if !models.isReady(CoreMLSAM2Backend.manifestModelID) {
             smartMaskSession.clickDownloadPromptLayerID = newLayer.id
             status = "Download Subject Masks (SAM 2.1) to select objects by clicking"
@@ -1563,7 +1614,261 @@ extension Workspace {
         }
         smartMaskSession.overlayExplicitlySet = false
         setClickMaskEditing(true)
-        status = "Click an object in the preview to isolate & track it"
+        status = "Click an object in the preview to isolate and track it"
+    }
+
+    /// Unified `+ Add Mask` Choice 4: Depth mask. Creates a Depth Local Mask with the chosen range preset
+    /// (reusing the cached Depth Anything V2 map when available), drills into it, and optionally enters
+    /// interactive `Pick on Picture` mode.
+    func addDepthLocalMask(
+        range: DepthMaskRange = DepthMaskRange(),
+        startPicking: Bool = false,
+        presetName: String? = nil
+    ) {
+        guard selection != nil else { return }
+        prepareForNewLocalMask()
+
+        var settings = grade
+        promoteLegacyStyle(in: &settings)
+        let baseName = presetName.map { "\($0) Mask" } ?? "Depth Mask"
+        let name = StyleStackEditing.uniqueLayerName(base: baseName, in: settings.styleLayers)
+        let config = SmartMaskConfig(
+            kind: .depth,
+            instances: nil,
+            sourceTime: smartMaskSourceTime(),
+            refinement: SmartMaskRefinement(),
+            depthRange: range
+        )
+        let newLayer = StyleLayerDecision(
+            name: name,
+            styleKey: nil,
+            strength: 1.0,
+            enabled: true,
+            mask: .smart,
+            smartMask: config
+        )
+        settings.styleLayers.append(newLayer)
+        edit("Add \(baseName)", scope: .styles, grade: settings)
+        drillIntoLocalMask(newLayer.id)
+        if page != .looks { page = .looks }
+        LuttySectionRegistry.open("styles.mask")
+        LuttySectionRegistry.open("styles.library")
+
+        let depthAvailable = depthSession.hasCameraAuxiliaryDepth
+            || grade.depthMap != nil
+            || models.isReady(CoreMLDepthBackend.manifestModelID)
+        if !depthAvailable {
+            smartMaskSession.depthDownloadPromptLayerID = newLayer.id
+            status = "Download Depth Anything V2 to use depth masks"
+            return
+        }
+        activateDepthMask(for: newLayer.id)
+        if startPicking {
+            togglePickingDepthMask(for: newLayer.id)
+        }
+    }
+
+    /// Unified `+ Add Mask` Choice 5: Person or camera auxiliary matte (`Hair`, `Skin`, `Sky`).
+    func addPersonOrAuxiliaryLocalMask(kind: SmartMaskKind) {
+        guard let asset = selection, kind.isSupported else { return }
+        prepareForNewLocalMask()
+
+        var settings = grade
+        promoteLegacyStyle(in: &settings)
+        let baseName = "\(kind.title) Mask"
+        let name = StyleStackEditing.uniqueLayerName(base: baseName, in: settings.styleLayers)
+        let config = SmartMaskConfig(
+            kind: kind,
+            instances: nil,
+            sourceTime: kind.isCameraAuxiliary ? nil : smartMaskSourceTime(),
+            refinement: SmartMaskRefinement()
+        )
+        let newLayer = StyleLayerDecision(
+            name: name,
+            styleKey: nil,
+            strength: 1.0,
+            enabled: true,
+            mask: .smart,
+            smartMask: config
+        )
+        settings.styleLayers.append(newLayer)
+        edit("Add \(baseName)", scope: .styles, grade: settings)
+        drillIntoLocalMask(newLayer.id)
+        if page != .looks { page = .looks }
+        LuttySectionRegistry.open("styles.mask")
+        LuttySectionRegistry.open("styles.library")
+
+        let autoTrackVideo = isVideo && kind == .person
+        runSmartMaskResolution(
+            layerID: newLayer.id,
+            expectedLayer: newLayer,
+            choice: kind == .person ? .person : .subject,
+            config: config,
+            asset: asset,
+            label: "Mask \(kind.title) on \(name)",
+            onCommitted: autoTrackVideo ? { [weak self] committedID, committedConfig in
+                guard let self,
+                      self.grade.smartMattes.matte(for: committedConfig)?.isEmpty == false else { return }
+                self.trackSmartMask(layerID: committedID, scope: .clip, anchorAtPlayhead: false)
+            } : nil
+        )
+    }
+
+    private func prepareForNewLocalMask() {
+        if styleBrush.enabled { endBrushing() }
+        if smartMaskSession.clickMaskEditing { setClickMaskEditing(false) }
+        if depthSession.depthMaskPickLayerID != nil { endPickingDepthMask() }
+        if cropEditing { finishCrop() }
+        if retouchEditing { endRetouch() }
+        StyleTileHoverController.shared.cancel(in: self)
+    }
+
+    // MARK: - Unified Video Motion Tracking (`Follow Motion`, Plan 107)
+
+    /// True when `layerID` is actively tracked or tracking across video frames.
+    func isLocalMaskFollowingMotion(_ layerID: UUID) -> Bool {
+        guard isVideo, let layer = displayedStyleLayer(withID: layerID) else { return false }
+        if smartMaskSession.trackingProgress[layerID] != nil { return true }
+        if layer.mask.usesBrush {
+            return layer.brushTrack != nil
+        }
+        if layer.mask == .smart, let kind = layer.smartMask?.kind {
+            if kind == .depth {
+                return depthSession.analysisProgress != nil || depthTrackRangeSummary() != nil
+            }
+            return smartMaskTrackHandle(for: layerID) != nil
+        }
+        return false
+    }
+
+    /// Enables or disables motion tracking on `layerID` through one unified `Follow Motion` toggle.
+    func setLocalMaskFollowMotion(_ layerID: UUID, enabled: Bool) {
+        guard isVideo, let layer = displayedStyleLayer(withID: layerID) else { return }
+        if layer.mask.usesBrush {
+            if enabled {
+                guard !layer.strokes.isEmpty else { return }
+                trackBrushLayer(layerID, scope: .clip)
+            } else {
+                clearBrushTrack(for: layerID)
+            }
+            return
+        }
+        guard layer.mask == .smart, let kind = layer.smartMask?.kind, !kind.isCameraAuxiliary else { return }
+        if kind == .depth {
+            if enabled {
+                analyzeVideoDepth(scope: .clip, force: false)
+            } else {
+                cancelVideoDepthAnalysis()
+            }
+            return
+        }
+        if enabled {
+            trackSmartMask(layerID: layerID, scope: .clip, anchorAtPlayhead: false)
+        } else {
+            clearSmartMaskVideoTrack(for: layerID)
+        }
+    }
+
+    /// Stops tracking and detaches the video `.lmask` track on a smart mask, returning it to a static-frame matte.
+    func clearSmartMaskVideoTrack(for layerID: UUID) {
+        cancelSmartMaskTracking(layerID)
+        guard let current = displayedStyleLayer(withID: layerID),
+              current.mask == .smart,
+              var config = current.smartMask else { return }
+        if let existing = grade.smartMattes.matte(for: config), existing.track != nil {
+            let staticImage = existing.resolvedImage(atEditedTime: playhead, timeline: grade.timeline)?.image ?? existing.image
+            let staticMatte = SmartMatte(
+                key: existing.key,
+                image: staticImage,
+                instanceCount: existing.instanceCount,
+                coverage: existing.coverage,
+                frameTime: smartMaskSourceTime() ?? existing.frameTime,
+                isEmpty: existing.isEmpty,
+                modelID: existing.modelID,
+                origin: existing.origin,
+                track: nil,
+                depthMap: existing.depthMap,
+                sourceDuration: existing.sourceDuration
+            )
+            grade.smartMattes.insert(staticMatte, for: config.identity)
+        }
+        if !config.trackedSegments.isEmpty {
+            config.trackedSegments = []
+            _ = updateStyleLayer(layerID, "Stop Following Motion on \(current.name)") { layer in
+                SmartMaskEditing.apply(config, to: &layer)
+            }
+        }
+        smartMaskSession.maskTrackRevision &+= 1
+        viewerRedraw.send()
+    }
+
+    /// True when tracking is lost or interrupted at the current playhead frame (`Plan 107`).
+    func isLocalMaskTrackingLostAtPlayhead(_ layerID: UUID) -> Bool {
+        guard isVideo else { return false }
+        if isObjectTrackLostAtPlayhead(for: layerID) { return true }
+        return smartMaskCutBanner(for: layerID) != nil
+    }
+
+    /// Single recovery action (`"Click object to re-lock here"`) when tracking drifts or loses lock at the playhead.
+    func relockLocalMaskHere(_ layerID: UUID) {
+        guard isVideo, let layer = displayedStyleLayer(withID: layerID) else { return }
+        if layer.mask.usesBrush {
+            trackBrushLayer(layerID, scope: .segment)
+            return
+        }
+        guard layer.mask == .smart, let kind = layer.smartMask?.kind else { return }
+        switch kind {
+        case .object:
+            correctObjectTrackHere(layerID)
+        case .click:
+            reanchorSmartMaskHere(for: layerID)
+            setClickMaskEditing(true)
+        case .depth:
+            analyzeVideoDepth(scope: .shot, force: true)
+        default:
+            trackSmartMask(layerID: layerID, scope: .segment, anchorAtPlayhead: true)
+        }
+    }
+
+    /// Concise inline tracking status string for the `Follow Motion` row and Local Masks chips.
+    func localMaskTrackingStatusText(for layer: StyleLayerDecision) -> String? {
+        guard isVideo else { return nil }
+        if let progress = smartMaskSession.trackingProgress[layer.id] {
+            if let frac = progress.fraction, frac.isFinite {
+                return "Tracking \(Int((min(1, max(0, frac)) * 100).rounded()))%"
+            }
+            return "Tracking…"
+        }
+        if isLocalMaskTrackingLostAtPlayhead(layer.id) {
+            return "Tracking lost here"
+        }
+        if layer.mask.usesBrush {
+            if let track = layer.brushTrack {
+                let count = track.keyframes.count
+                return count == 1 ? "Tracked · 1 frame" : "Tracked · \(count) frames"
+            }
+            return layer.strokes.isEmpty ? "Paint a stroke to track" : "Fixed in frame"
+        }
+        if layer.mask == .smart, let kind = layer.smartMask?.kind {
+            if kind == .depth {
+                if let progress = depthSession.analysisProgress {
+                    if let frac = progress.fraction, frac.isFinite {
+                        return "Tracking \(Int((min(1, max(0, frac)) * 100).rounded()))%"
+                    }
+                    return "Tracking…"
+                }
+                if depthTrackRangeSummary() != nil {
+                    return "Tracked"
+                }
+                return "Static frame"
+            }
+            if let handle = smartMaskTrackHandle(for: layer.id) {
+                let count = handle.frameCount
+                return count > 0 ? "Tracked · \(count) frames" : "Tracked"
+            }
+            return "Static frame"
+        }
+        return nil
     }
 
     /// Selects `layerID` and toggles interactive preview picking for that tracked object.
@@ -1677,16 +1982,16 @@ extension Workspace {
         edit("Remove Tracked Objects", scope: .styles, grade: settings)
     }
 
-    /// One-click entry: opens Object Tracking, creates (or re-activates) a Click object-mask layer,
-    /// and enters viewer Click selection immediately.
+    /// One-click entry: drills into (or creates) a Click object-mask layer and enters viewer Click selection.
     func beginSelectObjectForStyle() {
         guard selection != nil else { return }
         if let existing = selectedTrackedObjectLayer {
-            LuttySectionRegistry.open("styles.objectTracking")
+            drillIntoLocalMask(existing.id)
+            LuttySectionRegistry.open("styles.mask")
             togglePickTrackedObject(existing.id)
             return
         }
-        addTrackedObjectLayer()
+        addSelectObjectLocalMask()
     }
 
     /// Seeks the video playhead back to the frame where `layerID`'s smart mask is anchored.
@@ -1898,7 +2203,6 @@ extension Workspace {
                 smartMaskSession.dismissedCutBanners[layerID] = nil
             }
             LuttySectionRegistry.open("styles.mask")
-            LuttySectionRegistry.open("styles.mask.controls")
             status = "Playhead moved to untracked span — click Track Segment to extend the mask."
         }
     }

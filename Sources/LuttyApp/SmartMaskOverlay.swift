@@ -96,15 +96,19 @@ struct SmartMaskOverlay: View {
     var body: some View {
         let _ = stabilisationSession.solutionRevision
         let _ = interaction.redrawTick
-        ZStack(alignment: .top) {
+        ZStack(alignment: .bottom) {
             if workspace.clickMaskOverlayActive, let layer = workspace.activeClickMaskLayer, let config = layer.smartMask {
                 clickOverlay(for: layer, config: config)
             } else if workspace.objectMaskOverlayActive, let layer = workspace.activeObjectMaskLayer {
                 objectOverlay(for: layer)
             }
 
-            if workspace.page == .looks, let activeTrack = activeTrackingProgressBanner {
-                trackingProgressPill(layerID: activeTrack.layerID, progress: activeTrack.progress)
+            if workspace.page == .looks,
+               let drilled = workspace.drilledLocalMaskLayer,
+               session.trackingProgress[drilled.id] == nil,
+               workspace.isLocalMaskTrackingLostAtPlayhead(drilled.id),
+               session.objectCorrectionLayerID != drilled.id {
+                relockRecoveryChip(for: drilled.id)
             }
         }
         .onReceive(workspace.viewerRedraw) { _ in
@@ -112,48 +116,29 @@ struct SmartMaskOverlay: View {
         }
     }
 
-    private var activeTrackingProgressBanner: (layerID: UUID, progress: SmartMaskTrackingProgress)? {
-        if let selectedID = workspace.selectedStyleLayer,
-           let progress = session.trackingProgress[selectedID] {
-            return (selectedID, progress)
-        }
-        if let first = workspace.trackedObjectLayers.last(where: { session.trackingProgress[$0.id] != nil }),
-           let progress = session.trackingProgress[first.id] {
-            return (first.id, progress)
-        }
-        return nil
-    }
-
-    private func trackingProgressPill(layerID: UUID, progress: SmartMaskTrackingProgress) -> some View {
-        let pctText: String = if let frac = progress.fraction, frac.isFinite {
-            " \(Int((min(1, max(0, frac)) * 100).rounded()))%"
-        } else {
-            ""
-        }
-        return HStack(spacing: 8) {
-            ProgressView()
-                .controlSize(.small)
-                .tint(.white)
-            Text("Tracking object across video\(pctText)")
-                .font(LuttyTheme.secondaryFont.weight(.medium).monospacedDigit())
-                .foregroundStyle(.white)
-            Button("Cancel") {
-                workspace.cancelSmartMaskTracking(layerID)
+    private func relockRecoveryChip(for layerID: UUID) -> some View {
+        Button {
+            workspace.relockLocalMaskHere(layerID)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(LuttyTheme.captionFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.warning)
+                    .accessibilityHidden(true)
+                Text("Click object to re-lock here")
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .foregroundStyle(.white)
             }
-            .font(LuttyTheme.captionFont.weight(.semibold))
-            .buttonStyle(.plain)
-            .foregroundStyle(.white.opacity(0.85))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(.white.opacity(0.16), in: Capsule())
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.black.opacity(0.78), in: Capsule())
+            .overlay(Capsule().strokeBorder(LuttyTheme.warning.opacity(0.85), lineWidth: 1))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(.black.opacity(0.78), in: Capsule())
-        .overlay(Capsule().strokeBorder(LuttyTheme.accent.opacity(0.85), lineWidth: 1))
-        .padding(.top, 12)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Tracking object across video\(pctText)")
+        .buttonStyle(.plain)
+        .padding(.bottom, 14)
+        .optionTooltip("Re-lock Motion Tracking", detail: "Re-seeds tracking on this frame so the mask locks onto the object again.")
+        .accessibilityLabel("Click object to re-lock here")
+        .accessibilityValue("Tracking lost on this frame")
     }
 
     @ViewBuilder
@@ -312,7 +297,7 @@ struct SmartMaskOverlay: View {
                                                 workspace.moveSmartMaskPrompt(id: pinID, to: normalized, in: layer.id)
                                             } else if clickCount >= 2 {
                                                 clickCoordinator.cancel()
-                                                workspace.openInspectorSection("styles.objectTracking")
+                                                workspace.openInspectorSection("styles.mask")
                                             } else if NSEvent.modifierFlags.contains(.option) {
                                                 clickCoordinator.cancel()
                                                 workspace.toggleSmartMaskPromptPolarity(id: pinID, in: layer.id)
@@ -321,7 +306,7 @@ struct SmartMaskOverlay: View {
                                         case .smartBrush(let positive):
                                             if dist < 4 && clickCount >= 2 {
                                                 clickCoordinator.cancel()
-                                                workspace.openInspectorSection("styles.objectTracking")
+                                                workspace.openInspectorSection("styles.mask")
                                                 return
                                             }
                                             clickCoordinator.cancel()
@@ -376,7 +361,7 @@ struct SmartMaskOverlay: View {
                                                         }
                                                     },
                                                     onDoubleClick: {
-                                                        workspace.openInspectorSection("styles.objectTracking")
+                                                        workspace.openInspectorSection("styles.mask")
                                                     }
                                                 )
                                             }
@@ -402,39 +387,6 @@ struct SmartMaskOverlay: View {
                             ))
                             .accessibilityLabel("Click mask selection overlay")
                             .accessibilityValue(promptAccessibilitySummary(config.prompts, atLimit: atPointLimit))
-
-                        if atPointLimit && inputMode == .pointOrBox {
-                            Text("Prompt limit reached (\(tokens)/\(SmartMaskPrompt.maximumTokens)) — Undo or Clear to add more")
-                                .font(LuttyTheme.secondaryFont.weight(.medium))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(.black.opacity(0.75), in: Capsule())
-                                .overlay(Capsule().strokeBorder(LuttyTheme.warning.opacity(0.8), lineWidth: 1))
-                                .padding(.top, 10)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        } else if session.trackingProgress[layer.id] == nil {
-                            let pillText: String = if config.prompts.isEmpty {
-                                workspace.isVideo
-                                    ? "Click an object to isolate & auto-track · Then pick any style"
-                                    : "Click an object to isolate · Then pick any style"
-                            } else if layer.styleKey == nil && !layer.isAdjustmentLayer {
-                                "Object selected · Pick a style in Object Tracking (or Style Library)"
-                            } else {
-                                "Click to refine, ⌥-click to exclude · Esc when done"
-                            }
-                            Text(pillText)
-                                .font(LuttyTheme.secondaryFont.weight(.medium))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(.black.opacity(0.72), in: Capsule())
-                                .overlay(Capsule().strokeBorder(Color.cyan.opacity(0.75), lineWidth: 1))
-                                .padding(.top, 10)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
                     } else {
                         canvasView
                             .allowsHitTesting(false)
@@ -628,45 +580,6 @@ struct SmartMaskOverlay: View {
                             .accessibilityValue(objectAccessibilitySummary(objects: objects, boundLabel: boundLabel))
                     } else {
                         canvasView
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-
-                    if isLost && !isCorrecting {
-                        Button {
-                            workspace.correctObjectTrackHere(layer.id)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(LuttyTheme.captionFont.weight(.semibold))
-                                    .foregroundStyle(LuttyTheme.warning)
-                                    .accessibilityHidden(true)
-                                Text("Object lost — click it to correct")
-                                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                                    .foregroundStyle(.white)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(.black.opacity(0.78), in: Capsule())
-                            .overlay(Capsule().strokeBorder(LuttyTheme.warning.opacity(0.85), lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.top, 10)
-                        .optionTooltip("Correct Here…", detail: "Click the object on this frame to fix the track from here.")
-                        .accessibilityLabel("Correct object track at playhead")
-                        .accessibilityValue("Object lost")
-                    } else if isLost && isCorrecting {
-                        let statusText = session.isDetectingObjects
-                            ? "Finding objects to correct track…"
-                            : "Click the object to correct the track"
-                        Text(statusText)
-                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(.black.opacity(0.75), in: Capsule())
-                            .overlay(Capsule().strokeBorder(LuttyTheme.accent.opacity(0.8), lineWidth: 1))
-                            .padding(.top, 10)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }

@@ -2,7 +2,7 @@ import CoreGraphics
 import LuttyCore
 import SwiftUI
 
-/// `32×18` white-on-black matte thumbnail for a masked layer row and the `Mask` section header (`UX-057`).
+/// `32×18` white-on-black matte thumbnail for a masked layer row and the `Selection & Motion` header (`UX-057`).
 /// Clicking selects the layer and shows the mask overlay. Pure viewer/inspector chrome — never enters export.
 struct StyleMaskThumbnailView: View {
     let layer: StyleLayerDecision
@@ -38,7 +38,7 @@ struct StyleMaskThumbnailView: View {
             Button(action: onTap) { preview }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Show mask overlay for \(layer.name)")
-                .optionTooltip("Mask Thumbnail", detail: "Selects \(layer.name) and shows its mask overlay on the preview.")
+                .optionTooltip("Mask Thumbnail", detail: "Shows the mask overlay for \(layer.name) on the preview.")
         } else {
             preview.accessibilityHidden(true)
         }
@@ -76,7 +76,8 @@ private extension View {
     }
 }
 
-/// Shared brush tool block used by both Brush masks and Smart Mask `Refine with Brush` (Plan 34).
+/// Shared brush tool block used by Brush masks and Smart Mask brush refinement (`Plan 107`).
+/// Unites freehand brush painting with the `Snap to Edges` toggle (replacing legacy `Sticky Object` mode).
 struct StyleBrushToolBlock: View {
     enum Mode {
         case brushMask
@@ -103,19 +104,24 @@ struct StyleBrushToolBlock: View {
                 LuttyRowNote("Paint your area (shown in Ruby), then adjust sliders below—or start with Fill to adjust first.")
             }
 
+            quickRefineActionRow
+
             if brush.enabled {
                 paintingControls
             } else if mode == .brushMask {
-                idleBrushControls
+                LuttyFlowLayout(spacing: 5, rowSpacing: 6) {
+                    if !layer.strokes.isEmpty {
+                        undoStrokeButton
+                    }
+                    fillButton
+                    clearButton
+                    moreMenu
+                }
             } else if !layer.strokes.isEmpty {
                 LuttyFlowLayout(spacing: 5, rowSpacing: 6) {
                     undoStrokeButton
                     clearButton
                 }
-            }
-
-            if mode == .brushMask, workspace.isVideo, layer.mask.usesBrush, !layer.strokes.isEmpty {
-                trackBrushRow
             }
 
             if mode == .smartRefinement, brush.enabled, workspace.isVideo {
@@ -127,14 +133,88 @@ struct StyleBrushToolBlock: View {
         }
     }
 
-    // MARK: - Brush Mode Header (Paint | Sticky Object)
+    // MARK: - Quick Refine Actions (+ Add / − Subtract)
 
-    private var stickyModeBinding: Binding<Bool> {
+    private var paintAvailability: ActionAvailability {
+        ActionAvailability.when(
+            layer.enabled && (layer.hasActiveContent || layer.mask == .smart),
+            item: "Paint on Picture",
+            requirement: !layer.enabled ? "show this mask first" : "choose a style or move an adjustment slider first"
+        )
+    }
+
+    private var quickRefineActionRow: some View {
+        HStack(spacing: 6) {
+            Button {
+                brush.erases = false
+                if !brush.enabled {
+                    workspace.beginBrushing(fresh: false, erases: false)
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "plus")
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .accessibilityHidden(true)
+                    Text("Add")
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(LuttyButtonStyle(prominent: brush.enabled && !brush.erases))
+            .disabled(paintAvailability.isDisabled)
+            .accessibilityLabel("Add to mask with brush")
+            .optionTooltip(
+                "+ Add",
+                detail: paintAvailability.tooltip(whenEnabled: "Paints to add areas to this mask. Strokes undo one at a time."),
+                action: .toggleBrush
+            )
+
+            Button {
+                brush.erases = true
+                if !brush.enabled {
+                    workspace.beginBrushing(fresh: false, erases: true)
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "minus")
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .accessibilityHidden(true)
+                    Text("Subtract")
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(LuttyButtonStyle(prominent: brush.enabled && brush.erases))
+            .disabled(paintAvailability.isDisabled)
+            .accessibilityLabel("Subtract from mask with brush")
+            .optionTooltip(
+                "− Subtract",
+                detail: paintAvailability.tooltip(whenEnabled: "Erases areas out of this mask. Strokes undo one at a time.")
+            )
+
+            if brush.enabled {
+                Button("Stop") {
+                    workspace.endBrushing()
+                }
+                .font(LuttyTheme.secondaryFont.weight(.medium))
+                .buttonStyle(LuttyButtonStyle(compact: true))
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("Stop brushing")
+                .optionTooltip("Stop Brushing", detail: "Exits brush painting mode while keeping your painted strokes.")
+            }
+        }
+    }
+
+    // MARK: - Painting Controls
+
+    private var snapToEdgesBinding: Binding<Bool> {
         Binding(
             get: { brush.stickyObject },
-            set: { isSticky in
-                brush.stickyObject = isSticky
-                if isSticky, !brush.enabled, !paintAvailability.isDisabled {
+            set: { snap in
+                brush.stickyObject = snap
+                if snap, !brush.enabled, !paintAvailability.isDisabled {
                     brush.erases = false
                     brush.enabled = true
                 }
@@ -142,103 +222,17 @@ struct StyleBrushToolBlock: View {
         )
     }
 
-    private var brushModeSegment: some View {
-        LuttySegments(
-            title: "Brush mode",
-            selection: stickyModeBinding,
-            choices: [.init(false, "Paint"), .init(true, "Sticky Object")],
-            showsTitle: true,
-            detail: { isSticky in
-                isSticky
-                    ? "Sticky Object treats your stroke as 'this object' and snaps the mask to its edges."
-                    : "Paint or erase mask strokes directly on the picture."
-            }
-        )
-        .optionTooltip(
-            "Brush Mode",
-            detail: "Sticky Object treats your stroke as 'this object' and snaps the mask to its edges."
-        )
-        .tutorialTarget(.maskSticky)
-    }
-
-    // MARK: - Idle (.brushMask)
-
-    private var paintAvailability: ActionAvailability {
-        ActionAvailability.when(
-            layer.enabled && layer.hasActiveContent,
-            item: "Paint on Picture",
-            requirement: !layer.enabled ? "show this layer first" : "choose a style or move an adjustment slider first"
-        )
-    }
-
-    private var idleBrushControls: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            brushModeSegment
-                .disabled(paintAvailability.isDisabled)
-
-            Button {
-                // Universal polarity: a filled (`.inverseBrush`) layer resumes in Erase so the first
-                // stroke brushes out; every other brush layer resumes in Paint, which reveals.
-                brush.erases = (layer.mask == .inverseBrush)
-                brush.enabled = true
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "paintbrush.pointed")
-                        .accessibilityHidden(true)
-                    Text("Paint on Picture")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if let key = settings.shortcuts.bindings(for: .toggleBrush).first?.display {
-                        Text(key)
-                            .font(LuttyTheme.captionFont.monospacedDigit())
-                            .foregroundStyle(LuttyTheme.accent.opacity(0.75))
-                            .accessibilityHidden(true)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(LuttyButtonStyle(prominent: true))
-            .disabled(paintAvailability.isDisabled)
-            .accessibilityLabel("Paint on Picture")
-            .optionTooltip(
-                "Paint on Picture",
-                detail: paintAvailability.tooltip(whenEnabled: layer.mask == .inverseBrush
-                    ? "Brushes this filled layer out of the picture, starting in Erase. Paint reveals it again. Strokes undo one at a time."
-                    : "Reveals this layer on the picture with a soft brush. Erase hides it again. Strokes undo one at a time."),
-                action: .toggleBrush
-            )
-
-            LuttyFlowLayout(spacing: 5, rowSpacing: 6) {
-                fillButton
-                clearButton
-                moreMenu
-            }
-        }
-    }
-
-    // MARK: - Painting (brush.enabled)
-
     private var paintingControls: some View {
         VStack(alignment: .leading, spacing: 7) {
-            brushModeSegment
-
-            LuttySegments(
-                title: "Brush action",
-                selection: $brush.erases,
-                choices: [.init(false, "Paint"), .init(true, "Erase")],
-                showsTitle: true,
-                detail: { erases in
-                    if brush.stickyObject {
-                        return erases
-                            ? "Marks neighbouring objects or background to exclude from the sticky object."
-                            : "Scribble over an object to snap the mask to its edges."
-                    }
-                    return erases
-                        ? "Hides this layer where you brush."
-                        : "Reveals this layer where you brush."
-                }
-            )
+            Toggle("Snap to Edges", isOn: snapToEdgesBinding)
+                .font(LuttyTheme.secondaryFont)
+                .disabled(paintAvailability.isDisabled)
+                .accessibilityLabel("Snap brush strokes to object edges")
+                .optionTooltip(
+                    "Snap to Edges",
+                    detail: "Treats your stroke as an object selection and snaps the mask cleanly to its edges."
+                )
+                .tutorialTarget(.maskSticky)
 
             LuttyInlineSliderRow(
                 title: "Size",
@@ -291,7 +285,7 @@ struct StyleBrushToolBlock: View {
                 moreMenu
             }
 
-            LuttyRowNote(brush.stickyObject ? stickyModeNote : paintingExitNote)
+            LuttyRowNote(brush.stickyObject ? snapModeNote : paintingExitNote)
         }
     }
 
@@ -322,7 +316,7 @@ struct StyleBrushToolBlock: View {
         .accessibilityLabel("Undo Stroke")
         .optionTooltip(
             "Undo Stroke",
-            detail: availability.tooltip(whenEnabled: "Removes the last brush stroke on this layer."),
+            detail: availability.tooltip(whenEnabled: "Removes the last brush stroke on this mask."),
             action: .undoStroke
         )
     }
@@ -331,7 +325,7 @@ struct StyleBrushToolBlock: View {
         let availability = ActionAvailability.when(
             layer.enabled && layer.hasActiveContent,
             item: "Fill Mask",
-            requirement: !layer.enabled ? "show this layer first" : "choose a style or move a slider first"
+            requirement: !layer.enabled ? "show this mask first" : "choose a style or move a slider first"
         )
         return Button {
             if let onFillMask {
@@ -343,7 +337,6 @@ struct StyleBrushToolBlock: View {
                 }
                 if layer.enabled && layer.hasActiveContent { brush.enabled = true }
             }
-            // Filling selects Erase so the next stroke brushes out from the filled layer.
             brush.erases = true
         } label: {
             Text("Fill")
@@ -357,7 +350,7 @@ struct StyleBrushToolBlock: View {
         .accessibilityLabel("Fill Mask")
         .optionTooltip(
             "Fill Mask",
-            detail: availability.tooltip(whenEnabled: "Fills the whole frame with this layer and selects Erase so you can brush it out. ⌘Z restores it.")
+            detail: availability.tooltip(whenEnabled: "Fills the whole frame with this mask and switches to Subtract so you can brush it out. ⌘Z restores it.")
         )
     }
 
@@ -394,7 +387,7 @@ struct StyleBrushToolBlock: View {
             title,
             detail: availability.tooltip(
                 whenEnabled: mode == .smartRefinement
-                    ? "Removes all brush refinement strokes from this smart mask. ⌘Z restores them."
+                    ? "Removes all brush refinement strokes from this mask. ⌘Z restores them."
                     : "Clears all brush strokes and resets this mask to empty. ⌘Z restores them."
             )
         )
@@ -410,28 +403,17 @@ struct StyleBrushToolBlock: View {
             item: "Reset Brush to Defaults",
             requirement: "already at your brush defaults"
         )
-        let duplicateAvailability = ActionAvailability.when(
-            layer.mask != .whole && onDuplicateInverted != nil,
-            item: "Duplicate Layer with Inverted Mask",
-            requirement: "mask this layer first"
-        )
 
         return LuttyTitleMenu(
             "More",
-            detail: "Resets brush defaults, duplicates with an inverted mask, or opens Default Brush Settings.",
-            accessibilityLabel: "More brush and mask actions"
+            detail: "Resets brush defaults or opens Default Brush Settings.",
+            accessibilityLabel: "More brush actions"
         ) {
             Button(resetBrushAvailability.inlineLabel("Reset Brush to Defaults")) {
                 brush.apply(settings.brushDefaults)
             }
             .disabled(resetBrushAvailability.isDisabled)
             .help(resetBrushAvailability.menuHelpTag ?? "Return Size, Hardness and Feather to your Settings defaults.")
-
-            Button(duplicateAvailability.inlineLabel("Duplicate Layer with Inverted Mask")) {
-                onDuplicateInverted?(layer.id)
-            }
-            .disabled(duplicateAvailability.isDisabled)
-            .help(duplicateAvailability.menuHelpTag ?? "Create a copy of this layer affecting the opposite area.")
 
             Divider()
 
@@ -443,52 +425,8 @@ struct StyleBrushToolBlock: View {
         .fixedSize()
     }
 
-    // MARK: - Video Brush Tracking
-
-    /// Compact video-only tracking row for manual brush masks, reusing the Smart Mask tracking
-    /// grammar: strokes are `Fixed in Frame` until `Track Brush` makes them follow motion.
-    private var trackBrushRow: some View {
-        HStack(spacing: 6) {
-            if layer.brushTrack == nil {
-                Label("Fixed in Frame", systemImage: "pin")
-                    .font(LuttyTheme.captionFont.weight(.medium))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Button {
-                    workspace.trackBrushLayer(layer.id, scope: .segment)
-                } label: {
-                    Text("Track Brush")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .lineLimit(1)
-                }
-                .buttonStyle(LuttyButtonStyle(prominent: true))
-                .accessibilityLabel("Track brush strokes across video")
-                .optionTooltip("Track Brush", detail: "Follows the painted area as it moves, until the next cut.")
-            } else {
-                Label("Following Motion", systemImage: "scope")
-                    .font(LuttyTheme.captionFont.weight(.medium))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Button {
-                    workspace.clearBrushTrack(for: layer.id)
-                } label: {
-                    Text("Clear Track")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .lineLimit(1)
-                }
-                .buttonStyle(LuttyButtonStyle())
-                .accessibilityLabel("Clear brush track")
-                .optionTooltip("Clear Track", detail: "Returns these strokes to fixed positions in the frame. ⌘Z restores the track.")
-            }
-        }
-        .accessibilityElement(children: .contain)
-    }
-
     // MARK: - Helpers
 
-    /// Live brush-size keys: style-brush resizing shares the Retouch size chords (`[` / `]` by default).
     private var smallerBrushKey: String {
         settings.shortcuts.bindings(for: .smallerRetouchBrush).first?.display ?? "["
     }
@@ -497,26 +435,22 @@ struct StyleBrushToolBlock: View {
         settings.shortcuts.bindings(for: .largerRetouchBrush).first?.display ?? "]"
     }
 
-    private var stickyModeNote: String {
+    private var snapModeNote: String {
         if brush.erases {
-            return "Erase marks areas to exclude from the object. Esc cancels."
+            return "Subtract marks areas to exclude from the snapped object. Esc stops."
         }
-        return "Scribble over an object to snap the mask to its edges. Esc cancels."
+        return "Scribble over an object to snap the mask to its edges. Esc stops."
     }
 
-    /// Painting footer naming the live Toggle Brush chord instead of a hardcoded key.
     private var paintingExitNote: String {
         if let key = settings.shortcuts.bindings(for: .toggleBrush).first?.display {
-            return "\(polarityNote) Done, \(key) or Esc stops painting."
+            return "\(polarityNote) Stop, \(key) or Esc exits brush mode."
         }
-        return "\(polarityNote) Done or Esc stops painting."
+        return "\(polarityNote) Stop or Esc exits brush mode."
     }
 
     private var polarityNote: String {
-        // Universal polarity on every mask type: Paint (`erases == false`) always reveals the layer
-        // and Erase (`erases == true`) always hides it; `.inverseBrush` inversion is resolved inside
-        // the canvas/core stroke mapping, never by negating these verbs in the inspector.
-        brush.erases ? "Erasing hides this layer." : "Painting reveals this layer."
+        brush.erases ? "Subtracting hides this mask." : "Adding reveals this mask."
     }
 
     private func update(_ id: UUID, transform: (inout StyleLayerDecision) -> Void) {
@@ -525,7 +459,9 @@ struct StyleBrushToolBlock: View {
     }
 }
 
-/// Top-level Mask section for the selected style layer (`id: "styles.mask"`), always freely collapsible (`IDEAS.md:7`).
+/// Level 2 **Selection & Motion** section (`id: "styles.mask"`, `Plan 107`).
+/// Shows `Inside | Outside` invert toggle, kind-specific quick refine controls, compact `Edges…` popover,
+/// `Mask Opposite` button, and ONE unified `Follow Motion` toggle with inline tracking status & recovery.
 struct StyleMaskSection: View {
     let layer: StyleLayerDecision
     @Binding var layers: [StyleLayerDecision]
@@ -539,38 +475,80 @@ struct StyleMaskSection: View {
     var canResetMask: Bool = false
     var onResetMask: (() -> Void)? = nil
 
-    private var sectionDetail: String {
-        if let maskSummary {
-            return "\(layer.name) · \(maskSummary)"
+    @ObservedObject private var session: SmartMaskSession
+    @ObservedObject private var depthSession: DepthSession
+    @EnvironmentObject private var workspace: Workspace
+    @Environment(\.inspectorPopoverEdge) private var popoverEdge
+    @StateObject private var popoverState = EdgesPopoverState()
+
+    @MainActor
+    private final class EdgesPopoverState: ObservableObject {
+        @Published var isPresented = false
+    }
+
+    init(
+        layer: StyleLayerDecision,
+        layers: Binding<[StyleLayerDecision]>,
+        brush: Binding<StyleBrushSettings>,
+        smartMasks: SmartMaskRowContext,
+        onEditingChanged: @escaping (Bool) -> Void = { _ in },
+        onFillMask: ((UUID) -> Void)? = nil,
+        onClearMask: ((UUID) -> Void)? = nil,
+        onDuplicateInverted: ((UUID) -> Void)? = nil,
+        onOpenBrushSettings: (() -> Void)? = nil,
+        canResetMask: Bool = false,
+        onResetMask: (() -> Void)? = nil
+    ) {
+        self.layer = layer
+        _layers = layers
+        _brush = brush
+        self.smartMasks = smartMasks
+        self.onEditingChanged = onEditingChanged
+        self.onFillMask = onFillMask
+        self.onClearMask = onClearMask
+        self.onDuplicateInverted = onDuplicateInverted
+        self.onOpenBrushSettings = onOpenBrushSettings
+        self.canResetMask = canResetMask
+        self.onResetMask = onResetMask
+        _session = ObservedObject(wrappedValue: smartMasks.session)
+        _depthSession = ObservedObject(wrappedValue: smartMasks.depthSession)
+    }
+
+    private var sectionDetail: String? {
+        var parts: [String] = []
+        if let maskSummary { parts.append(maskSummary) }
+        if workspace.isVideo, let trackText = workspace.localMaskTrackingStatusText(for: layer),
+           trackText.hasPrefix("Tracking") || trackText.hasPrefix("Tracked") {
+            parts.append(trackText)
         }
-        return layer.name
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var isCameraAuxiliary: Bool {
+        layer.mask == .smart && (layer.smartMask?.kind.isCameraAuxiliary ?? false)
+    }
+
+    private var canFollowMotion: Bool {
+        guard workspace.isVideo, !isCameraAuxiliary else { return false }
+        if layer.mask.usesBrush {
+            return !layer.strokes.isEmpty
+        }
+        if layer.mask == .smart, let config = layer.smartMask {
+            if config.kind == .click { return !config.prompts.isEmpty }
+            if config.kind == .object { return !(config.objectTrack?.keyframes.isEmpty ?? true) }
+            return config.kind.isSupported
+        }
+        return false
     }
 
     var body: some View {
-        // Never lock or force this disclosure from brush state (`IDEAS.md:7`): it stays freely
-        // collapsible while painting so Adjustments can stay co-visible.
-        LuttyDisclosure("Mask", id: "styles.mask", systemImage: "circle.dashed",
-                        detail: sectionDetail) {
-            StyleLayerMaskRow(
-                layer: layer,
-                context: smartMasks,
-                onEditingChanged: onEditingChanged,
-                brushRefinementContent: {
-                    StyleBrushToolBlock(
-                        layer: layer,
-                        layers: $layers,
-                        brush: $brush,
-                        mode: .smartRefinement,
-                        onFillMask: onFillMask,
-                        onClearMask: onClearMask,
-                        onDuplicateInverted: onDuplicateInverted,
-                        onOpenBrushSettings: onOpenBrushSettings,
-                        onStickyModeChanged: { isSticky in
-                            if !isSticky { smartMasks.cancelPendingSticky() }
-                        }
-                    )
-                }
-            )
+        LuttyDisclosure(
+            "Selection & Motion",
+            id: "styles.mask",
+            systemImage: "circle.dashed",
+            detail: sectionDetail
+        ) {
+            insideOutsideControl
 
             if layer.mask.usesBrush {
                 StyleBrushToolBlock(
@@ -586,6 +564,34 @@ struct StyleMaskSection: View {
                         if !isSticky { smartMasks.cancelPendingSticky() }
                     }
                 )
+            } else {
+                StyleLayerMaskRow(
+                    layer: layer,
+                    context: smartMasks,
+                    onEditingChanged: onEditingChanged,
+                    brushRefinementContent: {
+                        StyleBrushToolBlock(
+                            layer: layer,
+                            layers: $layers,
+                            brush: $brush,
+                            mode: .smartRefinement,
+                            onFillMask: onFillMask,
+                            onClearMask: onClearMask,
+                            onDuplicateInverted: onDuplicateInverted,
+                            onOpenBrushSettings: onOpenBrushSettings,
+                            onStickyModeChanged: { isSticky in
+                                if !isSticky { smartMasks.cancelPendingSticky() }
+                            }
+                        )
+                    }
+                )
+            }
+
+            edgesAndOppositeRow
+
+            if workspace.isVideo && !isCameraAuxiliary {
+                LuttyDivider()
+                followMotionBlock
             }
         }
         .accessory {
@@ -597,21 +603,319 @@ struct StyleMaskSection: View {
                 )
             }
         }
-        .resetAction(title: "Reset Layer Mask",
-                     detail: "Clears this layer's mask so it affects the whole frame. ⌘Z restores it.",
-                     target: "Whole Frame",
-                     disabled: !canResetMask || onResetMask == nil) {
+        .resetAction(
+            title: "Reset Mask Refinement",
+            detail: "Resets edge feather, expand, fine edges and refinement strokes. ⌘Z restores them.",
+            disabled: !canResetMask || onResetMask == nil
+        ) {
             onResetMask?()
-        }
-        .onChange(of: brush.enabled) { _, enabled in
-            if enabled {
-                LuttySettings.shared.setSections(["styles.mask.controls"], expanded: false)
-            }
         }
     }
 
-    /// Collapsed header summary (`UX-048`, `UX-057`, `UX-212`): blank (`nil`) at default `.whole`,
-    /// keeps live stroke counts even while painting, reports smart-mask frame coverage, and labels >4-person crowds.
+    // MARK: - Inside | Outside
+
+    private var insideOutsideControl: some View {
+        let invertBinding = Binding<Bool>(
+            get: { layer.maskInverted },
+            set: { smartMasks.setInverted(layer.id, $0) }
+        )
+        return LuttySegments(
+            title: "Mask side",
+            selection: invertBinding,
+            choices: [.init(false, "Inside"), .init(true, "Outside")],
+            showsTitle: true,
+            detail: { outside in
+                outside
+                    ? "Applies this mask's style and adjustments outside the selected area."
+                    : "Applies this mask's style and adjustments inside the selected area."
+            }
+        )
+        .optionTooltip(
+            "Mask Side",
+            detail: "Choose whether this mask affects Inside the selection or Outside (the background).",
+            action: .invertMask
+        )
+    }
+
+    // MARK: - Edges… Popover & Mask Opposite
+
+    private var edgesAndOppositeRow: some View {
+        let currentOverlay = smartMasks.overlay.wrappedValue
+        let hasEdgeAdjustments: Bool = {
+            guard let ref = layer.smartMask?.refinement else { return false }
+            return ref.feather != 0 || ref.expand != 0 || ref.cleanBlack != 0 || ref.cleanWhite != 0 || ref.fineEdges
+        }()
+
+        return HStack(spacing: 6) {
+            Button {
+                popoverState.isPresented.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "slider.horizontal.below.square.and.square.filled")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .accessibilityHidden(true)
+                    Text(hasEdgeAdjustments || currentOverlay != .off ? "Edges…" : "Edges…")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(LuttyButtonStyle(prominent: hasEdgeAdjustments || currentOverlay != .off, compact: true))
+            .accessibilityLabel("Mask edges and overlay options")
+            .optionTooltip(
+                "Edges…",
+                detail: "Adjust Feather, Expand/Contract, Clean Edges, Fine Edges and Mask Overlay display."
+            )
+            .popover(isPresented: $popoverState.isPresented, arrowEdge: popoverEdge) {
+                edgesPopoverContent
+            }
+
+            Button {
+                onDuplicateInverted?(layer.id)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "circle.lefthalf.filled.inverse")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .accessibilityHidden(true)
+                    Text("Mask Opposite")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(LuttyButtonStyle(compact: true))
+            .disabled(onDuplicateInverted == nil)
+            .accessibilityLabel("Mask Opposite")
+            .optionTooltip(
+                "Mask Opposite",
+                detail: "Creates a paired inverted mask for the opposite region so you can grade subject and background separately."
+            )
+            .tutorialTarget(.duplicateInvertedMask)
+        }
+    }
+
+    private var edgesPopoverContent: some View {
+        let currentOverlay = smartMasks.overlay.wrappedValue
+        let feather = smartMasks.refinement(layer.id, \.feather)
+        let expand = smartMasks.refinement(layer.id, \.expand)
+        let cleanBlack = smartMasks.refinement(layer.id, \.cleanBlack)
+        let cleanWhite = smartMasks.refinement(layer.id, \.cleanWhite)
+        let fineEdgesBinding = Binding(
+            get: { layer.smartMask?.refinement.fineEdges ?? false },
+            set: { smartMasks.setFineEdges(layer.id, $0) }
+        )
+        let refinement = layer.smartMask?.refinement ?? SmartMaskRefinement()
+        var resetBaseline = SmartMaskRefinement()
+        resetBaseline.invert = refinement.invert
+        let canResetRefinement = refinement != resetBaseline || (layer.mask == .smart && !layer.strokes.isEmpty)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text("Mask Edges & Overlay")
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+                Spacer(minLength: 4)
+                Button {
+                    popoverState.isPresented = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close Edges popover")
+                .optionTooltip("Close", detail: "Closes Mask Edges & Overlay options.")
+            }
+
+            LuttyPicker(
+                "Mask Overlay",
+                selection: smartMasks.overlay,
+                choices: MaskOverlayMode.allCases.map { .init($0, $0.title) },
+                isActive: currentOverlay != .off
+            )
+            .optionTooltip(
+                "Mask Overlay",
+                detail: "Shows the mask overlay colour or outline over the preview.",
+                action: .toggleMaskOverlay
+            )
+
+            if layer.mask == .smart {
+                LuttyDivider()
+
+                LuttyInlineSliderRow(
+                    title: "Feather",
+                    value: feather,
+                    range: SmartMaskRefinement.featherRange,
+                    resetTo: 0,
+                    readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
+                    labelWidth: 65,
+                    readoutWidth: 44,
+                    accessibilityTitle: "Mask edge feather",
+                    onEditingChanged: onEditingChanged
+                )
+                .optionTooltip("Feather", detail: "Softens the transition at the mask edge.")
+
+                LuttyInlineSliderRow(
+                    title: "Expand",
+                    value: expand,
+                    range: SmartMaskRefinement.expandRange,
+                    resetTo: 0,
+                    readout: { $0.formatted(.percent.sign(strategy: .always(includingZero: false)).precision(.fractionLength(0))) },
+                    labelWidth: 65,
+                    readoutWidth: 44,
+                    accessibilityTitle: "Expand or contract mask",
+                    onEditingChanged: onEditingChanged
+                )
+                .optionTooltip("Expand", detail: "Grows or contracts the mask boundary.")
+
+                LuttyDisclosure(
+                    "Refine Edges",
+                    id: "styles.layer.maskRefine",
+                    level: .group,
+                    defaultExpanded: false
+                ) {
+                    LuttyInlineSliderRow(
+                        title: "Smooth Black",
+                        value: cleanBlack,
+                        range: SmartMaskRefinement.cleanBlackRange,
+                        resetTo: 0,
+                        readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
+                        labelWidth: 80,
+                        readoutWidth: 42,
+                        accessibilityTitle: "Clean mask blacks",
+                        onEditingChanged: onEditingChanged
+                    )
+                    .optionTooltip("Smooth Black", detail: "Pushes faint haze outside the mask down to clean black.")
+
+                    LuttyInlineSliderRow(
+                        title: "Smooth White",
+                        value: cleanWhite,
+                        range: SmartMaskRefinement.cleanWhiteRange,
+                        resetTo: 0,
+                        readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
+                        labelWidth: 80,
+                        readoutWidth: 42,
+                        accessibilityTitle: "Clean mask whites",
+                        onEditingChanged: onEditingChanged
+                    )
+                    .optionTooltip("Smooth White", detail: "Pushes near-solid areas inside the mask up to clean white.")
+
+                    Toggle("Fine Edges", isOn: fineEdgesBinding)
+                        .optionTooltip("Fine Edges", detail: "Refines hair, fur and foliage edges against the picture.")
+                        .accessibilityLabel("Refine fine mask edges")
+                }
+                .resetAction(
+                    title: "Reset Edge Refinement",
+                    detail: "Resets feather, expand, smooth black/white and fine edges. ⌘Z restores them.",
+                    disabled: !canResetRefinement
+                ) {
+                    smartMasks.resetRefinement(layer.id)
+                }
+            } else {
+                LuttyRowNote("Adjust Brush Hardness and Feather above to control stroke edge softness.")
+            }
+        }
+        .padding(12)
+        .frame(width: 288)
+        .background(LuttyTheme.inspector)
+    }
+
+    // MARK: - Unified Video Motion Tracking (`Follow Motion`)
+
+    private var followMotionBlock: some View {
+        let isFollowing = workspace.isLocalMaskFollowingMotion(layer.id)
+        let activeProgress = session.trackingProgress[layer.id]
+        let isDepthTracking = (layer.smartMask?.kind == .depth) && depthSession.analysisProgress != nil
+        let isTrackingNow = activeProgress != nil || isDepthTracking
+        let isLost = !isTrackingNow && workspace.isLocalMaskTrackingLostAtPlayhead(layer.id)
+        let statusText = workspace.localMaskTrackingStatusText(for: layer)
+
+        let followBinding = Binding<Bool>(
+            get: { isFollowing },
+            set: { enabled in
+                workspace.setLocalMaskFollowMotion(layer.id, enabled: enabled)
+            }
+        )
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Toggle("Follow Motion", isOn: followBinding)
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .disabled(!canFollowMotion && !isFollowing)
+                    .accessibilityLabel("Follow Motion across video")
+                    .optionTooltip(
+                        "Follow Motion",
+                        detail: canFollowMotion || isFollowing
+                            ? "Tracks this mask automatically across video frames."
+                            : (layer.mask.usesBrush
+                                ? "Paint a stroke on the picture first, then enable Follow Motion."
+                                : "Select an object on the picture first to follow its motion.")
+                    )
+
+                Spacer(minLength: 4)
+
+                if let statusText {
+                    Text(statusText)
+                        .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
+                        .foregroundStyle(isLost ? LuttyTheme.warning : (isFollowing ? LuttyTheme.accent : LuttyTheme.secondary))
+                        .lineLimit(1)
+                }
+            }
+
+            if isTrackingNow {
+                let frac: Double? = activeProgress?.fraction ?? depthSession.analysisProgress?.fraction
+                HStack(spacing: 6) {
+                    if let frac, frac.isFinite {
+                        ProgressView(value: min(1, max(0, frac)))
+                            .progressViewStyle(.linear)
+                            .tint(LuttyTheme.accent)
+                    } else {
+                        ProgressView()
+                            .controlSize(.small)
+                        Spacer(minLength: 4)
+                    }
+                    Button("Cancel") {
+                        if isDepthTracking {
+                            smartMasks.cancelDepthAnalysis()
+                        } else {
+                            smartMasks.cancelTracking(layer.id)
+                        }
+                    }
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .buttonStyle(LuttyButtonStyle(compact: true))
+                    .accessibilityLabel("Cancel motion tracking")
+                    .optionTooltip("Cancel Tracking", detail: "Stops video motion tracking.")
+                }
+            } else if isLost {
+                Button {
+                    workspace.relockLocalMaskHere(layer.id)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "scope")
+                            .font(LuttyTheme.captionFont.weight(.semibold))
+                            .accessibilityHidden(true)
+                        Text("Click object to re-lock here")
+                            .font(LuttyTheme.secondaryFont.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: true))
+                .accessibilityLabel("Click object to re-lock here")
+                .optionTooltip(
+                    "Re-lock Motion Tracking",
+                    detail: "Re-seeds tracking on the current frame so the mask locks onto the object again."
+                )
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.styles.mask.followMotion")
+    }
+
+    // MARK: - Summary
+
     private var maskSummary: String? {
         switch layer.mask {
         case .whole:
@@ -621,37 +925,28 @@ struct StyleMaskSection: View {
             if layer.mask == .inverseBrush && layer.strokes.isEmpty {
                 parts.append("filled")
             } else if layer.strokes.isEmpty {
-                parts.append("not painted yet")
+                parts.append("not painted")
             } else {
-                if layer.mask == .inverseBrush { parts.append("inverted") }
                 let count = layer.strokes.count
                 parts.append(count == 1 ? "1 stroke" : "\(count) strokes")
             }
-            if brush.enabled { parts.append(brush.stickyObject ? "sticky object" : "painting") }
+            if layer.mask == .inverseBrush { parts.append("Outside") }
             return parts.joined(separator: " · ")
         case .smart:
             guard let config = layer.smartMask else { return "Smart Mask" }
-            if smartMasks.isCrowdFallback(layer.id) {
-                var parts = ["Person", "all (crowd)"]
-                if config.refinement.invert { parts.append("inverted") }
-                if brush.enabled { parts.append(brush.stickyObject ? "sticky object" : "refining") }
-                return parts.joined(separator: " · ")
-            }
             if config.kind == .depth {
                 let range = config.depthRange ?? DepthMaskRange()
                 let near = StyleStackEditing.percent(range.near).dropLast()
                 let far = StyleStackEditing.percent(range.far)
                 var parts = ["Depth", "\(near)–\(far)"]
-                if config.refinement.invert { parts.append("inverted") }
-                if brush.enabled { parts.append(brush.stickyObject ? "sticky object" : "refining") }
+                if config.refinement.invert { parts.append("Outside") }
                 return parts.joined(separator: " · ")
             }
-            var parts = [config.kind.title]
+            var parts = [config.kind == .click ? "Object" : config.kind.title]
             if let coverage = smartMasks.coverageFraction(layer.id) {
-                parts.append("\(Int((coverage * 100).rounded()))% of frame")
+                parts.append("\(Int((coverage * 100).rounded()))%")
             }
-            if config.refinement.invert { parts.append("inverted") }
-            if brush.enabled { parts.append(brush.stickyObject ? "sticky object" : "refining") }
+            if config.refinement.invert { parts.append("Outside") }
             return parts.joined(separator: " · ")
         }
     }

@@ -336,30 +336,13 @@ extension StyleLayerControls where RowMenu == EmptyView {
     }
 }
 
-/// Top-level Layer settings section for the selected style layer (`id: "styleLayers.settings"`, Plan 34).
-struct StyleLayerSettingsSection: View {
+/// Level 2 **Texture** disclosure (`id: "styles.layer.texture"`) mounted inside `Style on Mask` (`Plan 107`)
+/// for Glow, Halation and Film Grain on any masked layer (including hybrid Style + Adjustments layers).
+struct StyleLayerTextureDisclosure: View {
     let layer: StyleLayerDecision
     @Binding var layers: [StyleLayerDecision]
-    @Binding var brush: StyleBrushSettings
-    let choices: [StyleLayerChoice]
-    /// Target name Adjustments currently edits when a plain style layer is selected (`UX-049`).
-    var wholeImageAdjustmentsTarget: String = "the whole image"
     var onEditingChanged: (Bool) -> Void = { _ in }
-    var canResetSettings: Bool = false
-    var onResetSettings: (() -> Void)? = nil
     var onResetTexture: (() -> Void)? = nil
-
-    @AppStorage(StyleLayerMenu.settingsExpandedKey) private var settingsExpanded = false
-
-    private var sectionDetail: String {
-        if !layer.enabled {
-            return "\(layer.name) · Hidden"
-        }
-        if abs(layer.strength - 1) > 0.005 {
-            return "\(layer.name) · \(StyleStackEditing.percent(layer.strength))"
-        }
-        return layer.name
-    }
 
     private var textureDetail: String? {
         guard let texture = layer.texture else { return nil }
@@ -369,54 +352,28 @@ struct StyleLayerSettingsSection: View {
     }
 
     var body: some View {
-        LuttyDisclosure("Layer", id: "styleLayers.settings", systemImage: "square.stack",
-                        detail: sectionDetail, expanded: $settingsExpanded) {
-            LuttyFormRow("Name", field: true) {
-                TextField("Layer name", text: binding(\.name))
-            }
-
-            if !layer.isAdjustmentLayer {
-                LuttyPicker("Style", selection: styleBinding, choices: styleChoices)
-                    .optionTooltip("Layer Style",
-                                   detail: "This layer is a style. The sliders in Adjustments change \(wholeImageAdjustmentsTarget).")
-            }
-
-            LuttyInlineSliderRow(
-                title: "Strength",
-                value: binding(\.strength),
-                range: 0...1,
-                resetTo: StyleLayerDecision().strength,
-                readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
-                labelWidth: 65,
-                readoutWidth: 44,
-                accessibilityTitle: "Layer Strength",
-                onEditingChanged: onEditingChanged
-            )
-
-            if layer.styleKey != nil && !layer.isAdjustmentLayer {
-                LuttyDisclosure("Texture", id: "styles.layer.texture", detail: textureDetail,
-                                level: .group, defaultExpanded: false) {
-                    textureSlider("Glow", path: \.glow)
-                    textureSlider("Halation", path: \.halation)
-                    textureSlider("Film Grain", path: \.grain)
-                }
-                .resetAction(title: "Reset Layer Texture",
-                             detail: "Resets glow, halation and film grain on this layer to 0%. ⌘Z restores them.",
-                             target: "0%",
-                             disabled: layer.texture == nil) {
-                    if let onResetTexture {
-                        onResetTexture()
-                    } else {
-                        update { $0.texture = nil }
-                    }
-                }
-            }
+        LuttyDisclosure(
+            "Texture",
+            id: "styles.layer.texture",
+            detail: textureDetail,
+            level: .group,
+            defaultExpanded: false
+        ) {
+            textureSlider("Glow", path: \.glow)
+            textureSlider("Halation", path: \.halation)
+            textureSlider("Film Grain", path: \.grain)
         }
-        .resetAction(title: "Reset Layer Settings",
-                     detail: "Resets layer strength, texture and visibility to defaults. ⌘Z restores them.",
-                     target: "defaults",
-                     disabled: !canResetSettings || onResetSettings == nil) {
-            onResetSettings?()
+        .resetAction(
+            title: "Reset Mask Texture",
+            detail: "Resets glow, halation and film grain on this mask to 0%. ⌘Z restores them.",
+            target: "0%",
+            disabled: layer.texture == nil
+        ) {
+            if let onResetTexture {
+                onResetTexture()
+            } else {
+                update { $0.texture = nil }
+            }
         }
     }
 
@@ -433,25 +390,9 @@ struct StyleLayerSettingsSection: View {
         )
     }
 
-    private var styleChoices: [LuttyChoice<String?>] {
-        var options: [LuttyChoice<String?>] = [.init(nil, "None")]
-        if let key = layer.styleKey, !choices.contains(where: { $0.id == key }) {
-            options.append(.init(key, URL(fileURLWithPath: key).deletingPathExtension().lastPathComponent))
-        }
-        return options + choices.map { .init($0.id, $0.title) }
-    }
-
     private func update(_ transform: (inout StyleLayerDecision) -> Void) {
         guard let index = layers.firstIndex(where: { $0.id == layer.id }) else { return }
         transform(&layers[index])
-    }
-
-    private func binding<Value>(_ path: WritableKeyPath<StyleLayerDecision, Value>) -> Binding<Value> {
-        Binding {
-            layers.first(where: { $0.id == layer.id })?[keyPath: path] ?? layer[keyPath: path]
-        } set: { value in
-            update { $0[keyPath: path] = value }
-        }
     }
 
     private func texture(_ path: WritableKeyPath<StyleTexture, Double>) -> Binding<Double> {
@@ -463,15 +404,6 @@ struct StyleLayerSettingsSection: View {
                 settings[keyPath: path] = value
                 $0.texture = settings == StyleTexture() ? nil : settings
             }
-        }
-    }
-
-    private var styleBinding: Binding<String?> {
-        Binding {
-            layers.first(where: { $0.id == layer.id })?.styleKey
-        } set: { new in
-            if new == nil { brush.enabled = false }
-            update { $0.styleKey = new }
         }
     }
 }

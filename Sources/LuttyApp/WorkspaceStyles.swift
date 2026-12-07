@@ -228,8 +228,11 @@ extension Workspace {
         }
     }
 
-    /// Library tile activation with `UX-057` brush conflict lock and `UX-048` transient Undo notice when
-    /// single-clicking replaces a stack of 2 or more layers.
+    /// Library tile activation respecting Level 1 (Whole Picture) vs Level 2 (drilled Local Mask):
+    /// - Level 2 (`drilledLocalMaskLayer != nil`): single-click assigns the style to the drilled mask
+    ///   (preserving its `adjustments` — hybrid!), and clicking `None` / `Original` clears ONLY its style & texture.
+    /// - Level 1 (`drilledLocalMaskLayer == nil`): single-click replaces ONLY whole-frame base looks
+    ///   (`StyleTileSelection.only`, never touching Local Masks); double-click / `+ Stack` stacks on the base band.
     func activateStyleTileFromLibrary(_ look: Cube?, mode: StyleTileSelection = .only) {
         StyleTileHoverController.shared.cancel(in: self)
         if brushEditing {
@@ -238,17 +241,139 @@ extension Workspace {
             status = notice
             return
         }
-        let previousCount = displayedStyleLayers.wrappedValue.count
+        if let maskLayer = drilledLocalMaskLayer {
+            var settings = grade
+            promoteLegacyStyle(in: &settings)
+            if let look {
+                guard let key = styleToken(look) else { return }
+                guard StyleStackEditing.assign(key: key, name: look.title, toLayer: maskLayer.id, in: &settings.styleLayers) else {
+                    return
+                }
+                if smartMaskSession.clickMaskEditing,
+                   let updated = settings.styleLayers.first(where: { $0.id == maskLayer.id }),
+                   !(updated.smartMask?.prompts.isEmpty ?? true) {
+                    setClickMaskEditing(false)
+                }
+                edit("Apply \(look.title) to \(maskLayer.name)", scope: .styles, grade: settings)
+                ensureTrackedObjectVideoTrack(for: maskLayer.id)
+            } else {
+                if maskLayer.styleKey != nil || maskLayer.texture != nil {
+                    guard StyleStackEditing.clearStyle(onLayer: maskLayer.id, in: &settings.styleLayers) else { return }
+                    edit("Clear Style on \(maskLayer.name)", scope: .styles, grade: settings)
+                }
+            }
+            return
+        }
+
+        if mode == .toggle, let look {
+            stackBaseLook(look)
+            return
+        }
+
+        let previousBaseCount = baseLookLayers.count
         let previousGrade = grade
         activateStyleTile(look, mode: mode)
-        if mode == .only, previousCount >= 2,
+        if mode == .only, previousBaseCount >= 2,
            (grade.styleLayers != previousGrade.styleLayers || grade.look?.id != previousGrade.look?.id) {
             StylesUndoNotices.shared.show(
-                "Replaced \(previousCount) layers",
+                "Replaced \(previousBaseCount) looks",
                 systemImage: "square.3.layers.3d"
             ) { [weak self] in
                 self?.performHistory(.undo)
             }
+        }
+    }
+
+    /// Whole-frame base look layers (`mask == .whole`), including a legacy `grade.look` slot, bottom-to-top.
+    var baseLookLayers: [StyleLayerDecision] {
+        StyleStackEditing.baseLookLayers(in: displayedStyleLayers.wrappedValue)
+    }
+
+    /// Local masked layers (`mask != .whole`), bottom-to-top.
+    var localMaskLayers: [StyleLayerDecision] {
+        StyleStackEditing.localMaskLayers(in: displayedStyleLayers.wrappedValue)
+    }
+
+    /// Explicitly stacks (or re-enables) a whole-frame LUT in the base-look band below Local Masks.
+    func stackBaseLook(_ look: Cube) {
+        guard selection != nil, let key = styleToken(look) else { return }
+        StyleTileHoverController.shared.cancel(in: self)
+        if brushEditing {
+            notifyBrushTileBlocked()
+            return
+        }
+        var settings = grade
+        promoteLegacyStyle(in: &settings)
+        let id = StyleStackEditing.stackBaseLook(key: key, name: look.title, in: &settings.styleLayers)
+        if settings.styleLayers != grade.styleLayers || grade.look != nil {
+            edit("Stack \(look.title)", scope: .styles, grade: settings)
+        }
+        selectedStyleLayer = id
+    }
+
+    /// Moves a whole-frame base look up (`offset > 0`) or down (`offset < 0`) strictly inside the base-look band.
+    func moveBaseLookLayer(_ id: UUID, by offset: Int) {
+        guard offset != 0 else { return }
+        var settings = grade
+        let legacy = id == originalStyleID && styleToken(settings.look) != nil
+        promoteLegacyStyle(in: &settings)
+        let target = legacy ? settings.styleLayers.first?.id : id
+        guard let target else { return }
+        let baseIndices = settings.styleLayers.indices.filter { settings.styleLayers[$0].isWholeFrameLook }
+        guard let pos = baseIndices.firstIndex(where: { settings.styleLayers[$0].id == target }),
+              baseIndices.indices.contains(pos + offset) else { return }
+        let fromIndex = baseIndices[pos]
+        let toIndex = baseIndices[pos + offset]
+        settings.styleLayers.swapAt(fromIndex, toIndex)
+        if legacy, selectedStyleLayer == originalStyleID { selectedStyleLayer = target }
+        edit(offset > 0 ? "Move Look Up" : "Move Look Down", scope: .styles, grade: settings)
+    }
+
+    /// Removes every local mask layer while preserving whole-frame base looks (undoable).
+    func resetLocalMasks() {
+        sliderEditing(false)
+        let hasLocalMasks = grade.styleLayers.contains(where: \.isLocalMask)
+        guard selection != nil, hasLocalMasks else { return }
+        if stylesDrilledMaskID != nil {
+            exitLocalMaskDrillIn()
+        } else {
+            endBrushing()
+            setClickMaskEditing(false)
+        }
+        for layer in grade.styleLayers where layer.isLocalMask {
+            cancelSmartMaskTracking(layer.id)
+        }
+        var next = grade
+        next.styleLayers.removeAll(where: \.isLocalMask)
+        if let selected = selectedStyleLayer, !next.styleLayers.contains(where: { $0.id == selected }) {
+            selectedStyleLayer = next.styleLayers.last?.id
+        }
+        edit("Remove All Local Masks", scope: .styles, grade: next)
+    }
+
+    /// Duplicates a local mask layer (keeping its mask, style, and adjustments) and drills into the copy.
+    func duplicateLocalMask(_ id: UUID) {
+        guard let current = displayedStyleLayer(withID: id), current.isLocalMask else { return }
+        var settings = grade
+        promoteLegacyStyle(in: &settings)
+        guard let index = settings.styleLayers.firstIndex(where: { $0.id == id }) else { return }
+        var copy = settings.styleLayers[index]
+        copy.id = UUID()
+        copy.name = StyleStackEditing.uniqueLayerName(base: "\(current.name) Copy", in: settings.styleLayers)
+        settings.styleLayers.insert(copy, at: index + 1)
+        edit("Duplicate \(current.name)", scope: .styles, grade: settings)
+        drillIntoLocalMask(copy.id)
+        LuttySectionRegistry.open("styles.mask")
+    }
+
+    /// Renames a style or local mask layer as one undoable edit.
+    func renameStyleLayer(_ id: UUID, to newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let current = displayedStyleLayer(withID: id),
+              current.name != trimmed else { return }
+        _ = updateStyleLayer(id, "Rename \(current.name)") { layer in
+            layer.name = trimmed
         }
     }
 
@@ -331,9 +456,14 @@ extension Workspace {
         var settings = grade
         let legacy = id == originalStyleID && styleToken(settings.look) != nil
         promoteLegacyStyle(in: &settings)
-        let target = legacy ? settings.styleLayers.first?.id : id
-        guard let index = settings.styleLayers.firstIndex(where: { $0.id == target }) else { return }
+        guard let target = legacy ? settings.styleLayers.first?.id : id,
+              let index = settings.styleLayers.firstIndex(where: { $0.id == target }) else { return }
         let name = settings.styleLayers[index].name
+        let wasDrilled = stylesDrilledMaskID == target
+        if wasDrilled {
+            exitLocalMaskDrillIn()
+        }
+        cancelSmartMaskTracking(target)
         settings.styleLayers.remove(at: index)
         edit("Delete " + name, scope: .styles, grade: settings)
         if selectedStyleLayer == target {
@@ -395,8 +525,7 @@ extension Workspace {
         viewerRedraw.send()
     }
 
-    /// Adds a brush layer for the style above the current stack and starts painting it. Earlier layers keep their
-    /// order, strength, visibility and masks.
+    /// Adds a brush layer for the style above the current stack, drills into it, and starts painting.
     func brushInStyle(key: String, title: String, inverse: Bool = false) {
         guard selection != nil else { return }
         StyleTileHoverController.shared.cancel(in: self)
@@ -405,10 +534,10 @@ extension Workspace {
         promoteLegacyStyle(in: &settings)
         let id = StyleStackEditing.brushIn(key: key, name: title, inverse: inverse, to: &settings.styleLayers)
         edit((inverse ? "Brush Out " : "Brush In ") + title, scope: .styles, grade: settings)
-        selectedStyleLayer = id
+        drillIntoLocalMask(id)
         if page != .looks { page = .looks }
-        LuttySectionRegistry.open("styles.layers")
-        beginBrushing(fresh: true)
+        LuttySectionRegistry.open("styles.mask")
+        beginBrushing(fresh: true, erases: inverse)
     }
 
     func brushInStyle(_ look: Cube, inverse: Bool = false) {

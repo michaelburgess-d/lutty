@@ -19,10 +19,11 @@ extension Workspace {
         return displayedStyleLayers.wrappedValue.first { $0.id == selectedStyleLayer }
     }
 
-    /// The selected style layer when it is an adjustment layer; nil when Whole Image or a LUT layer is selected.
+    /// The active drilled Local Mask when it carries adjustments; `nil` at Level 1 so Whole Picture
+    /// adjustments and resets never accidentally target a local mask (`Plan 107`).
     var selectedAdjustmentLayer: StyleLayerDecision? {
-        guard let selectedStyleLayer else { return nil }
-        return grade.styleLayers.first { $0.id == selectedStyleLayer && $0.isAdjustmentLayer }
+        guard let drilled = drilledLocalMaskLayer, drilled.isAdjustmentLayer else { return nil }
+        return drilled
     }
 
     var isEditingAdjustmentLayer: Bool {
@@ -35,28 +36,17 @@ extension Workspace {
         page == .looks && styleBrush.enabled && selectedStyleLayerDecision != nil
     }
 
-    /// Selected non-adjustment masked style layer (e.g., Click/Object/Subject/Person/Depth/Brush)
-    /// that Style Library hover and single-click target directly instead of wiping the layer stack.
+    /// Drilled Local Mask targeted by Style Library hover audition and single-click (`Plan 107`).
+    /// `nil` at Level 1 (`Whole Picture`) so palette tiles act purely on whole-frame base looks.
     var styleTileMaskedTargetLayer: StyleLayerDecision? {
-        guard page == .looks,
-              let layer = selectedStyleLayerDecision,
-              !layer.isAdjustmentLayer,
-              layer.mask != .whole else { return nil }
-        return layer
+        guard page == .looks else { return nil }
+        return drilledLocalMaskLayer
     }
 
-    /// True when the pinned Styles target bar should appear (`UX-049`): when there is a target choice
-    /// (masked style layer while Style Library is open, adjustment layer, multiple shots / active shot offsets)
-    /// or while brush painting.
+    /// Pinned breadcrumb header appears ONLY at Level 2 when drilled into a Local Mask (`Plan 107`),
+    /// keeping Level 1 (`Whole Picture`) calm with zero target banner.
     var showsStylesTargetHeader: Bool {
-        let libraryExpanded = LuttySettings.shared.isSectionExpanded("styles.library", default: LuttySectionRegistry.defaultExpanded)
-        let showMaskedTarget = styleTileMaskedTargetLayer != nil
-            && (selectedTrackedObjectLayer == nil || libraryExpanded)
-        return isStyleBrushTargetActive
-            || showMaskedTarget
-            || grade.styleLayers.contains(where: \.isAdjustmentLayer)
-            || shotPictureShots.count > 1
-            || isEditingShotPicture
+        drilledLocalMaskLayer != nil
     }
 
     /// Adjustment layers in top-first display order for the Styles target switcher menu (`UX-049`).
@@ -381,22 +371,28 @@ extension Workspace {
         if page != .settings { page = .settings }
     }
 
-    /// Reads and writes the selected adjustment layer's values without vignette, routing through `grade`
-    /// so slider drags coalesce into one Undo step and one Automation step.
+    /// Reads and writes the drilled Local Mask layer's adjustments without vignette, supporting Plan 105
+    /// hybrid editing (moving any slider adds `adjustments` even if the layer started with only a LUT).
     var activeAdjustmentLayerBinding: Binding<PictureAdjustments> {
         Binding(
             get: { [self] in
-                selectedAdjustmentLayer?.adjustments?.withoutVignette ?? PictureAdjustments()
+                drilledLocalMaskLayer?.adjustments?.withoutVignette ?? PictureAdjustments()
             },
             set: { [self] newValue in
                 let sanitized = newValue.withoutVignette
-                guard let selectedStyleLayer,
-                      let index = grade.styleLayers.firstIndex(where: {
-                          $0.id == selectedStyleLayer && $0.isAdjustmentLayer
-                      }),
-                      grade.styleLayers[index].adjustments?.withoutVignette != sanitized else { return }
+                guard let drilledID = stylesDrilledMaskID,
+                      let index = grade.styleLayers.firstIndex(where: { $0.id == drilledID && $0.isLocalMask }) else {
+                    return
+                }
+                let nextAdjustments: PictureAdjustments? = (sanitized == PictureAdjustments() && grade.styleLayers[index].styleKey != nil)
+                    ? nil
+                    : sanitized
+                guard grade.styleLayers[index].adjustments?.withoutVignette != nextAdjustments?.withoutVignette
+                        || (grade.styleLayers[index].adjustments == nil) != (nextAdjustments == nil) else {
+                    return
+                }
                 var layers = grade.styleLayers
-                layers[index].adjustments = sanitized
+                layers[index].adjustments = nextAdjustments
                 grade.styleLayers = layers
             }
         )
@@ -404,20 +400,18 @@ extension Workspace {
 
     /// Returns Adjustments to Whole Image and stops painting so edits never land on the wrong target.
     func selectWholeImageTarget() {
-        endBrushing()
+        exitLocalMaskDrillIn()
         if isEditingShotPicture {
             pictureEditScope = .clip
         }
-        if isEditingAdjustmentLayer {
-            selectedStyleLayer = nil
-        }
+        selectedStyleLayer = nil
     }
 
-    /// Resets all adjustments on one adjustment layer as a single undoable edit.
+    /// Resets all adjustments on one local mask layer as a single undoable edit, keeping its style and mask.
     func resetAdjustmentLayer(_ id: UUID) {
-        updateStyleLayer(id, "Reset Adjustment Layer") { layer in
+        updateStyleLayer(id, "Reset Mask Adjustments") { layer in
             guard layer.isAdjustmentLayer else { return }
-            layer.adjustments = PictureAdjustments()
+            layer.adjustments = layer.styleKey != nil ? nil : PictureAdjustments()
         }
     }
 
@@ -496,22 +490,51 @@ extension Workspace {
         viewerRedraw.send()
     }
 
-    /// Creates a new neutral adjustment brush layer, selects it, enters paint mode, and opens the
+    /// Creates a new neutral adjustment brush layer, drills into it, enters paint mode, and opens the
     /// Styles sections needed to tune and paint it.
     func newAdjustmentBrush() {
+        addLocalMaskBrushPreset(nil, snapToEdges: false)
+    }
+
+    /// Creates a new Local Mask brush layer — either from a migrated `LocalMaskBrushPreset` or a neutral
+    /// Freehand Brush (`preset == nil`) — applies the preset's default brush geometry, drills into Level 2,
+    /// and enters brush painting mode immediately (`Plan 107`).
+    func addLocalMaskBrushPreset(_ preset: LocalMaskBrushPreset?, snapToEdges: Bool = false) {
         guard selection != nil else { return }
-        cancelStylePreview()
+        StyleTileHoverController.shared.cancel(in: self)
+        if cropEditing { finishCrop() }
+        if retouchEditing { endRetouch() }
+
         var settings = grade
         promoteLegacyStyle(in: &settings)
-        let name = nextAdjustmentBrushName(in: settings.styleLayers)
-        let id = StyleStackEditing.newAdjustmentBrush(name: name, mask: .brush, to: &settings.styleLayers)
-        edit("New Adjustment Brush", scope: .styles, grade: settings)
-        selectedStyleLayer = id
-        beginBrushing(fresh: true)
+        let layer: StyleLayerDecision
+        let editLabel: String
+        if let preset {
+            layer = preset.makeLayer(existingLayers: settings.styleLayers, mask: .brush)
+            editLabel = "Add \(preset.title) Mask"
+        } else {
+            let name = StyleStackEditing.uniqueLayerName(base: "Brush Mask", in: settings.styleLayers)
+            layer = StyleLayerDecision.adjustmentBrush(name: name, adjustments: PictureAdjustments(), mask: .brush)
+            editLabel = "Add Brush Mask"
+        }
+        settings.styleLayers.append(layer)
+        edit(editLabel, scope: .styles, grade: settings)
+        drillIntoLocalMask(layer.id)
+        if let preset {
+            styleBrush.diameter = preset.defaultBrushSize
+            styleBrush.feather = preset.defaultBrushFeather
+            styleBrush.hardness = preset.defaultBrushHardness
+            beginBrushing(fresh: false, erases: false)
+        } else {
+            beginBrushing(fresh: true, erases: false)
+        }
+        styleBrush.stickyObject = snapToEdges
         if page != .looks { page = .looks }
-        LuttySectionRegistry.open("styles.layers")
+        LuttySectionRegistry.open("styles.mask")
         LuttySectionRegistry.open("styles.controls")
-        LuttySectionRegistry.open("styles.controls.light")
+        if preset == nil {
+            LuttySectionRegistry.open("styles.controls.light")
+        }
     }
 
     /// Eligible and global-only controls for Move Adjustments to Brush on the current grade.
@@ -545,10 +568,10 @@ extension Workspace {
                 lookStyleKey: styleToken(grade.look)
             )
             edit("Move Adjustments to Brush", scope: .styles, grade: moved.grade)
-            selectedStyleLayer = moved.layerID
-            beginBrushing(fresh: true)
+            drillIntoLocalMask(moved.layerID)
+            beginBrushing(fresh: true, erases: fillMask)
             if page != .looks { page = .looks }
-            LuttySectionRegistry.open("styles.layers")
+            LuttySectionRegistry.open("styles.mask")
             LuttySectionRegistry.open("styles.controls")
             if controls.contains(where: { [.exposure, .brilliance, .contrast, .highlights, .shadows, .blackPoint].contains($0) }) {
                 LuttySectionRegistry.open("styles.controls.light")
@@ -641,7 +664,7 @@ extension Workspace {
     }
 
     /// Applies an independent copy of a saved custom adjustment style as a whole-frame layer, stacked layer,
-    /// or brush layer. Commits 1 undoable edit.
+    /// brush layer, or onto the currently drilled Local Mask (hybrid-preserving its LUT and mask).
     func applyCustomAdjustmentStyle(_ style: CustomAdjustmentStyle, mode: CustomStyleApplyMode) {
         guard selection != nil else { return }
         StyleTileHoverController.shared.cancel(in: self)
@@ -649,7 +672,16 @@ extension Workspace {
             notifyBrushTileBlocked()
             return
         }
-        let previousCount = displayedStyleLayers.wrappedValue.count
+        if mode == .only, let drilled = drilledLocalMaskLayer {
+            var settings = grade
+            promoteLegacyStyle(in: &settings)
+            guard let index = settings.styleLayers.firstIndex(where: { $0.id == drilled.id }) else { return }
+            settings.styleLayers[index].adjustments = style.adjustments.withoutVignette
+            settings.styleLayers[index].enabled = true
+            edit("Apply \(style.name) to \(drilled.name)", scope: .styles, grade: settings)
+            return
+        }
+        let previousBaseCount = baseLookLayers.count
         var settings = grade
         let layer: StyleLayerDecision
         let label: String
@@ -657,14 +689,19 @@ extension Workspace {
         case .only:
             settings.look = nil
             settings.unresolvedCreativeStyle = nil
+            let localMasks = settings.styleLayers.filter(\.isLocalMask)
             layer = style.makeLayer(mask: .whole)
-            settings.styleLayers = [layer]
+            settings.styleLayers = [layer] + localMasks
             label = "Use " + style.name
         case .stack:
             promoteLegacyStyle(in: &settings)
             layer = style.makeLayer(mask: .whole)
-            settings.styleLayers.append(layer)
-            label = "Add " + style.name
+            if let firstLocal = settings.styleLayers.firstIndex(where: \.isLocalMask) {
+                settings.styleLayers.insert(layer, at: firstLocal)
+            } else {
+                settings.styleLayers.append(layer)
+            }
+            label = "Stack " + style.name
         case .brush:
             promoteLegacyStyle(in: &settings)
             layer = style.makeLayer(mask: .brush)
@@ -677,21 +714,22 @@ extension Workspace {
             label = "Brush Out " + style.name
         }
         edit(label, scope: .styles, grade: settings)
-        if mode == .only, previousCount >= 2 {
+        if mode == .only, previousBaseCount >= 2 {
             StylesUndoNotices.shared.show(
-                "Replaced \(previousCount) layers",
+                "Replaced \(previousBaseCount) looks",
                 systemImage: "square.3.layers.3d"
             ) { [weak self] in
                 self?.performHistory(.undo)
             }
         }
-        selectedStyleLayer = layer.id
         if page != .looks { page = .looks }
-        LuttySectionRegistry.open("styles.controls")
         if mode == .brush || mode == .brushOut {
-            beginBrushing(fresh: true)
-            LuttySectionRegistry.open("styles.layers")
+            drillIntoLocalMask(layer.id)
+            beginBrushing(fresh: true, erases: mode == .brushOut)
+            LuttySectionRegistry.open("styles.mask")
+            LuttySectionRegistry.open("styles.controls")
         } else {
+            selectedStyleLayer = layer.id
             endBrushing()
         }
     }

@@ -31,12 +31,12 @@ struct StyleLayerMenu: View {
     }
 
     @ViewBuilder private var items: some View {
-        Button("Show Layer Settings") {
-            UserDefaults.standard.set(true, forKey: Self.settingsExpandedKey)
-            LuttySectionRegistry.open("styles.layers")
-            LuttySectionRegistry.open("styles.mask")
-            if workspace.page != .looks { workspace.page = .looks }
-            workspace.selectStyleLayer(layer.id)
+        if layer.isLocalMask {
+            Button("Edit Mask") {
+                if workspace.page != .looks { workspace.page = .looks }
+                workspace.drillIntoLocalMask(layer.id)
+                LuttySectionRegistry.open("styles.mask")
+            }
         }
         Button(layer.enabled ? "Hide Layer" : "Show Layer") {
             workspace.updateStyleLayer(layer.id, (layer.enabled ? "Hide " : "Show ") + layer.name) { $0.enabled.toggle() }
@@ -150,7 +150,7 @@ struct StyleLayerMenu: View {
             .disabled(saveAvailability.isDisabled)
             .help(saveAvailability.menuHelpTag ?? "Save this layer's adjustments to Style Library.")
         }
-        if layer.styleKey != nil && !layer.isAdjustmentLayer {
+        if layer.styleKey != nil {
             Menu("Glow") { texture(\.glow, current: layer.texture?.glow ?? 0, name: "Glow") }
             Menu("Film Grain") { texture(\.grain, current: layer.texture?.grain ?? 0, name: "Grain") }
         }
@@ -238,12 +238,12 @@ struct StyleLayerMenu: View {
         let layerID = layer.id
         let layerName = layer.name
 
-        LuttyNativeMenu.addItem(to: menu, title: "Show Layer Settings") {
-            UserDefaults.standard.set(true, forKey: Self.settingsExpandedKey)
-            LuttySectionRegistry.open("styles.layers")
-            LuttySectionRegistry.open("styles.mask")
-            if workspace.page != .looks { workspace.page = .looks }
-            workspace.selectStyleLayer(layerID)
+        if layer.isLocalMask {
+            LuttyNativeMenu.addItem(to: menu, title: "Edit Mask") {
+                if workspace.page != .looks { workspace.page = .looks }
+                workspace.drillIntoLocalMask(layerID)
+                LuttySectionRegistry.open("styles.mask")
+            }
         }
 
         let isEnabled = layer.enabled
@@ -381,7 +381,7 @@ struct StyleLayerMenu: View {
             }
         }
 
-        if layer.styleKey != nil && !layer.isAdjustmentLayer {
+        if layer.styleKey != nil {
             LuttyNativeMenu.addSubmenu(to: menu, title: "Glow") { submenu in
                 addNativeTextureItems(
                     to: submenu,
@@ -492,7 +492,24 @@ struct StyleTileMenu: View {
             requirement: "select another file; this one is the source"
         )
 
-        if let look {
+        if let drilled = workspace.drilledLocalMaskLayer {
+            if let look {
+                Button("Apply \(look.title) to \(drilled.name)") {
+                    workspace.activateStyleTileFromLibrary(look, mode: .only)
+                }
+            } else {
+                let clearAvailability = ActionAvailability.when(
+                    drilled.styleKey != nil || drilled.texture != nil,
+                    item: "Remove Style from \(drilled.name)",
+                    requirement: "no style applied to this mask"
+                )
+                Button(clearAvailability.inlineLabel("Remove Style from \(drilled.name)")) {
+                    workspace.activateStyleTileFromLibrary(nil, mode: .only)
+                }
+                .disabled(clearAvailability.isDisabled)
+                .help(clearAvailability.menuHelpTag ?? "Remove the style from \(drilled.name) while keeping its mask and adjustments.")
+            }
+        } else if let look {
             let whole = workspace.tileStyle(look)
             let brushes = workspace.brushLayers(for: look)
             Button("Use Only \(look.title)") {
@@ -500,8 +517,8 @@ struct StyleTileMenu: View {
                 workspace.activateStyleTileFromLibrary(look, mode: .only)
             }
             if whole == nil {
-                Button("Add \(look.title) as Layer") {
-                    workspace.activateStyleTileFromLibrary(look, mode: .toggle)
+                Button("Stack on Base Look") {
+                    workspace.stackBaseLook(look)
                 }
             }
             Button("Brush In \(look.title)") { workspace.brushInStyle(look) }
@@ -528,16 +545,16 @@ struct StyleTileMenu: View {
             }
         } else {
             let clearAvailability = ActionAvailability.when(
-                workspace.applyingCreativeStyles,
-                item: "Clear Style Stack",
-                requirement: "no creative styles applied"
+                !workspace.baseLookLayers.isEmpty,
+                item: "Clear Base Looks",
+                requirement: "no whole-frame looks applied"
             )
-            Button(clearAvailability.inlineLabel("Clear Style Stack")) {
+            Button(clearAvailability.inlineLabel("Clear Base Looks")) {
                 workspace.endBrushing()
                 workspace.activateStyleTileFromLibrary(nil, mode: .only)
             }
             .disabled(clearAvailability.isDisabled)
-            .help(clearAvailability.menuHelpTag ?? "Remove all creative styles and show the picture on its own.")
+            .help(clearAvailability.menuHelpTag ?? "Remove whole-frame creative looks while keeping Local Masks intact.")
         }
     }
 
@@ -555,7 +572,28 @@ struct StyleTileMenu: View {
             requirement: "select another file; this one is the source"
         )
 
-        if let look {
+        if let drilled = workspace.drilledLocalMaskLayer {
+            if let look {
+                LuttyNativeMenu.addItem(to: menu, title: "Apply \(look.title) to \(drilled.name)") {
+                    workspace.activateStyleTileFromLibrary(look, mode: .only)
+                }
+            } else {
+                let clearAvailability = ActionAvailability.when(
+                    drilled.styleKey != nil || drilled.texture != nil,
+                    item: "Remove Style from \(drilled.name)",
+                    requirement: "no style applied to this mask"
+                )
+                LuttyNativeMenu.addItem(
+                    to: menu,
+                    title: clearAvailability.inlineLabel("Remove Style from \(drilled.name)"),
+                    enabled: !clearAvailability.isDisabled,
+                    toolTip: clearAvailability.menuHelpTag
+                        ?? "Remove the style from \(drilled.name) while keeping its mask and adjustments."
+                ) {
+                    workspace.activateStyleTileFromLibrary(nil, mode: .only)
+                }
+            }
+        } else if let look {
             let whole = workspace.tileStyle(look)
             let brushes = workspace.brushLayers(for: look)
 
@@ -564,8 +602,8 @@ struct StyleTileMenu: View {
                 workspace.activateStyleTileFromLibrary(look, mode: .only)
             }
             if whole == nil {
-                LuttyNativeMenu.addItem(to: menu, title: "Add \(look.title) as Layer") {
-                    workspace.activateStyleTileFromLibrary(look, mode: .toggle)
+                LuttyNativeMenu.addItem(to: menu, title: "Stack on Base Look") {
+                    workspace.stackBaseLook(look)
                 }
             }
             LuttyNativeMenu.addItem(to: menu, title: "Brush In \(look.title)") {
@@ -602,16 +640,16 @@ struct StyleTileMenu: View {
             }
         } else {
             let clearAvailability = ActionAvailability.when(
-                workspace.applyingCreativeStyles,
-                item: "Clear Style Stack",
-                requirement: "no creative styles applied"
+                !workspace.baseLookLayers.isEmpty,
+                item: "Clear Base Looks",
+                requirement: "no whole-frame looks applied"
             )
             LuttyNativeMenu.addItem(
                 to: menu,
-                title: clearAvailability.inlineLabel("Clear Style Stack"),
+                title: clearAvailability.inlineLabel("Clear Base Looks"),
                 enabled: !clearAvailability.isDisabled,
                 toolTip: clearAvailability.menuHelpTag
-                    ?? "Remove all creative styles and show the picture on its own."
+                    ?? "Remove whole-frame creative looks while keeping Local Masks intact."
             ) {
                 workspace.endBrushing()
                 workspace.activateStyleTileFromLibrary(nil, mode: .only)

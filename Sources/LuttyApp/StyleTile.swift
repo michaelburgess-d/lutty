@@ -59,11 +59,23 @@ struct StyleTile: View {
             }
             return maskedTarget.styleKey == nil
         }()
-        let membership = workspace.tileMembership(look, whole: layer)
-        let inUsePill = workspace.tileInUsePill(for: look, whole: layer)
-        let enabled = matchesMaskedTarget || (layer?.enabled ?? (look == nil && !workspace.applyingCreativeStyles))
-        let selected = matchesMaskedTarget || (layer.map { $0.id == workspace.selectedStyleLayer } ?? false)
-        let hidden = membership?.whole == .hidden
+        let membership = maskedTarget == nil ? workspace.tileMembership(look, whole: layer) : nil
+        let inUsePill: String? = if maskedTarget != nil {
+            matchesMaskedTarget && look != nil ? "On mask" : nil
+        } else {
+            workspace.tileInUsePill(for: look, whole: layer)
+        }
+        let enabled: Bool = if maskedTarget != nil {
+            matchesMaskedTarget
+        } else {
+            layer?.enabled ?? (look == nil && workspace.baseLookLayers.isEmpty)
+        }
+        let selected: Bool = if maskedTarget != nil {
+            matchesMaskedTarget
+        } else {
+            layer.map { $0.id == workspace.selectedStyleLayer } ?? false
+        }
+        let hidden = maskedTarget == nil && membership?.whole == .hidden
         let isInUse = enabled || membership?.isEmpty == false
 
         // Pause tile re-renders during playback (`UX-051`, DESIGN.md pause-during-playback rule).
@@ -103,8 +115,10 @@ struct StyleTile: View {
                         {
                             if workspace.brushEditing {
                                 workspace.notifyBrushTileBlocked()
+                            } else if workspace.drilledLocalMaskLayer != nil {
+                                workspace.activateStyleTileFromLibrary(style, mode: .only)
                             } else {
-                                workspace.activateStyleTileFromLibrary(style, mode: .toggle)
+                                workspace.stackBaseLook(style)
                             }
                         }
                     },
@@ -115,7 +129,8 @@ struct StyleTile: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if let look, workspace.selection != nil, !workspace.brushEditing, state.pointerInside {
+            if let look, workspace.selection != nil, !workspace.brushEditing,
+               workspace.drilledLocalMaskLayer == nil, state.pointerInside {
                 tileActionBar(look: look, layer: layer)
             }
         }
@@ -130,7 +145,7 @@ struct StyleTile: View {
         )
         .disabled(workspace.selection == nil)
         .background {
-            if let look, layer != nil {
+            if let look, workspace.drilledLocalMaskLayer == nil, layer != nil {
                 StyleTileScroll(active: state.pointerInside) { workspace.scrollStyleStrength(look, by: $0) }
             }
         }
@@ -173,15 +188,18 @@ struct StyleTile: View {
                 .accessibilityAddTraits(enabled ? .isSelected : [])
                 .accessibilityActions {
                     if let look {
-                        // The same toggle as a double-click: the whole-frame layer is added, hidden or shown.
-                        Button(layer == nil ? "Add as Layer" : enabled ? "Hide Layer" : "Show Layer") {
-                            if workspace.brushEditing {
-                                workspace.notifyBrushTileBlocked()
-                            } else {
-                                workspace.activateStyleTileFromLibrary(look, mode: .toggle)
+                        if workspace.drilledLocalMaskLayer == nil {
+                            Button(layer == nil ? "Stack on Base Look" : enabled ? "Hide Look" : "Show Look") {
+                                if workspace.brushEditing {
+                                    workspace.notifyBrushTileBlocked()
+                                } else if layer == nil {
+                                    workspace.stackBaseLook(look)
+                                } else {
+                                    workspace.activateStyleTileFromLibrary(look, mode: .toggle)
+                                }
                             }
+                            Button("Brush In") { workspace.brushInStyle(look) }
                         }
-                        Button("Brush In") { workspace.brushInStyle(look) }
                     }
                 }
         }
@@ -205,13 +223,16 @@ struct StyleTile: View {
         }
     }
 
-    /// O-18 style tile tooltip (`UX-048`, `UX-051`): intent statement first, then gesture summary and undoability.
+    /// O-18 style tile tooltip (`UX-048`, `UX-051`, `Plan 107`): intent statement first, then gesture summary and undoability.
     private func tooltip(_ membership: StyleTileMembership?) -> String {
         guard let look else {
+            if let maskedTarget = workspace.styleTileMaskedTargetLayer {
+                return "Removes the style from \(maskedTarget.name) while keeping its mask and adjustments. ⌘Z restores it."
+            }
             if workspace.brushEditing {
                 return "Shows the picture with no creative style.\nFinish painting (Done or Esc) to change styles. Hover still previews."
             }
-            return "Shows the picture with no creative style. ⌘Z restores previous layers."
+            return "Clears whole-frame looks while keeping Local Masks intact. ⌘Z restores previous looks."
         }
         let intent = Self.intentDescription(for: look, fallbackFile: workspace.styleFiles[look.id]?.lastPathComponent,
                                             workspace: workspace, title: title)
@@ -220,10 +241,10 @@ struct StyleTile: View {
             return intent + state + "\nFinish painting (Done or Esc) to change styles. Hover still previews."
         }
         if let maskedTarget = workspace.styleTileMaskedTargetLayer {
-            return intent + state + "\nClick to apply \(title) to \(maskedTarget.name) (keeps mask & video track). Hover previews on the object."
+            return intent + "\nClick to apply \(title) to \(maskedTarget.name) (keeps mask, tracking and adjustments). Hover previews inside the mask."
         }
         return intent + state
-            + "\nClick to use it alone; double-click to add it as a layer. ⌥-click applies to selected files. ⌘Z undoes a replace."
+            + "\nClick to use as base look (keeps Local Masks); double-click or click + Stack to stack another look. Scroll adjusts strength. ⌥-click applies to selected files."
     }
 
     private static func intentDescription(
@@ -272,7 +293,8 @@ struct StyleTile: View {
         inUsePill: String?,
         isInUse: Bool
     ) -> some View {
-        let showActionBar = state.pointerInside && workspace.selection != nil && look != nil && !workspace.brushEditing
+        let showActionBar = state.pointerInside && workspace.selection != nil && look != nil
+            && !workspace.brushEditing && workspace.drilledLocalMaskLayer == nil
         return VStack(spacing: 0) {
             VStack(spacing: 1) {
                 Text(title)
@@ -330,8 +352,8 @@ struct StyleTile: View {
         .clipShape(.rect(cornerRadius: LuttyTheme.badgeCornerRadius))
     }
 
-    /// Unified hover action bar layered above `StyleTilePointer` (`Plan 100 A2-09`):
-    /// offers Add as Layer (or live strength when already a whole layer) and Brush In.
+    /// Level 1 hover action bar layered above `StyleTilePointer` (`Plan 107`):
+    /// offers `+ Stack` to stack another LUT on the base look, or live strength readout when already stacked.
     private func tileActionBar(look: Cube, layer: StyleLayerDecision?) -> some View {
         HStack(spacing: 2) {
             if let layer {
@@ -340,19 +362,16 @@ struct StyleTile: View {
                     .foregroundStyle(LuttyTheme.primary)
                     .lineLimit(1)
                     .padding(.horizontal, 4)
-                    .optionTooltip("Layer Strength", detail: "Scroll on the tile to adjust strength.")
+                    .frame(maxWidth: .infinity)
+                    .optionTooltip("Look Strength", detail: "Scroll on the tile to adjust strength.")
             } else {
-                Button("Add as Layer") {
-                    workspace.activateStyleTileFromLibrary(look, mode: .toggle)
+                Button("+ Stack") {
+                    workspace.stackBaseLook(look)
                 }
                 .buttonStyle(TileVerbButtonStyle())
-                .optionTooltip("Add as Layer", detail: "Stacks \(look.title) above the existing style layers.")
+                .accessibilityLabel("Stack \(look.title) on base look")
+                .optionTooltip("Stack on Base Look", detail: "Stacks \(look.title) on top of the active base looks without touching Local Masks.")
             }
-            Button("Brush In") {
-                workspace.brushInStyle(look)
-            }
-            .buttonStyle(TileVerbButtonStyle())
-            .optionTooltip("Brush In", detail: "Adds \(look.title) on a brush mask and starts painting.")
         }
         .padding(2)
         .frame(maxWidth: .infinity)
