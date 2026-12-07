@@ -113,12 +113,13 @@ extension MediaSort {
         case .interest: .score
         case .burst: .burst
         case .moments: .moments
+        case .relevance: .score
         }
     }
 
-    /// Name, Modified, Score, Burst and Moments use facts already on hand. The other keys need the metadata catalog.
+    /// Name, Modified, Score, Burst, Moments and Relevance use facts already on hand. The other keys need the metadata catalog.
     var needsCatalog: Bool {
-        self != .name && self != .modified && self != .interest && self != .burst && self != .moments
+        self != .name && self != .modified && self != .interest && self != .burst && self != .moments && self != .relevance
     }
 
     var isDateSort: Bool { self == .captured || self == .modified }
@@ -652,7 +653,7 @@ extension Workspace {
     }
 
     func recordExplicitFolderOrder() {
-        guard let folder = currentFolder else { return }
+        guard let folder = currentFolder, mediaSort != .relevance else { return }
         mediaCatalog.rememberFolderOrder(folder: folder, sort: mediaSort, group: mediaGroup)
     }
 
@@ -811,7 +812,7 @@ extension Workspace {
     /// Sections for the grid, or nil when Group is None.
     /// Reads saved place names only; it never starts a lookup (`resolvePlaceNamesIfNeeded` does, outside views).
     func mediaSections(_ urls: [URL]) -> [MediaSection]? {
-        guard mediaGroup != .none else { return nil }
+        guard mediaGroup != .none, !(semanticLoaded && semantic.similarAnchor != nil) else { return nil }
         let direction = mediaSortDirection
         let isReading: Bool = {
             if case .reading = mediaCatalog.phase { return true }
@@ -1296,7 +1297,7 @@ struct MediaSortPicker: View {
             detail: "Order files in the catalogue and media tray. Toggle direction in the menu.",
             accessibilityLabel: "Sort"
         ) {
-            ForEach(MediaSort.allCases, id: \.self) { choice in
+            ForEach(MediaSort.allCases.filter { $0 != .relevance || workspace.mediaSort == .relevance }, id: \.self) { choice in
                 let label = choice.displayTitle(hasCullAnalyses: hasCull, hasMomentAnalyses: hasMoments)
                 Button {
                     workspace.mediaSort = choice

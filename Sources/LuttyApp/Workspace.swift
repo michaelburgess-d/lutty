@@ -578,7 +578,14 @@ final class Workspace: ObservableObject {
         }
     }
     @Published var mediaKind = MediaKind.all { didSet { invalidateMediaLists() } }
-    @Published var mediaSort = MediaSort.name { didSet { mediaOrderChanged(oldValue != mediaSort) } }
+    @Published var mediaSort = MediaSort.name {
+        didSet {
+            if oldValue != mediaSort, mediaSort != .relevance, semanticLoaded, semantic.similarAnchor != nil {
+                semantic.clearSimilar(restoreSort: false)
+            }
+            mediaOrderChanged(oldValue != mediaSort)
+        }
+    }
     @Published var mediaGroup = MediaGroup.none { didSet { mediaOrderChanged(oldValue != mediaGroup) } }
     /// Metadata filters, applied before sorting and grouping. Session-only, like search.
     @Published var mediaFilter = MediaFilterState() {
@@ -630,6 +637,12 @@ final class Workspace: ObservableObject {
     private(set) lazy var moments: MomentsController = {
         momentsLoaded = true
         return MomentsController(workspace: self)
+    }()
+    /// Visual similarity search (plan 50 Stage 1): Find Similar via Apple Vision.
+    private(set) var semanticLoaded = false
+    private(set) lazy var semantic: SemanticSearchController = {
+        semanticLoaded = true
+        return SemanticSearchController(workspace: self)
     }()
     /// Quick Look panel for unmodified original preview (`⌘Y`, plan 53 / 94).
     private(set) lazy var quickLookOriginal = QuickLookOriginalController(workspace: self)
@@ -725,7 +738,9 @@ final class Workspace: ObservableObject {
     }
 
     /// Whether any filter hides part of the library, including Media's metadata filters.
-    var libraryFiltersActive: Bool { libraryFilter.isActive || !mediaFilter.isEmpty }
+    var libraryFiltersActive: Bool {
+        libraryFilter.isActive || !mediaFilter.isEmpty || (semanticLoaded && semantic.similarAnchor != nil)
+    }
 
     /// Shows the whole library again. The selection does not change.
     func clearLibraryFilters() {
@@ -733,6 +748,7 @@ final class Workspace: ObservableObject {
         if mediaKind != .all { mediaKind = .all }
         if workflow.mediaMarkFilter != nil { workflow.mediaMarkFilter = nil }
         if !mediaFilter.isEmpty { mediaFilter = MediaFilterState() }
+        if semanticLoaded && semantic.similarAnchor != nil { semantic.clearSimilar() }
     }
 
     /// Selected files that the filters hide. They stay selected and are included when the selection is used.
@@ -749,6 +765,28 @@ final class Workspace: ObservableObject {
     var selectedTargets: Set<URL> { LibrarySelection.targets(current: selection, selection: batchSelection) }
 
     private func filteredMedia(_ urls: [URL]) -> [URL] {
+        if semanticLoaded, let anchor = semantic.similarAnchor, !semantic.isFinding || !semantic.rankedMatches.isEmpty {
+            let kindFilter = LibraryFilter(search: "", kind: mediaKind.filterKind)
+            let available = Set(urls)
+            var ordered: [URL] = []
+            ordered.reserveCapacity(1 + semantic.rankedMatches.count)
+            var seen: Set<URL> = []
+            if available.contains(anchor),
+               kindFilter.matches(name: anchor.lastPathComponent, isVideo: GradeEngine.isVideo(anchor), mark: .unmarked),
+               seen.insert(anchor).inserted {
+                ordered.append(anchor)
+            }
+            for match in semantic.rankedMatches {
+                let url = match.url
+                guard available.contains(url),
+                      seen.insert(url).inserted,
+                      kindFilter.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
+                    continue
+                }
+                ordered.append(url)
+            }
+            return ordered
+        }
         // Mark filtering is cached separately in `visibleMedia`, because marks change without a list change.
         let filter = LibraryFilter(search: "", kind: mediaKind.filterKind)
         let search = mediaSearch

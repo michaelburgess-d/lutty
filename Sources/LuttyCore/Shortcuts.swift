@@ -116,7 +116,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case openModels
     /// Plan 57 UX-024: Go to Help (`⌘?`) and Go to Updates (`⌥⌘?`).
     case helpTab, updatesTab
-    case previousMedia, nextMedia, extendPreviousMedia, extendNextMedia, openInPicture, focusSearch, selectVisible, clearSelection
+    case previousMedia, nextMedia, extendPreviousMedia, extendNextMedia, openInPicture, focusSearch, findSimilar, selectVisible, clearSelection
     case markPick, markReject, clearMark
     /// Cull mode (plan 51). The single keys and ⌥ chords act only in Cull mode on Media, outside text entry.
     case toggleCullMode, toggleGroupStacks, toggleFaceLoupe, toggleCullOverlay, compareGroupBest, previousInGroup, nextInGroup
@@ -196,7 +196,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .openModels, .helpTab, .updatesTab, .commandPalette, .toggleInspector,
              .resetUI, .recordTab:
             .navigation
-        case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .selectVisible,
+        case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .findSimilar, .selectVisible,
              .clearSelection, .markPick, .markReject, .clearMark, .enhance, .cycleMediaSelector, .toggleMediaSelector,
              .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
              .previousInGroup, .nextInGroup, .quickLookOriginal:
@@ -264,6 +264,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .extendNextMedia: "Extend Selection to Next Media"
         case .openInPicture: "Open Current File in Picture"
         case .focusSearch: "Focus Search"
+        case .findSimilar: "Find Similar Media"
         case .selectVisible: "Select Shown"
         case .clearSelection: "Clear Selection"
         case .markPick: "Mark Pick"
@@ -437,7 +438,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .compositeNextFocus, .compositeCutScene:
             .composite
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
-             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .openModels, .helpTab, .updatesTab, .focusSearch, .revealOutput,
+             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .openModels, .helpTab, .updatesTab, .focusSearch, .findSimilar, .revealOutput,
              .undo, .redo, .showHistory, .resetEdits, .commandPalette, .cycleMediaSelector, .toggleMediaSelector,
              .toggleInspector, .toggleTimelineLanes, .resetUI, .recordTab, .recordCompositeTab, .toggleSafeZoneGuide,
              .toggleProfileGrid, .shareLastExport,
@@ -511,6 +512,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         // Legacy decode alias kept so saved profiles resolve cleanly; no factory default in scheme 2.
         case .workflowsTab: []
         case .focusSearch: [.init("f", .command)]
+        case .findSimilar: [.init("f", [.command, .shift])]
         case .selectVisible: [.init("a", [.command, .option])]
         case .clearSelection: [.init("a", [.command, .shift])]
         case .openInPicture: [.init("return")]
@@ -706,7 +708,8 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .pickFocusPoint, .toggleDepthOverlay,
                        .generationTab, .automationTab, .helpTab, .updatesTab,
                        .resetEdits, .grabFrame, .copyFrame, .showHistory,
-                       .selectVisible, .clearSelection, .openSegmentSpeed, .addText]
+                       .selectVisible, .clearSelection, .openSegmentSpeed, .addText,
+                       .findSimilar]
             where overrides[action.rawValue] == nil {
             if action.defaults(forScheme: schemeVersion).contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)

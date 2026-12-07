@@ -512,7 +512,7 @@ public struct ShortcutContext: Equatable, Sendable {
             canKeepOnlyMoments
         case .addTitle, .addText, .addWatermark, .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical,
              .resetGeometry, .autoFrame, .resetPicture, .resetEdits, .quickLookOriginal,
-             .pickFocusPoint, .toggleDepthOverlay:
+             .pickFocusPoint, .toggleDepthOverlay, .findSimilar:
             hasSelection
         case .toggleStabilisation:
             isVideo && hasSelection

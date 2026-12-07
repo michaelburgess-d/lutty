@@ -462,6 +462,7 @@ package extension ShortcutAction {
         case .extendNextMedia: ["shift select next", "range forward", "multi select next"]
         case .openInPicture: ["edit framing", "jump to picture", "open crop", "open selected media in picture"]
         case .focusSearch: ["find", "filter box", "search field"]
+        case .findSimilar: ["visual similarity", "similar photos", "matching shots"]
         case .selectVisible: ["select all shown", "select filtered", "highlight visible"]
         case .clearSelection: ["deselect all", "unselect", "empty selection"]
         case .markPick: ["flag pick", "keep", "approve"]
