@@ -172,6 +172,12 @@ public struct TutorialAction: Hashable, Sendable {
         case depthBlur = "depth-blur"
         /// Raised Atmospheric Haze in Picture › Depth Effects (`UX-218`).
         case depthHaze = "depth-haze"
+        /// Raised Motion Blur in Styles › Motion (`Plans/40-frame-processing-NEXT.md`).
+        case motionBlur = "motion-blur"
+        /// Launched the 2-second Frame FX preview loop (`Plans/40-frame-processing-NEXT.md`).
+        case previewFrameFX = "preview-frame-fx"
+        /// Enabled Enhance Resolution in Export › Frame Processing (`Plans/40-frame-processing-NEXT.md`).
+        case enhanceResolution = "enhance-resolution"
     }
 
     public let kind: Kind
@@ -209,6 +215,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
     case speed
     case smartMasks = "smart-masks"
     case depth = "depth"
+    case frameFX = "frame-fx"
 
     public var id: Self { self }
 
@@ -254,6 +261,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .speed: "Slow Motion & Freeze Frames"
         case .smartMasks: "Mask a Subject"
         case .depth: "Depth Blur & Haze"
+        case .frameFX: "Smooth & Enhance Video"
         }
     }
 
@@ -271,6 +279,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .speed: "gauge.with.needle"
         case .smartMasks: "person.crop.rectangle.badge.plus"
         case .depth: "camera.aperture"
+        case .frameFX: "sparkles.tv"
         }
     }
 
@@ -287,6 +296,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .speed: "Change clip speed and hold a frame"
         case .smartMasks: "Isolate a subject from its background"
         case .depth: "Pick focus and add lens blur and haze"
+        case .frameFX: "Add motion blur, preview 2 s, and upscale to 4K"
         }
     }
 
@@ -294,7 +304,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .video, .photo: .startHere
         case .shotMatch: .photos
-        case .stabilise, .speed: .video
+        case .stabilise, .speed, .frameFX: .video
         case .smartMasks, .depth: .fixPart
         case .cull, .batch, .unify: .manyFiles
         case .workflows: .automate
@@ -317,7 +327,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .depth: .shotMatch
         case .shotMatch: .stabilise
         case .stabilise: .speed
-        case .speed: .cull
+        case .speed: .frameFX
+        case .frameFX: .cull
         case .cull: .batch
         case .batch: .unify
         case .unify: .workflows
@@ -338,6 +349,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .speed: "You split a clip into shots, slowed a shot to half speed with pitch preserved, inserted a freeze frame, and exported the retimed video. Next, expand Speed Ramp in the Speed popover or conform 120 fps clips 1:1."
         case .smartMasks: "You loaded the Sony RAW sample, added a style layer, isolated the subject on-device, inspected the matte with Mask Overlay, duplicated the layer with an inverted mask for the background, and exported your photo. Next, try Person or Brush masks or refine Feather and Expand."
         case .depth: "You loaded the Sony RAW sample, picked focus on the flower with on-device depth estimation, raised Depth Blur, added Atmospheric Haze, and exported your photo. Next, try another aperture shape or press D to preview the depth map."
+        case .frameFX: "You opened a video sample, added on-device motion blur, previewed a 2-second loop, chose YouTube 4K with Enhance Resolution, and exported an upscaled copy. Next, try Temporal Noise Reduction under Detail or Smooth (Optical Flow) frame-rate conversion."
         }
     }
 
@@ -354,6 +366,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .speed: Self.speedSteps
         case .smartMasks: Self.smartMasksSteps
         case .depth: Self.depthSteps
+        case .frameFX: Self.frameFXSteps
         }
     }
 
@@ -483,6 +496,19 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
         .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
         .init(.init(.export), on: "export", "Export your photo", "Click Export to render the sample. This writes a separate file.")
+    ]
+
+    private static let frameFXSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video clip."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the video sample", "Click Lavender-Rec709 to open it in the viewer."),
+        .init(.init(.tab, "looks"), "Open Styles", "Click Styles to open Picture Controls and Motion."),
+        .init(.init(.motionBlur), on: "looks", "Add Motion Blur", "Under Motion, drag Motion Blur upward (around 50% approximates a 180° shutter). Runs on-device."),
+        .init(.init(.previewFrameFX), on: "looks", "Preview 2 seconds", "Click Preview 2 s to render and loop a 2-second motion preview around the playhead."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose an upscaling preset."),
+        .init(.init(.preset, "youtube-4k"), on: "export", "Choose YouTube 4K", "Click YouTube 4K to target 3840 × 2160 delivery."),
+        .init(.init(.enhanceResolution), on: "export", "Enable Enhance Resolution", "Under Output Settings › Frame Processing, turn on Enhance Resolution for on-device upscaling."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
+        .init(.init(.export), on: "export", "Export your video", "Click Export to render the enhanced copy. This writes a separate file.")
     ]
 
     /// Counts a matching event once and leaves unrelated events untouched. Count-valued steps (`select`, `reel-add`)
@@ -652,7 +678,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
                  .reelDraft, .reelExport, .record, .pause, .saveWorkflow, .runWorkflow,
                  .openMatchPicker, .selectMatchReference, .adjustMatchStrength, .stabilise, .speed, .freeze,
                  .addStyleLayer, .maskSubject, .maskOverlay, .duplicateInvertedMask,
-                 .depthPickFocus, .depthBlur, .depthHaze:
+                 .depthPickFocus, .depthBlur, .depthHaze,
+                 .motionBlur, .previewFrameFX, .enhanceResolution:
                 break
             }
         }

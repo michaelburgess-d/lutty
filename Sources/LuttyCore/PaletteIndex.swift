@@ -250,6 +250,8 @@ package struct PaletteIndex: Sendable {
                 keywords.append(contentsOf: ["smart mask", "smart masks", "subject", "mask", "foreground", "background", "invert"])
             case .depth:
                 keywords.append(contentsOf: ["depth", "blur", "haze", "bokeh", "focus", "lens blur", "portrait"])
+            case .frameFX:
+                keywords.append(contentsOf: ["frame processing", "motion blur", "super resolution", "upscale", "4k", "optical flow", "temporal denoise", "preview 2s"])
             default:
                 break
             }

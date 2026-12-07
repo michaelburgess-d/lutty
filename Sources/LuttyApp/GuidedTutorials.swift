@@ -87,6 +87,12 @@ enum TutorialTarget: Hashable {
     case depthBlur
     /// Atmospheric Haze raised in Picture › Depth Effects (`UX-218`).
     case depthHaze
+    /// Motion Blur raised in Styles › Motion (`Plans/40-frame-processing-NEXT.md`).
+    case motionBlur
+    /// Preview 2 s launched for Frame FX (`Plans/40-frame-processing-NEXT.md`).
+    case previewFrameFX
+    /// Enhance Resolution turned on in Export › Frame Processing (`Plans/40-frame-processing-NEXT.md`).
+    case enhanceResolution
 
     var area: TutorialArea {
         switch self {
@@ -118,7 +124,8 @@ enum TutorialTarget: Hashable {
         // Interactive/canvas/model steps (`depthPickFocus`, `maskSubject`, etc.) leave canvas & model cards usable.
         case .split, .speed, .freeze, .export, .select, .reelAdd, .batchExport, .reelExport, .mark,
              .selectMatchReference, .stabilise, .addStyleLayer, .maskSubject, .maskOverlay,
-             .duplicateInvertedMask, .depthPickFocus, .depthBlur, .depthHaze: false
+             .duplicateInvertedMask, .depthPickFocus, .depthBlur, .depthHaze,
+             .motionBlur, .previewFrameFX, .enhanceResolution: false
         default: true
         }
     }
@@ -175,6 +182,9 @@ extension TutorialTarget {
         case .depthPickFocus: .init(.depthPickFocus)
         case .depthBlur: .init(.depthBlur)
         case .depthHaze: .init(.depthHaze)
+        case .motionBlur: .init(.motionBlur)
+        case .previewFrameFX: .init(.previewFrameFX)
+        case .enhanceResolution: .init(.enhanceResolution)
         }
     }
 
@@ -247,6 +257,9 @@ extension TutorialTarget {
         case .depthPickFocus: self = .depthPickFocus
         case .depthBlur: self = .depthBlur
         case .depthHaze: self = .depthHaze
+        case .motionBlur: self = .motionBlur
+        case .previewFrameFX: self = .previewFrameFX
+        case .enhanceResolution: self = .enhanceResolution
         }
     }
 }

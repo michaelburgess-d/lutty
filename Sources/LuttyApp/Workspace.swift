@@ -1265,7 +1265,13 @@ final class Workspace: ObservableObject {
         didSet { if !isApplyingSavedExportPreset && oldValue != deliveryBudget { detachUserExportPresetIfNeeded() } }
     }
     @Published var exportFrameProcessing = ExportFrameProcessing() {
-        didSet { if !isApplyingSavedExportPreset && oldValue != exportFrameProcessing { detachUserExportPresetIfNeeded() } }
+        didSet {
+            if !isApplyingSavedExportPreset && oldValue != exportFrameProcessing { detachUserExportPresetIfNeeded() }
+            if !oldValue.enhanceResolution && exportFrameProcessing.enhanceResolution,
+               tutorials.run?.source == selection {
+                tutorials.perform(.enhanceResolution)
+            }
+        }
     }
     @Published var batchFrameProcessing = ExportFrameProcessing()
     @Published var superResolutionAssetStatus: String = SuperResolutionAsset.status()
@@ -2682,6 +2688,10 @@ final class Workspace: ObservableObject {
             let newAmount = current.picture.depth?.haze.amount ?? 0
             if newAmount > 0 && newAmount != oldAmount {
                 tutorials.perform(.depthHaze)
+            }
+        case .motionBlur:
+            if current.picture.motionBlur > 0 && current.picture.motionBlur != previous.picture.motionBlur {
+                tutorials.perform(.motionBlur)
             }
         default:
             break

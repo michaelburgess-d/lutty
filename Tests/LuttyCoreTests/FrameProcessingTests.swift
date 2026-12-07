@@ -2881,4 +2881,92 @@ struct FrameProcessingTests {
         let expectedMP = Double(width * height) / 1_000_000.0
         #expect(abs(stats.megapixels - expectedMP) < 1e-9)
     }
+
+    // MARK: - Stage 5: Video preview MP4, tutorial integrity & shortcuts
+
+    @Test func frameFXTutorialIntegrityAndVerification() throws {
+        let problems = TutorialGuide.checkIntegrity(guides: [.frameFX])
+        #expect(problems.isEmpty, "Unexpected tutorial problems: \(problems)")
+        #expect(TutorialGuide.frameFX.rawValue == "frame-fx")
+        #expect(TutorialGuide.frameFX.title == "Smooth & Enhance Video")
+        #expect(TutorialGuide.frameFX.steps[1].samples == ["Lavender-Rec709"])
+
+        let actionIDs = TutorialGuide.frameFX.steps.map(\.action.id)
+        let verified = try TutorialGuide.frameFX.verify(events: actionIDs)
+        #expect(verified.complete)
+        #expect(verified.completedSteps == actionIDs.count)
+        #expect(verified.skippedSteps == 0)
+        #expect(verified.ignoredEvents == 0)
+    }
+
+    @Test func frameFXShortcutsMetadataAndAvailability() {
+        #expect(ShortcutAction.previewFrameEffects.title == "Preview Frame Effects (2 s)")
+        #expect(ShortcutAction.previewFrameEffects.group == .viewer)
+        #expect(ShortcutAction.previewFrameEffects.scope == .video)
+        #expect(ShortcutAction.previewFrameEffects.defaults.isEmpty)
+
+        #expect(ShortcutAction.toggleFrameEffectsPreview.title == "Toggle Live Frame FX")
+        #expect(ShortcutAction.toggleFrameEffectsPreview.group == .picture)
+        #expect(ShortcutAction.toggleFrameEffectsPreview.scope == .video)
+        #expect(ShortcutAction.toggleFrameEffectsPreview.defaults.isEmpty)
+    }
+
+    @Test func renderLoopToVideoProducesValidPlayableMP4WithExpectedFrameCount() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-framefx-preview-video-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sourceURL = dir.appending(path: "source.mp4")
+        let previewURL = dir.appending(path: "preview.mp4")
+        try await writeTestVideo(
+            to: sourceURL,
+            width: 96,
+            height: 64,
+            frameRate: .rate25,
+            frameCount: 30,
+            colorForPixel: { frameIndex, x, _ in
+                let barStart = 6 + (frameIndex * 2) % 60
+                return (x >= barStart && x < barStart + 12) ? (240, 240, 240) : (20, 24, 32)
+            }
+        )
+
+        var grade = Grade()
+        grade.picture.motionBlur = FrameProcessingCapabilities.probe().motionBlur.available ? 0.5 : 0.0
+        let plan = try await ProductionExport.plan(
+            source: sourceURL,
+            grade: grade,
+            destination: previewURL,
+            preset: "custom-video",
+            aspect: "keep",
+            settings: ["codec": "h264", "bitrate": "4000000"]
+        )
+
+        let engine = GradeEngine()
+        let renderer = FrameFXPreviewRenderer()
+        let result = try await renderer.renderLoopToVideo(
+            source: sourceURL,
+            grade: grade,
+            plan: plan,
+            center: CMTime(seconds: 0.5, preferredTimescale: 60_000),
+            duration: 0.6,
+            frameRate: .rate25,
+            frameRateMode: .cadence,
+            enhanceResolution: false,
+            quality: .balanced,
+            destination: previewURL,
+            engine: engine
+        )
+
+        #expect(result.width == 96)
+        #expect(result.height == 64)
+        #expect(result.frames >= 12)
+        #expect(FileManager.default.fileExists(atPath: previewURL.path))
+
+        let asset = AVURLAsset(url: previewURL)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        #expect(videoTracks.count == 1)
+        let outDuration = try await asset.load(.duration).seconds
+        #expect(outDuration > 0.4)
+    }
 }

@@ -629,6 +629,9 @@ extension Workspace {
 
     func toggleFrameFXPreviewLoop() {
         guard isVideo, selection != nil else { return }
+        if tutorials.run?.source == selection {
+            tutorials.perform(.previewFrameFX)
+        }
         frameFXPreview.toggleLoop(workspace: self)
     }
 
@@ -689,6 +692,7 @@ struct MotionFrameFXControls: View {
                 "Motion Blur",
                 detail: "Adds optical-flow motion blur to soften high-shutter footage. 50% approximates a 180° shutter. On-device."
             )
+            .tutorialTarget(.motionBlur)
 
             LuttyRowNote(captionText)
 
@@ -763,6 +767,7 @@ struct MotionFrameFXControls: View {
                 workspace.toggleFrameFXPreviewLoop()
             }
             .accessibilityLabel("Preview two seconds of frame effects")
+            .tutorialTarget(.previewFrameFX)
         }
     }
 
@@ -1132,6 +1137,7 @@ struct ExportFrameProcessingControls: View {
                     "Enhance Resolution",
                     detail: "Uses on-device super resolution before final scaling instead of standard upscaling."
                 )
+                .tutorialTarget(.enhanceResolution)
             if workspace.exportFrameProcessing.enhanceResolution {
                 if !isUpscaling {
                     LuttyRowNote("Already at or above output size — Super Resolution skips automatically.")

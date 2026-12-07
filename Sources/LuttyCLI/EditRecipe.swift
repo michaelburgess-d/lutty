@@ -122,7 +122,12 @@ struct EditRecipe {
             result.strength = number
         }
         if let picture = fields["picture"] {
-            result.picture = try Self.updatingPicture(input.picture ?? PictureAdjustments(), with: picture)
+            var updatedPicture = try Self.updatingPicture(input.picture ?? PictureAdjustments(), with: picture)
+            if !isVideo {
+                updatedPicture.temporalNoiseReduction = input.picture?.temporalNoiseReduction ?? false
+                updatedPicture.motionBlur = input.picture?.motionBlur ?? 0
+            }
+            result.picture = updatedPicture
         }
         if let geometry = fields["geometry"] {
             if geometry is NSNull {
@@ -207,10 +212,37 @@ struct EditRecipe {
         return updated
     }
 
+    /// Returns a human-readable warning when a recipe sets video-only frame FX on a still photo.
+    func videoOnlyFrameFXWarning(isVideo: Bool) -> String? {
+        guard !isVideo else { return nil }
+        if let picture = fields["picture"] as? [String: Any] {
+            let hasTemporal = (picture["temporalNoiseReduction"] as? Bool) == true
+            let hasBlur = (picture["motionBlur"] as? Double).map { $0 > 0 } ?? false
+            if hasTemporal || hasBlur {
+                return "Video frame effects (temporalNoiseReduction, motionBlur) apply to video only and were ignored on this still photo."
+            }
+        }
+        return nil
+    }
+
     static func updatingPicture(_ settings: PictureAdjustments, with object: Any) throws -> PictureAdjustments {
         if object is NSNull { return PictureAdjustments() }
         guard var updates = object as? [String: Any] else {
             throw CLIError.usage("Picture settings must be a JSON object.")
+        }
+        if let rawTemporal = updates["temporalNoiseReduction"] {
+            guard let num = rawTemporal as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else {
+                throw CLIError.usage("temporalNoiseReduction must be a boolean.")
+            }
+        }
+        if let rawBlur = updates["motionBlur"] {
+            guard !(rawBlur is Bool),
+                  let num = rawBlur as? NSNumber,
+                  CFGetTypeID(num) != CFBooleanGetTypeID(),
+                  num.doubleValue.isFinite,
+                  (0...1).contains(num.doubleValue) else {
+                throw CLIError.usage("motionBlur must be a number between 0 and 1.")
+            }
         }
         var rgb = settings.rgb
         if let rawRGB = updates.removeValue(forKey: "rgb") {

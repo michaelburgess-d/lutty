@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import CoreMedia
 import Foundation
@@ -26,6 +27,17 @@ public struct FrameFXPreviewFrame: Sendable {
         self.pictureOwner = pictureOwner
         self.temporalApplied = temporalApplied
     }
+}
+
+/// Result metadata returned by `FrameFXPreviewRenderer.renderLoopToVideo`.
+public struct FrameFXVideoPreviewResult: Sendable, Equatable {
+    public let width: Int
+    public let height: Int
+    public let frames: Int
+    public let duration: Double
+    public let framesPerSecond: Double
+    public let temporalDenoiseApplied: Bool
+    public let superResolutionApplied: Bool
 }
 
 /// Renders single paused frames and bounded 2-second loops with VideoToolbox frame FX
@@ -411,6 +423,176 @@ public final class FrameFXPreviewRenderer {
         }
 
         return frames
+    }
+
+    /// Renders a bounded preview loop around `center` using `renderLoop(...)` and encodes it to an MP4/MOV
+    /// through the shared `ProductionExport.render` graph (including optional post-grade Super Resolution).
+    public func renderLoopToVideo(
+        source: URL,
+        grade: Grade,
+        plan: ProductionExport.Plan,
+        center: CMTime,
+        duration: Double = 2.0,
+        frameRate: FrameRate,
+        frameRateMode: FrameRateConversionMode = .cadence,
+        enhanceResolution: Bool = false,
+        quality: FrameProcessingQuality = .balanced,
+        destination: URL,
+        engine: GradeEngine,
+        progress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> FrameFXVideoPreviewResult {
+        let loopProgress: (@Sendable (Double) -> Void)? = progress.map { cb in
+            { @Sendable fraction in cb(fraction * 0.65) }
+        }
+        let frames = try await renderLoop(
+            source: source,
+            grade: grade,
+            center: center,
+            duration: duration,
+            frameRate: frameRate,
+            frameRateMode: frameRateMode,
+            quality: quality,
+            engine: engine,
+            progress: loopProgress
+        )
+        guard !frames.isEmpty else {
+            throw LuttyError.message("The video preview produced no frames.")
+        }
+
+        let fileType: AVFileType = destination.pathExtension.lowercased() == "mov" ? .mov : .mp4
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+        let writer = try AVAssetWriter(outputURL: destination, fileType: fileType)
+        let width = max(2, plan.width - (plan.width % 2))
+        let height = max(2, plan.height - (plan.height % 2))
+        let compression: [String: Any] = [
+            AVVideoAverageBitRateKey: max(2_000_000, plan.videoBitrate ?? 8_000_000),
+            AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+        ]
+        let videoSettings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: compression,
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+            ],
+        ]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        input.expectsMediaDataInRealTime = false
+        let pixelAttributes: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+        ]
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: pixelAttributes
+        )
+        guard writer.canAdd(input) else {
+            throw LuttyError.message("Could not configure video preview writer.")
+        }
+        writer.add(input)
+        guard writer.startWriting() else {
+            throw writer.error ?? LuttyError.message("Could not start writing preview video.")
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        let upscaling = plan.width > Int(plan.crop.width.rounded()) || plan.height > Int(plan.crop.height.rounded())
+        let trySuperResolution = enhanceResolution && upscaling
+        var srApplied = false
+        var temporalAppliedAny = false
+        let rec709 = CGColorSpace(name: CGColorSpace.itur_709) ?? GradeEngine.sRGB
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+
+        for (index, frame) in frames.enumerated() {
+            try Task.checkCancellation()
+            while !input.isReadyForMoreMediaData {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            if frame.temporalApplied { temporalAppliedAny = true }
+
+            let srTime = frame.sourceTime ?? frame.editedTime
+            let enhanceClosure: ((CIImage) -> CIImage)? = (trySuperResolution && !frame.isGap) ? { graded in
+                if let upscaled = self.pipeline.superResolve(
+                    graded,
+                    time: srTime,
+                    isDiscontinuity: index == 0,
+                    context: engine.context
+                ) {
+                    srApplied = true
+                    return upscaled
+                }
+                return graded
+            } : nil
+
+            var renderGrade = frame.isGap ? Grade() : grade
+            renderGrade.textOverlays = grade.textOverlays
+            renderGrade.textTokenContext = grade.textTokenContext
+            let rendered = ProductionExport.render(
+                frame.image,
+                plan: plan,
+                grade: renderGrade,
+                engine: engine,
+                opaque: true,
+                time: frame.editedTime.seconds,
+                pictureUnavailable: frame.isGap,
+                size: CGSize(width: width, height: height),
+                pictureOwner: frame.isGap ? nil : frame.pictureOwner,
+                sourceTime: frame.isGap ? nil : frame.sourceTime,
+                sourceIsHDR: false,
+                skipSpatialNoiseReduction: frame.temporalApplied,
+                enhanceGraded: enhanceClosure
+            )
+
+            var pixelBuffer: CVPixelBuffer?
+            if let pool = adaptor.pixelBufferPool {
+                CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer)
+            } else {
+                CVPixelBufferCreate(
+                    kCFAllocatorDefault,
+                    width,
+                    height,
+                    kCVPixelFormatType_32BGRA,
+                    pixelAttributes as CFDictionary,
+                    &pixelBuffer
+                )
+            }
+            guard let buffer = pixelBuffer else {
+                throw LuttyError.message("Could not allocate a preview video frame.")
+            }
+            CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+            CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+            CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+            engine.context.render(rendered, to: buffer, bounds: bounds, colorSpace: rec709)
+
+            let pts = CMTimeMultiply(frameRate.frameDuration, multiplier: Int32(index))
+            guard adaptor.append(buffer, withPresentationTime: pts) else {
+                throw writer.error ?? LuttyError.message("Could not append preview video frame.")
+            }
+            progress?(0.65 + 0.35 * Double(index + 1) / Double(frames.count))
+        }
+
+        input.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else {
+            throw writer.error ?? LuttyError.message("Could not finalize preview video.")
+        }
+
+        let actualDuration = Double(frames.count) / max(1.0, frameRate.value)
+        return FrameFXVideoPreviewResult(
+            width: width,
+            height: height,
+            frames: frames.count,
+            duration: actualDuration,
+            framesPerSecond: frameRate.value,
+            temporalDenoiseApplied: temporalAppliedAny,
+            superResolutionApplied: srApplied
+        )
     }
 
     // MARK: - Private Helpers
