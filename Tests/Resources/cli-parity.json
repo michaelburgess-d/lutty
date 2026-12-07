@@ -3535,6 +3535,20 @@
     },
     {
       "kind": "automationStep",
+      "id": "temporalNoiseReduction",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:979",
+      "cli": [
+        "automation apply",
+        "automation run"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "Direct edit recipe picture.temporalNoiseReduction setter lands in plan 40 stage 5; recorded steps already replay via automation apply/run.",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
       "id": "technical",
       "where": "Sources/LuttyCore/AutomationWorkflow.swift:421",
       "cli": [

@@ -83,6 +83,16 @@ public struct EditHistoryChange: Sendable {
                 }
                 return "Depth Effects"
             }
+            var temporalProbe = before.picture
+            temporalProbe.temporalNoiseReduction = after.picture.temporalNoiseReduction
+            if temporalProbe == after.picture && before.picture.temporalNoiseReduction != after.picture.temporalNoiseReduction {
+                return after.picture.temporalNoiseReduction ? "Enable Temporal Denoise" : "Disable Temporal Denoise"
+            }
+            var motionBlurProbe = before.picture
+            motionBlurProbe.motionBlur = after.picture.motionBlur
+            if motionBlurProbe == after.picture && before.picture.motionBlur != after.picture.motionBlur {
+                return "Adjust Motion Blur"
+            }
             var probe = before.picture
             probe.rgb = after.picture.rgb
             if probe == after.picture && before.picture.rgb != after.picture.rgb {

@@ -759,4 +759,182 @@ struct FrameProcessingTests {
             #expect(pictureFXEstimate.activeProcessors.contains("motionBlur"))
         }
     }
+
+    // MARK: - Stage 1 Slice 3: EditHistory & AutomationWorkflow
+
+    @Test(.fastTest) func editHistoryLabelsForTemporalDenoiseAndMotionBlur() {
+        let url = URL(fileURLWithPath: "/clips/sample.mov")
+        let base = Grade()
+
+        // Temporal denoise false -> true.
+        var temporalOn = base
+        temporalOn.picture.temporalNoiseReduction = true
+        let enableTemporal = EditHistoryChange(media: url, before: base, after: temporalOn)
+        #expect(enableTemporal.inferredLabel == "Enable Temporal Denoise")
+        // Field.picture maps to EditScope.styles in EditHistory (left unchanged).
+        #expect(enableTemporal.inferredScope == .styles)
+
+        // Temporal denoise true -> false.
+        let disableTemporal = EditHistoryChange(media: url, before: temporalOn, after: base)
+        #expect(disableTemporal.inferredLabel == "Disable Temporal Denoise")
+        #expect(disableTemporal.inferredScope == .styles)
+
+        // Motion blur 0 -> 0.5.
+        var motionOnly = base
+        motionOnly.picture.motionBlur = 0.5
+        let motionChange = EditHistoryChange(media: url, before: base, after: motionOnly)
+        #expect(motionChange.inferredLabel == "Adjust Motion Blur")
+        #expect(motionChange.inferredScope == .styles)
+
+        // Motion blur + exposure falls through to the general picture label.
+        var motionAndExposure = motionOnly
+        motionAndExposure.picture.exposure = 0.5
+        let combinedChange = EditHistoryChange(media: url, before: base, after: motionAndExposure)
+        #expect(combinedChange.inferredLabel != "Adjust Motion Blur")
+        #expect(combinedChange.inferredLabel == "Adjust Style Controls")
+
+        // Temporal denoise + motion blur together also falls through.
+        var bothFX = temporalOn
+        bothFX.picture.motionBlur = 0.5
+        let bothFXChange = EditHistoryChange(media: url, before: base, after: bothFX)
+        #expect(bothFXChange.inferredLabel == "Adjust Style Controls")
+
+        // Depth-only change still yields its depth label.
+        var withBlur = base
+        withBlur.picture.depth = DepthAdjustments(blur: LensBlurSettings(amount: 0.5))
+        #expect(EditHistoryChange(media: url, before: base, after: withBlur).inferredLabel == "Lens Blur")
+
+        // RGB-only change still yields its RGB label.
+        var withRGB = base
+        withRGB.picture.rgb.all.red = 0.2
+        #expect(EditHistoryChange(media: url, before: base, after: withRGB).inferredLabel == "Adjust RGB")
+    }
+
+    @Test(.fastTest) func automationCaptureReplayAndLegacyDecodeForFrameFX() throws {
+        #expect(AutomationWorkflow.currentVersion == 18)
+
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        // Temporal denoise-only capture (false -> true).
+        var temporalOn = Grade()
+        temporalOn.picture.temporalNoiseReduction = true
+        let temporalStep = try #require(try AutomationStep.capture(
+            before: Grade(),
+            after: temporalOn,
+            title: "Enable Temporal Denoise"
+        ))
+        #expect(temporalStep.requiresVideo)
+        #expect(temporalStep.parameterSummary() == "Temporal Denoise")
+        try temporalStep.validate()
+
+        let temporalWorkflow = AutomationWorkflow(name: "Temporal FX", steps: [temporalStep])
+        #expect(temporalWorkflow.requiresVideo)
+        try temporalWorkflow.validate()
+
+        let temporalData = try encoder.encode(temporalWorkflow)
+        let temporalJSON = try #require(try JSONSerialization.jsonObject(with: temporalData) as? [String: Any])
+        let temporalStepsJSON = try #require(temporalJSON["steps"] as? [[String: Any]])
+        #expect(temporalStepsJSON.first?["temporalNoiseReduction"] as? Bool == true)
+
+        let decodedTemporalWorkflow = try decoder.decode(AutomationWorkflow.self, from: temporalData)
+        try decodedTemporalWorkflow.validate()
+        #expect(decodedTemporalWorkflow.steps == [temporalStep])
+        #expect(decodedTemporalWorkflow.requiresVideo)
+
+        let preparedTemporal = try decodedTemporalWorkflow.prepared(availableStyles: [:])
+        #expect(throws: LuttyError.self) {
+            _ = try preparedTemporal.apply(to: Grade(), isVideo: false)
+        }
+        let appliedTemporal = try preparedTemporal.apply(to: Grade(), isVideo: true)
+        #expect(appliedTemporal.picture.temporalNoiseReduction == true)
+
+        // Temporal denoise disable (true -> false) replays and summarizes as Spatial Denoise.
+        let disableStep = try #require(try AutomationStep.capture(
+            before: temporalOn,
+            after: Grade(),
+            title: "Disable Temporal Denoise"
+        ))
+        #expect(disableStep.requiresVideo)
+        #expect(disableStep.parameterSummary() == "Spatial Denoise")
+        let disabledResult = try AutomationWorkflow(name: "Disable Temporal", steps: [disableStep])
+            .prepared(availableStyles: [:])
+            .apply(to: temporalOn, isVideo: true)
+        #expect(disabledResult.picture.temporalNoiseReduction == false)
+
+        // withID preserves temporalNoiseReduction.
+        let clonedTemporal = temporalStep.withID(UUID())
+        #expect(clonedTemporal.requiresVideo)
+        #expect(clonedTemporal.parameterSummary() == "Temporal Denoise")
+
+        // Motion blur-only capture (picture dict path).
+        var motionGrade = Grade()
+        motionGrade.picture.motionBlur = 0.5
+        let motionStep = try #require(try AutomationStep.capture(
+            before: Grade(),
+            after: motionGrade,
+            title: "Adjust Motion Blur"
+        ))
+        #expect(motionStep.requiresVideo)
+        #expect(motionStep.parameterSummary() == "Motion Blur +0.50")
+        try motionStep.validate()
+
+        let motionWorkflow = AutomationWorkflow(name: "Motion FX", steps: [motionStep])
+        #expect(motionWorkflow.requiresVideo)
+        try motionWorkflow.validate()
+
+        let motionData = try encoder.encode(motionWorkflow)
+        let motionJSON = try #require(try JSONSerialization.jsonObject(with: motionData) as? [String: Any])
+        let motionStepsJSON = try #require(motionJSON["steps"] as? [[String: Any]])
+        #expect(motionStepsJSON.first?["temporalNoiseReduction"] == nil)
+
+        let decodedMotionWorkflow = try decoder.decode(AutomationWorkflow.self, from: motionData)
+        try decodedMotionWorkflow.validate()
+        #expect(decodedMotionWorkflow.steps == [motionStep])
+        #expect(decodedMotionWorkflow.requiresVideo)
+
+        let preparedMotion = try decodedMotionWorkflow.prepared(availableStyles: [:])
+        #expect(throws: LuttyError.self) {
+            _ = try preparedMotion.apply(to: Grade(), isVideo: false)
+        }
+        let appliedMotion = try preparedMotion.apply(to: Grade(), isVideo: true)
+        #expect(appliedMotion.picture.motionBlur == 0.5)
+        #expect(appliedMotion.picture.temporalNoiseReduction == false)
+
+        // Exposure-only step does not require video and omits temporalNoiseReduction in JSON.
+        var exposed = Grade()
+        exposed.picture.exposure = 0.5
+        let exposureStep = try #require(try AutomationStep.capture(
+            before: Grade(),
+            after: exposed,
+            title: "Exposure"
+        ))
+        #expect(!exposureStep.requiresVideo)
+        let exposureJSON = try #require(
+            try JSONSerialization.jsonObject(with: try encoder.encode(exposureStep)) as? [String: Any]
+        )
+        #expect(exposureJSON["temporalNoiseReduction"] == nil)
+
+        // Hand-written JSON without temporalNoiseReduction decodes cleanly and applies picture.motionBlur.
+        let legacyStepJSON = Data(
+            #"{"id":"00000000-0000-0000-0000-000000000001","title":"Motion Blur","picture":{"motionBlur":0.5},"dependencyNames":{}}"#.utf8
+        )
+        let decodedLegacy = try decoder.decode(AutomationStep.self, from: legacyStepJSON)
+        try decodedLegacy.validate()
+        #expect(decodedLegacy.requiresVideo)
+        let legacyApplied = try AutomationWorkflow(name: "Legacy Motion", steps: [decodedLegacy])
+            .prepared(availableStyles: [:])
+            .apply(to: Grade(), isVideo: true)
+        #expect(legacyApplied.picture.motionBlur == 0.5)
+        #expect(legacyApplied.picture.temporalNoiseReduction == false)
+
+        // Out-of-range motionBlur in picture dict fails step validation.
+        let invalidMotionJSON = Data(
+            #"{"id":"00000000-0000-0000-0000-000000000002","title":"Bad Motion Blur","picture":{"motionBlur":1.5},"dependencyNames":{}}"#.utf8
+        )
+        let decodedInvalid = try decoder.decode(AutomationStep.self, from: invalidMotionJSON)
+        #expect(throws: LuttyError.self) {
+            try decodedInvalid.validate()
+        }
+    }
 }
