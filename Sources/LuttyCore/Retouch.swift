@@ -19,9 +19,12 @@ public struct RetouchSpot: Equatable, Codable, Identifiable, Sendable {
     public var feather: Double
     public var opacity: Double
     public var sourceOffset: CGPoint
+    public var start: Double?
+    public var end: Double?
 
     public init(id: UUID = UUID(), mode: Mode = .heal, center: CGPoint, radius: Double,
-                feather: Double = 0.4, opacity: Double = 1, sourceOffset: CGPoint) throws {
+                feather: Double = 0.4, opacity: Double = 1, sourceOffset: CGPoint,
+                start: Double? = nil, end: Double? = nil) throws {
         self.id = id
         self.mode = mode
         self.center = center
@@ -29,7 +32,20 @@ public struct RetouchSpot: Equatable, Codable, Identifiable, Sendable {
         self.feather = feather
         self.opacity = opacity
         self.sourceOffset = sourceOffset
+        self.start = start
+        self.end = end
         try validate()
+    }
+
+    public var isTimed: Bool { start != nil || end != nil }
+
+    /// Whether this spot applies at `time` (nil for stills; seconds for video).
+    /// Matches `RetouchOperation.isActive(at:)` half-open `[start, end)` semantics.
+    public func isActive(at time: Double?) -> Bool {
+        guard opacity > 0 else { return false }
+        if start == nil && end == nil { return true }
+        let cursor = (time?.isFinite == true) ? time! : 0
+        return (start.map { cursor >= $0 } ?? true) && (end.map { cursor < $0 } ?? true)
     }
 
     /// Validate a new, edited or decoded record independently of the image.
@@ -42,6 +58,7 @@ public struct RetouchSpot: Equatable, Codable, Identifiable, Sendable {
                                                              y: center.y + sourceOffset.y)) else {
             throw LuttyError.message("The retouch source centre must be inside the picture and distinct from the target.")
         }
+        try RetouchOperation.validateTimeRange(start: start, end: end)
     }
 
     static func validatePlacement(center: CGPoint, radius: Double) throws {
@@ -669,14 +686,16 @@ public enum RetouchOperation: Equatable, Codable, Identifiable, Sendable {
     public var start: Double? {
         get {
             switch self {
-            case .spot: nil
+            case .spot(let spot): spot.start
             case .stroke(let stroke): stroke.start
             case .patch(let patch): patch.start
             }
         }
         set {
             switch self {
-            case .spot: break
+            case .spot(var spot):
+                spot.start = newValue
+                self = .spot(spot)
             case .stroke(var stroke):
                 stroke.start = newValue
                 self = .stroke(stroke)
@@ -690,14 +709,16 @@ public enum RetouchOperation: Equatable, Codable, Identifiable, Sendable {
     public var end: Double? {
         get {
             switch self {
-            case .spot: nil
+            case .spot(let spot): spot.end
             case .stroke(let stroke): stroke.end
             case .patch(let patch): patch.end
             }
         }
         set {
             switch self {
-            case .spot: break
+            case .spot(var spot):
+                spot.end = newValue
+                self = .spot(spot)
             case .stroke(var stroke):
                 stroke.end = newValue
                 self = .stroke(stroke)
@@ -1155,7 +1176,7 @@ public extension GradeEngine {
                    at time: Double? = nil) -> CIImage {
         var result = image
         var applied = false
-        for spot in spots.prefix(RetouchSpot.maximumCount) where spot.opacity > 0 {
+        for spot in spots.prefix(RetouchSpot.maximumCount) where spot.opacity > 0 && spot.isActive(at: time) {
             guard let region = RetouchRegion(spot: spot, extent: image.extent),
                   let patch = RetouchKernels.patch(in: image, spot: spot, region: region) else { continue }
             result = patch.composited(over: result)

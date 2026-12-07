@@ -1085,11 +1085,12 @@ public final class RetouchBakeCache: @unchecked Sendable {
                 let operations: [RetouchOperation]
                 let timeMs: Int64?
             }
+            let activeSpots = spots.filter { $0.isActive(at: time) }
             let activeOps = operations.filter { $0.isActive(at: time) }
             let timeMs: Int64? = time.flatMap { $0.isFinite ? Int64(($0 * 1000.0).rounded()) : nil }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
-            guard let data = try? encoder.encode(Payload(spots: spots, operations: activeOps, timeMs: timeMs)) else {
+            guard let data = try? encoder.encode(Payload(spots: activeSpots, operations: activeOps, timeMs: timeMs)) else {
                 return nil
             }
             return SHA256.hash(data: data).withUnsafeBytes { bytes in
