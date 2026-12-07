@@ -2,17 +2,16 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-/// Interactive viewer overlay for `Click` smart masks (SAM 2.1 Small):
-/// - 60 ms debounced hover preview highlighting the candidate object under the cursor
-/// - Click commits a positive point (`+`, cyan pin)
-/// - Option-click commits a negative/exclude point (`−`, orange pin)
-/// - Click-drag (≥ 8 pt) draws a dashed cyan box and commits a bounding-box prompt
+/// Interactive viewer overlay for `Click` smart masks (SAM 2.1 Small) and Plan 15 `Object` smart masks:
+/// - Click mode: 60 ms debounced hover preview, click (`+` cyan pin), Option-click (`−` orange pin), click-drag box
+/// - Object mode: draws detected bounding boxes + `<label> · <pct>%` pills and the bound object's keyframe box in
+///   accent, highlights hovered boxes, and binds the smallest containing detected box on click
 ///
 /// All pointer locations map through `FrameTransformStack.viewportToNormalizedSource(_:topLeftOrigin: true)`
-/// and saved prompts map back through `FrameTransformStack.normalizedSourceToViewport(_:topLeftOrigin: true)`
+/// and saved prompts/boxes map back through `FrameTransformStack.normalizedSourceToViewport(_:topLeftOrigin: true)`
 /// so pins and box outlines stay pixel-locked across crop, geometry, zoom, pan, and Retina backing scales.
-/// Disambiguates single-click prompt placement from double-click-to-config so click #1 of a double-click
-/// never commits an unwanted mask prompt or undo step (`A-M2`).
+/// Disambiguates single-click placement from double-click-to-config so click #1 of a double-click
+/// never commits an unwanted mask edit or undo step (`A-M2`).
 @MainActor
 private final class SmartMaskClickCoordinator: ObservableObject {
     private static let doubleClickDistanceTolerance: CGFloat = 6
@@ -195,6 +194,116 @@ struct SmartMaskOverlay: View {
                 interaction.clearDrag()
                 workspace.clearClickHoverPreview()
             }
+        } else if workspace.objectMaskOverlayActive, let layer = workspace.activeObjectMaskLayer {
+            objectOverlay(for: layer)
+        }
+    }
+
+    @ViewBuilder
+    private func objectOverlay(for layer: StyleLayerDecision) -> some View {
+        let visible = workspace.visibleDetectedObjectsForOverlay
+        let objects = visible.objects
+        let dimmed = visible.dimmed
+        let boundKeyframe = workspace.boundObjectKeyframe(for: layer)
+        let boundIndex = dimmed ? nil : workspace.boundObjectIndex(for: layer.id, in: objects)
+        let boundLabel = layer.smartMask?.objectTrack?.name
+        let hoveredIndex = dimmed ? nil : session.hoveredObjectIndex
+        let isInteractive = !dimmed && !objects.isEmpty
+
+        if !objects.isEmpty || boundKeyframe != nil {
+            GeometryReader { proxy in
+                let mapping = workspace.smartMaskTransformStack(in: proxy.size, displayScale: displayScale)
+                let canvasView = Canvas { canvas, canvasSize in
+                    guard let mapping else { return }
+                    drawObjectBoxes(
+                        objects,
+                        boundIndex: boundIndex,
+                        hoveredIndex: hoveredIndex,
+                        standaloneBoundKeyframe: boundIndex == nil ? boundKeyframe : nil,
+                        standaloneBoundLabel: boundLabel,
+                        dimmed: dimmed,
+                        in: &canvas,
+                        canvasSize: canvasSize,
+                        mapping: mapping
+                    )
+                }
+
+                if isInteractive {
+                    let hoveredObject: DetectedObject? = hoveredIndex.flatMap {
+                        objects.indices.contains($0) ? objects[$0] : nil
+                    }
+                    let helpText = hoveredObject.map {
+                        "Click to apply this layer to \($0.label) only."
+                    } ?? "Click an object box to apply this layer to that object only, or double-click to open Mask settings."
+
+                    canvasView
+                        .contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active(let location):
+                                let hit: Int? = mapping.flatMap { map in
+                                    Self.viewportToPromptPoint(location, mapping: map).flatMap { pt in
+                                        Self.hitTestObjectIndex(at: pt, in: objects)
+                                    }
+                                }
+                                if session.hoveredObjectIndex != hit {
+                                    session.hoveredObjectIndex = hit
+                                }
+                            case .ended:
+                                if session.hoveredObjectIndex != nil {
+                                    session.hoveredObjectIndex = nil
+                                }
+                            }
+                        }
+                        .gesture(
+                            DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                                .onEnded { value in
+                                    let dist = hypot(
+                                        value.location.x - value.startLocation.x,
+                                        value.location.y - value.startLocation.y
+                                    )
+                                    guard dist < Self.boxDragThreshold else { return }
+                                    let clickCount = NSApp.currentEvent?.clickCount ?? 1
+                                    let end = value.location
+                                    let layerID = layer.id
+                                    let hitObject: DetectedObject? = mapping.flatMap { map in
+                                        Self.viewportToPromptPoint(end, mapping: map).flatMap { pt in
+                                            Self.hitTestObjectIndex(at: pt, in: objects).map { objects[$0] }
+                                        }
+                                    }
+                                    clickCoordinator.handleClick(
+                                        at: end,
+                                        clickCount: clickCount,
+                                        onSingleClick: hitObject.map { detected in
+                                            {
+                                                guard workspace.objectMaskOverlayActive else { return }
+                                                workspace.bindObject(layerID: layerID, detected: detected)
+                                            }
+                                        },
+                                        onDoubleClick: {
+                                            workspace.openInspectorSection("styles.mask")
+                                        }
+                                    )
+                                }
+                        )
+                        .contextMenu {
+                            StyleMaskQuickActionsMenu(workspace: workspace, layer: layer)
+                        }
+                        .help(helpText)
+                        .accessibilityLabel("Object mask selection overlay")
+                        .accessibilityValue(objectAccessibilitySummary(objects: objects, boundLabel: boundLabel))
+                } else {
+                    canvasView
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .onDisappear {
+                clickCoordinator.cancel()
+                if session.hoveredObjectIndex != nil {
+                    session.hoveredObjectIndex = nil
+                }
+            }
         }
     }
 
@@ -270,7 +379,193 @@ struct SmartMaskOverlay: View {
         return .box(x: Double(minX), y: Double(minY), width: Double(width), height: Double(height))
     }
 
+    /// Returns the index of the smallest detected object box containing `normalizedPoint` (top-left `[0, 1]^2`),
+    /// breaking ties by higher confidence then earlier index.
+    private static func hitTestObjectIndex(
+        at normalizedPoint: CGPoint,
+        in objects: [DetectedObject]
+    ) -> Int? {
+        let x = Double(normalizedPoint.x)
+        let y = Double(normalizedPoint.y)
+        var bestIndex: Int?
+        var bestArea = Double.infinity
+        var bestConfidence = -Double.infinity
+        for (index, object) in objects.enumerated() {
+            let box = object.bounds
+            guard box.isValid,
+                  x >= box.minX, x <= box.maxX,
+                  y >= box.minY, y <= box.maxY else { continue }
+            let area = box.area
+            if area < bestArea - 1e-12
+                || (abs(area - bestArea) <= 1e-12 && object.confidence > bestConfidence) {
+                bestIndex = index
+                bestArea = area
+                bestConfidence = object.confidence
+            }
+        }
+        return bestIndex
+    }
+
     // MARK: - Drawing
+
+    private func drawObjectBoxes(
+        _ objects: [DetectedObject],
+        boundIndex: Int?,
+        hoveredIndex: Int?,
+        standaloneBoundKeyframe: ObjectKeyframe?,
+        standaloneBoundLabel: String?,
+        dimmed: Bool,
+        in canvas: inout GraphicsContext,
+        canvasSize: CGSize,
+        mapping: Workspace.SmartMaskViewportMapping
+    ) {
+        // Draw normal boxes first, then bound box, then hovered box last so emphasis stays legible on overlap.
+        for (index, object) in objects.enumerated() {
+            if index == boundIndex || index == hoveredIndex { continue }
+            let pct = Int((object.confidence * 100).rounded())
+            drawObjectBox(
+                object.bounds,
+                label: "\(object.label) · \(pct)%",
+                isBound: false,
+                isHovered: false,
+                dimmed: dimmed,
+                in: &canvas,
+                canvasSize: canvasSize,
+                mapping: mapping
+            )
+        }
+
+        if let boundIndex, objects.indices.contains(boundIndex), boundIndex != hoveredIndex {
+            let object = objects[boundIndex]
+            let pct = Int((object.confidence * 100).rounded())
+            drawObjectBox(
+                object.bounds,
+                label: "\(object.label) · \(pct)%",
+                isBound: true,
+                isHovered: false,
+                dimmed: dimmed,
+                in: &canvas,
+                canvasSize: canvasSize,
+                mapping: mapping
+            )
+        } else if let keyframe = standaloneBoundKeyframe {
+            drawObjectBox(
+                keyframe.bounds,
+                label: standaloneBoundLabel ?? "Object",
+                isBound: true,
+                isHovered: false,
+                dimmed: false,
+                in: &canvas,
+                canvasSize: canvasSize,
+                mapping: mapping
+            )
+        }
+
+        if let hoveredIndex, objects.indices.contains(hoveredIndex) {
+            let object = objects[hoveredIndex]
+            let pct = Int((object.confidence * 100).rounded())
+            drawObjectBox(
+                object.bounds,
+                label: "\(object.label) · \(pct)%",
+                isBound: boundIndex == hoveredIndex,
+                isHovered: true,
+                dimmed: false,
+                in: &canvas,
+                canvasSize: canvasSize,
+                mapping: mapping
+            )
+        }
+    }
+
+    private func drawObjectBox(
+        _ box: ObjectBox,
+        label: String,
+        isBound: Bool,
+        isHovered: Bool,
+        dimmed: Bool,
+        in canvas: inout GraphicsContext,
+        canvasSize: CGSize,
+        mapping: Workspace.SmartMaskViewportMapping
+    ) {
+        let corners = [
+            Self.promptPointToViewport(x: box.x, y: box.y, mapping: mapping),
+            Self.promptPointToViewport(x: box.x + box.width, y: box.y, mapping: mapping),
+            Self.promptPointToViewport(x: box.x + box.width, y: box.y + box.height, mapping: mapping),
+            Self.promptPointToViewport(x: box.x, y: box.y + box.height, mapping: mapping),
+        ].compactMap { $0 }
+        guard corners.count == 4 else { return }
+
+        var path = Path()
+        path.move(to: corners[0])
+        for corner in corners.dropFirst() { path.addLine(to: corner) }
+        path.closeSubpath()
+
+        let fillColor: Color
+        let strokeColor: Color
+        let haloWidth: CGFloat
+        let strokeWidth: CGFloat
+        if isBound {
+            fillColor = LuttyTheme.accent.opacity(isHovered ? 0.16 : (dimmed ? 0.04 : 0.08))
+            strokeColor = LuttyTheme.accent.opacity(dimmed ? 0.55 : 1.0)
+            haloWidth = isHovered ? 4.5 : 3.5
+            strokeWidth = isHovered ? 2.5 : 2.0
+        } else if isHovered {
+            fillColor = Color.cyan.opacity(0.14)
+            strokeColor = Color.cyan
+            haloWidth = 4.0
+            strokeWidth = 2.5
+        } else {
+            fillColor = Color.white.opacity(dimmed ? 0.02 : 0.05)
+            strokeColor = Color.white.opacity(dimmed ? 0.35 : 0.85)
+            haloWidth = 3.0
+            strokeWidth = 1.5
+        }
+
+        canvas.fill(path, with: .color(fillColor))
+        canvas.stroke(path, with: .color(.black.opacity(dimmed ? 0.35 : 0.78)), lineWidth: haloWidth)
+        canvas.stroke(path, with: .color(strokeColor), lineWidth: strokeWidth)
+
+        let minX = corners.map(\.x).min() ?? 0
+        let minY = corners.map(\.y).min() ?? 0
+        let resolvedText = canvas.resolve(
+            Text(label)
+                .font(.system(size: 11, weight: (isBound || isHovered) ? .semibold : .medium))
+                .foregroundStyle((isBound || isHovered) ? Color.black : Color.white)
+        )
+        let maxTextWidth = max(60, canvasSize.width - 16)
+        let textSize = resolvedText.measure(in: CGSize(width: maxTextWidth, height: 24))
+        let padX: CGFloat = 6
+        let padY: CGFloat = 2
+        let pillSize = CGSize(width: textSize.width + padX * 2, height: textSize.height + padY * 2)
+        let pillX = min(max(4, minX), max(4, canvasSize.width - pillSize.width - 4))
+        let aboveY = minY - pillSize.height - 3
+        let pillY = aboveY >= 4
+            ? aboveY
+            : min(max(4, minY + 4), max(4, canvasSize.height - pillSize.height - 4))
+        let pillRect = CGRect(origin: CGPoint(x: pillX, y: pillY), size: pillSize)
+        let pillPath = Path(roundedRect: pillRect, cornerRadius: 4)
+        let pillFill: Color = if isBound {
+            LuttyTheme.accent.opacity(dimmed ? 0.5 : 0.95)
+        } else if isHovered {
+            Color.cyan.opacity(0.95)
+        } else {
+            Color.black.opacity(dimmed ? 0.45 : 0.78)
+        }
+        canvas.fill(pillPath, with: .color(pillFill))
+        if !isBound && !isHovered {
+            canvas.stroke(pillPath, with: .color(.white.opacity(dimmed ? 0.25 : 0.35)), lineWidth: 0.75)
+        }
+        canvas.draw(resolvedText, at: CGPoint(x: pillRect.midX, y: pillRect.midY), anchor: .center)
+    }
+
+    private func objectAccessibilitySummary(objects: [DetectedObject], boundLabel: String?) -> String {
+        let noun = objects.count == 1 ? "object" : "objects"
+        var summary = "\(objects.count) \(noun) detected"
+        if let boundLabel, !boundLabel.isEmpty {
+            summary += ", bound to \(boundLabel)"
+        }
+        return summary
+    }
 
     private func drawPrompts(
         _ prompts: [SmartMaskPrompt],

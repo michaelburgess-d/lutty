@@ -10,6 +10,12 @@ struct UIActionEdits {
         let isApplied: Bool
     }
 
+    struct DetectedObjectsCache {
+        let file: URL
+        let sourceTime: Double?
+        let objects: [DetectedObject]
+    }
+
     private(set) var history = EditHistory(
         limit: SettingsStore.shared.int(for: "editing.history.maxEntries"),
         coalesceWindow: .milliseconds(SettingsStore.shared.int(for: "editing.history.coalesceMs"))
@@ -19,6 +25,7 @@ struct UIActionEdits {
     private var marksByFile: [URL: MediaMark] = [:]
     private var lengths: [URL: Double] = [:]
     private var shotDetection: (file: URL, fingerprint: SourceFingerprint, duration: CMTime, times: [CMTime])?
+    private var detectedObjects: DetectedObjectsCache?
 
     var entries: [HistoryEntry] {
         history.entries.map { .init(sequence: $0.sequence, scope: $0.scope.rawValue,
@@ -168,6 +175,172 @@ struct UIActionEdits {
         do { try SmartMaskEditing.validate(next.styleLayers[index]) }
         catch { throw CLIError.usage(error.localizedDescription) }
         record(file, previous: previous, next: next, label: "Add Mask Point", scope: .styles)
+    }
+
+    func detectedObjects(for file: URL) -> DetectedObjectsCache? {
+        guard let detectedObjects, detectedObjects.file == file else { return nil }
+        return detectedObjects
+    }
+
+    private mutating func resolveVideoSourceTime(
+        time: Double?,
+        playhead: Double,
+        file: URL,
+        grade: Grade
+    ) async throws -> Double {
+        if let time {
+            return time
+        }
+        let length: Double
+        if let known = lengths[file] {
+            length = known
+        } else {
+            length = try await GradeEngine.videoInfo(file).duration
+            lengths[file] = length
+        }
+        return grade.timeline.sourceTime(at: playhead, sourceDuration: length) ?? max(0, playhead)
+    }
+
+    @discardableResult
+    mutating func detectMaskObjects(
+        time: Double?,
+        minConfidence: Double,
+        playhead: Double,
+        in state: WorkspaceState
+    ) async throws -> DetectedObjectsCache {
+        let file = URL(fileURLWithPath: try state.item())
+        let isVideo = GradeEngine.isVideo(file)
+        if time != nil && !isVideo {
+            throw CLIError.usage("Mask objects time requires a video.")
+        }
+        let currentGrade = try grade(for: file, in: state)
+        let sourceTime: Double? = isVideo
+            ? try await resolveVideoSourceTime(time: time, playhead: playhead, file: file, grade: currentGrade)
+            : nil
+        let resolver = SmartMaskResolver.override ?? .live
+        let objects = try await resolver.detectObjects(
+            source: file,
+            grade: currentGrade,
+            sourceTime: sourceTime,
+            minConfidence: minConfidence
+        )
+        let cache = DetectedObjectsCache(
+            file: file,
+            sourceTime: isVideo ? (objects.first?.sourceTime ?? sourceTime) : nil,
+            objects: objects
+        )
+        detectedObjects = cache
+        return cache
+    }
+
+    mutating func selectMaskObject(
+        index objectIndex: Int,
+        time: Double?,
+        layer: WorkspaceInteraction.LayerRef?,
+        playhead: Double,
+        in state: WorkspaceState
+    ) async throws {
+        guard objectIndex >= 0 else {
+            throw CLIError.usage("Mask object index must be a non-negative integer.")
+        }
+        let file = URL(fileURLWithPath: try state.item())
+        let isVideo = GradeEngine.isVideo(file)
+        if time != nil && !isVideo {
+            throw CLIError.usage("Mask object select time requires a video.")
+        }
+        let previous = try grade(for: file, in: state)
+        var next = previous
+        if let legacy = next.look, let token = state.decision(file.path).look {
+            next.styleLayers.insert(.init(name: legacy.title, styleKey: token, strength: next.strength), at: 0)
+            next.look = nil
+        }
+        guard !next.styleLayers.isEmpty else {
+            throw CLIError.failed("E_LOOK", "Add a style layer before selecting an object mask.")
+        }
+        let layerIndex: Int
+        switch layer {
+        case .none:
+            layerIndex = next.styleLayers.indices.last!
+        case .index(let i):
+            guard next.styleLayers.indices.contains(i) else {
+                throw CLIError.failed("E_LOOK", "Choose an existing style layer index.")
+            }
+            layerIndex = i
+        case .id(let id):
+            guard let found = next.styleLayers.firstIndex(where: { $0.id == id }) else {
+                throw CLIError.failed("E_LOOK", "Choose an existing style layer ID.")
+            }
+            layerIndex = found
+        }
+
+        let targetSourceTime: Double? = isVideo
+            ? try await resolveVideoSourceTime(time: time, playhead: playhead, file: file, grade: previous)
+            : nil
+        let cacheMatches: Bool = if let existing = detectedObjects, existing.file == file {
+            if !isVideo {
+                existing.sourceTime == nil
+            } else if let target = targetSourceTime, let cachedTime = existing.sourceTime {
+                abs(cachedTime - target) <= 0.04
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+        let cache: DetectedObjectsCache
+        if cacheMatches, let existing = detectedObjects {
+            cache = existing
+        } else {
+            cache = try await detectMaskObjects(time: targetSourceTime, minConfidence: 0, playhead: playhead, in: state)
+        }
+
+        guard cache.objects.indices.contains(objectIndex) else {
+            if cache.objects.isEmpty {
+                throw CLIError.failed(
+                    "E_OPERATION",
+                    "Object index \(objectIndex) is out of range (0 objects found). Try another frame."
+                )
+            }
+            throw CLIError.failed(
+                "E_OPERATION",
+                "Object index \(objectIndex) is out of range (\(cache.objects.count) object\(cache.objects.count == 1 ? "" : "s") found; valid indices: 0...\(cache.objects.count - 1))."
+            )
+        }
+
+        let chosen = cache.objects[objectIndex]
+        let resolvedSourceTime: Double? = isVideo ? (chosen.sourceTime ?? cache.sourceTime) : nil
+        let keyframeTime = max(0, resolvedSourceTime ?? 0)
+        let box = chosen.bounds
+        let boxPrompt = SmartMaskPrompt(
+            kind: .box(x: box.x, y: box.y, width: box.width, height: box.height),
+            sourceTime: resolvedSourceTime
+        )
+        let keyframe = ObjectKeyframe(
+            sourceTime: keyframeTime,
+            seed: .detectedBox,
+            prompts: [boxPrompt],
+            bounds: box
+        )
+        let track = ObjectTrackRef(
+            trackID: UUID(),
+            name: chosen.label,
+            label: chosen.label,
+            keyframes: [keyframe],
+            scope: .segment
+        )
+        let current = next.styleLayers[layerIndex]
+        let existingConfig = current.mask == .smart ? current.smartMask : nil
+        let refinement = existingConfig?.refinement ?? SmartMaskRefinement(invert: current.maskInverted)
+        let config = SmartMaskConfig(
+            kind: .object,
+            sourceTime: resolvedSourceTime,
+            refinement: refinement,
+            objectTrack: track
+        )
+        SmartMaskEditing.apply(config, to: &next.styleLayers[layerIndex])
+        do { try SmartMaskEditing.validate(next.styleLayers[layerIndex]) }
+        catch { throw CLIError.usage(error.localizedDescription) }
+        record(file, previous: previous, next: next, label: "Mask \(chosen.label) on \(current.name)", scope: .styles)
     }
 
     mutating func invertMask(layer: WorkspaceInteraction.LayerRef?, in state: WorkspaceState) throws {

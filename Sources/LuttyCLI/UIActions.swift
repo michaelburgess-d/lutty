@@ -167,6 +167,8 @@ enum WorkspaceInteraction {
     case styleClick(StyleClick)
     case maskSelect(StyleMaskChoice, LayerRef?)
     case maskClick(SmartMaskPrompt, Bool, LayerRef?)
+    case maskObjects(time: Double?, minConfidence: Double)
+    case maskObjectSelect(index: Int, time: Double?, layer: LayerRef?)
     case maskOverlay(MaskOverlayMode)
     case resetEdits
     /// Opens, closes, or toggles the Edit History status-bar tray (`ui action history`, matching `.showHistory`).
@@ -304,6 +306,13 @@ struct WorkspaceInteractionSnapshot: Encodable {
         let outputMode: String
     }
 
+    struct MaskObjectsSnapshot: Encodable {
+        let time: Double?
+        let count: Int
+        let labels: [String]
+        let objects: [DetectedObject]
+    }
+
     let folder: String?
     let page: String
     let recordSection: String?
@@ -329,6 +338,7 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let paletteDestination: String?
     let styleLayers: [StyleLayerDecision]
     let maskOverlay: MaskOverlayMode?
+    let maskObjects: MaskObjectsSnapshot?
     let depthOverlay: DepthOverlayMode?
     let pickingFocusPoint: Bool
     let overlayCount: Int
@@ -560,6 +570,16 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             recordPhase: activeRecordPhase,
             lanesOverride: nav.surfaceLanesOverride
         ))
+        let maskObjectsSnapshot: WorkspaceInteractionSnapshot.MaskObjectsSnapshot? = source
+            .flatMap(edits.detectedObjects)
+            .map { cache in
+                .init(
+                    time: cache.sourceTime,
+                    count: cache.objects.count,
+                    labels: cache.objects.map(\.label),
+                    objects: cache.objects
+                )
+            }
         return WorkspaceInteractionSnapshot(
             folder: state.folder, page: state.view.page, recordSection: state.view.recordSection,
             settingsSection: state.view.page == "settings" ? settingsSection : nil,
@@ -573,7 +593,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             stabilisation: stabilisation,
             playhead: state.transport.time, playing: state.transport.playing, shortcutAction: shortcutAction?.rawValue,
             paletteDestination: paletteDestination?.entryID,
-            styleLayers: layers, maskOverlay: maskOverlay, depthOverlay: depthOverlay,
+            styleLayers: layers, maskOverlay: maskOverlay, maskObjects: maskObjectsSnapshot, depthOverlay: depthOverlay,
             pickingFocusPoint: pickingFocusPoint,
             overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
             timelineDuration: source.flatMap { edits.duration(for: $0, in: state) },
@@ -805,6 +825,23 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .maskClick(let prompt, let clear, let layer):
             nav.previewLook = nil
             try edits.clickMask(prompt: prompt, clear: clear, layer: layer, in: state)
+        case .maskObjects(let time, let minConfidence):
+            nav.previewLook = nil
+            try await edits.detectMaskObjects(
+                time: time,
+                minConfidence: minConfidence,
+                playhead: state.transport.time,
+                in: state
+            )
+        case .maskObjectSelect(let index, let time, let layer):
+            nav.previewLook = nil
+            try await edits.selectMaskObject(
+                index: index,
+                time: time,
+                layer: layer,
+                playhead: state.transport.time,
+                in: state
+            )
         case .maskOverlay(let mode):
             maskOverlay = mode
         case .resetEdits:
@@ -1689,6 +1726,9 @@ extension AdditionalCommands {
         if action == "profile-grid", command["value"] == nil { return .profileGrid("toggle") }
         if action == "detect-shots", command["value"] == nil { return .detectShots }
         if action == "accept-shot-splits", command["value"] == nil { return .acceptShotSplits }
+        if action == "mask-objects", command["value"] == nil {
+            return .maskObjects(time: nil, minConfidence: 0)
+        }
         if action == "record.bring-to-front", command["value"] == nil { return .recordStudio(.reorder(.front, nil)) }
         if action == "record.bring-forward", command["value"] == nil { return .recordStudio(.reorder(.forward, nil)) }
         if action == "record.send-backward", command["value"] == nil { return .recordStudio(.reorder(.backward, nil)) }
@@ -1815,6 +1855,61 @@ extension AdditionalCommands {
                 layerRef = nil
             }
             return .maskClick(prompt, clear, layerRef)
+        case "mask-objects":
+            if isRawNullOrEmpty(data) {
+                return .maskObjects(time: nil, minConfidence: 0)
+            }
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw CLIError.usage("Mask objects takes an optional JSON object {\"time\":SECONDS,\"minConfidence\":0.5}.")
+            }
+            let time: Double?
+            if let rawTime = object["time"], !(rawTime is NSNull) {
+                guard let num = rawTime as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else {
+                    throw CLIError.usage("Mask objects time must be a number in seconds.")
+                }
+                time = try command.number(String(num.doubleValue), in: 0...86_400, label: "time")
+            } else {
+                time = nil
+            }
+            let minConfidence: Double
+            if let rawConf = object["minConfidence"] ?? object["min-confidence"], !(rawConf is NSNull) {
+                guard let num = rawConf as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else {
+                    throw CLIError.usage("Mask objects minConfidence must be a number in 0...1.")
+                }
+                minConfidence = try command.number(String(num.doubleValue), in: 0...1, label: "minConfidence")
+            } else {
+                minConfidence = 0
+            }
+            return .maskObjects(time: time, minConfidence: minConfidence)
+        case "mask-object-select":
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let indexNum = object["index"] as? NSNumber, CFGetTypeID(indexNum) != CFBooleanGetTypeID(),
+                  let index = Int(exactly: indexNum.doubleValue), index >= 0 else {
+                throw CLIError.usage("Mask object select needs {\"index\":0} with optional \"layer\" and \"time\".")
+            }
+            let time: Double?
+            if let rawTime = object["time"], !(rawTime is NSNull) {
+                guard let num = rawTime as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else {
+                    throw CLIError.usage("Mask object select time must be a number in seconds.")
+                }
+                time = try command.number(String(num.doubleValue), in: 0...86_400, label: "time")
+            } else {
+                time = nil
+            }
+            let layerRef: WorkspaceInteraction.LayerRef?
+            if let rawLayer = object["layer"], !(rawLayer is NSNull) {
+                if let number = rawLayer as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                   let layerIndex = Int(exactly: number.doubleValue), layerIndex >= 0 {
+                    layerRef = .index(layerIndex)
+                } else if let text = rawLayer as? String, let uuid = UUID(uuidString: text) {
+                    layerRef = .id(uuid)
+                } else {
+                    throw CLIError.usage("Mask object select layer must be a zero-based index or layer UUID.")
+                }
+            } else {
+                layerRef = nil
+            }
+            return .maskObjectSelect(index: index, time: time, layer: layerRef)
         case "mask-overlay":
             let modeRaw: String?
             if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {

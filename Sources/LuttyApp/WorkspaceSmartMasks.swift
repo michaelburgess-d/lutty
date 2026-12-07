@@ -76,6 +76,21 @@ final class SmartMaskSession: ObservableObject {
         var schedulerEventHandlerID: UUID?
     }
 
+    struct ObjectDetectionKey: Equatable {
+        let file: URL
+        let sourceTime: Double?
+
+        func matches(file: URL?, sourceTime: Double?, isVideo: Bool) -> Bool {
+            guard let file, self.file == file else { return false }
+            guard isVideo else { return self.sourceTime == nil }
+            switch (self.sourceTime, sourceTime) {
+            case (nil, nil): return true
+            case let (lhs?, rhs?): return lhs.isFinite && rhs.isFinite && abs(lhs - rhs) <= 0.04
+            default: return false
+            }
+        }
+    }
+
     @Published var status: [UUID: TransientStatus] = [:]
     @Published var pending: [UUID: PendingChoice] = [:]
     @Published var overlay: MaskOverlayMode = .off
@@ -87,6 +102,14 @@ final class SmartMaskSession: ObservableObject {
     @Published var maskTrackRevision: UInt64 = 0
     @Published var trackingProgress: [UUID: SmartMaskTrackingProgress] = [:]
     @Published var dismissedCutBanners: [UUID: Set<Int64>] = [:]
+    /// Plan 15 Stage 1: single-frame object detection results, source identity, picking layer, and hover highlight.
+    @Published var detectedObjects: [DetectedObject] = []
+    @Published var objectDetectionSource: ObjectDetectionKey?
+    @Published var isDetectingObjects = false
+    @Published var objectDetectionError: String?
+    @Published var hoveredObjectIndex: Int?
+    /// Layer currently showing Object picking UI before a box/chip is bound (unbound `.object` configs are invalid).
+    @Published var objectPickLayerID: UUID?
 
     var lastNonOffOverlay: MaskOverlayMode = .ruby
     var overlayExplicitlySet = false
@@ -101,6 +124,8 @@ final class SmartMaskSession: ObservableObject {
     var hoverTask: Task<Void, Never>?
     var clickModelCheckTask: Task<Void, Never>?
     var depthModelCheckTask: Task<Void, Never>?
+    var objectDetectionTask: Task<Void, Never>?
+    var objectDetectionRunID: UUID?
     var trackingRuns: [UUID: TrackingRun] = [:]
     var lastResolvedTaskKey: SmartMaskTaskKey.Signature?
     var lastAnnouncementTime: ContinuousClock.Instant?
@@ -117,6 +142,13 @@ final class SmartMaskSession: ObservableObject {
         if !pending.isEmpty { pending.removeAll() }
     }
 
+    func cancelObjectDetection() {
+        objectDetectionTask?.cancel()
+        objectDetectionTask = nil
+        objectDetectionRunID = nil
+        if isDetectingObjects { isDetectingObjects = false }
+    }
+
     func clearHover() -> Bool {
         hoverTask?.cancel()
         hoverTask = nil
@@ -128,6 +160,7 @@ final class SmartMaskSession: ObservableObject {
 
     func reset(finishingJobs jobs: BackgroundJobs? = nil) {
         cancelRequest()
+        cancelObjectDetection()
         _ = clearHover()
         clickModelCheckTask?.cancel()
         clickModelCheckTask = nil
@@ -140,6 +173,11 @@ final class SmartMaskSession: ObservableObject {
         if !dismissedCutBanners.isEmpty { dismissedCutBanners.removeAll() }
         if clickDownloadPromptLayerID != nil { clickDownloadPromptLayerID = nil }
         if depthDownloadPromptLayerID != nil { depthDownloadPromptLayerID = nil }
+        if !detectedObjects.isEmpty { detectedObjects.removeAll() }
+        if objectDetectionSource != nil { objectDetectionSource = nil }
+        if objectDetectionError != nil { objectDetectionError = nil }
+        if hoveredObjectIndex != nil { hoveredObjectIndex = nil }
+        if objectPickLayerID != nil { objectPickLayerID = nil }
         if overlay != .off { overlay = .off }
         overlayExplicitlySet = false
         overlayBeforeBrush = nil
@@ -220,6 +258,20 @@ struct SmartMaskRowContext {
     let matteThumbnail: (UUID) -> CGImage?
     /// Selects a layer and enables the mask overlay when clicking its `32×18` matte thumbnail (`UX-057`).
     let showMaskThumbnailOverlay: (UUID) -> Void
+    /// Plan 15 Stage 1: runs on-device single-frame object detection for `layerID`.
+    let findObjects: (UUID) -> Void
+    /// Plan 15 Stage 1: cancels an in-flight object detection pass.
+    let cancelObjectDetection: () -> Void
+    /// Plan 15 Stage 1: binds `layerID` to a detected object instance.
+    let bindObject: (UUID, DetectedObject) -> Void
+    /// Plan 15 Stage 1: detaches `layerID` from its object back to Whole Frame.
+    let clearObject: (UUID) -> Void
+    /// Plan 15 Stage 1: highlights a detected object box in the viewer on chip hover.
+    let setHoveredObjectIndex: (Int?) -> Void
+    /// True when `session.detectedObjects` matches the active file and (for video) current paused frame time.
+    let objectDetectionIsFresh: () -> Bool
+    /// Index into `objects` matching the layer's currently bound `ObjectTrackRef`, if any.
+    let boundObjectIndex: (UUID, [DetectedObject]) -> Int?
 }
 
 /// Key driving `.task(id:)` background matte resolution for the selected media.
@@ -299,6 +351,19 @@ extension Workspace {
         return layer
     }
 
+    /// Selected layer if it is currently in Object mask mode (bound to an object or actively picking one).
+    var activeObjectMaskLayer: StyleLayerDecision? {
+        guard let selectedID = selectedStyleLayer,
+              let layer = displayedStyleLayer(withID: selectedID),
+              layer.enabled else {
+            return nil
+        }
+        let isBoundObject = layer.mask == .smart && layer.smartMask?.kind == .object
+        let isPickingObject = smartMaskSession.objectPickLayerID == selectedID
+        guard isBoundObject || isPickingObject else { return nil }
+        return layer
+    }
+
     /// Selected displayed style layer (including a promoted legacy look) for viewer context menu quick actions.
     var selectedStyleLayerForContextMenu: StyleLayerDecision? {
         if let id = selectedStyleLayer, let layer = displayedStyleLayer(withID: id) {
@@ -323,6 +388,93 @@ extension Workspace {
             return false
         }
         return models.isReady(CoreMLSAM2Backend.manifestModelID)
+    }
+
+    /// True when `SmartMaskOverlay` should draw Object detection boxes and/or the bound object's bounds.
+    var objectMaskOverlayActive: Bool {
+        guard page == .looks,
+              selection != nil,
+              sourceSize.width > 0, sourceSize.height > 0,
+              compareMode == nil,
+              matchReferenceSession == nil,
+              exportPreviewPlan == nil,
+              !cropEditing,
+              !retouchEditing,
+              !brushEditing,
+              depthSession.depthMaskPickLayerID == nil,
+              activeObjectMaskLayer != nil else {
+            return false
+        }
+        return true
+    }
+
+    /// True when `smartMaskSession.detectedObjects` was computed for the current file and (for video) paused frame.
+    var isObjectDetectionFresh: Bool {
+        guard let sourceKey = smartMaskSession.objectDetectionSource else { return false }
+        return sourceKey.matches(file: selection, sourceTime: smartMaskSourceTime(), isVideo: isVideo)
+    }
+
+    /// Detected boxes to display in `SmartMaskOverlay`, with `dimmed == true` when showing previous boxes during re-detection.
+    var visibleDetectedObjectsForOverlay: (objects: [DetectedObject], dimmed: Bool) {
+        if isObjectDetectionFresh {
+            return (smartMaskSession.detectedObjects, smartMaskSession.isDetectingObjects)
+        }
+        if smartMaskSession.isDetectingObjects,
+           let sourceKey = smartMaskSession.objectDetectionSource,
+           sourceKey.file == selection,
+           !smartMaskSession.detectedObjects.isEmpty {
+            return (smartMaskSession.detectedObjects, true)
+        }
+        return ([], false)
+    }
+
+    /// True when `SmartMaskOverlay` has clickable detected object boxes (and should take canvas pointer precedence).
+    var hasInteractiveObjectBoxes: Bool {
+        guard objectMaskOverlayActive else { return false }
+        let visible = visibleDetectedObjectsForOverlay
+        return !visible.dimmed && !visible.objects.isEmpty
+    }
+
+    /// Current video source time for object overlay keyframe lookup, or `nil` for stills.
+    var currentSmartMaskSourceTime: Double? {
+        smartMaskSourceTime()
+    }
+
+    /// Nearest persisted keyframe for an object-bound layer at the current source time.
+    func boundObjectKeyframe(for layer: StyleLayerDecision) -> ObjectKeyframe? {
+        guard layer.mask == .smart,
+              layer.smartMask?.kind == .object,
+              let track = layer.smartMask?.objectTrack else { return nil }
+        return SmartMaskResolver.selectKeyframe(
+            from: track,
+            forSourceTime: smartMaskSourceTime(),
+            isVideo: isVideo
+        )
+    }
+
+    /// Index into `objects` matching `layer`'s currently bound `ObjectTrackRef`, if any.
+    func boundObjectIndex(for layerID: UUID, in objects: [DetectedObject]) -> Int? {
+        guard !objects.isEmpty,
+              let layer = displayedStyleLayer(withID: layerID),
+              layer.mask == .smart,
+              let config = layer.smartMask,
+              config.kind == .object,
+              let track = config.objectTrack,
+              let keyframe = boundObjectKeyframe(for: layer) else { return nil }
+        let targetCanonical = keyframe.bounds.canonical
+        if let exact = objects.firstIndex(where: { $0.bounds.canonical == targetCanonical }) {
+            return exact
+        }
+        var bestIndex: Int?
+        var bestIoU = 0.92
+        for (index, candidate) in objects.enumerated() where candidate.label == track.label {
+            let overlap = ObjectDetectionMerge.iou(candidate.bounds, keyframe.bounds)
+            if overlap >= bestIoU {
+                bestIoU = overlap
+                bestIndex = index
+            }
+        }
+        return bestIndex
     }
 
     /// True when any active smart mask on the current video carries a tracked `.lmask` handle.
@@ -378,7 +530,8 @@ extension Workspace {
             return nil
         }
         let isClick = layer.mask == .smart && layer.smartMask?.kind == .click
-        guard layer.hasActiveContent || isClick else { return nil }
+        let isObject = layer.mask == .smart && layer.smartMask?.kind == .object
+        guard layer.hasActiveContent || isClick || isObject else { return nil }
 
         let effectiveMode: MaskOverlayMode
         if brushEditing && !smartMaskSession.overlayChangedDuringBrush && smartMaskSession.overlay == .off {
@@ -590,7 +743,17 @@ extension Workspace {
             personCountVariesInShot: { [weak self] id in self?.smartMaskPersonCountVariesInShot(for: id) ?? false },
             coverageFraction: { [weak self] id in self?.smartMaskCoverageFraction(for: id) },
             matteThumbnail: { [weak self] id in self?.smartMaskMatteThumbnail(for: id) },
-            showMaskThumbnailOverlay: { [weak self] id in self?.showMaskOverlayFromThumbnail(for: id) }
+            showMaskThumbnailOverlay: { [weak self] id in self?.showMaskOverlayFromThumbnail(for: id) },
+            findObjects: { [weak self] id in self?.findObjects(for: id) },
+            cancelObjectDetection: { [weak self] in self?.cancelObjectDetection() },
+            bindObject: { [weak self] id, detected in self?.bindObject(layerID: id, detected: detected) },
+            clearObject: { [weak self] id in self?.clearObject(layerID: id) },
+            setHoveredObjectIndex: { [weak self] index in
+                guard let self, self.smartMaskSession.hoveredObjectIndex != index else { return }
+                self.smartMaskSession.hoveredObjectIndex = index
+            },
+            objectDetectionIsFresh: { [weak self] in self?.isObjectDetectionFresh ?? false },
+            boundObjectIndex: { [weak self] id, objects in self?.boundObjectIndex(for: id, in: objects) }
         )
     }
 
@@ -1352,6 +1515,10 @@ extension Workspace {
               let current = displayedStyleLayer(withID: id) else { return }
         clearClickHoverPreview()
         smartMaskSession.clickDownloadPromptLayerID = nil
+        if smartMaskSession.objectPickLayerID == id {
+            smartMaskSession.objectPickLayerID = nil
+            smartMaskSession.hoveredObjectIndex = nil
+        }
         let refinement: SmartMaskRefinement = if current.mask == .smart, let existing = current.smartMask {
             existing.refinement
         } else {
@@ -1395,16 +1562,31 @@ extension Workspace {
                 smartMaskSession.depthDownloadPromptLayerID = nil
             }
         }
+        if choice != .object {
+            if smartMaskSession.objectPickLayerID == id {
+                smartMaskSession.objectPickLayerID = nil
+                smartMaskSession.hoveredObjectIndex = nil
+                viewerRedraw.send()
+            }
+        }
 
         let isSameChoice = current.maskChoice == choice && !(current.mask == .smart && current.smartMask?.kind.isCameraAuxiliary == true)
         if isSameChoice {
-            if (choice == .subject || choice == .person || choice == .depth),
+            if (choice == .subject || choice == .person || choice == .depth || choice == .object),
                current.smartMask.flatMap({ grade.smartMattes.matte(for: $0) }) == nil {
                 retrySmartMask(id)
                 return
             }
             if choice == .click {
                 activateClickMask(for: id)
+                return
+            }
+            if choice == .object {
+                selectedStyleLayer = id
+                if styleBrush.enabled { styleBrush.enabled = false }
+                if !isObjectDetectionFresh && !smartMaskSession.isDetectingObjects {
+                    findObjects(for: id)
+                }
                 return
             }
             if smartMaskSession.pending[id] != nil {
@@ -1489,11 +1671,197 @@ extension Workspace {
             )
 
         case .object:
-            // Object binding needs a detected/sticky seed (Plan 15 Stage 1); choosing the
-            // picker value alone must never create an unbound (invalid) object config.
+            // Plan 15 Stage 1: unbound Object configs are invalid per `SmartMaskEditing.validate`, so
+            // enter session picking mode and run detection without mutating the layer until a box/chip is clicked.
             cancelSmartMaskTracking(id)
+            if smartMaskSession.pending[id] != nil {
+                smartMaskSession.cancelRequest()
+            }
+            if depthSession.depthMaskPickLayerID != nil {
+                endPickingDepthMask()
+            }
+            selectedStyleLayer = id
+            if styleBrush.enabled {
+                styleBrush.enabled = false
+            }
+            smartMaskSession.objectPickLayerID = id
+            smartMaskSession.hoveredObjectIndex = nil
+            findObjects(for: id)
+            viewerRedraw.send()
+        }
+    }
+
+    // MARK: - Object Detection & Binding (Plan 15 Stage 1)
+
+    /// Runs on-device single-frame object detection for `layerID` at the current still or paused video frame.
+    /// Supersedes any previous detection run and records `(file, sourceTime)` so stale results are detectable.
+    func findObjects(for layerID: UUID) {
+        guard let asset = selection,
+              displayedStyleLayer(withID: layerID) != nil else { return }
+        smartMaskSession.cancelObjectDetection()
+        if let existingSource = smartMaskSession.objectDetectionSource, existingSource.file != asset {
+            smartMaskSession.detectedObjects = []
+            smartMaskSession.objectDetectionSource = nil
+        }
+
+        let runID = UUID()
+        smartMaskSession.objectDetectionRunID = runID
+        smartMaskSession.isDetectingObjects = true
+        smartMaskSession.objectDetectionError = nil
+        smartMaskSession.hoveredObjectIndex = nil
+
+        let gradeSnapshot = grade
+        let requestedTime = smartMaskSourceTime()
+        let video = isVideo
+
+        smartMaskSession.objectDetectionTask = Task { [weak self] in
+            let work = Task.detached(priority: .userInitiated) {
+                try await SmartMaskResolver.live.detectObjects(
+                    source: asset,
+                    grade: gradeSnapshot,
+                    sourceTime: requestedTime,
+                    minConfidence: 0
+                )
+            }
+            let outcome: Result<[DetectedObject], Error>
+            do {
+                outcome = .success(try await withTaskCancellationHandler(
+                    operation: { try await work.value },
+                    onCancel: { work.cancel() }
+                ))
+            } catch {
+                outcome = .failure(error)
+            }
+
+            guard let self, !Task.isCancelled,
+                  self.smartMaskSession.objectDetectionRunID == runID else { return }
+            self.smartMaskSession.objectDetectionTask = nil
+            self.smartMaskSession.objectDetectionRunID = nil
+            self.smartMaskSession.isDetectingObjects = false
+
+            guard self.selection == asset else { return }
+
+            switch outcome {
+            case .failure(let error):
+                if error is CancellationError { return }
+                let reason = error.localizedDescription
+                self.smartMaskSession.objectDetectionError = reason
+                self.status = reason
+                self.announceSmartMaskStatus(reason)
+
+            case .success(let objects):
+                let effectiveTime = video ? (requestedTime ?? objects.first?.sourceTime) : nil
+                self.smartMaskSession.detectedObjects = objects
+                self.smartMaskSession.objectDetectionSource = SmartMaskSession.ObjectDetectionKey(
+                    file: asset,
+                    sourceTime: effectiveTime
+                )
+                self.smartMaskSession.objectDetectionError = nil
+                self.smartMaskSession.hoveredObjectIndex = nil
+                self.viewerRedraw.send()
+                if objects.isEmpty {
+                    self.announceSmartMaskStatus("No objects found in this frame.")
+                } else {
+                    let noun = objects.count == 1 ? "object" : "objects"
+                    self.announceSmartMaskStatus("\(objects.count) \(noun) found. Click one to style it.")
+                }
+            }
+        }
+    }
+
+    func cancelObjectDetection() {
+        smartMaskSession.cancelObjectDetection()
+    }
+
+    /// Binds `layerID` to `detected` through the compute-then-commit undo path (`runSmartMaskResolution` -> `updateStyleLayer`).
+    /// Preserves existing smart-mask refinement and keeps the layer's user/style name (matching Subject/Person/Click/Depth).
+    func bindObject(layerID: UUID, detected: DetectedObject) {
+        guard let asset = selection,
+              let current = displayedStyleLayer(withID: layerID),
+              detected.isValid else { return }
+        clearClickHoverPreview()
+        cancelSmartMaskTracking(layerID)
+        smartMaskSession.dismissedCutBanners[layerID] = nil
+        smartMaskSession.clickDownloadPromptLayerID = nil
+        smartMaskSession.depthDownloadPromptLayerID = nil
+        if depthSession.depthMaskPickLayerID == layerID {
+            endPickingDepthMask()
+        }
+
+        let resolvedSourceTime: Double? = isVideo ? (detected.sourceTime ?? smartMaskSourceTime()) : nil
+        let keyframeTime = max(0, resolvedSourceTime ?? 0)
+        let box = detected.bounds
+        let boxPrompt = SmartMaskPrompt(
+            kind: .box(x: box.x, y: box.y, width: box.width, height: box.height),
+            sourceTime: resolvedSourceTime,
+            segmentID: currentTimelineSegmentID()
+        )
+        let keyframe = ObjectKeyframe(
+            sourceTime: keyframeTime,
+            seed: .detectedBox,
+            prompts: [boxPrompt],
+            bounds: box
+        )
+        let track = ObjectTrackRef(
+            trackID: UUID(),
+            name: detected.label,
+            label: detected.label,
+            keyframes: [keyframe],
+            scope: .segment
+        )
+        let refinement: SmartMaskRefinement = if current.mask == .smart, let existing = current.smartMask {
+            existing.refinement
+        } else {
+            SmartMaskRefinement(invert: current.maskInverted)
+        }
+        let config = SmartMaskConfig(
+            kind: .object,
+            instances: nil,
+            sourceTime: resolvedSourceTime,
+            refinement: refinement,
+            prompts: [],
+            trackedSegments: [],
+            objectTrack: track
+        )
+        runSmartMaskResolution(
+            layerID: layerID,
+            expectedLayer: current,
+            choice: .object,
+            config: config,
+            asset: asset,
+            label: "Mask \(detected.label) on \(current.name)"
+        )
+    }
+
+    /// Detaches `layerID` from its bound object mask back to Whole Frame (undoable).
+    func clearObject(layerID: UUID) {
+        guard let current = displayedStyleLayer(withID: layerID) else { return }
+        if smartMaskSession.pending[layerID] != nil {
+            smartMaskSession.cancelRequest()
+        }
+        cancelSmartMaskTracking(layerID)
+        smartMaskSession.status[layerID] = nil
+        smartMaskSession.pending[layerID] = nil
+        smartMaskSession.hoveredObjectIndex = nil
+        if smartMaskSession.objectPickLayerID == layerID {
+            smartMaskSession.objectPickLayerID = nil
+        }
+        guard current.mask != .whole else {
+            viewerRedraw.send()
             return
         }
+        if let target = updateStyleLayer(layerID, "Clear Object Mask", { layer in
+            SmartMaskEditing.setChoice(.whole, on: &layer)
+        }) {
+            if target != layerID {
+                smartMaskSession.status[target] = nil
+                smartMaskSession.pending[target] = nil
+            }
+            if selectedStyleLayer == target {
+                styleBrush.enabled = false
+            }
+        }
+        viewerRedraw.send()
     }
 
     private func preflightSmartMaskModel(
@@ -1530,6 +1898,10 @@ extension Workspace {
         guard let asset = selection,
               let current = displayedStyleLayer(withID: id) else { return }
         smartMaskSession.depthDownloadPromptLayerID = nil
+        if smartMaskSession.objectPickLayerID == id {
+            smartMaskSession.objectPickLayerID = nil
+            smartMaskSession.hoveredObjectIndex = nil
+        }
         smartMaskSession.status[id] = nil
         if smartMaskSession.pending[id] != nil {
             smartMaskSession.cancelRequest()
@@ -1593,6 +1965,10 @@ extension Workspace {
             endPickingDepthMask()
         }
         smartMaskSession.clickDownloadPromptLayerID = nil
+        if smartMaskSession.objectPickLayerID == id {
+            smartMaskSession.objectPickLayerID = nil
+            smartMaskSession.hoveredObjectIndex = nil
+        }
         smartMaskSession.status[id] = nil
         if smartMaskSession.pending[id] != nil {
             smartMaskSession.cancelRequest()
@@ -1798,6 +2174,11 @@ extension Workspace {
            !validIDs.contains(depthPromptID), depthPromptID != originalStyleID {
             smartMaskSession.depthDownloadPromptLayerID = nil
         }
+        if let objectPickID = smartMaskSession.objectPickLayerID,
+           !validIDs.contains(objectPickID), objectPickID != originalStyleID {
+            smartMaskSession.objectPickLayerID = nil
+            smartMaskSession.hoveredObjectIndex = nil
+        }
     }
 
     private func pruneStaleSmartMaskFailures() {
@@ -1872,6 +2253,10 @@ extension Workspace {
                     clearClickHoverPreview()
                     if depthSession.depthMaskPickLayerID != nil {
                         endPickingDepthMask()
+                    }
+                    if smartMaskSession.objectPickLayerID != nil {
+                        smartMaskSession.objectPickLayerID = nil
+                        smartMaskSession.hoveredObjectIndex = nil
                     }
                     selectedStyleLayer = id
                     styleBrush.erases = false
@@ -1984,6 +2369,10 @@ extension Workspace {
                 if target != layerID {
                     self.smartMaskSession.status[target] = nil
                     self.smartMaskSession.pending[target] = nil
+                }
+                if config.kind == .object,
+                   self.smartMaskSession.objectPickLayerID == layerID || self.smartMaskSession.objectPickLayerID == target {
+                    self.smartMaskSession.objectPickLayerID = nil
                 }
                 if self.selectedStyleLayer == target {
                     self.styleBrush.enabled = false
