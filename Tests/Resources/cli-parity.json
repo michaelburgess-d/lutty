@@ -6994,6 +6994,11 @@
       "inCLIdoc": true
     },
     {
+      "id": "style suggest",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "style layers list",
       "inCapabilities": true,
       "inCLIdoc": true

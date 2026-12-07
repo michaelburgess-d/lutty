@@ -30,8 +30,26 @@ public struct SemanticIndexStore: Sendable {
     public static let defaultBusyTimeoutMilliseconds: Int32 = 1000
     public static let databaseFileName = "index.sqlite"
 
+    /// Environment variable overriding `defaultDirectory` for isolated dev/test runs.
+    ///
+    /// Mirrors `LUTTY_ANALYSIS_CACHE_DIR` conventions for path overrides, but is directory-only
+    /// (there is no `"off"` mode): any non-empty trimmed value resolves to that standardized
+    /// directory URL; unset or empty falls back to `~/Library/Caches/Lutty/SemanticIndex`.
+    public static let environmentDirectoryKey = "LUTTY_SEMANTIC_INDEX_DIR"
+
     public static var defaultDirectory: URL {
-        URL.cachesDirectory.appending(path: "Lutty/SemanticIndex", directoryHint: .isDirectory)
+        defaultDirectory(environment: ProcessInfo.processInfo.environment)
+    }
+
+    internal static func defaultDirectory(environment: [String: String]) -> URL {
+        if let raw = environment[environmentDirectoryKey] {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let expanded = (trimmed as NSString).expandingTildeInPath
+                return URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+            }
+        }
+        return URL.cachesDirectory.appending(path: "Lutty/SemanticIndex", directoryHint: .isDirectory)
     }
 
     /// One sampled video frame embedding associated with a stored item.

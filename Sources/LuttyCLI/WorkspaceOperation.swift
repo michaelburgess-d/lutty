@@ -27,6 +27,9 @@ struct WorkspaceOperation {
         if id == "style layers list" || id == "style custom list" {
             return try StyleLayerCommands.run(command, state: state)
         }
+        if id == "style suggest" {
+            return try await styleSuggest()
+        }
         if id == "mask status" {
             return try await MaskCommands.run(command, state: state)
         }
@@ -111,7 +114,7 @@ struct WorkspaceOperation {
         case "media list":
             return (try await mediaList(), nil)
         case "media search":
-            return try mediaSearch()
+            return try await mediaSearch()
         case "media similar":
             return try await mediaSimilar()
         case "media index":

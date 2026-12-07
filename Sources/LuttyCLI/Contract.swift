@@ -126,6 +126,7 @@ struct Command {
         .init("style auto [--method balanced|subtle|levels] [--controls LIST] [--file PATH | --scope SCOPE] [--time SECONDS] [--dry-run]",
               values: ["method", "controls", "file", "scope", "time"], flags: ["dry-run"]),
         .init("style methods"),
+        .init("style suggest [--file PATH] [--limit N]", values: ["file", "limit"]),
         .init("style layers list [--file PATH]", values: ["file"], nameWords: 3),
         .init("style layers add LOOK [--strength N] [--at INDEX] [--file PATH]", 1...1,
               values: ["strength", "at", "file"], nameWords: 3),

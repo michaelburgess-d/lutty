@@ -154,6 +154,11 @@ public actor SemanticModel {
     private var textModel: LoadedTextModel?
     private var tokenizer: CLIPTokenizer?
 
+    private var imageLoadTask: Task<LoadedImageModel, Error>?
+    private var imageLoadGeneration: UInt64 = 0
+    private var textLoadTask: Task<(LoadedTextModel, CLIPTokenizer), Error>?
+    private var textLoadGeneration: UInt64 = 0
+
     private var compiledImageModelURL: URL?
     private var ownsCompiledImageModel = false
     private var compiledTextModelURL: URL?
@@ -203,6 +208,8 @@ public actor SemanticModel {
 
     deinit {
         idleUnloadTask?.cancel()
+        imageLoadTask?.cancel()
+        textLoadTask?.cancel()
         if ownsCompiledImageModel, let url = compiledImageModelURL {
             try? FileManager.default.removeItem(at: url)
         }
@@ -212,6 +219,53 @@ public actor SemanticModel {
     }
 
     // MARK: - Availability (Pure Filesystem Check)
+
+    /// Environment variable pointing at a local dev/spike directory containing the four semantic
+    /// model artifacts (`clip-vit-b32-image.mlpackage`, `clip-vit-b32-text.mlpackage`, `vocab.json`,
+    /// `merges.txt`). When unset, empty, or `"off"`, the semantic model stays completely inert.
+    public static let environmentModelDirectoryKey: String = "LUTTY_SEMANTIC_MODEL_DIR"
+
+    /// Resolves `LUTTY_SEMANTIC_MODEL_DIR` from `processInfo.environment`.
+    ///
+    /// Returns `nil` when unset, empty/whitespace-only, or `"off"` (case-insensitive); otherwise
+    /// returns the standardized file URL (expanding a leading `~` if present).
+    public static func environmentModelDirectory(
+        processInfo: ProcessInfo = .processInfo
+    ) -> URL? {
+        guard let raw = processInfo.environment[environmentModelDirectoryKey] else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.lowercased() != "off" else {
+            return nil
+        }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        return URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+    }
+
+    /// Returns a `SemanticModel` configured from `LUTTY_SEMANTIC_MODEL_DIR` iff the environment
+    /// directory is configured, exists, and passes `isAvailable(in:artifacts:)`.
+    public static func fromEnvironment(
+        processInfo: ProcessInfo = .processInfo,
+        artifacts: ArtifactNames = ArtifactNames(),
+        computeUnits: MLComputeUnits = .all,
+        idleUnloadSeconds: TimeInterval = defaultIdleUnloadSeconds,
+        modelID: String = defaultModelID,
+        modelVersion: String = defaultModelVersion
+    ) -> SemanticModel? {
+        guard let directory = environmentModelDirectory(processInfo: processInfo),
+              isAvailable(in: directory, artifacts: artifacts) else {
+            return nil
+        }
+        return SemanticModel(
+            modelDirectory: directory,
+            artifacts: artifacts,
+            computeUnits: computeUnits,
+            idleUnloadSeconds: idleUnloadSeconds,
+            modelID: modelID,
+            modelVersion: modelVersion
+        )
+    }
 
     /// Returns `true` iff all four required artifacts (image model, text model, `vocab.json`,
     /// `merges.txt`) exist and are readable in `directory`. Performs no model compilation or loading.
@@ -328,11 +382,18 @@ public actor SemanticModel {
         return normalized
     }
 
-    /// Releases loaded Core ML models and tokenizer from memory while retaining compiled `.mlmodelc`
-    /// URLs in memory so subsequent embeds reload without recompiling `.mlpackage` bundles.
+    /// Releases loaded Core ML models and tokenizer from memory (and cancels any in-flight lazy
+    /// load tasks) while retaining compiled `.mlmodelc` URLs in memory so subsequent embeds reload
+    /// without recompiling `.mlpackage` bundles.
     public func unload() {
         idleUnloadTask?.cancel()
         idleUnloadTask = nil
+        imageLoadGeneration &+= 1
+        imageLoadTask?.cancel()
+        imageLoadTask = nil
+        textLoadGeneration &+= 1
+        textLoadTask?.cancel()
+        textLoadTask = nil
         imageModel = nil
         textModel = nil
         tokenizer = nil
@@ -354,10 +415,48 @@ public actor SemanticModel {
 
     // MARK: - Lazy Compilation & Loading
 
+    /// Lazily compiles and loads the vision encoder, coalescing concurrent callers onto a single
+    /// shared unstructured `Task` stored on the actor. Because the shared task is unstructured,
+    /// cancelling one waiter does not cancel the shared load for other callers; only `unload()`
+    /// cancels an in-flight load. On completion (success or failure) the in-flight task is cleared
+    /// so subsequent calls can retry after a failure.
     private func loadImageModelIfNeeded() async throws -> LoadedImageModel {
         if let imageModel {
             return imageModel
         }
+        if let existing = imageLoadTask {
+            return try await existing.value
+        }
+
+        imageLoadGeneration &+= 1
+        let generation = imageLoadGeneration
+        let task = Task<LoadedImageModel, Error> { [weak self] in
+            guard let self else { throw CancellationError() }
+            do {
+                let loaded = try await self.performImageModelLoad()
+                await self.finishImageModelLoad(result: .success(loaded), generation: generation)
+                return loaded
+            } catch {
+                await self.finishImageModelLoad(result: .failure(error), generation: generation)
+                throw error
+            }
+        }
+        imageLoadTask = task
+        return try await task.value
+    }
+
+    private func finishImageModelLoad(
+        result: Result<LoadedImageModel, Error>,
+        generation: UInt64
+    ) {
+        guard imageLoadGeneration == generation else { return }
+        imageLoadTask = nil
+        if case .success(let loaded) = result {
+            imageModel = loaded
+        }
+    }
+
+    private func performImageModelLoad() async throws -> LoadedImageModel {
         let resolved = try Self.resolveArtifacts(in: modelDirectory, artifacts: artifacts)
         let compiledURL = try await compiledURLForImageModel(resolved.imageModel)
         try Task.checkCancellation()
@@ -375,21 +474,57 @@ public actor SemanticModel {
         }
 
         let spec = try Self.inspectImageModelDescription(mlModel.modelDescription)
-        let loaded = LoadedImageModel(
+        return LoadedImageModel(
             model: SendableMLModel(raw: mlModel),
             inputName: spec.inputName,
             inputWidth: spec.width,
             inputHeight: spec.height,
             outputName: spec.outputName
         )
-        self.imageModel = loaded
-        return loaded
     }
 
+    /// Lazily loads the CLIP tokenizer and text encoder, coalescing concurrent callers onto a single
+    /// shared unstructured `Task` stored on the actor. Cancelling one waiter does not cancel the
+    /// shared load for other callers; only `unload()` cancels an in-flight load. Clears the task on
+    /// completion (success or failure) so subsequent calls can retry after a failure.
     private func loadTextModelIfNeeded() async throws -> (LoadedTextModel, CLIPTokenizer) {
         if let textModel, let tokenizer {
             return (textModel, tokenizer)
         }
+        if let existing = textLoadTask {
+            return try await existing.value
+        }
+
+        textLoadGeneration &+= 1
+        let generation = textLoadGeneration
+        let task = Task<(LoadedTextModel, CLIPTokenizer), Error> { [weak self] in
+            guard let self else { throw CancellationError() }
+            do {
+                let loaded = try await self.performTextModelLoad()
+                await self.finishTextModelLoad(result: .success(loaded), generation: generation)
+                return loaded
+            } catch {
+                await self.finishTextModelLoad(result: .failure(error), generation: generation)
+                throw error
+            }
+        }
+        textLoadTask = task
+        return try await task.value
+    }
+
+    private func finishTextModelLoad(
+        result: Result<(LoadedTextModel, CLIPTokenizer), Error>,
+        generation: UInt64
+    ) {
+        guard textLoadGeneration == generation else { return }
+        textLoadTask = nil
+        if case .success(let (loadedText, loadedTokenizer)) = result {
+            textModel = loadedText
+            tokenizer = loadedTokenizer
+        }
+    }
+
+    private func performTextModelLoad() async throws -> (LoadedTextModel, CLIPTokenizer) {
         let resolved = try Self.resolveArtifacts(in: modelDirectory, artifacts: artifacts)
         try Task.checkCancellation()
 
@@ -402,7 +537,6 @@ public actor SemanticModel {
             } catch {
                 throw LuttyError.message("Failed to load CLIP tokenizer: \(error.localizedDescription)")
             }
-            self.tokenizer = loadedTokenizer
         }
 
         if let textModel {
@@ -431,7 +565,6 @@ public actor SemanticModel {
             inputShape: spec.inputShape,
             outputName: spec.outputName
         )
-        self.textModel = loaded
         return (loaded, loadedTokenizer)
     }
 
@@ -444,6 +577,10 @@ public actor SemanticModel {
                 return cached
             }
             let compiled = try await compileModelPackage(packageURL, role: "image")
+            if Task.isCancelled {
+                try? FileManager.default.removeItem(at: compiled)
+                throw CancellationError()
+            }
             if ownsCompiledImageModel, let previous = compiledImageModelURL, previous != compiled {
                 try? FileManager.default.removeItem(at: previous)
             }
@@ -462,6 +599,10 @@ public actor SemanticModel {
                 return cached
             }
             let compiled = try await compileModelPackage(packageURL, role: "text")
+            if Task.isCancelled {
+                try? FileManager.default.removeItem(at: compiled)
+                throw CancellationError()
+            }
             if ownsCompiledTextModel, let previous = compiledTextModelURL, previous != compiled {
                 try? FileManager.default.removeItem(at: previous)
             }

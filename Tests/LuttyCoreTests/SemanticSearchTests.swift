@@ -559,6 +559,18 @@ struct SemanticSearchTests {
         return SemanticRanking.l2Normalize(raw)
     }
 
+    @Test func semanticIndexStoreDefaultDirectoryHonoursEnvironmentOverride() {
+        let fallback = URL.cachesDirectory.appending(path: "Lutty/SemanticIndex", directoryHint: .isDirectory)
+        #expect(SemanticIndexStore.defaultDirectory(environment: [:]) == fallback)
+        #expect(SemanticIndexStore.defaultDirectory(environment: [SemanticIndexStore.environmentDirectoryKey: ""]) == fallback)
+        #expect(SemanticIndexStore.defaultDirectory(environment: [SemanticIndexStore.environmentDirectoryKey: "   \n\t  "]) == fallback)
+
+        let overridden = SemanticIndexStore.defaultDirectory(
+            environment: [SemanticIndexStore.environmentDirectoryKey: "/tmp/lutty-test/../semantic-index"]
+        )
+        #expect(overridden == URL(fileURLWithPath: "/tmp/semantic-index", isDirectory: true).standardizedFileURL)
+    }
+
     @Test func semanticIndexStoreRoundTripPermissionsAndRemoveAll() throws {
         try TempDirectory.withTemporaryDirectory(prefix: "lutty-semantic-store-rt") { dir in
             let storeDir = dir.appendingPathComponent("semantic-index", isDirectory: true)
@@ -1482,5 +1494,46 @@ struct SemanticSearchTestsOpenCLIPSpike {
             await model.unload()
             #expect(await model.isLoaded == false)
         }
+    }
+
+    @Test func openCLIPSpikeCoalescesConcurrentImageEmbedsOnFreshModel() async throws {
+        guard let rawPath = ProcessInfo.processInfo.environment["LUTTY_OPENCLIP_SPIKE_DIR"],
+              !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        let spikeDir = URL(fileURLWithPath: rawPath, isDirectory: true)
+        #expect(SemanticModel.isAvailable(in: spikeDir))
+
+        let stripeCG = SemanticSearchTests.makeStripeScene(width: 64, height: 36)
+        let model = SemanticModel(modelDirectory: spikeDir, idleUnloadSeconds: 120)
+
+        let vectors: [[Float]] = try await withThrowingTaskGroup(of: [Float].self) { group in
+            for _ in 0..<4 {
+                group.addTask {
+                    try await model.embed(image: stripeCG)
+                }
+            }
+            var collected: [[Float]] = []
+            collected.reserveCapacity(4)
+            for try await vector in group {
+                collected.append(vector)
+            }
+            return collected
+        }
+
+        #expect(vectors.count == 4)
+        for vector in vectors {
+            #expect(vector.count == SemanticModel.embeddingDimension)
+            #expect(abs(Self.l2Norm(vector) - 1.0) < 1e-3)
+        }
+        for i in 0..<vectors.count {
+            for j in (i + 1)..<vectors.count {
+                let cosine = SemanticRanking.cosineSimilarity(vectors[i], vectors[j])
+                #expect(cosine > 0.9999)
+            }
+        }
+
+        await model.unload()
+        #expect(await model.isLoaded == false)
     }
 }
