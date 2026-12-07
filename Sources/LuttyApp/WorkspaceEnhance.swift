@@ -9,13 +9,7 @@ import SwiftUI
 
 extension EnhanceStep {
     /// The chip and menu name. Prefixed so it cannot collide with members LuttyCore may add.
-    var barTitle: String {
-        switch self {
-        case .colour: "Colour"
-        case .frame: "Level & Frame"
-        case .audio: "Loudness"
-        }
-    }
+    var barTitle: String { displayName }
 
     var barSymbol: String {
         switch self {
