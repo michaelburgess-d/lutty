@@ -31,15 +31,12 @@ struct UnifyBrowser: View {
             if unify.selection.isEmpty {
                 emptyStoryboard(visible: visible, hasAnyMedia: hasAnyMedia)
             } else {
-                // Sources are added and removed in the shared media selector below; its transport plays the
-                // storyboard. The preview takes the room the storyboard does not need.
-                GeometryReader { geometry in
-                    VStack(spacing: 0) {
-                        UnifyPreview(unify: unify)
-                            .frame(height: max(140, geometry.size.height - UnifyStoryboard.preferredHeight))
-                        UnifyStoryboard(workspace: workspace, unify: unify)
-                            .frame(maxHeight: .infinity, alignment: .top)
-                    }
+                // Unify's transport and NLE timeline live in the shared tray below (matching normal preview
+                // and Composite), giving the stage preview the full column height.
+                VStack(spacing: 0) {
+                    UnifyPreview(unify: unify)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    UnifyStatusStrip(workspace: workspace, unify: unify)
                 }
             }
         }
@@ -50,10 +47,13 @@ struct UnifyBrowser: View {
         .background { UnifyTutorialSamples(workspace: workspace, unify: unify, tutorials: workspace.tutorials) }
     }
 
+    @StateObject private var toolbarWidthBox = ValueBox<CGFloat>(720)
+
     /// The reel's summary and commands in the flat preview top strip. The search, kind and mark filter is the
     /// one library filter, on the media selector below, where Focus Search goes.
     private func toolbar(_ visible: [URL]) -> some View {
         let allShownAdded = visible.isEmpty || visible.allSatisfy(unify.contains)
+        let compact = toolbarWidthBox.value < 480
         return PreviewTopStripBar {
             UnifyAddMediaMenu(workspace: workspace)
             PreviewTopStripDivider()
@@ -66,7 +66,11 @@ struct UnifyBrowser: View {
             otherFolders
         } trailing: {
             if !unify.selection.isEmpty {
-                PreviewTopStripButton("Add All Shown (\(visible.count))", systemImage: "checklist") {
+                PreviewTopStripButton(
+                    compact ? nil : "Add All Shown (\(visible.count))",
+                    systemImage: "checklist",
+                    accessibilityLabel: "Add All Shown (\(visible.count))"
+                ) {
                     unify.add(visible)
                 }
                 .fixedSize()
@@ -81,13 +85,33 @@ struct UnifyBrowser: View {
                     action: .selectVisible
                 )
 
-                PreviewTopStripButton("Clear Reel", systemImage: "xmark", action: unify.clear)
+                PreviewTopStripButton(
+                    compact ? nil : "Clear Reel",
+                    systemImage: "xmark",
+                    accessibilityLabel: "Clear Reel",
+                    action: unify.clear
+                )
                     .fixedSize()
                     .optionTooltip(
                         "Clear Reel",
                         detail: "Remove every photo and video from the reel, including any from other folders.",
                         action: .clearSelection
                     )
+            }
+        }
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear {
+                        if abs(toolbarWidthBox.value - proxy.size.width) > 1 {
+                            toolbarWidthBox.value = proxy.size.width
+                        }
+                    }
+                    .onChange(of: proxy.size.width) { _, next in
+                        if abs(toolbarWidthBox.value - next) > 1 {
+                            toolbarWidthBox.value = next
+                        }
+                    }
             }
         }
     }
@@ -132,7 +156,15 @@ struct UnifyBrowser: View {
         var parts: [String] = []
         if stills > 0 { parts.append(UnifyFormat.count(stills, "photo")) }
         if videos > 0 { parts.append(UnifyFormat.count(videos, "video")) }
-        return parts.joined(separator: " and ") + " in the reel"
+        var base = parts.joined(separator: " and ") + " in the reel"
+        if let plan = unify.plan {
+            var meta = [UnifyFormat.duration(plan.duration), "\(plan.width)×\(plan.height)", "\(plan.fps) fps"]
+            if let tempo = plan.tempo, plan.beatSynced {
+                meta.append(String(format: "%.0f BPM", tempo))
+            }
+            base += " · " + meta.joined(separator: " · ")
+        }
+        return base
     }
 
     private func emptyStoryboard(visible: [URL], hasAnyMedia: Bool) -> some View {
@@ -572,8 +604,8 @@ private struct UnifyPreview: View {
     }
 }
 
-/// Shows the draft without AVKit's own controls. Play, pause and scrubbing live in the tray's `UnifyTransport`,
-/// so the Unify tab has one transport, like every other tab.
+/// Shows the draft without AVKit's own controls. Play, pause and scrubbing live in the shared tray's
+/// `UnifyTransportBar` and `UnifyNLETimelineView`, matching every other tab.
 private struct UnifyDraftPlayer: NSViewRepresentable {
     let player: AVPlayer
 
@@ -596,258 +628,28 @@ private struct UnifyDraftPlayer: NSViewRepresentable {
     }
 }
 
-/// The storyboard's single unified transport (UX-043). Pressing Play plays the current draft immediately, or renders
-/// a half-size draft with inline progress and auto-plays when ready. Frame Preview toggle lives in the storyboard `⋯` menu.
-struct UnifyTransport: View {
-    @ObservedObject var unify: UnifyWorkspace
-
-    var body: some View { controls }
-
-    private var controls: some View {
-        HStack(spacing: 10) {
-            if let plan = unify.plan {
-                playArea
-                UnifyTransportScrubber(
-                    clock: unify.playbackClock,
-                    duration: plan.duration,
-                    isStale: unify.isStale,
-                    onScrub: { unify.scrub(to: $0) }
-                )
-            } else {
-                Spacer()
-            }
-            if case let .failed(message) = unify.draft {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(LuttyTheme.warning)
-                    .help(message)
-                    .accessibilityLabel("Draft error: \(message)")
-            }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: PreviewLayout.transportHeight)
-        .background(LuttyTheme.rail)
-    }
-
-    @ViewBuilder
-    private var playArea: some View {
-        if case let .rendering(fallbackFraction) = unify.draft {
-            UnifyDraftRenderProgress(
-                clock: unify.playbackClock,
-                fallbackFraction: fallbackFraction,
-                onCancel: unify.cancelDraft
-            )
-            .tutorialTarget(.reelDraft)
-        } else {
-            let playing = unify.showsDraft && unify.playing
-            LuttyIconButton(
-                title: playing ? "Pause" : "Play",
-                systemImage: playing ? "pause.fill" : "play.fill",
-                detail: playing
-                    ? "Pause draft playback."
-                    : (unify.draftIsCurrent
-                       ? "Play the rendered draft preview."
-                       : "Render a half-size draft preview and start playing automatically."),
-                shortcut: .playPause
-            ) {
-                unify.togglePlayback()
-            }
-            .disabled(!unify.canTogglePlayback)
-            .tutorialTarget(.reelDraft)
-        }
-    }
-}
-
-/// Isolated 15 Hz scrubber + time readout observing only `UnifyPlaybackClock.inspectTime`.
-private struct UnifyTransportScrubber: View {
-    let clock: UnifyPlaybackClock
-    let duration: Double
-    let isStale: Bool
-    let onScrub: @MainActor (Double) -> Void
-
-    var body: some View {
-        let time = clock.inspectTime
-        HStack(spacing: 10) {
-            Slider(value: Binding(get: { min(time, duration) }, set: { onScrub($0) }),
-                   in: 0...max(0.1, duration)) {
-                Text("Storyboard time")
-            }
-            .labelsHidden()
-            .disabled(isStale)
-            .help("Scrub through the reel timeline.")
-            .accessibilityValue("\(UnifyFormat.duration(time)) of \(UnifyFormat.duration(duration))")
-            Text("\(UnifyFormat.duration(time)) / \(UnifyFormat.duration(duration))")
-                .font(LuttyTheme.secondaryFont.monospacedDigit()).foregroundStyle(LuttyTheme.secondary)
-                .fixedSize()
-                .accessibilityHidden(true)
-        }
-    }
-}
-
-/// Isolated draft-render progress readout observing only `UnifyPlaybackClock.draftRenderFraction`.
-private struct UnifyDraftRenderProgress: View {
-    let clock: UnifyPlaybackClock
-    let fallbackFraction: Double
-    let onCancel: () -> Void
-
-    var body: some View {
-        let fraction = clock.draftRenderFraction ?? fallbackFraction
-        HStack(spacing: 6) {
-            ProgressView(value: fraction)
-                .frame(width: 68)
-                .accessibilityLabel("Rendering draft preview")
-            Text("\(Int((fraction * 100).rounded()))%")
-                .font(LuttyTheme.secondaryFont.monospacedDigit())
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize()
-            LuttyIconButton(
-                title: "Cancel Draft",
-                systemImage: "xmark",
-                detail: "Stop rendering the draft preview.",
-                action: onCancel
-            )
-        }
-    }
-}
-
-private struct UnifyStoryboard: View {
-    /// Room for the header and one row of segment tiles; the preview takes the rest of the column.
-    static let preferredHeight: CGFloat = 196
-
+/// Slim, conditional status & recovery strip shown below `UnifyPreview` ONLY when there is an active
+/// orientation mismatch suggestion, failed-file recovery, stale plan error, or planning warning.
+@MainActor
+private struct UnifyStatusStrip: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var unify: UnifyWorkspace
-    @StateObject private var onlyOtherFolders = BoolBox(false)
 
-    var body: some View {
-        let outsideSet = Set(workspace.unifySelectionOutsideLibrary)
-        let filteringOtherFolders = onlyOtherFolders.value && !outsideSet.isEmpty
-        let canDrag = draggable && !filteringOtherFolders
-        let showsEnd = showsEndSlot && !filteringOtherFolders
-        VStack(alignment: .leading, spacing: 6) {
-            header(outsideCount: outsideSet.count)
-            if unify.selection.isEmpty {
-                Text("Or click files below to add them in play order — click again to remove.")
-                    .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal) {
-                        LazyHStack(spacing: 8) {
-                            if let prepared = unify.prepared {
-                                let allSegments = prepared.plan.segments
-                                let displayedSegments = filteringOtherFolders
-                                    ? allSegments.filter { sourceURL($0, prepared).map(outsideSet.contains) ?? false }
-                                    : allSegments
-                                let plannedURLs = Set(prepared.keys.map(\.url))
-                                let isolatedFailedURLs = unify.selection.filter { url in
-                                    unify.issues[url] != nil
-                                        && !plannedURLs.contains(url)
-                                        && (!filteringOtherFolders || outsideSet.contains(url))
-                                }
-                                let hasEnd = displayedSegments.contains { $0.kind == .end }
-                                let totalShots = UnifyFormat.shotCount(in: prepared.plan)
-                                ForEach(displayedSegments) { segment in
-                                    // Isolated error cards and the end slot sit after the last healthy shot, before any end card.
-                                    if segment.kind == .end {
-                                        ForEach(isolatedFailedURLs, id: \.self) { failedURL in
-                                            UnifyErrorTile(
-                                                workspace: workspace,
-                                                unify: unify,
-                                                url: failedURL,
-                                                shotNumber: nil,
-                                                isOutsideLibrary: outsideSet.contains(failedURL),
-                                                issue: unify.issues[failedURL] ?? "",
-                                                draggable: canDrag
-                                            )
-                                        }
-                                        if showsEnd { EndDropZone(unify: unify, beforeEndCard: true) }
-                                    }
-                                    UnifyStoryboardTile(
-                                        workspace: workspace,
-                                        unify: unify,
-                                        segment: segment,
-                                        prepared: prepared,
-                                        shotNumber: UnifyFormat.shotNumber(for: segment, in: allSegments),
-                                        totalShots: totalShots,
-                                        isOutsideLibrary: sourceURL(segment, prepared).map(outsideSet.contains) ?? false,
-                                        draggable: canDrag
-                                    )
-                                }
-                                if !hasEnd {
-                                    ForEach(isolatedFailedURLs, id: \.self) { failedURL in
-                                        UnifyErrorTile(
-                                            workspace: workspace,
-                                            unify: unify,
-                                            url: failedURL,
-                                            shotNumber: nil,
-                                            isOutsideLibrary: outsideSet.contains(failedURL),
-                                            issue: unify.issues[failedURL] ?? "",
-                                            draggable: canDrag
-                                        )
-                                    }
-                                    if showsEnd { EndDropZone(unify: unify, beforeEndCard: false) }
-                                }
-                            } else {
-                                let displayedSelection = Array(unify.selection.enumerated()).filter {
-                                    !filteringOtherFolders || outsideSet.contains($0.element)
-                                }
-                                ForEach(displayedSelection, id: \.element) { index, url in
-                                    UnifyProvisionalTile(
-                                        workspace: workspace,
-                                        unify: unify,
-                                        url: url,
-                                        index: index,
-                                        isOutsideLibrary: outsideSet.contains(url),
-                                        draggable: canDrag
-                                    )
-                                }
-                                if showsEnd { EndDropZone(unify: unify, beforeEndCard: unify.options.endCard != nil) }
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 8)
-                    }
-                    .frame(height: 132)
-                    .scrollIndicators(.automatic)
-                    .opacity(unify.isStale ? 0.5 : 1)
-                    // Keep the selected segment in view as the draft plays or the slider moves.
-                    .onChange(of: unify.inspectedSegment) { _, index in
-                        guard let index, unify.prepared != nil else { return }
-                        withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo(index) }
-                    }
-                }
-            }
-        }
-        .padding(.top, 8)
-        .background(LuttyTheme.rail)
-        .onChange(of: outsideSet.isEmpty) { _, isEmpty in
-            if isEmpty, onlyOtherFolders.value {
-                onlyOtherFolders.value = false
-            }
-        }
+    private var failedURLs: [URL] {
+        unify.selection.filter { unify.issues[$0] != nil }
     }
 
-    private var draggable: Bool { unify.options.order == .given }
-    private var showsEndSlot: Bool { draggable && unify.selection.count > 1 }
+    private var hasAnyContent: Bool {
+        unify.isStale
+            || unify.activeOrientationMismatch != nil
+            || !failedURLs.isEmpty
+            || !(unify.plan?.warnings.isEmpty ?? true)
+    }
 
-    private func header(outsideCount: Int) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Text("Storyboard").font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
-                if let plan = unify.plan {
-                    Text(planSummary(plan)).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(1)
-                        .help(planSummary(plan))
-                }
-                if unify.isUpdating {
-                    HStack(spacing: 4) {
-                        ProgressView().controlSize(.mini)
-                        Text("Updating…")
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                    }
-                } else if unify.isStale {
+    var body: some View {
+        if hasAnyContent {
+            VStack(alignment: .leading, spacing: 5) {
+                if unify.isStale {
                     let reason = unify.statusError ?? "Planning failed."
                     HStack(spacing: 6) {
                         Label("Couldn't update: \(reason) Showing the previous version.", systemImage: "exclamationmark.triangle.fill")
@@ -856,139 +658,42 @@ private struct UnifyStoryboard: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .help("Couldn't update: \(reason) Showing the previous version.")
+                        Spacer(minLength: 4)
                         Button("Retry") { unify.retry() }
                             .buttonStyle(LuttyLinkButtonStyle())
-                            .help("Retry analysing files and rebuilding the storyboard.")
+                            .fixedSize()
+                            .help("Retry analysing files and rebuilding the reel.")
                     }
                 }
-                Spacer(minLength: 0)
-                if !unify.selection.isEmpty {
-                    orderMenu
-                    storyboardOptionsMenu
+
+                if let mismatch = unify.activeOrientationMismatch {
+                    orientationMismatchPill(mismatch)
                 }
-            }
-            if outsideCount > 0 {
-                let showingOnlyOther = onlyOtherFolders.value
-                HStack(spacing: 6) {
-                    Image(systemName: "folder.badge.questionmark")
+
+                if !failedURLs.isEmpty {
+                    failedFilesRow(failedURLs)
+                }
+
+                if let warnings = unify.plan?.warnings, let first = warnings.first {
+                    let summary = warnings.count > 1 ? "\(first) (+\(warnings.count - 1) more)" : first
+                    Label(summary, systemImage: "exclamationmark.triangle.fill")
                         .font(LuttyTheme.captionFont)
-                        .foregroundStyle(showingOnlyOther ? LuttyTheme.accent : LuttyTheme.secondary)
-                        .accessibilityHidden(true)
-                    Button(showingOnlyOther
-                           ? "Showing \(outsideCount) from other folders — Show All"
-                           : "\(outsideCount) from other folders — Show") {
-                        onlyOtherFolders.value.toggle()
-                    }
-                    .buttonStyle(LuttyLinkButtonStyle())
-                    .fixedSize()
-                    .optionTooltip(
-                        showingOnlyOther ? "Show All Shots" : "Filter to Other Folders",
-                        detail: showingOnlyOther
-                            ? "Show every shot in the storyboard again. Does not change the reel."
-                            : "Temporarily filter the storyboard to the \(UnifyFormat.count(outsideCount, "file")) from other folders. Does not change the reel or undo history."
-                    )
+                        .foregroundStyle(LuttyTheme.warning)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(warnings.joined(separator: "\n"))
                 }
             }
-            if let mismatch = unify.activeOrientationMismatch {
-                orientationMismatchPill(mismatch)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(LuttyTheme.rail)
+            .overlay(alignment: .top) {
+                LuttyDivider()
             }
-            if let warnings = unify.plan?.warnings, let first = warnings.first {
-                let summary = warnings.count > 1 ? "\(first) (+\(warnings.count - 1) more)" : first
-                Label(summary, systemImage: "exclamationmark.triangle.fill")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.warning)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(warnings.joined(separator: "\n"))
-            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("lutty.unify.statusStrip")
         }
-        .padding(.horizontal, 12)
-    }
-
-    private var orderMenu: some View {
-        Menu {
-            orderMenuItem(.given, title: "As Selected")
-            orderMenuItem(.date, title: "Capture Date")
-            orderMenuItem(.shuffle, title: "Shuffle")
-            Divider()
-            Button {
-                unify.options.order = .shuffle
-                unify.options.seed &+= 1
-            } label: {
-                Label("Shuffle Again", systemImage: "shuffle")
-            }
-        } label: {
-            PreviewTopStripMenuLabel(
-                title: "Order: \(orderTitle(unify.options.order))",
-                systemImage: "arrow.up.arrow.down"
-            )
-        }
-        .menuIndicator(.hidden)
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .fixedSize()
-        .help("Choose the order shots play in the reel. Dragging tiles works when set to As Selected.")
-        .accessibilityLabel("Order: \(orderTitle(unify.options.order))")
-    }
-
-    private func orderMenuItem(_ order: UnifyOptions.Order, title: String) -> some View {
-        Button {
-            unify.options.order = order
-        } label: {
-            if unify.options.order == order {
-                Label(title, systemImage: "checkmark")
-            } else {
-                Text(title)
-            }
-        }
-    }
-
-    private func orderTitle(_ order: UnifyOptions.Order) -> String {
-        switch order {
-        case .given: "As Selected"
-        case .date: "Capture Date"
-        case .shuffle: "Shuffle"
-        }
-    }
-
-    private var storyboardOptionsMenu: some View {
-        let warnings = unify.plan?.warnings ?? []
-        return Menu {
-            Button {
-                unify.showsDraft.toggle()
-            } label: {
-                if !unify.showsDraft {
-                    Label("Show Frame Preview", systemImage: "checkmark")
-                } else {
-                    Text("Show Frame Preview")
-                }
-            }
-            .disabled(!unify.draftIsCurrent)
-            if !warnings.isEmpty {
-                Divider()
-                Section("Warnings (\(warnings.count))") {
-                    ForEach(warnings, id: \.self) { warning in
-                        Text(warning)
-                    }
-                }
-            }
-            if !unify.issues.isEmpty {
-                Divider()
-                Button("Retry Failed Files") { unify.retry() }
-            }
-        } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-        }
-        .menuIndicator(.hidden)
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .fixedSize()
-        .help("Storyboard preview options, including toggling Show Frame Preview while a draft is ready.")
-        .accessibilityLabel("Storyboard Options")
     }
 
     private func orientationMismatchPill(_ mismatch: UnifyWorkspace.OrientationMismatch) -> some View {
@@ -1032,474 +737,43 @@ private struct UnifyStoryboard: View {
         }
     }
 
-    private func planSummary(_ plan: UnifyPlan) -> String {
-        let shots = UnifyFormat.shotCount(in: plan)
-        var parts = [UnifyFormat.count(shots, "shot"), UnifyFormat.duration(plan.duration),
-                     "\(plan.width)×\(plan.height)", "\(plan.fps) fps", plan.hasAudio ? "audio" : "silent"]
-        if let tempo = plan.tempo {
-            parts.append(String(format: "%.0f BPM", tempo) + (plan.beatSynced ? " · cuts on beats" : ""))
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    private func sourceURL(_ segment: UnifyPlan.Segment, _ prepared: UnifyWorkspace.Prepared) -> URL? {
-        segment.item.flatMap { prepared.keys.indices.contains($0) ? prepared.keys[$0].url : nil }
-    }
-}
-
-/// One planned storyboard tile: clean shot numbering (or explicit Title/End badge), crisp file title + timing,
-/// visible `×` remove affordance on hover/selection, and rich transition/grading details in the hover tooltip (UX-044).
-private struct UnifyStoryboardTile: View {
-    @ObservedObject var workspace: Workspace
-    @ObservedObject var unify: UnifyWorkspace
-    let segment: UnifyPlan.Segment
-    let prepared: UnifyWorkspace.Prepared
-    let shotNumber: Int?
-    let totalShots: Int
-    let isOutsideLibrary: Bool
-    let draggable: Bool
-    @StateObject private var hover = LuttyHoverBox()
-
-    private var url: URL? {
-        segment.item.flatMap { prepared.keys.indices.contains($0) ? prepared.keys[$0].url : nil }
-    }
-
-    private var selected: Bool { unify.inspectedSegment == segment.index }
-    private var issue: String? { url.flatMap { unify.issues[$0] } }
-
-    var body: some View {
-        if let url, let issue {
-            UnifyErrorTile(
-                workspace: workspace,
-                unify: unify,
-                url: url,
-                shotNumber: shotNumber,
-                isOutsideLibrary: isOutsideLibrary,
-                issue: issue,
-                draggable: draggable
-            )
-            .id(segment.index)
-        } else {
-            let aspect = Double(prepared.plan.width) / Double(max(1, prepared.plan.height))
-            let thumbWidth = max(56, 70 * aspect)
-            let cardWidth = max(thumbWidth, 102)
-            ZStack(alignment: .topTrailing) {
-                Button { unify.inspect(segment: segment.index) } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ZStack {
-                            Color.black
-                            if let thumbnail = unify.thumbnails[segment.index] {
-                                Image(decorative: thumbnail, scale: 1).resizable().scaledToFit()
-                            } else if let url, let poster = workspace.posters.images[url] {
-                                Image(decorative: poster, scale: 1).resizable().scaledToFit().opacity(0.5)
-                            } else {
-                                Image(systemName: symbol(segment.kind)).foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(width: thumbWidth, height: 70)
-                        .frame(maxWidth: .infinity)
-                        .background(Color.black)
-                        .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-                        .overlay(alignment: .topLeading) { badges }
-                        Text(primaryCaption)
-                            .font(LuttyTheme.captionFont.weight(.medium))
-                            .lineLimit(1)
-                        Text("\(UnifyFormat.duration(segment.start)) · \(UnifyFormat.seconds(segment.duration))")
-                            .font(LuttyTheme.captionFont.monospacedDigit())
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .lineLimit(1)
-                    }
-                    .frame(width: cardWidth, alignment: .leading)
-                    .padding(5)
-                    .background(selected ? Color.accentColor.opacity(0.19) : Color.primary.opacity(0.05),
-                                in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius).strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 1.5)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(accessibilityName)
-                .accessibilityValue(details.joined(separator: ". "))
-                .accessibilityHint(unify.showsDraft ? "Plays the draft from here." : "Shows this shot in the preview.")
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .help(tooltipText)
-
-                if let url, let shotNumber {
-                    Button {
-                        unify.remove(url)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(LuttyTheme.microFont.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 18, height: 18)
-                            .background(.black.opacity(hover.isHovered || selected ? 0.78 : 0.5), in: Circle())
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .opacity(hover.isHovered || selected ? 1 : 0.4)
-                    .padding(8)
-                    .optionTooltip("Remove Shot \(shotNumber)", detail: "Remove Shot \(shotNumber) from the reel (⌫). The file on disk is not deleted.")
-                    .accessibilityLabel("Remove Shot \(shotNumber) from Reel")
-                }
-            }
-            .onHover { hover.isHovered = $0 }
-            .id(segment.index)
-            .modifier(SourceReordering(url: url, unify: unify, enabled: draggable))
-        }
-    }
-
-    @ViewBuilder
-    private var badges: some View {
-        Group {
-            if let shotNumber {
-                Text("\(shotNumber)")
-                    .font(LuttyTheme.captionFont.weight(.bold).monospacedDigit())
-            } else if segment.kind == .title {
-                Text("Title")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-            } else if segment.kind == .end {
-                Text("End")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-            }
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 2)
-        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-        .padding(3)
-        .accessibilityHidden(true)
-    }
-
-    private var primaryCaption: String {
-        if let card = segment.card { return card.title }
-        if let url { return workspace.mediaTitle(url) }
-        return kindName(segment.kind).capitalized
-    }
-
-    private func kindName(_ kind: UnifyPlan.Segment.Kind) -> String {
-        switch kind {
-        case .title: "title card"
-        case .photo: "photo"
-        case .clip: "video"
-        case .end: "end card"
-        }
-    }
-
-    private var accessibilityName: String {
-        if let shotNumber {
-            return "Shot \(shotNumber) of \(totalShots), \(kindName(segment.kind)), \(primaryCaption)"
-        }
-        return "\(kindName(segment.kind).capitalized), \(primaryCaption)"
-    }
-
-    private var details: [String] {
-        var lines = ["Starts at \(UnifyFormat.duration(segment.start)), lasts \(UnifyFormat.seconds(segment.duration))"]
-        if segment.card == nil { lines.append("Grading: \(segment.lookTitle)") }
-        if segment.index > 0 {
-            lines.append(segment.transition == .cut ? "Cuts in"
-                         : "\(segment.transition.title) in over \(UnifyFormat.seconds(segment.transitionSeconds))")
-        }
-        if segment.comparison != nil { lines.append("Before / After wipe") }
-        if let beats = segment.beats { lines.append(UnifyFormat.count(beats, "beat")) }
-        return lines
-    }
-
-    private var tooltipText: String {
-        var heading = primaryCaption
-        if let shotNumber {
-            heading += " · Shot \(shotNumber) of \(totalShots)"
-        } else {
-            heading += " · \(segment.kind == .title ? "Title Card" : "End Card")"
-        }
-        var lines = [heading] + details
-        if let card = segment.card, let subtitle = card.subtitle { lines.insert(subtitle, at: 1) }
-        if let url, url.lastPathComponent != primaryCaption { lines.append(url.path) }
-        if isOutsideLibrary { lines.append("From another folder") }
-        if url != nil, !draggable { lines.append("Set Order to As Selected to drag") }
-        if let issue { lines.append(issue) }
-        return lines.joined(separator: "\n")
-    }
-
-    private func symbol(_ kind: UnifyPlan.Segment.Kind) -> String {
-        switch kind {
-        case .title: "textformat"
-        case .photo: "photo"
-        case .clip: "film"
-        case .end: "flag.checkered"
-        }
-    }
-}
-
-/// Isolated per-file read error card in the storyboard (`UX-292`): keeps healthy shots playable and exportable
-/// while offering inline Retry and Remove from Reel recovery directly on the failed card.
-private struct UnifyErrorTile: View {
-    @ObservedObject var workspace: Workspace
-    @ObservedObject var unify: UnifyWorkspace
-    let url: URL
-    let shotNumber: Int?
-    let isOutsideLibrary: Bool
-    let issue: String
-    let draggable: Bool
-
-    var body: some View {
-        let title = workspace.mediaTitle(url)
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 5) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.warning)
-                    .accessibilityHidden(true)
-                if let shotNumber {
-                    Text("\(shotNumber)")
-                        .font(LuttyTheme.captionFont.weight(.bold).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-                }
-                Text(title)
-                    .font(LuttyTheme.captionFont.weight(.medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 0)
-            }
-
-            Text("Can’t read this file. It may have moved or be offline")
+    private func failedFilesRow(_ urls: [URL]) -> some View {
+        let title = urls.count == 1
+            ? "Can’t read \(workspace.mediaTitle(urls[0])). It may have moved or be offline."
+            : "Can’t read \(urls.count) files in the reel. They may have moved or be offline."
+        let detail = urls.map { "\(workspace.mediaTitle($0)): \(unify.issues[$0] ?? "")" }.joined(separator: "\n")
+        return HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
                 .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 0)
-
-            HStack(spacing: 6) {
-                Button("Retry") {
-                    unify.retry(url)
-                }
-                .buttonStyle(LuttyButtonStyle(compact: true))
-                .font(LuttyTheme.captionFont.weight(.medium))
-                .optionTooltip("Retry", detail: "Read \(title) again and rebuild the storyboard.")
-
-                Button("Remove from Reel") {
-                    unify.remove(url)
-                }
-                .buttonStyle(LuttyButtonStyle(compact: true))
-                .font(LuttyTheme.captionFont.weight(.medium))
-                .optionTooltip("Remove from Reel", detail: "Remove \(title) from the reel. The file on disk is not deleted.")
+                .foregroundStyle(LuttyTheme.warning)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(detail)
+            Spacer(minLength: 4)
+            Button(urls.count == 1 ? "Retry" : "Retry Failed") {
+                unify.retry()
             }
+            .buttonStyle(LuttyButtonStyle(compact: true))
+            .font(LuttyTheme.captionFont.weight(.medium))
+            .optionTooltip("Retry Failed Files", detail: "Read the failed files again and rebuild the reel.")
+
+            Button(urls.count == 1 ? "Remove from Reel" : "Remove Failed") {
+                unify.remove(urls)
+            }
+            .buttonStyle(LuttyButtonStyle(compact: true))
+            .font(LuttyTheme.captionFont.weight(.medium))
+            .optionTooltip("Remove Failed from Reel", detail: "Remove unreadable files from the reel. Files on disk are not deleted.")
         }
-        .padding(8)
-        .frame(width: 196, height: 112, alignment: .leading)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
         .background(LuttyTheme.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
         .overlay {
             RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
                 .strokeBorder(LuttyTheme.warning.opacity(0.45), lineWidth: 1)
         }
-        .help("\(title)\n\(issue)\n\(url.path)")
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(title), can’t read this file. It may have moved or be offline")
-        .modifier(SourceReordering(url: url, unify: unify, enabled: draggable))
-    }
-}
-
-/// Provisional tile shown while sources are still being analysed into a full storyboard plan.
-private struct UnifyProvisionalTile: View {
-    @ObservedObject var workspace: Workspace
-    @ObservedObject var unify: UnifyWorkspace
-    let url: URL
-    let index: Int
-    let isOutsideLibrary: Bool
-    let draggable: Bool
-    @StateObject private var hover = LuttyHoverBox()
-
-    private var issue: String? { unify.issues[url] }
-
-    var body: some View {
-        let kind = GradeEngine.isVideo(url) ? "Video" : "Photo"
-        let shotNumber = index + 1
-        if let issue {
-            UnifyErrorTile(
-                workspace: workspace,
-                unify: unify,
-                url: url,
-                shotNumber: shotNumber,
-                isOutsideLibrary: isOutsideLibrary,
-                issue: issue,
-                draggable: draggable
-            )
-        } else {
-            ZStack(alignment: .topTrailing) {
-                VStack(alignment: .leading, spacing: 3) {
-                    ZStack {
-                        Color.black
-                        if let poster = workspace.posters.images[url] {
-                            Image(decorative: poster, scale: 1).resizable().scaledToFit()
-                        } else {
-                            Image(systemName: GradeEngine.isVideo(url) ? "film" : "photo").foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(width: 124, height: 70)
-                    .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-                    .overlay(alignment: .topLeading) {
-                        Text("\(shotNumber)")
-                            .font(LuttyTheme.captionFont.weight(.bold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-                            .padding(3)
-                    }
-                    Text(workspace.mediaTitle(url)).font(LuttyTheme.captionFont.weight(.medium)).lineLimit(1)
-                    Text(kind).font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-                .frame(width: 124, alignment: .leading)
-                .padding(5)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Shot \(shotNumber) of \(unify.selection.count), \(workspace.mediaTitle(url)), \(kind.lowercased())")
-                .help(tooltipText)
-
-                Button {
-                    unify.remove(url)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(LuttyTheme.microFont.weight(.bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 18, height: 18)
-                        .background(.black.opacity(hover.isHovered ? 0.78 : 0.5), in: Circle())
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .opacity(hover.isHovered ? 1 : 0.45)
-                .padding(8)
-                .optionTooltip("Remove Shot \(shotNumber)", detail: "Remove Shot \(shotNumber) from the reel. The file on disk is not deleted.")
-                .accessibilityLabel("Remove Shot \(shotNumber) from Reel")
-            }
-            .onHover { hover.isHovered = $0 }
-            .modifier(SourceReordering(url: url, unify: unify, enabled: draggable))
-            .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url, allowsUnregistered: true) }
-        }
-    }
-
-    private var tooltipText: String {
-        var lines = [url.path, "Shot \(index + 1) of \(unify.selection.count)"]
-        if !draggable { lines.append("Set Order to As Selected to drag") }
-        if let issue { lines.append(issue) }
-        return lines.joined(separator: "\n")
-    }
-}
-
-/// Only makes a tile draggable when `enabled` is true (`order == .given`), preventing false lift animations (UX-044).
-private struct ConditionalDraggable: ViewModifier {
-    let url: URL
-    let enabled: Bool
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.draggable(url.path) {
-                Label(url.lastPathComponent, systemImage: GradeEngine.isVideo(url) ? "film" : "photo")
-                    .padding(6)
-            }
-        } else {
-            content
-        }
-    }
-}
-
-/// Drag a storyboard source onto another to take its place; the menu and VoiceOver actions offer the same moves.
-private struct SourceReordering: ViewModifier {
-    let url: URL?
-    @ObservedObject var unify: UnifyWorkspace
-    let enabled: Bool
-    @StateObject private var dropTargeted = BoolBox(false)
-
-    func body(content: Content) -> some View {
-        if let url {
-            let first = unify.selection.first == url
-            let last = unify.selection.last == url
-            content
-                .overlay {
-                    if dropTargeted.value {
-                        RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius).fill(Color.accentColor.opacity(0.18))
-                            .overlay { RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius).strokeBorder(Color.accentColor, lineWidth: 2.5) }
-                            .allowsHitTesting(false)
-                    }
-                }
-                .modifier(ConditionalDraggable(url: url, enabled: enabled))
-                .dropDestination(for: String.self) { paths, _ in
-                    dropTargeted.value = false
-                    guard enabled, let path = paths.first,
-                          let dragged = unify.selection.first(where: { $0.path == path }) else { return false }
-                    unify.move(dragged, onto: url)
-                    return true
-                } isTargeted: { dropTargeted.value = enabled && $0 }
-                .contextMenu {
-                    Button("Move to Start") { unify.move(url, by: -unify.selection.count) }
-                        .disabled(!enabled || first)
-                    Button("Move Earlier") { unify.move(url, by: -1) }
-                        .disabled(!enabled || first)
-                    Button("Move Later") { unify.move(url, by: 1) }
-                        .disabled(!enabled || last)
-                    Button("Move to End") { unify.move(url, before: nil) }
-                        .disabled(!enabled || last)
-                    if !enabled {
-                        Button("Set Order to As Selected") { unify.options.order = .given }
-                    }
-                    Divider()
-                    if unify.issues[url] != nil {
-                        Button("Retry Reading File") { unify.retry(url) }
-                    }
-                    Button("Remove from Reel") { unify.remove(url) }
-                }
-                .accessibilityActions {
-                    if enabled, !first {
-                        Button("Move Earlier") { unify.move(url, by: -1) }
-                    }
-                    if enabled, !last {
-                        Button("Move Later") { unify.move(url, by: 1) }
-                    }
-                    if unify.issues[url] != nil {
-                        Button("Retry Reading File") { unify.retry(url) }
-                    }
-                    Button("Remove from Reel") { unify.remove(url) }
-                }
-        } else {
-            content
-        }
-    }
-}
-
-/// A slot after the last photo or clip: dropping a source here makes it play last, before any end card.
-private struct EndDropZone: View {
-    @ObservedObject var unify: UnifyWorkspace
-    let beforeEndCard: Bool
-    @StateObject private var dropTargeted = BoolBox(false)
-
-    var body: some View {
-        VStack(spacing: 4) {
-            Image(systemName: "arrow.right.to.line").font(LuttyTheme.bodyFont)
-            Text("Drop Here to Play Last").font(LuttyTheme.captionFont).multilineTextAlignment(.center)
-        }
-        .foregroundStyle(dropTargeted.value ? Color.accentColor : LuttyTheme.secondary)
-        .frame(width: 84, height: 104)
-        .background(dropTargeted.value ? Color.accentColor.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
-        .overlay {
-            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                .strokeBorder(dropTargeted.value ? Color.accentColor : LuttyTheme.secondary.opacity(0.5),
-                              style: StrokeStyle(lineWidth: dropTargeted.value ? 2.5 : 1, dash: dropTargeted.value ? [] : [4, 3]))
-        }
-        .dropDestination(for: String.self) { paths, _ in
-            dropTargeted.value = false
-            guard let path = paths.first, let dragged = unify.selection.first(where: { $0.path == path }) else { return false }
-            unify.move(dragged, before: nil)
-            return true
-        } isTargeted: { dropTargeted.value = $0 }
-        .help(beforeEndCard ? "Drop a photo or video here to play it last, just before the end card."
-              : "Drop a photo or video here to play it last.")
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("End of the storyboard")
-        .accessibilityHint("Drag a photo or video here to play it last. Each tile also has a Move to End action.")
     }
 }

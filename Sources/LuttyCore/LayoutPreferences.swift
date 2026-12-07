@@ -66,10 +66,10 @@ public enum PreviewArrangement: String, Codable, CaseIterable, Sendable {
 
 /// Which side of the window holds the Inspector and outer navigation rail (`UX-134`).
 ///
-/// - `.right` (default): `[ Preview + Tray ] | [ Inspector ] | [ Rail ]`
-/// - `.left`: `[ Rail ] | [ Inspector ] | [ Preview + Tray ]`
+/// - `.left` (default): `[ Rail ] | [ Inspector ] | [ Preview + Tray ]`
+/// - `.right`: `[ Preview + Tray ] | [ Inspector ] | [ Rail ]`
 public enum LayoutSide: String, Codable, CaseIterable, Sendable {
-    case right, left
+    case left, right
 }
 
 /// The nine points a preview overlay snaps to.
@@ -181,7 +181,7 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
                 overlays: [PreviewOverlay: PreviewOverlayPlacement] = Self.defaultOverlays,
                 safeZoneGuide: SafeZoneGuide = .off,
                 showReelGridCrop: Bool = true,
-                side: LayoutSide = .right,
+                side: LayoutSide = .left,
                 inspectorWidth: Double? = nil) {
         self.selector = selector
         self.gridFraction = gridFraction

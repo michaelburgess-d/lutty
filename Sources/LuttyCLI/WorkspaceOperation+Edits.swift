@@ -119,12 +119,17 @@ extension WorkspaceOperation {
             throw CLIError.usage("Choose one of --steps, --off or --on.")
         }
         func parseSteps(_ raw: String) throws -> [EnhanceStep] {
-            try raw.components(separatedBy: ",").map { token in
-                guard let step = EnhanceStep(rawValue: token.trimmingCharacters(in: .whitespaces)) else {
-                    throw CLIError.usage("Choose Enhance steps from colour, frame and audio.")
+            let tokens = raw.components(separatedBy: ",")
+            var parsed: [EnhanceStep] = []
+            for token in tokens {
+                guard let expanded = EnhanceStep.expandToken(token) else {
+                    throw CLIError.usage(
+                        "Choose Enhance steps from tone, whiteBalance, vibrance, clarity, level, audio, audioClean and stabilise."
+                    )
                 }
-                return step
+                parsed.append(contentsOf: expanded)
             }
+            return parsed
         }
         if let preference = command["off"] ?? command["on"] {
             guard !unedited else { throw CLIError.usage("--unedited applies to an Enhance run.") }
@@ -138,6 +143,8 @@ extension WorkspaceOperation {
     func runEnhance(_ files: [String], steps: [EnhanceStep], unedited: Bool, dryRun: Bool)
         async throws -> (Any, WorkspaceState?) {
         let analyzers = Enhance.Analyzers.live(engine: GradeEngine())
+        let styleAutoMethod = SettingsStore.shared.string(for: "editing.styleAuto.method")
+            .flatMap(StyleAutoMethod.init(rawValue:)) ?? .standard
         var rows: [[String: Any]] = []
         var revisions: [URL: UnifyFileFingerprint] = [:]
         for file in files {
@@ -159,7 +166,7 @@ extension WorkspaceOperation {
             if unedited, state.decisions[file] != nil || requested.isEmpty { continue }
             let original = state.decision(file)
             let grade = try original.grade(library: state.styleURLs)
-            let options = Enhance.Options(steps: requested, declined: record.declined)
+            let options = Enhance.Options(steps: requested, declined: record.declined, styleAutoMethod: styleAutoMethod)
             let result = try await Enhance.run(grade, source: source, options: options, analyzers: analyzers)
             if unedited {
                 record.markAttempted(result.outcomes.map(\.step), revision: revision)
@@ -169,14 +176,44 @@ extension WorkspaceOperation {
             var decision = original
             for outcome in result.outcomes where outcome.state == .applied {
                 switch outcome.step {
-                case .colour:
-                    decision.auto = result.after.autoMode.rawValue
-                case .frame:
+                case .tone:
+                    var picture = decision.picture ?? PictureAdjustments()
+                    picture.exposure = result.after.picture.exposure
+                    picture.brilliance = result.after.picture.brilliance
+                    picture.contrast = result.after.picture.contrast
+                    picture.highlights = result.after.picture.highlights
+                    picture.shadows = result.after.picture.shadows
+                    picture.blackPoint = result.after.picture.blackPoint
+                    decision.picture = picture.isIdentity ? nil : picture
+                case .whiteBalance:
+                    var picture = decision.picture ?? PictureAdjustments()
+                    picture.warmth = result.after.picture.warmth
+                    picture.tint = result.after.picture.tint
+                    decision.picture = picture.isIdentity ? nil : picture
+                case .vibrance:
+                    var picture = decision.picture ?? PictureAdjustments()
+                    picture.vibrance = result.after.picture.vibrance
+                    decision.picture = picture.isIdentity ? nil : picture
+                case .clarity:
+                    var picture = decision.picture ?? PictureAdjustments()
+                    picture.definition = result.after.picture.definition
+                    picture.sharpness = result.after.picture.sharpness
+                    decision.picture = picture.isIdentity ? nil : picture
+                case .level:
                     decision.crop = result.after.crop == .original ? "free" : result.after.crop.rawValue
                     decision.rectangle = result.after.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }
                     decision.geometry = result.after.geometry.isIdentity ? nil : result.after.geometry
                 case .audio:
-                    decision.audio = result.after.audio
+                    var audio = decision.audio ?? AudioEdits()
+                    audio.normalizeLoudness = result.after.audio.normalizeLoudness
+                    decision.audio = audio.isNeutral ? nil : audio
+                case .audioClean:
+                    var audio = decision.audio ?? AudioEdits()
+                    audio.noiseReduction = result.after.audio.noiseReduction
+                    audio.highPassHz = result.after.audio.highPassHz
+                    decision.audio = audio.isNeutral ? nil : audio
+                case .stabilise:
+                    decision.stabilisation = result.after.stabilisation.enabled ? result.after.stabilisation : nil
                 }
             }
             if !WorkspaceHistory.decisionsEqual(original, decision) {
@@ -206,21 +243,11 @@ extension WorkspaceOperation {
             let original = state.enhanceRecord(for: file)
             var record = original
             record.setDeclined(steps, to: disabled)
-            var decision = state.decision(file)
             if record != original {
                 next.setEnhanceRecord(record, for: file)
                 changed = true
             }
-            if steps.contains(.colour) {
-                let mode = disabled ? AutoMode.off : .auto
-                if decision.auto != mode.rawValue {
-                    decision.auto = mode.rawValue
-                    next.decisions[file] = decision
-                    changed = true
-                }
-            }
-            var declined = record.declined
-            if decision.auto == AutoMode.off.rawValue { declined.insert(.colour) }
+            let declined = record.declined
             rows.append(["file": file, "declined": EnhanceStep.allCases.filter(declined.contains).map(\.rawValue)])
         }
         return (["files": files, "dryRun": dryRun, "results": rows], changed && !dryRun ? next : nil)

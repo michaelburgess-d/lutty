@@ -4,26 +4,35 @@ import SwiftUI
 /// Responsive width tiers for `PreviewTray` (`UX-131`), measured against the preview tray's own width rather than
 /// the whole window so right-bias and left-bias layouts respond identically.
 enum PreviewTrayWidthTier: Equatable, Sendable {
-    /// `>= 760 pt`: full labels on all controls, Undo/Redo titles, full last-command read-out.
+    /// `>= 680 pt`: full labels on all controls, Undo/Redo titles, full Jobs note.
     case wide
-    /// `600–759 pt`: last-command read-out middle-truncates first; compact `Jobs` note.
+    /// `560–679 pt`: icon-only Undo/Redo and compact Jobs note; left toggles and Reset UI keep titles.
     case medium
-    /// `< 600 pt`: icon-only Undo/Redo (keeping tooltips & accessibility labels) and tighter spacing (`8 pt`).
+    /// `< 560 pt`: icon-only toggles (with distinct symbols), icon-only Undo/Redo, icon-only Reset UI, tighter spacing.
     case compact
 
     init(width: CGFloat) {
-        if width >= 760 {
+        if width >= 680 {
             self = .wide
-        } else if width >= 600 {
+        } else if width >= 590 {
             self = .medium
         } else {
             self = .compact
         }
     }
 
-    var showsUndoRedoTitles: Bool { self != .compact }
+    var showsUndoRedoTitles: Bool { self == .wide }
+    var showsToggleTitles: Bool { self != .compact }
+    var showsResetUITitle: Bool { self != .compact }
     var compactJobsNote: Bool { self != .wide }
-    var itemSpacing: CGFloat { self == .compact ? LuttyTheme.rowSpacing : LuttyTheme.controlSpacing }
+    var itemSpacing: CGFloat {
+        switch self {
+        case .wide: LuttyTheme.controlSpacing
+        case .medium: LuttyTheme.rowSpacing
+        case .compact: 6
+        }
+    }
+    var horizontalPadding: CGFloat { self == .compact ? 8 : LuttyTheme.controlSpacing }
 }
 
 /// The preview tray under the preview column (`UX-131`, `UX-021`, `OA-1`, `OA-2`, `OA-4`).
@@ -32,13 +41,12 @@ enum PreviewTrayWidthTier: Equatable, Sendable {
 /// and Inspector (`OA-4`), `PreviewTray` moves under Preview while its internal Left / Middle / Right order
 /// **never mirrors**:
 ///
-/// - **Left:** `Timeline` (`lutty.status.timeline`), `Media` (`lutty.status.media`, no file-count note), and while
-///   the Inspector is hidden (`OA-2`), `Show Inspector` (`lutty.status.inspector`).
-/// - **Middle:** Compact `Undo` (`lutty.status.undo`) + `Redo` (`lutty.status.redo`) + single-line live
-///   last-command read-out (`lutty.status.last-command`), plus condensed folded `Identity · Mode` / `Recovery`
-///   while the Inspector is hidden (`OA-2`, omitting `Version`).
-/// - **Right:** Fixed order `Reset UI · Jobs · History · Revert Edits` (`lutty.status.reset-ui`,
-///   `lutty.status.jobs`, `lutty.status.history`, `lutty.status.reset-edits`).
+/// - **Left:** `Inspector` (`lutty.status.inspector`, `Show Inspector` while hidden), `Timeline`
+///   (`lutty.status.timeline`), and `Media` (`lutty.status.media`, no file-count note).
+/// - **Middle:** Compact `Undo` (`lutty.status.undo`) + `Redo` (`lutty.status.redo`), plus condensed folded
+///   `Identity · Mode` / `Recovery` while the Inspector is hidden (`OA-2`, omitting `Version`).
+/// - **Right:** Fixed order `Reset UI · Jobs · History` (`lutty.status.reset-ui`, `lutty.status.jobs`,
+///   `lutty.status.history`).
 /// CLT-safe state holder for `PreviewTray`'s width tier (no `@State` SwiftUI macro).
 @MainActor
 private final class PreviewTrayWidthTierBox: ObservableObject {
@@ -49,13 +57,14 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
     let model: PreviewTrayModel
     /// Condensed info summary folded into the middle zone when `!model.inspectorShown` (`OA-2`).
     var foldedInfo: InfoAreaModel.FoldedSummary? = nil
+    /// Exact width allocated by the parent shell, avoiding a first-frame overflow before `GeometryReader` fires.
+    var availableWidth: CGFloat? = nil
     var onToggleTimeline: () -> Void = {}
     var onToggleMedia: () -> Void = {}
     var onShowInspector: () -> Void = {}
     var onUndo: () -> Void = {}
     var onRedo: () -> Void = {}
     var onResetUI: () -> Void = {}
-    var onRevertEdits: () -> Void = {}
     var onReturnToComposite: (() -> Void)? = nil
     var onDismissCompositeReturn: (() -> Void)? = nil
     var onTapRecording: (() -> Void)? = nil
@@ -65,18 +74,23 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
 
     @StateObject private var widthTierBox = PreviewTrayWidthTierBox()
 
-    private var widthTier: PreviewTrayWidthTier { widthTierBox.tier }
+    private var widthTier: PreviewTrayWidthTier {
+        if let availableWidth, availableWidth.isFinite, availableWidth > 0 {
+            return PreviewTrayWidthTier(width: availableWidth)
+        }
+        return widthTierBox.tier
+    }
 
     init(
         model: PreviewTrayModel,
         foldedInfo: InfoAreaModel.FoldedSummary? = nil,
+        availableWidth: CGFloat? = nil,
         onToggleTimeline: @escaping () -> Void = {},
         onToggleMedia: @escaping () -> Void = {},
         onShowInspector: @escaping () -> Void = {},
         onUndo: @escaping () -> Void = {},
         onRedo: @escaping () -> Void = {},
         onResetUI: @escaping () -> Void = {},
-        onRevertEdits: @escaping () -> Void = {},
         onReturnToComposite: (() -> Void)? = nil,
         onDismissCompositeReturn: (() -> Void)? = nil,
         onTapRecording: (() -> Void)? = nil,
@@ -86,13 +100,13 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
     ) {
         self.model = model
         self.foldedInfo = foldedInfo
+        self.availableWidth = availableWidth
         self.onToggleTimeline = onToggleTimeline
         self.onToggleMedia = onToggleMedia
         self.onShowInspector = onShowInspector
         self.onUndo = onUndo
         self.onRedo = onRedo
         self.onResetUI = onResetUI
-        self.onRevertEdits = onRevertEdits
         self.onReturnToComposite = onReturnToComposite
         self.onDismissCompositeReturn = onDismissCompositeReturn
         self.onTapRecording = onTapRecording
@@ -116,9 +130,9 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
         }
         .font(LuttyTheme.secondaryFont)
         .foregroundStyle(LuttyTheme.secondary)
-        .frame(maxWidth: .infinity, minHeight: 28)
-        .padding(.horizontal, LuttyTheme.controlSpacing)
+        .padding(.horizontal, widthTier.horizontalPadding)
         .padding(.vertical, 5)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 28)
         .background {
             GeometryReader { proxy in
                 Color.clear
@@ -149,24 +163,39 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
             return cleaned
         }
         if !model.inspectorShown, !toggles.contains(where: { $0.id == "inspector" }) {
-            toggles.append(.showInspector)
+            toggles.insert(.showInspector, at: 0)
         }
         return toggles
     }
 
+    private func symbol(for toggle: TrayToggleState, showsTitle: Bool) -> String {
+        if let explicit = toggle.symbol { return explicit }
+        if !showsTitle {
+            switch toggle.id {
+            case "inspector": return "sidebar.right"
+            case "timeline": return "timeline.selection"
+            case "media": return MediaSelector.symbol(.strip)
+            default: break
+            }
+        }
+        return toggle.shown ? "eye" : "eye.slash"
+    }
+
     private func leftZone(spacing: CGFloat) -> some View {
-        HStack(alignment: .center, spacing: spacing) {
+        let showsTitles = widthTier.showsToggleTitles
+        return HStack(alignment: .center, spacing: spacing) {
             ForEach(effectiveLeftToggles) { toggle in
-                let symbol = toggle.symbol ?? (toggle.shown ? "eye" : "eye.slash")
+                let resolvedSymbol = symbol(for: toggle, showsTitle: showsTitles)
                 let tooltip = toggle.tooltipTitle ?? ((toggle.shown ? "Hide " : "Show ") + toggle.title)
                 let detail = toggle.detail.isEmpty
                     ? ((toggle.shown ? "Hide " : "Show ") + toggle.title + ".")
                     : toggle.detail
-                let note = widthTier == .compact ? "" : toggle.note
+                let note = showsTitles ? toggle.note : ""
                 StatusItem(
                     id: toggle.id,
-                    symbol: symbol,
+                    symbol: resolvedSymbol,
                     title: toggle.title,
+                    showsTitle: showsTitles,
                     note: note,
                     active: toggle.shown,
                     enabled: toggle.enabled,
@@ -357,6 +386,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
                         id: "reset-ui",
                         symbol: "square.split.2x1",
                         title: "Reset UI",
+                        showsTitle: widthTier.showsResetUITitle,
                         tooltip: "Reset UI",
                         detail: model.resetUIDetail,
                         shortcut: .resetUI,
@@ -366,18 +396,6 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
                     jobsItem(widthTier)
                 case .history:
                     historyItem()
-                case .revertEdits:
-                    StatusItem(
-                        id: "reset-edits",
-                        symbol: "arrow.uturn.backward.circle",
-                        title: "Revert Edits",
-                        active: model.canRevertEdits,
-                        enabled: model.canRevertEdits,
-                        tooltip: "Revert Edits",
-                        detail: model.revertEditsDetail,
-                        shortcut: .resetEdits,
-                        action: onRevertEdits
-                    )
                 }
             }
         }
@@ -389,13 +407,13 @@ extension PreviewTray {
     init(
         model: PreviewTrayModel,
         foldedInfo: InfoAreaModel.FoldedSummary? = nil,
+        availableWidth: CGFloat? = nil,
         onToggleTimeline: @escaping () -> Void = {},
         onToggleMedia: @escaping () -> Void = {},
         onShowInspector: @escaping () -> Void = {},
         onUndo: @escaping () -> Void = {},
         onRedo: @escaping () -> Void = {},
         onResetUI: @escaping () -> Void = {},
-        onRevertEdits: @escaping () -> Void = {},
         onReturnToComposite: (() -> Void)? = nil,
         onDismissCompositeReturn: (() -> Void)? = nil,
         onTapRecording: (() -> Void)? = nil,
@@ -406,13 +424,13 @@ extension PreviewTray {
         self.init(
             model: model,
             foldedInfo: foldedInfo,
+            availableWidth: availableWidth,
             onToggleTimeline: onToggleTimeline,
             onToggleMedia: onToggleMedia,
             onShowInspector: onShowInspector,
             onUndo: onUndo,
             onRedo: onRedo,
             onResetUI: onResetUI,
-            onRevertEdits: onRevertEdits,
             onReturnToComposite: onReturnToComposite,
             onDismissCompositeReturn: onDismissCompositeReturn,
             onTapRecording: onTapRecording,

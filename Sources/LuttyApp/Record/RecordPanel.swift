@@ -65,7 +65,7 @@ struct RecordPanel: View {
                     }
                     .overlay { highlightOverlay("record.layout") }
 
-                if record.isLayoutStudioOpen {
+                if record.isLayoutStudioOpen || record.selectedStudioPartID != nil {
                     LuttyDisclosure("Layout Parts", id: "record.layoutParts", systemImage: "square.3.layers.3d",
                                     detail: "\(record.activeLayout.unifiedLayerOrder().count)") {
                         RecordLayoutPartsContent(studio: record.captureStudioAdapter())
@@ -75,6 +75,7 @@ struct RecordPanel: View {
                                  disabled: record.phase != .idle || !record.hasCustomizedActiveLayout) {
                         record.resetLayoutToTemplate()
                     }
+                    .overlay { highlightOverlay("record.layoutParts") }
 
                     let styleTargetID = record.selectedStudioPartID
                     LuttyDisclosure("Styles", id: "record.styles", systemImage: "paintbrush",
@@ -90,6 +91,7 @@ struct RecordPanel: View {
                             record.resetPartToTemplate(partID: styleTargetID)
                         }
                     }
+                    .overlay { highlightOverlay("record.styles") }
                 }
 
                 LuttyDisclosure("Background and Content", id: "record.attachments", systemImage: "photo.on.rectangle",

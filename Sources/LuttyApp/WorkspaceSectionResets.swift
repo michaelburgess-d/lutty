@@ -227,6 +227,7 @@ extension Workspace {
 
     var canResetCrop: Bool {
         guard selection != nil else { return false }
+        if layout.safeZoneGuide != .off { return true }
         if cropEditing {
             var fresh = currentDraftGrade()
             fresh.crop = .original
@@ -246,6 +247,9 @@ extension Workspace {
         geometryDragging = false
         sliderEditing(false)
         guard selection != nil, canResetCrop else { return }
+        if layout.safeZoneGuide != .off {
+            setSafeZoneGuide(.off)
+        }
         var settings = currentDraftGrade()
         settings.crop = .original
         settings.customCropRatio = nil
@@ -253,8 +257,19 @@ extension Workspace {
         if cropEditing {
             autoFrameUndo = nil
             autoFrameResult = nil
+            cropDragStart = nil
+            cropRegion.endInteraction()
+            cropRegion.autoFrameReason = nil
+            cropRegion.autoFrameHasPendingSuggestion = false
+            applyFramingMutation(settings, label: "Reset Crop")
+        } else {
+            let needsGradeReset = grade.crop != .original
+                || grade.customCropRatio != nil
+                || grade.cropRectangle != nil
+            if needsGradeReset {
+                applyFramingMutation(settings, label: "Reset Crop")
+            }
         }
-        applyFramingMutation(settings, label: "Reset Crop")
     }
 
     var canResetPerspectiveAndLens: Bool {

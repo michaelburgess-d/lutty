@@ -794,8 +794,11 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                 return
             }
             if let request = step.enhance {
+                let styleAutoMethod = SettingsStore.shared.string(for: "editing.styleAuto.method")
+                    .flatMap(StyleAutoMethod.init(rawValue:)) ?? .standard
                 let options = Enhance.Options(steps: request.steps, declined: enhanceDeclined,
-                                              automaticLoudnessTarget: request.automaticLoudnessTarget ?? .podcast)
+                                              automaticLoudnessTarget: request.automaticLoudnessTarget ?? .podcast,
+                                              styleAutoMethod: styleAutoMethod)
                 let analyzed = try await Enhance.run(state.grade, source: source, options: options,
                                                     analyzers: enhanceAnalyzers ?? .live(engine: state.engine()))
                 state.grade = analyzed.after
@@ -1277,7 +1280,16 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
                                                         debugDescription: "Unknown Enhance field \(unknown.stringValue)."))
             }
             let fields = try decoder.container(keyedBy: CodingKeys.self)
-            steps = try fields.decode([EnhanceStep].self, forKey: .steps)
+            let rawTokens = try fields.decode([String].self, forKey: .steps)
+            var expandedSteps: [EnhanceStep] = []
+            for token in rawTokens {
+                guard let expanded = EnhanceStep.expandToken(token) else {
+                    throw DecodingError.dataCorruptedError(forKey: .steps, in: fields,
+                                                           debugDescription: "Unknown Enhance step \(token).")
+                }
+                expandedSteps.append(contentsOf: expanded)
+            }
+            steps = expandedSteps
             automaticLoudnessTarget = fields.contains(.automaticLoudnessTarget)
                 ? try fields.decode(AudioEdits.LoudnessTarget.self, forKey: .automaticLoudnessTarget) : nil
         }
@@ -1538,13 +1550,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
     package func parameterSummary(availableStyleTitles: [String: String] = [:]) -> String {
         if let enhance {
-            let names = enhance.steps.map { step -> String in
-                switch step {
-                case .colour: "Colour"
-                case .frame: "Frame"
-                case .audio: "Audio"
-                }
-            }
+            let names = enhance.steps.map(\.title)
             return names.isEmpty ? "Enhance" : "Enhance: \(names.joined(separator: ", "))"
         }
         if let momentsAction {

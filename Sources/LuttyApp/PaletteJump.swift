@@ -87,7 +87,6 @@ extension PaletteDestination {
         case .definition, .noiseReduction, .sharpness, .vignette: "styles.controls.detail"
         case .folderEnhance, .folderAnalyze: "media.library.settings"
         case .mediaFilter: "media.search.moreFilters"
-        case .cropPresets: "picture.crop.allRatios"
         case .cropScale, .safeZoneGuide: "picture.crop.guides"
         case .lensCorrection: "picture.perspective.lens"
         case .audioEqualizer: "audio.equalizer.bands"

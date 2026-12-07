@@ -1759,4 +1759,152 @@ struct NLETimelineTests {
         #expect(rowByID["mid"] == 0)
         #expect(rowByID["earlyB"] == 1)
     }
+
+    // MARK: - UnifyNLEAdapter
+
+    @Test func unifyNLEAdapterProjectsCardsMediaTransitionsBeatGridAudioAndMusic() throws {
+        let photoURL = URL(fileURLWithPath: "/tmp/sunset.jpg")
+        let clipURL = URL(fileURLWithPath: "/tmp/waves.mov")
+        let soundtrackURL = URL(fileURLWithPath: "/tmp/groove.m4a")
+
+        let activity = UnifyActivity(
+            binSeconds: 0.25,
+            levels: [0.1, 0.3, 0.6, 0.8, 0.5, 0.2, 0.7, 0.9, 0.4, 0.3, 0.2, 0.1, 0.6, 0.5, 0.4, 0.2]
+        )
+        let items: [UnifyItem] = [
+            UnifyItem(url: photoURL, kind: .photo, width: 1920, height: 1080),
+            UnifyItem(url: clipURL, kind: .clip, width: 1920, height: 1080, duration: 4.0, fps: 30, hasAudio: true, activity: activity),
+        ]
+
+        var options = UnifyOptions(style: .cinematic)
+        options.title = UnifyCard(title: "Summer", seconds: 2.0)
+        options.endCard = UnifyCard(title: "Fin", seconds: 2.0)
+        options.beforeAfter = true
+        options.audio.soundtrack = soundtrackURL
+        options.audio.soundtrackVolume = 0.8
+        options.audio.duck = true
+        options.audio.fadeOutSeconds = 1.5
+
+        let soundtrack = UnifySoundtrack(duration: 4.0, tempo: 120, beats: [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5])
+        let plan = try Unify.plan(items: items, options: options, soundtrack: soundtrack)
+
+        let snapshot = UnifyNLEAdapter.project(
+            UnifyNLEInput(
+                plan: plan,
+                options: options,
+                items: items,
+                sourceURLs: [photoURL, clipURL],
+                sourceTitles: [photoURL: "Sunset", clipURL: "Waves"],
+                soundtrack: soundtrack,
+                playheadTime: 3.5,
+                selectedSegmentIndex: 1,
+                failedURLs: [photoURL]
+            )
+        )
+
+        #expect(snapshot.capabilities == .unifyReel)
+        #expect(abs(snapshot.totalDuration - plan.duration) < 1e-6)
+        #expect(snapshot.playheadTime == 3.5)
+        #expect(snapshot.frameRate == Double(plan.fps))
+        #expect(snapshot.lanes.map(\.kind) == [.video, .audio, .music])
+
+        // Beat grid loops soundtrack.beats across 0..<plan.duration.
+        let beatGrid = try #require(snapshot.beatGrid)
+        #expect(beatGrid.count > soundtrack.beats.count)
+        #expect(beatGrid.allSatisfy { $0 >= 0 && $0 <= plan.duration + 1e-6 })
+
+        // Video lane: Title (.chapterCard, locked, nil thumb/shotIndex), Photo (.still, unlocked, shot 1),
+        // Clip (.clip, unlocked, shot 2), End (.chapterCard, locked, nil thumb/shotIndex).
+        let videoLane = try #require(snapshot.lane(for: .video))
+        #expect(snapshot.videoItems.count == 4)
+        let titleItem = snapshot.videoItems[0]
+        let photoItem = snapshot.videoItems[1]
+        let clipItem = snapshot.videoItems[2]
+        let endItem = snapshot.videoItems[3]
+
+        #expect(titleItem.kind == .chapterCard && titleItem.isLocked && titleItem.thumbnailRequest == nil && titleItem.shotIndex == nil)
+        #expect(photoItem.kind == .still && !photoItem.isLocked && photoItem.isSelected && photoItem.shotIndex == 1)
+        #expect(photoItem.thumbnailRequest?.isStill == true && photoItem.thumbnailRequest?.sourceURL == photoURL)
+        #expect(photoItem.hasWarning)
+        #expect(photoItem.effects.contains { $0.category == .style })
+        #expect(photoItem.effects.contains { $0.category == .colour && $0.label == "Before / After" })
+
+        #expect(clipItem.kind == .clip && !clipItem.isLocked && !clipItem.isSelected && clipItem.shotIndex == 2)
+        #expect(clipItem.thumbnailRequest?.isStill == false && clipItem.thumbnailRequest?.sourceURL == clipURL)
+        #expect(endItem.kind == .chapterCard && endItem.isLocked && endItem.thumbnailRequest == nil && endItem.shotIndex == nil)
+        #expect(UnifyNLEAdapter.segmentIndex(fromItemID: photoItem.id) == 1)
+
+        // Transitions: 3 joins between 4 segments, Cinematic uses fadeBlack -> .dipToBlack, all editable.
+        #expect(videoLane.joins.count == 3)
+        #expect(videoLane.joins.allSatisfy { $0.isEditable })
+        #expect(videoLane.joins.contains { $0.kind == .dipToBlack })
+
+        // Audio lane: clip audio waveform sliced from item.activity.levels.
+        let audioLane = try #require(snapshot.lane(for: .audio))
+        let audioItems: [NLEAudioItem] = audioLane.items.compactMap {
+            if case let .audio(item) = $0 { return item }
+            return nil
+        }
+        #expect(audioItems.count == 1)
+        #expect(!audioItems[0].waveformSamples.isEmpty)
+        #expect(abs(audioItems[0].timeRange.start - clipItem.timeRange.start) < 1e-6)
+
+        // Music lane: full-reel soundtrack with ducking, fadeOut, and gain envelope.
+        let musicLane = try #require(snapshot.lane(for: .music))
+        if case let .audio(music)? = musicLane.items.first {
+            #expect(music.ducked)
+            #expect(abs(music.fadeOut - 1.5) < 1e-6)
+            #expect(music.gainEnvelope.count >= 4)
+            #expect(music.gainEnvelope.contains { $0.gainLinear < 0.5 })
+            #expect(music.gainEnvelope.last?.gainLinear == 0)
+        } else {
+            Issue.record("Expected music item")
+        }
+
+        // Snapshot Codable round-trip.
+        let encoded = try JSONEncoder().encode(snapshot)
+        let decoded = try JSONDecoder().decode(NLETimelineSnapshot.self, from: encoded)
+        #expect(decoded == snapshot)
+    }
+
+    @Test func unifyNLEAdapterMapsAllTransitionsOrderLockingAndBeatSyncCuts() throws {
+        let a = URL(fileURLWithPath: "/tmp/a.jpg")
+        let b = URL(fileURLWithPath: "/tmp/b.jpg")
+        let items = [
+            UnifyItem(url: a, kind: .photo, width: 1920, height: 1080),
+            UnifyItem(url: b, kind: .photo, width: 1920, height: 1080),
+        ]
+
+        let cases: [(UnifyTransition, NLETransitionItem.Kind)] = [
+            (.cut, .cut),
+            (.dissolve, .dissolve),
+            (.fadeBlack, .dipToBlack),
+            (.slide, .slide),
+            (.flash, .wipe),
+        ]
+        for (transition, expectedKind) in cases {
+            var options = UnifyOptions(style: .slideshow)
+            options.transition = transition
+            options.order = .shuffle
+            let plan = try Unify.plan(items: items, options: options)
+            let snap = UnifyNLEAdapter.project(UnifyNLEInput(plan: plan, options: options, items: items))
+            #expect(snap.lanes.map(\.kind) == [.video, .audio])
+            #expect(snap.beatGrid == nil)
+            #expect(snap.videoItems.allSatisfy { $0.isLocked })
+            #expect(snap.transitions.count == 1)
+            #expect(snap.transitions[0].kind == expectedKind)
+        }
+
+        // Beat Sync cuts map .cut -> .beatCut and emit beats badges.
+        var beatOptions = UnifyOptions(style: .beatSync)
+        beatOptions.audio.soundtrack = URL(fileURLWithPath: "/tmp/beats.m4a")
+        let soundtrack = UnifySoundtrack(duration: 8.0, tempo: 120, beats: stride(from: 0.0, to: 8.0, by: 0.5).map { $0 })
+        let beatPlan = try Unify.plan(items: items, options: beatOptions, soundtrack: soundtrack)
+        let beatSnap = UnifyNLEAdapter.project(
+            UnifyNLEInput(plan: beatPlan, options: beatOptions, items: items, soundtrack: soundtrack)
+        )
+        #expect(beatPlan.beatSynced)
+        #expect(beatSnap.transitions.first?.kind == .beatCut)
+        #expect(beatSnap.videoItems.first?.effects.contains { $0.shortCode == "BPM" } == true)
+    }
 }

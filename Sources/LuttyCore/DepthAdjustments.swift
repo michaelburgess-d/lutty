@@ -692,53 +692,22 @@ public final class DepthMap: @unchecked Sendable, Equatable {
         return min(1.0, max(0.0, top * (1.0 - ty) + bot * ty))
     }
 
-    /// Computes `[p05, p95]` range and automatic foreground focus depth using a center-biased Gaussian
-    /// plus local sharpness / depth-gradient salience weighting (Plan 11).
+    /// Computes `[p05, p95]` range and automatic foreground focus depth using a lower-frame-friendly
+    /// spatial prior, foreground-bounded depth decay, and local sharpness salience weighting (Plan 11).
     public static func computeStatistics(
         pixels: [UInt16],
         width: Int,
         height: Int,
         guideLuma: [UInt8]? = nil
     ) -> DepthMapStatistics {
-        let count = width * height
-        guard count > 0, pixels.count == count else {
+        guard width > 0, height > 0, pixels.count == width * height else {
             return DepthMapStatistics(p05: 0, p95: 1, autoForegroundFocus: 0.25)
         }
-        // Build 256-bin histogram for O(N) percentile calculation and salience-weighted focus peak.
+        let count = width * height
+        // Pass 1: 256-bin histogram for O(N) percentile calculation so we know [p05, p95] before salience scoring.
         var hist = [Int](repeating: 0, count: 256)
-        var salienceHist = [Double](repeating: 0, count: 64)
-        let hasGuide = guideLuma?.count == count
-        let invW = 1.0 / Double(max(1, width))
-        let invH = 1.0 / Double(max(1, height))
-        let inv65535 = 1.0 / 65535.0
-
-        for y in 0..<height {
-            let ny = (Double(y) + 0.5) * invH - 0.5
-            let gy = exp(-(ny * ny) / (2.0 * 0.28 * 0.28))
-            let row = y * width
-            for x in 0..<width {
-                let idx = row + x
-                let u16 = pixels[idx]
-                let bin256 = Int(u16 >> 8)
-                hist[bin256] += 1
-
-                let d = Double(u16) * inv65535
-                let nx = (Double(x) + 0.5) * invW - 0.5
-                let centerWeight = exp(-(nx * nx) / (2.0 * 0.28 * 0.28)) * gy
-                // Prefer foreground (smaller d) with smooth preference.
-                let nearBias = 0.35 + 0.65 * (1.0 - d)
-
-                var sharpnessWeight = 1.0
-                if hasGuide, let guide = guideLuma, x > 0, x + 1 < width, y > 0, y + 1 < height {
-                    let gx = abs(Int(guide[idx + 1]) - Int(guide[idx - 1]))
-                    let gyGrad = abs(Int(guide[idx + width]) - Int(guide[idx - width]))
-                    let grad = Double(gx + gyGrad) / 510.0
-                    sharpnessWeight = 0.5 + 1.5 * min(1.0, grad * 4.0)
-                }
-
-                let bin64 = min(63, Int(u16 >> 10))
-                salienceHist[bin64] += centerWeight * nearBias * sharpnessWeight
-            }
+        for u16 in pixels {
+            hist[Int(u16 >> 8)] += 1
         }
 
         func percentile(_ fraction: Double) -> Double {
@@ -755,20 +724,75 @@ public final class DepthMap: @unchecked Sendable, Equatable {
 
         let p05 = percentile(0.05)
         let p95 = percentile(0.95)
+        // Exclude far/sky depths above `foregroundMax` (and clamped far sky/ocean pixels u16 >= 62258, d >= 0.95)
+        // so sky-heavy scenes cannot pull autoForegroundFocus into the distant background.
+        let depthSpan = max(0.05, p95 - p05)
+        let foregroundMax = min(0.60, p05 + 0.50 * depthSpan)
+        let invForegroundMax = 1.0 / max(0.05, foregroundMax)
+        let excludeZeroOutliers = p05 > 0.02
 
-        // Smooth 3-tap salience histogram to avoid noisy single-bin peaks.
-        var bestBin = 16
-        var bestScore = -1.0
-        for b in 0..<64 {
-            let prev = b > 0 ? salienceHist[b - 1] : salienceHist[b]
-            let next = b < 63 ? salienceHist[b + 1] : salienceHist[b]
-            let smoothed = 0.25 * prev + 0.5 * salienceHist[b] + 0.25 * next
-            if smoothed > bestScore {
-                bestScore = smoothed
-                bestBin = b
+        // Pass 2: 64-bin foreground salience histogram.
+        var salienceHist = [Double](repeating: 0, count: 64)
+        let hasGuide = guideLuma?.count == count
+        let invW = 1.0 / Double(max(1, width))
+        let invH = 1.0 / Double(max(1, height))
+        let inv65535 = 1.0 / 65535.0
+        let farClampThreshold: UInt16 = 62258 // d >= 0.95
+
+        for y in 0..<height {
+            let ny = (Double(y) + 0.5) * invH - 0.5
+            // Wider, lower-frame-friendly vertical prior so lower-third foreground subjects aren't crushed vs upper sky.
+            let nyShifted = ny - 0.12
+            let gy = exp(-(nyShifted * nyShifted) / (2.0 * 0.45 * 0.45))
+            let row = y * width
+            for x in 0..<width {
+                let idx = row + x
+                let u16 = pixels[idx]
+                if u16 >= farClampThreshold { continue }
+                if excludeZeroOutliers && u16 == 0 { continue }
+
+                let d = Double(u16) * inv65535
+                if d >= foregroundMax { continue }
+
+                let nx = (Double(x) + 0.5) * invW - 0.5
+                let spatialWeight = exp(-(nx * nx) / (2.0 * 0.36 * 0.36)) * gy
+                // Smooth decay reaching 0 at foregroundMax.
+                let t = max(0.0, 1.0 - d * invForegroundMax)
+                let nearBias = pow(t, 1.5)
+
+                var sharpnessWeight = 1.0
+                if hasGuide, let guide = guideLuma, x > 0, x + 1 < width, y > 0, y + 1 < height {
+                    let gx = abs(Int(guide[idx + 1]) - Int(guide[idx - 1]))
+                    let gyGrad = abs(Int(guide[idx + width]) - Int(guide[idx - width]))
+                    let grad = Double(gx + gyGrad) / 510.0
+                    sharpnessWeight = 0.5 + 1.5 * min(1.0, grad * 4.0)
+                }
+
+                let bin64 = min(63, Int(u16 >> 10))
+                salienceHist[bin64] += spatialWeight * nearBias * sharpnessWeight
             }
         }
-        let autoFocus = min(1.0, max(0.0, (Double(bestBin) + 0.5) / 64.0))
+
+        let totalSalience = salienceHist.reduce(0.0, +)
+        let autoFocus: Double
+        if totalSalience <= 1e-12 {
+            autoFocus = min(0.45, max(0.0, p05 + 0.20 * (p95 - p05)))
+        } else {
+            // Smooth 3-tap salience histogram within the eligible foreground bin range to avoid noisy single-bin peaks.
+            let maxEligibleBin = min(63, max(0, Int((foregroundMax * 64.0).rounded(.down))))
+            var bestBin = 0
+            var bestScore = -1.0
+            for b in 0...maxEligibleBin {
+                let prev = b > 0 ? salienceHist[b - 1] : salienceHist[b]
+                let next = b < maxEligibleBin ? salienceHist[b + 1] : salienceHist[b]
+                let smoothed = 0.25 * prev + 0.5 * salienceHist[b] + 0.25 * next
+                if smoothed > bestScore {
+                    bestScore = smoothed
+                    bestBin = b
+                }
+            }
+            autoFocus = min(1.0, max(0.0, (Double(bestBin) + 0.5) / 64.0))
+        }
         return DepthMapStatistics(p05: p05, p95: p95, autoForegroundFocus: autoFocus)
     }
 }

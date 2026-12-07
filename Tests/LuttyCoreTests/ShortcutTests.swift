@@ -693,3 +693,30 @@ import Testing
     #expect(context.canPerformHeadlessShortcut(.openModels) == true)
     #expect(context.headlessPaletteUnavailableReason(for: .openModels) == nil)
 }
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyStoryboardSupportsFullTransportAndTimelineLanesShortcuts() {
+    let planned = ShortcutContext(page: "unify", unifyHasPlan: true, recordCompositeActive: false)
+    #expect(planned.activeTrayTransport == .storyboard)
+    #expect(planned.activeScopes().contains(.video))
+    #expect(planned.canPerformHeadlessShortcut(.toggleTimelineLanes))
+    #expect(planned.canPerformAppShortcut(.toggleTimelineLanes) == true)
+    #expect(planned.headlessPaletteUnavailableReason(for: .toggleTimelineLanes) == nil)
+
+    for action in ShortcutContext.orderedTransportActions {
+        #expect(planned.canPerformHeadlessShortcut(action), "Expected \(action.rawValue) available on planned Unify")
+        #expect(planned.canPerformAppShortcut(action) == nil, "Expected \(action.rawValue) deferred to live Unify check")
+    }
+    #expect(planned.headlessPaletteUnavailableReason(for: .playPause) == nil)
+    #expect(planned.headlessPaletteUnavailableReason(for: .stop) == nil)
+    // Non-transport clip editing actions remain disallowed on Unify.
+    #expect(!planned.canPerformHeadlessShortcut(.split))
+    #expect(planned.canPerformAppShortcut(.split) == false)
+
+    let empty = ShortcutContext(page: "unify", unifyHasPlan: false, recordCompositeActive: false)
+    #expect(empty.canPerformHeadlessShortcut(.toggleTimelineLanes))
+    #expect(empty.canPerformAppShortcut(.toggleTimelineLanes) == true)
+    for action in ShortcutContext.orderedTransportActions {
+        #expect(!empty.canPerformHeadlessShortcut(action))
+        #expect(empty.canPerformAppShortcut(action) == false)
+    }
+}

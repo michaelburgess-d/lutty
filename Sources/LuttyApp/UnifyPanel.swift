@@ -419,40 +419,12 @@ struct UnifyPanel: View {
                     unify.choose(style)
                     workspace.tutorials.perform(.reelStyle(style))
                 } icon: {
-                    Group {
-                        if let backdropThumb {
-                            Color.black.opacity(0.25)
-                                .frame(height: 34)
-                                .overlay {
-                                    Image(decorative: backdropThumb, scale: 1)
-                                        .resizable()
-                                        .scaledToFill()
-                                }
-                                .clipped()
-                                .overlay {
-                                    LinearGradient(
-                                        colors: [.black.opacity(0.15), .black.opacity(0.55)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                }
-                                .overlay(alignment: .topTrailing) {
-                                    Image(systemName: style.icon)
-                                        .font(LuttyTheme.captionFont.weight(.medium))
-                                        .foregroundStyle(selected ? LuttyTheme.accent : .white.opacity(0.9))
-                                        .padding(4)
-                                }
-                        } else {
-                            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                                .fill(selected ? LuttyTheme.accent.opacity(0.14) : LuttyTheme.primary.opacity(0.06))
-                                .frame(height: 34)
-                                .overlay {
-                                    Image(systemName: style.icon)
-                                        .font(LuttyTheme.sectionFont)
-                                        .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
-                                }
-                        }
-                    }
+                    UnifyTemplateArtwork(
+                        style: style,
+                        backdrop: backdropThumb,
+                        isSelected: selected
+                    )
+                    .frame(height: 54)
                     .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                 }
                 .onHover { hovering in

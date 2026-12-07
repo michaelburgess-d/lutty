@@ -437,10 +437,22 @@ public struct SettingDescriptor: Identifiable, Equatable, Sendable {
             }
             if let allowedValues {
                 let allowedSet = Set(allowedValues)
-                for item in trimmedItems where !allowedSet.contains(item) {
-                    throw LuttyError.message("Setting '\(key)' item '\(item)' is not allowed; valid items: \(allowedValues.joined(separator: ", ")).")
+                let isEnhanceStepList = key == "editing.enhance.stillSteps" || key == "editing.enhance.videoSteps"
+                var normalizedItems: [String] = []
+                normalizedItems.reserveCapacity(trimmedItems.count)
+                for item in trimmedItems {
+                    if allowedSet.contains(item) {
+                        normalizedItems.append(item)
+                    } else if isEnhanceStepList, let expanded = EnhanceStep.expandToken(item) {
+                        // Preserve legacy saved overrides/imports containing "colour" or "frame".
+                        for step in expanded where allowedSet.contains(step.rawValue) {
+                            normalizedItems.append(step.rawValue)
+                        }
+                    } else {
+                        throw LuttyError.message("Setting '\(key)' item '\(item)' is not allowed; valid items: \(allowedValues.joined(separator: ", ")).")
+                    }
                 }
-                let chosen = Set(trimmedItems)
+                let chosen = Set(normalizedItems)
                 let ordered = allowedValues.filter(chosen.contains)
                 guard ordered.count <= maxItems else {
                     throw LuttyError.message("Setting '\(key)' allows at most \(maxItems) items.")

@@ -142,14 +142,12 @@ struct TimelineEditor: View {
     }
 }
 
-/// Calm leading LHS timeline rail control (`A1-13`, `A1-19`): replaces the cramped 2×2 25×18 icon wall with
-/// a single clear **`Edit ▾`** menu button (`54 × 24`) holding Split, Delete Shot / Close Gap, Shot Speed,
-/// Freeze Frame, optional Moments / Text actions, Fit Timeline, Ripple Delete, and Magnetic Snapping while
-/// keeping keyboard shortcuts, undo/Automation, segment context menus, speed popover, and tutorial targets intact.
+/// Compact vertical 2×2 grid of `LuttyRailCell` (`26 × 24`) edit icons on the 58 pt LHS timeline rail:
+/// **Split** (`scissors`), **Delete** (`trash`), **Shot Speed / Freeze Length** (`gauge.with.dots.needle.50percent`
+/// / `snowflake`), and **Freeze Frame** (`snowflake`), preserving keyboard shortcuts, undo/Automation,
+/// speed popover, and tutorial targets.
 struct TimelineEditorLeadingControls: View {
     @ObservedObject var workspace: Workspace
-    @ObservedObject private var settings = LuttySettings.shared
-    @StateObject private var hover = LuttyHoverBox()
     var compact: Bool = false
     var showsMoments: Bool = false
     var hasOverlays: Bool = false
@@ -174,19 +172,12 @@ struct TimelineEditorLeadingControls: View {
 
     var body: some View {
         let segments = workspace.timelineSegments
-        let hasCuts = segments.count > 1
         let selected = segments.first { $0.id == workspace.selectedTimelineSegment }
         let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
         let canDelete = workspace.canDeleteTimelineSegment || (selected?.isGap == true)
         let freeze = workspace.selectedFreezeFrame
         let speedTarget = workspace.speedTarget
         let canOpenSpeed = speedTarget != nil || freeze != nil
-        let nleState = workspace.nleTimelineState
-        let canAddMoment = workspace.canAddMoment
-            && onAddMoment != nil
-            && workspace.duration > 0
-            && workspace.playhead >= 0
-            && workspace.playhead < workspace.duration
 
         let deleteTitle: String = if let selected {
             if selected.isFreeze {
@@ -200,142 +191,113 @@ struct TimelineEditorLeadingControls: View {
             "Delete Shot"
         }
 
+        let deleteDetail: String = if let selected {
+            if selected.isFreeze {
+                "Remove the selected freeze frame from the timeline."
+            } else if selected.isGap {
+                "Close the selected gap and pull following shots earlier."
+            } else if canDelete {
+                "Delete \(SingleClipShotNaming.shotTitle(for: selected, in: segments)) from the timeline."
+            } else {
+                "Split the clip before deleting a shot."
+            }
+        } else {
+            "Select a shot to delete it from the timeline."
+        }
+
         let speedTitle = freeze != nil ? "Freeze Length…" : "Shot Speed…"
+        let speedDetail = freeze != nil
+            ? "Adjust how long the selected freeze frame holds."
+            : (canOpenSpeed
+                ? "Adjust playback speed or add a speed ramp for the selected shot."
+                : "Select a shot to adjust its speed.")
         let isPopoverActive = workspace.showingSegmentSpeedPopover
 
-        ZStack {
-            Menu {
-                Button("Split at Playhead", systemImage: "scissors", action: workspace.splitTimeline)
-                    .menuShortcut(.split, in: settings.shortcuts)
-                    .disabled(!canSplit)
+        VStack(spacing: 2) {
+            HStack(spacing: 2) {
+                LuttyRailCell(
+                    title: "Split at Playhead",
+                    detail: canSplit
+                        ? "Add a cut at the current playhead frame."
+                        : "Move the playhead inside the clip to add a cut.",
+                    shortcut: .split,
+                    action: workspace.splitTimeline
+                ) {
+                    Image(systemName: "scissors")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                }
+                .disabled(!canSplit)
+                .accessibilityIdentifier("lutty.timeline.split")
+                .tutorialTarget(.split)
 
-                Button(role: selected?.isGap == true ? nil : .destructive) {
+                LuttyRailCell(
+                    title: deleteTitle,
+                    detail: deleteDetail,
+                    shortcut: .deleteSection,
+                    isDestructive: selected?.isGap != true
+                ) {
                     if let selected {
                         workspace.deleteTimelineShotWithConfirmation(selected.id)
                     }
                 } label: {
-                    Label(deleteTitle, systemImage: "trash")
-                }
-                .menuShortcut(.deleteSection, in: settings.shortcuts)
-                .disabled(!canDelete)
-
-                Button(speedTitle, systemImage: freeze != nil ? "snowflake" : "gauge.with.dots.needle.50percent") {
-                    DispatchQueue.main.async {
-                        workspace.showingSegmentSpeedPopover = true
-                    }
-                }
-                .menuShortcut(.openSegmentSpeed, in: settings.shortcuts)
-                .disabled(!canOpenSpeed)
-
-                Button("Insert Freeze Frame", systemImage: "snowflake") {
-                    workspace.insertFreezeFrame()
-                }
-                .menuShortcut(.freezeFrame, in: settings.shortcuts)
-                .disabled(!workspace.canInsertFreezeFrame)
-
-                if showsMoments || hasOverlays {
-                    Divider()
-                    if showsMoments {
-                        Button("Add Moment at Playhead", systemImage: "sparkles") {
-                            onAddMoment?()
-                        }
-                        .menuShortcut(.addMoment, in: settings.shortcuts)
-                        .disabled(!canAddMoment)
-                    }
-                    if hasOverlays {
-                        Button("Add Text at Playhead", systemImage: "text.badge.plus") {
-                            onAddText?()
-                        }
-                    }
-                }
-
-                Divider()
-
-                Button("Fit Timeline to View", systemImage: "arrow.up.left.and.arrow.down.right") {
-                    nleState.fitToView()
-                }
-                .disabled(workspace.duration <= 0 || nleState.isFitted)
-
-                if hasCuts {
-                    Button {
-                        workspace.rippleDelete.toggle()
-                    } label: {
-                        if workspace.rippleDelete {
-                            Label("Close Gap (Ripple)", systemImage: "checkmark")
-                        } else {
-                            Text("Close Gap (Ripple)")
-                        }
-                    }
-                }
-
-                Button {
-                    workspace.toggleTimelineSnapping()
-                } label: {
-                    if nleState.snappingEnabled {
-                        Label("Magnetic Snapping", systemImage: "checkmark")
-                    } else {
-                        Text("Magnetic Snapping")
-                    }
-                }
-                .disabled(!workspace.canUseNLETimelineControls)
-            } label: {
-                HStack(spacing: 3) {
-                    Text("Edit")
+                    Image(systemName: "trash")
                         .font(LuttyTheme.captionFont.weight(.medium))
-                        .foregroundStyle(isPopoverActive ? LuttyTheme.accent : LuttyTheme.primary)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(LuttyTheme.microFont.weight(.semibold))
-                        .foregroundStyle(isPopoverActive ? LuttyTheme.accent : LuttyTheme.secondary)
-                        .accessibilityHidden(true)
                 }
-                .frame(minWidth: 54, minHeight: 24)
-                .background {
-                    if isPopoverActive {
-                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                            .fill(LuttyTheme.accent.opacity(0.18))
-                    } else if hover.isHovered {
-                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                            .fill(LuttyTheme.raised.opacity(0.85))
+                .disabled(!canDelete)
+                .accessibilityIdentifier("lutty.timeline.delete")
+            }
+
+            HStack(spacing: 2) {
+                LuttyRailCell(
+                    title: speedTitle,
+                    detail: speedDetail,
+                    shortcut: .openSegmentSpeed,
+                    active: isPopoverActive
+                ) {
+                    workspace.showingSegmentSpeedPopover = true
+                } label: {
+                    Image(systemName: freeze != nil ? "snowflake" : "gauge.with.dots.needle.50percent")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                }
+                .disabled(!canOpenSpeed)
+                .accessibilityIdentifier("lutty.timeline.speed")
+                .tutorialTarget(.speed)
+                .popover(isPresented: $workspace.showingSegmentSpeedPopover, arrowEdge: .top) {
+                    if let freeze = workspace.selectedFreezeFrame {
+                        FreezeFramePopover(workspace: workspace, segment: freeze)
+                    } else if let target = workspace.speedTarget {
+                        SegmentSpeedPopover(workspace: workspace, segment: target)
                     }
                 }
-                .contentShape(Rectangle())
-            }
-            .menuIndicator(.hidden)
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .fixedSize()
-            .onHover { hover.isHovered = $0 }
-            .accessibilityLabel("Timeline Edit")
-            .accessibilityIdentifier("lutty.timeline.editMenu")
-            .optionTooltip(
-                "Timeline Edit",
-                detail: "Split at playhead (B), delete shot, shot speed, freeze frame, fit timeline, and snapping."
-            )
-            .background {
-                Color.clear.tutorialTarget(.split)
-                Color.clear.tutorialTarget(.speed)
-                Color.clear.tutorialTarget(.freeze)
+
+                LuttyRailCell(
+                    title: "Insert Freeze Frame",
+                    detail: workspace.freezeUnavailableReason ?? "Hold the current frame at the playhead.",
+                    shortcut: .freezeFrame
+                ) {
+                    workspace.insertFreezeFrame()
+                } label: {
+                    Image(systemName: "snowflake")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                }
+                .disabled(!workspace.canInsertFreezeFrame)
+                .accessibilityIdentifier("lutty.timeline.freeze")
+                .tutorialTarget(.freeze)
             }
         }
-        .popover(isPresented: $workspace.showingSegmentSpeedPopover, arrowEdge: .top) {
-            if let freeze = workspace.selectedFreezeFrame {
-                FreezeFramePopover(workspace: workspace, segment: freeze)
-            } else if let target = workspace.speedTarget {
-                SegmentSpeedPopover(workspace: workspace, segment: target)
-            }
-        }
+        .frame(width: 54, height: 50)
     }
 }
 
-/// Trailing timeline controls: High-FPS Conform chip (when eligible) and the pruned **Timeline** `⋯` menu (`UX-088`).
+/// Trailing timeline configuration menu popup (`gearshape`): **Fit Timeline to View**, **Magnetic Snapping**,
+/// **Close Gap (Ripple)**, **High-FPS Conform**, and **Reset Cuts**. (`Detect Shots` and `Find Moments` live
+/// directly in `StagePreviewTopStrip`.)
 struct TimelineEditorTrailingControls: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var nleState: NLETimelineViewState
     var compact: Bool = false
 
     var body: some View {
-        let suggestions = workspace.visibleShotSuggestions
         let cutCount = max(0, workspace.timelineSegments.filter { !$0.isGap && !$0.isFreeze }.count - 1)
         let hasEdits = workspace.grade.timeline.hasEdits
         let hasCuts = workspace.timelineSegments.count > 1
@@ -351,20 +313,41 @@ struct TimelineEditorTrailingControls: View {
                 HighFPSConformChip(workspace: workspace)
             }
             LuttyIconMenu(
-                title: "Timeline",
-                systemImage: "ellipsis.circle",
-                detail: "More Timeline Actions: detect shots, find moments and reset cuts."
+                title: "Timeline Settings",
+                systemImage: "gearshape",
+                detail: "Fit timeline to view, magnetic snapping, ripple close gap, frame rate conform, and reset cuts."
             ) {
-                ShotSuggestionMenuItems(workspace: workspace, suggestions: suggestions)
-                Button("Find Moments…") {
-                    workspace.findMomentsForCurrent()
+                Button("Fit Timeline to View", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    nleState.fitToView()
                 }
-                .disabled(!workspace.isVideo || workspace.selection == nil)
-                .help(workspace.isVideo ? "Find standout moments in this video." : "Moments are available for videos.")
-                Button(resetTitle, action: workspace.resetTimeline)
-                    .disabled(!hasEdits)
-                if compact && workspace.isHighFPSConformEligible {
-                    Divider()
+                .disabled(workspace.duration <= 0 || nleState.isFitted)
+
+                Button {
+                    workspace.toggleTimelineSnapping()
+                } label: {
+                    if nleState.snappingEnabled {
+                        Label("Magnetic Snapping", systemImage: "checkmark")
+                    } else {
+                        Text("Magnetic Snapping")
+                    }
+                }
+                .disabled(!workspace.canUseNLETimelineControls)
+
+                Divider()
+
+                if hasCuts {
+                    Button {
+                        workspace.rippleDelete.toggle()
+                    } label: {
+                        if workspace.rippleDelete {
+                            Label("Close Gap (Ripple)", systemImage: "checkmark")
+                        } else {
+                            Text("Close Gap (Ripple)")
+                        }
+                    }
+                }
+
+                if workspace.isHighFPSConformEligible {
                     let sourceInt = Int(workspace.nativeSourceFPS.rounded())
                     let current = workspace.grade.timeline.conformedFrameRate
                     let targets = HighFPSConform.targets(
@@ -395,29 +378,11 @@ struct TimelineEditorTrailingControls: View {
                         }
                     }
                 }
-                Divider()
-                if hasCuts {
-                    Button {
-                        workspace.rippleDelete.toggle()
-                    } label: {
-                        if workspace.rippleDelete {
-                            Label("Close Gap (Ripple)", systemImage: "checkmark")
-                        } else {
-                            Text("Close Gap (Ripple)")
-                        }
-                    }
-                }
-                Button {
-                    workspace.toggleTimelineSnapping()
-                } label: {
-                    if nleState.snappingEnabled {
-                        Label("Magnetic Snapping", systemImage: "checkmark")
-                    } else {
-                        Text("Magnetic Snapping")
-                    }
-                }
-                .disabled(!workspace.canUseNLETimelineControls)
+
+                Button(resetTitle, action: workspace.resetTimeline)
+                    .disabled(!hasEdits)
             }
+            .accessibilityIdentifier("lutty.timeline.configMenu")
         }
     }
 }

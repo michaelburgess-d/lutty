@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import LuttyCore
 
@@ -8,6 +9,30 @@ struct EnhanceTests {
     private static let clip = URL(fileURLWithPath: "/clip.mov")
     private static let crop = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
 
+    private static func sampleEstimate(method: StyleAutoMethod = .standard) -> StyleAutoEstimate {
+        var adjustments = PictureAdjustments()
+        adjustments.exposure = 0.35
+        adjustments.contrast = 0.12
+        adjustments.shadows = 0.18
+        adjustments.warmth = -0.14
+        adjustments.tint = 0.05
+        adjustments.vibrance = 0.16
+        var measurement = StyleAutoEstimate.Measurement()
+        measurement.sampleCount = 4096
+        measurement.darkest = 0.12
+        measurement.shadows = 0.22
+        measurement.midtones = 0.44
+        measurement.brightest = 0.72
+        measurement.clipped = 0.01
+        return StyleAutoEstimate(
+            method: method,
+            controls: method.controls,
+            adjustments: adjustments,
+            notes: [],
+            measurement: measurement
+        )
+    }
+
     private static func level(_ grade: Grade) -> FrameAdvice {
         var geometry = grade.geometry
         geometry.straighten = -1.8
@@ -16,27 +41,71 @@ struct EnhanceTests {
     }
 
     private static let unused = Enhance.Analyzers(
+        estimateStyleControls: { _, _, method in
+            Issue.record("Style control analysis should have been skipped")
+            return StyleAutoEstimate(method: method, controls: method.controls, adjustments: PictureAdjustments(),
+                                     notes: [], measurement: .init())
+        },
         frameAdvice: { _, _, _ in
-            Issue.record("Frame analysis should have been skipped")
+            Issue.record("Horizon level analysis should have been skipped")
             return FrameAdvice(suggestion: nil, summary: "")
         },
         measureLoudness: { _, _, _ in
-            Issue.record("Audio analysis should have been skipped")
+            Issue.record("Audio loudness analysis should have been skipped")
             return .noAudio
+        },
+        hasAudioTrack: { _, _ in
+            Issue.record("Audio track probe should have been skipped")
+            return false
         }
     )
 
-    @Test func combinesSelectedStepsInOrderAndPreservesOtherEdits() async throws {
+    @Test func allStepsOwnStrictlyDisjointFields() {
+        var seen: Set<String> = []
+        for step in EnhanceStep.allCases {
+            let fields = step.ownedFieldNames
+            #expect(!fields.isEmpty, "Step \(step.rawValue) must own at least one field")
+            for field in fields {
+                #expect(seen.insert(field).inserted, "Field \(field) owned by multiple Enhance steps")
+            }
+        }
+    }
+
+    @Test func expandsCanonicalAndLegacyTokens() {
+        #expect(EnhanceStep.expandToken("colour") == [.tone, .whiteBalance, .vibrance])
+        #expect(EnhanceStep.expandToken("color") == [.tone, .whiteBalance, .vibrance])
+        #expect(EnhanceStep.expandToken("frame") == [.level])
+        #expect(EnhanceStep.expandToken("tone") == [.tone])
+        #expect(EnhanceStep.expandToken("whiteBalance") == [.whiteBalance])
+        #expect(EnhanceStep.expandToken("vibrance") == [.vibrance])
+        #expect(EnhanceStep.expandToken("clarity") == [.clarity])
+        #expect(EnhanceStep.expandToken("level") == [.level])
+        #expect(EnhanceStep.expandToken("audio") == [.audio])
+        #expect(EnhanceStep.expandToken("audioClean") == [.audioClean])
+        #expect(EnhanceStep.expandToken("stabilise") == [.stabilise])
+        #expect(EnhanceStep.expandToken("stabilize") == [.stabilise])
+        #expect(EnhanceStep.expandToken("unknown") == nil)
+        #expect(EnhanceStep.expandToken("") == nil)
+    }
+
+    @Test func combinesAllDisjointStepsInOrderWithSingleStyleEstimatePass() async throws {
         var grade = Grade()
         grade.crop = .custom
         grade.customCropRatio = 16.0 / 9
         grade.cropVariants = ["1:1": Self.crop]
         grade.geometry.flipHorizontal = true
-        grade.picture.sharpness = 0.2
+        grade.picture.vignette = 0.25
         grade.audio.bassDB = 2
         try #require(grade.timeline.split(at: 1, sourceDuration: 3) != nil)
         let timeline = grade.timeline
+        let styleCalls = OSAllocatedUnfairLock(initialState: 0)
         let analyzers = Enhance.Analyzers(
+            estimateStyleControls: { source, _, method in
+                styleCalls.withLock { $0 += 1 }
+                #expect(source == Self.clip)
+                #expect(method == .balanced)
+                return Self.sampleEstimate(method: method)
+            },
             frameAdvice: { source, input, mode in
                 #expect(source == Self.clip)
                 #expect(mode == .level)
@@ -50,54 +119,75 @@ struct EnhanceTests {
                 #expect(edits.normalizeLoudness)
                 #expect(edits.bassDB == 2)
                 return .measured(-24)
+            },
+            hasAudioTrack: { source, input in
+                #expect(source == Self.clip)
+                #expect(input == timeline)
+                return true
             }
         )
-        let options = Enhance.Options(steps: [.audio, .frame, .colour, .frame], automaticLoudnessTarget: .social)
+        let options = Enhance.Options(
+            steps: [.stabilise, .audio, .level, .tone, .clarity, .vibrance, .whiteBalance, .audioClean, .level],
+            automaticLoudnessTarget: .social
+        )
         let result = try await Enhance.run(grade, source: Self.clip, options: options, analyzers: analyzers)
 
-        #expect(result.outcomes.map(\.step) == [.colour, .frame, .audio])
-        #expect(result.outcomes.map(\.state) == [.applied, .applied, .applied])
-        #expect(result.outcomes.map(\.changed) == [["autoMode"], ["geometry.straighten", "cropRectangle"],
-                                                   ["audio.normalizeLoudness"]])
-        #expect(result.outcomes[1].frameMode == .level)
-        #expect(result.before.autoMode == .folderDefault)
-        #expect(result.before.cropRectangle == nil)
-        #expect(!result.before.audio.normalizeLoudness)
-        #expect(result.after.autoMode == .auto)
-        #expect(result.after.cropRectangle == Self.crop)
+        // StyleControlsAuto must run ONCE across tone, whiteBalance, vibrance and clarity.
+        #expect(styleCalls.withLock { $0 } == 1)
+        #expect(result.outcomes.map(\.step) == EnhanceStep.allCases)
+        #expect(result.outcomes.map(\.state) == Array(repeating: EnhanceOutcome.State.applied, count: EnhanceStep.allCases.count))
+        #expect(result.outcomes.first(where: { $0.step == .level })?.frameMode == .level)
+
+        // Verify every step's disjoint changed fields and preserved unrelated edits.
+        #expect(result.after.picture.exposure == 0.35)
+        #expect(result.after.picture.contrast == 0.12)
+        #expect(result.after.picture.shadows == 0.18)
+        #expect(result.after.picture.warmth == -0.14)
+        #expect(result.after.picture.tint == 0.05)
+        #expect(result.after.picture.vibrance == 0.16)
+        #expect(result.after.picture.definition > 0 && result.after.picture.definition <= 0.22)
+        #expect(result.after.picture.sharpness > 0 && result.after.picture.sharpness <= 0.16)
+        #expect(result.after.picture.vignette == 0.25)
         #expect(result.after.geometry.straighten == -1.8)
         #expect(result.after.geometry.flipHorizontal)
+        #expect(result.after.cropRectangle == Self.crop)
         #expect(result.after.crop == grade.crop)
         #expect(result.after.customCropRatio == grade.customCropRatio)
         #expect(result.after.cropVariants == grade.cropVariants)
         #expect(result.after.timeline == timeline)
-        #expect(result.after.picture == grade.picture)
-        var expectedAudio = grade.audio
-        expectedAudio.normalizeLoudness = true
-        #expect(result.after.audio == expectedAudio)
+        #expect(result.after.audio.normalizeLoudness)
+        #expect(result.after.audio.noiseReduction == Enhance.defaultAudioCleanNoiseReduction)
+        #expect(result.after.audio.highPassHz == AudioEdits.defaultHighPassHz)
+        #expect(result.after.audio.bassDB == 2)
+        #expect(result.after.stabilisation.enabled)
+        #expect(result.after.stabilisation.mode == .smooth)
+        #expect(result.after.stabilisation.strength == StabilisationSettings.defaultStrength)
 
         let captured = try AutomationStep.capture(before: grade, after: result.after, title: "Enhance")
         let step = try #require(captured)
         let workflow = AutomationWorkflow(name: "Enhance clip", steps: [step])
         let replayed = try workflow.prepared(availableStyles: [:]).apply(to: grade, isVideo: true)
-        #expect(workflow.version == 1)
-        #expect(replayed.autoMode == result.after.autoMode)
+        #expect(replayed.picture == result.after.picture)
         #expect(replayed.geometry == result.after.geometry)
         #expect(replayed.cropRectangle == result.after.cropRectangle)
         #expect(replayed.audio == result.after.audio)
+        #expect(replayed.stabilisation == result.after.stabilisation)
     }
 
     @Test func passesThroughNoSuggestionAndUsesExplicitTargetWithInclusiveDeadband() async throws {
         var grade = Grade()
         grade.audio.loudnessTarget = .broadcast
         let analyzers = Enhance.Analyzers(
-            frameAdvice: { _, _, _ in FrameAdvice(suggestion: nil, summary: "Already level.") },
+            frameAdvice: { _, _, mode in
+                #expect(mode == .level)
+                return FrameAdvice(suggestion: nil, summary: "Already level.")
+            },
             measureLoudness: { _, _, edits in
                 #expect(edits.resolvedLoudnessTarget == .broadcast)
                 return .measured(-24)
             }
         )
-        let options = Enhance.Options(steps: [.frame, .audio], automaticLoudnessTarget: .social)
+        let options = Enhance.Options(steps: [.level, .audio], automaticLoudnessTarget: .social)
         let result = try await Enhance.run(grade, source: Self.clip, options: options, analyzers: analyzers)
         #expect(result.outcomes.map(\.state) == [.ok, .ok])
         #expect(result.outcomes.allSatisfy { $0.changed.isEmpty })
@@ -106,28 +196,17 @@ struct EnhanceTests {
         #expect(result.after.audio == grade.audio)
     }
 
-    @Test func preservesExplicitOffAndHandCropAndHonorsDeclines() async throws {
-        var grade = Grade()
-        grade.autoMode = .off
-        grade.cropRectangle = Self.crop
-        let options = Enhance.Options(declined: [.audio])
-        let result = try await Enhance.run(grade, source: Self.clip, options: options, analyzers: Self.unused)
-        #expect(result.outcomes.map(\.state) == [.off, .ok, .off])
-        #expect(result.after.autoMode == .off)
-        #expect(result.after.cropRectangle == Self.crop)
-        #expect(!result.after.audio.normalizeLoudness)
-        #expect(Enhance.status(for: grade, source: Self.clip, options: options).map(\.state) == [.off, .ok, .off])
+    @Test func honorsDefaultsAndOptInSteps() {
+        #expect(EnhanceStep.defaultStillSteps == [.tone, .whiteBalance, .vibrance])
+        #expect(EnhanceStep.defaultVideoSteps == [.tone, .whiteBalance, .vibrance, .audio])
+        #expect(EnhanceStep.defaultSteps == [.tone, .whiteBalance, .vibrance, .audio])
     }
 
-    /// Level & Frame straightens and crops, so it runs only when the user ticks it.
-    @Test func framingIsOptIn() {
-        #expect(EnhanceStep.defaultSteps == [.colour, .audio])
-    }
-
-    @Test func savedDeclinesDoNotOverrideManualEdits() throws {
+    @Test func savedDeclinesWorkForEveryStepDecodeLegacyAliasesAndPreserveUnknownTokens() throws {
         let legacy = Data(#"{"off":["audio","frame","future-step"]}"#.utf8)
         var record = try JSONDecoder().decode(EnhanceRecord.self, from: legacy)
-        let options = Enhance.Options(steps: [.frame, .audio], declined: record.declined)
+        #expect(record.declined == [.level, .audio])
+        let options = Enhance.Options(steps: [.level, .audio], declined: record.declined)
         #expect(Enhance.status(for: Grade(), source: Self.clip, options: options).map(\.state) == [.off, .off])
 
         var grade = Grade()
@@ -135,60 +214,92 @@ struct EnhanceTests {
         grade.audio.normalizeLoudness = true
         #expect(Enhance.status(for: grade, source: Self.clip, options: options).map(\.state) == [.ok, .ok])
 
-        record.setDeclined([.audio, .frame, .colour], to: false)
+        // Declining any step (including tone, whiteBalance, vibrance, clarity, audioClean, stabilise) persists.
+        record.setDeclined([.tone, .clarity, .stabilise], to: true)
+        #expect(record.declined.contains(.tone))
+        #expect(record.declined.contains(.clarity))
+        #expect(record.declined.contains(.stabilise))
+
+        record.setDeclined(Set(EnhanceStep.allCases), to: false)
         #expect(record.declined.isEmpty)
         let encoded = try JSONEncoder().encode(record)
         #expect(String(decoding: encoded, as: UTF8.self) == #"{"off":["future-step"]}"#)
         #expect(try JSONDecoder().decode(EnhanceRecord.self, from: Data("{}".utf8)).isEmpty)
     }
 
-    @Test func preservesFolderAutoAndExplicitOnModes() async throws {
-        let options = Enhance.Options(steps: [.colour])
-        let raw = URL(fileURLWithPath: "/photo.ARW")
-        let inheritedRaw = try await Enhance.run(Grade(), source: raw, options: options, analyzers: Self.unused)
-        #expect(inheritedRaw.after.autoMode == .folderDefault)
-        #expect(inheritedRaw.outcomes.first?.state == .ok)
-
+    @Test func manualEditsSkipOnlyTheirOwningDisjointStep() async throws {
+        // Editing exposure skips only .tone; .whiteBalance and .vibrance still run.
         var grade = Grade()
-        grade.input = .slog3Cine
-        let inheritedLog = try await Enhance.run(grade, source: Self.clip, options: options, analyzers: Self.unused)
-        #expect(inheritedLog.after.autoMode == .folderDefault)
-        #expect(inheritedLog.outcomes.first?.state == .ok)
-        for mode in [AutoMode.color, .tone, .auto] {
-            grade.autoMode = mode
-            let result = try await Enhance.run(grade, source: Self.still, options: options, analyzers: Self.unused)
-            #expect(result.after.autoMode == mode)
-            #expect(result.outcomes.first?.state == .ok)
-        }
+        grade.picture.exposure = 0.25
+        let analyzers = Enhance.Analyzers(
+            estimateStyleControls: { _, _, method in Self.sampleEstimate(method: method) },
+            frameAdvice: { _, _, _ in FrameAdvice(suggestion: nil, summary: "") },
+            measureLoudness: { _, _, _ in .noAudio }
+        )
+        let result = try await Enhance.run(
+            grade,
+            source: Self.still,
+            options: .init(steps: [.tone, .whiteBalance, .vibrance]),
+            analyzers: analyzers
+        )
+        #expect(result.outcomes.map(\.state) == [.ok, .applied, .applied])
+        #expect(result.after.picture.exposure == 0.25)
+        #expect(result.after.picture.contrast == 0)
+        #expect(result.after.picture.warmth == -0.14)
+        #expect(result.after.picture.vibrance == 0.16)
+
+        // Editing warmth skips only .whiteBalance.
+        var wbEdited = Grade()
+        wbEdited.picture.warmth = 0.15
+        let wbResult = try await Enhance.run(
+            wbEdited,
+            source: Self.still,
+            options: .init(steps: [.tone, .whiteBalance, .vibrance]),
+            analyzers: analyzers
+        )
+        #expect(wbResult.outcomes.map(\.state) == [.applied, .ok, .applied])
+        #expect(wbResult.after.picture.warmth == 0.15)
+        #expect(wbResult.after.picture.exposure == 0.35)
+
+        // Editing saturation skips .vibrance.
+        var satEdited = Grade()
+        satEdited.picture.saturation = 0.2
+        let satStatus = Enhance.status(for: satEdited, source: Self.still, options: .init(steps: [.vibrance]))
+        #expect(satStatus.map(\.state) == [.ok])
+
+        // Editing sharpness skips .clarity.
+        var clarityEdited = Grade()
+        clarityEdited.picture.sharpness = 0.15
+        let clarityStatus = Enhance.status(for: clarityEdited, source: Self.still, options: .init(steps: [.clarity]))
+        #expect(clarityStatus.map(\.state) == [.ok])
     }
 
-    @Test(arguments: [StyleAutoControl.exposure, .contrast, .warmth, .tint])
-    func preservesManualToneAndTemperature(control: StyleAutoControl) async throws {
-        var grade = Grade()
-        grade.picture[keyPath: control.keyPath] = 0.2
-        let options = Enhance.Options(steps: [.colour])
-        let result = try await Enhance.run(grade, source: Self.still, options: options, analyzers: Self.unused)
-        #expect(result.after.autoMode == .folderDefault)
-        #expect(result.after.picture == grade.picture)
-        #expect(result.outcomes.first?.state == .ok)
-    }
-
-    @Test func stillUsesAutoAndSkipsAudio() async throws {
+    @Test func stillAlwaysUsesHorizonLevelNeverAutoFrameAndSkipsVideoOnlySteps() async throws {
         var analyzers = Self.unused
+        analyzers.estimateStyleControls = { _, _, method in Self.sampleEstimate(method: method) }
         analyzers.frameAdvice = { _, grade, mode in
-            #expect(mode == .auto)
+            // Compositional AutoFrameMode.auto is NEVER called for stills or video.
+            #expect(mode == .level)
             return Self.level(grade)
         }
         let result = try await Enhance.run(Grade(), source: Self.still, analyzers: analyzers)
-        #expect(result.outcomes.map(\.state) == [.applied, .applied, .unavailable])
-        #expect(result.outcomes[1].frameMode == .auto)
+        let byStep = Dictionary(uniqueKeysWithValues: result.outcomes.map { ($0.step, $0) })
+        #expect(byStep[.tone]?.state == .applied)
+        #expect(byStep[.whiteBalance]?.state == .applied)
+        #expect(byStep[.vibrance]?.state == .applied)
+        #expect(byStep[.clarity]?.state == .applied)
+        #expect(byStep[.level]?.state == .applied)
+        #expect(byStep[.level]?.frameMode == .level)
+        #expect(byStep[.audio]?.state == .unavailable)
+        #expect(byStep[.audioClean]?.state == .unavailable)
+        #expect(byStep[.stabilise]?.state == .unavailable)
         #expect(result.after.crop == .original)
     }
 
     @Test func preservesManualStraightenAndPerspective() async throws {
         var edits = Grade()
         edits.geometry.straighten = 0.1
-        let options = Enhance.Options(steps: [.frame])
+        let options = Enhance.Options(steps: [.level])
         let levelled = try await Enhance.run(edits, source: Self.still, options: options, analyzers: Self.unused)
         #expect(levelled.after.geometry == edits.geometry)
         #expect(levelled.outcomes.first?.state == .ok)
@@ -199,7 +310,7 @@ struct EnhanceTests {
         #expect(squared.outcomes.first?.state == .ok)
     }
 
-    @Test func preservesAudioOverridesAndGuardsRetime() async throws {
+    @Test func preservesAudioOverridesGuardsRetimeAndHandlesAudioCleanAndStabilise() async throws {
         let options = Enhance.Options(steps: [.audio])
         let keyPaths: [WritableKeyPath<AudioEdits, Bool>] = [\.muted, \.removed, \.normalizeLoudness]
         for keyPath in keyPaths {
@@ -216,6 +327,27 @@ struct EnhanceTests {
         #expect(manual.after.audio == grade.audio)
         #expect(manual.outcomes.first?.state == .ok)
 
+        // Audio Clean-Up skips when noiseReduction or highPassHz is already set, or clip has no audio.
+        var cleanEdited = Grade()
+        cleanEdited.audio.noiseReduction = 0.2
+        let cleanSkipped = try await Enhance.run(cleanEdited, source: Self.clip, options: .init(steps: [.audioClean]),
+                                                 analyzers: Self.unused)
+        #expect(cleanSkipped.outcomes.first?.state == .ok)
+
+        var noAudioAnalyzer = Self.unused
+        noAudioAnalyzer.hasAudioTrack = { _, _ in false }
+        let cleanNoAudio = try await Enhance.run(Grade(), source: Self.clip, options: .init(steps: [.audioClean]),
+                                                 analyzers: noAudioAnalyzer)
+        #expect(cleanNoAudio.outcomes.first?.state == .unavailable)
+
+        // Stabilise skips when already enabled.
+        var stabEnabled = Grade()
+        stabEnabled.stabilisation.enabled = true
+        let stabSkipped = try await Enhance.run(stabEnabled, source: Self.clip, options: .init(steps: [.stabilise]),
+                                                analyzers: Self.unused)
+        #expect(stabSkipped.outcomes.first?.state == .ok)
+
+        // Retime guard on loudness analysis.
         grade.audio = AudioEdits()
         let retimed = """
         {"rippleDelete":true,"sections":[{"id":"00000000-0000-0000-0000-000000000000","start":0,
@@ -243,20 +375,27 @@ struct EnhanceTests {
 
     @Test func letsOtherStepsSucceedAfterAnAnalyzerError() async throws {
         let analyzers = Enhance.Analyzers(
+            estimateStyleControls: { _, _, method in Self.sampleEstimate(method: method) },
             frameAdvice: { _, _, _ in throw LuttyError.message("Frame reader failed.") },
-            measureLoudness: { _, _, _ in .measured(-22) }
+            measureLoudness: { _, _, _ in .measured(-22) },
+            hasAudioTrack: { _, _ in true }
         )
-        let result = try await Enhance.run(Grade(), source: Self.clip, analyzers: analyzers)
+        let result = try await Enhance.run(Grade(), source: Self.clip,
+                                           options: .init(steps: [.tone, .level, .audio]),
+                                           analyzers: analyzers)
         #expect(result.outcomes.map(\.state) == [.applied, .unavailable, .applied])
         #expect(result.outcomes[1].summary == "Frame reader failed.")
         #expect(result.after.cropRectangle == nil)
+        #expect(result.after.picture.exposure == 0.35)
         #expect(result.after.audio.normalizeLoudness)
     }
 
     @Test func cancellationThrowsInsteadOfReturningPartialChanges() async {
         let analyzers = Enhance.Analyzers(
+            estimateStyleControls: { _, _, method in Self.sampleEstimate(method: method) },
             frameAdvice: { _, grade, _ in Self.level(grade) },
-            measureLoudness: { _, _, _ in throw CancellationError() }
+            measureLoudness: { _, _, _ in throw CancellationError() },
+            hasAudioTrack: { _, _ in true }
         )
         await #expect(throws: CancellationError.self) {
             try await Enhance.run(Grade(), source: Self.clip, analyzers: analyzers)
@@ -268,77 +407,86 @@ struct EnhanceTests {
         await #expect(throws: CancellationError.self) { try await cancelled.value }
     }
 
-    @Test func dropsStaleStepsAndKeepsUnrelatedEdits() async throws {
+    @Test func dropsOnlyStaleDisjointStepsAndKeepsUnrelatedEdits() async throws {
         let analyzers = Enhance.Analyzers(
+            estimateStyleControls: { _, _, method in Self.sampleEstimate(method: method) },
             frameAdvice: { _, grade, _ in Self.level(grade) },
-            measureLoudness: { _, _, _ in .measured(-25) }
+            measureLoudness: { _, _, _ in .measured(-25) },
+            hasAudioTrack: { _, _ in true }
         )
-        let result = try await Enhance.run(Grade(), source: Self.clip, analyzers: analyzers)
+        let result = try await Enhance.run(Grade(), source: Self.clip,
+                                           options: .init(steps: [.tone, .whiteBalance, .level, .audio]),
+                                           analyzers: analyzers)
         var newer = Grade()
-        newer.picture.vignette = 0.2
-        newer.crop = .square
-        newer.audio.gainDB = 4
+        newer.picture.warmth = 0.25 // invalidates ONLY .whiteBalance!
+        newer.crop = .square        // invalidates ONLY .level!
+        newer.audio.gainDB = 4      // invalidates ONLY .audio!
         let rebased = result.applying(to: newer)
-        #expect(rebased.outcomes.map(\.step) == [.colour])
-        #expect(rebased.grade.autoMode == .auto)
+        #expect(rebased.outcomes.map(\.step) == [.tone])
+        #expect(rebased.grade.picture.exposure == 0.35)
+        #expect(rebased.grade.picture.warmth == 0.25)
         #expect(rebased.grade.crop == .square)
         #expect(rebased.grade.cropRectangle == nil)
         #expect(rebased.grade.audio == newer.audio)
-        #expect(rebased.grade.picture == newer.picture)
 
         newer = Grade()
         newer.timeline.rippleDelete = false
         let preferenceOnly = result.applying(to: newer)
-        #expect(preferenceOnly.outcomes.map(\.state) == [.applied, .applied, .applied])
+        #expect(preferenceOnly.outcomes.map(\.state) == [.applied, .applied, .applied, .applied])
         #expect(!preferenceOnly.grade.timeline.rippleDelete)
-
-        newer.picture.warmth = 0.3
-        try #require(newer.timeline.split(at: 1, sourceDuration: 3) != nil)
-        let stale = result.applying(to: newer)
-        #expect(stale.outcomes.isEmpty)
-        #expect(stale.grade.autoMode == .folderDefault)
 
         // A preference or target change excludes its pending proposal and leaves the live field intact.
         var optedOut = Grade()
         optedOut.audio.normalizeLoudness = true
-        let excluded = result.applying(to: optedOut, excluding: [.frame, .audio])
-        #expect(excluded.outcomes.map(\.step) == [.colour])
+        let excluded = result.applying(to: optedOut, excluding: [.level, .audio])
+        #expect(excluded.outcomes.map(\.step) == [.tone, .whiteBalance])
         #expect(excluded.grade.cropRectangle == nil)
         #expect(excluded.grade.audio.normalizeLoudness)
     }
 
     @Test func revertsOnlyAReceiptsChangedFieldsAndRejectsAnEditedField() async throws {
         let analyzers = Enhance.Analyzers(
+            estimateStyleControls: { _, _, method in Self.sampleEstimate(method: method) },
             frameAdvice: { _, grade, _ in Self.level(grade) },
-            measureLoudness: { _, _, _ in .measured(-24) }
+            measureLoudness: { _, _, _ in .measured(-24) },
+            hasAudioTrack: { _, _ in true }
         )
-        let result = try await Enhance.run(Grade(), source: Self.clip, analyzers: analyzers)
+        let result = try await Enhance.run(Grade(), source: Self.clip,
+                                           options: .init(steps: [.tone, .whiteBalance, .level, .audio]),
+                                           analyzers: analyzers)
         var current = result.after
         current.audio.gainDB = 2
         let withoutAudio = try #require(result.reverting(.audio, in: current))
         #expect(!withoutAudio.audio.normalizeLoudness)
         #expect(withoutAudio.audio.gainDB == 2)
         #expect(withoutAudio.cropRectangle == Self.crop)
-        #expect(withoutAudio.autoMode == .auto)
+        #expect(withoutAudio.picture.exposure == 0.35)
+        #expect(withoutAudio.picture.warmth == -0.14)
 
-        #expect(result.matchesChangedFields(for: .frame, in: current))
+        // Reverting whiteBalance leaves tone untouched!
+        let withoutWB = try #require(result.reverting(.whiteBalance, in: current))
+        #expect(withoutWB.picture.warmth == 0)
+        #expect(withoutWB.picture.tint == 0)
+        #expect(withoutWB.picture.exposure == 0.35)
+
+        #expect(result.matchesChangedFields(for: .level, in: current))
         current.geometry.straighten = -3
-        #expect(!result.matchesChangedFields(for: .frame, in: current))
-        #expect(result.reverting(.frame, in: current) == nil)
+        #expect(!result.matchesChangedFields(for: .level, in: current))
+        #expect(result.reverting(.level, in: current) == nil)
     }
 
     @Test func statusPlansPlainLanguageStatesForPhotoAndVideoFrontDoor() {
         let stillStatus = Enhance.status(for: Grade(), source: Self.still)
-        #expect(stillStatus.map(\.step) == [.audio])
-        #expect(stillStatus.map(\.state) == [.unavailable])
+        #expect(stillStatus.map(\.step) == [.audio, .audioClean, .stabilise])
+        #expect(stillStatus.allSatisfy { $0.state == .unavailable })
 
         let videoStatus = Enhance.status(for: Grade(), source: Self.clip)
         #expect(videoStatus.isEmpty)
 
         var skipped = Enhance.Options()
-        skipped.declined = [.frame]
+        skipped.declined = [.level]
         let videoWithDeclined = Enhance.status(for: Grade(), source: Self.clip, options: skipped)
-        #expect(videoWithDeclined.map(\.step) == [.frame])
+        #expect(videoWithDeclined.map(\.step) == [.level])
         #expect(videoWithDeclined.map(\.state) == [.off])
     }
 }

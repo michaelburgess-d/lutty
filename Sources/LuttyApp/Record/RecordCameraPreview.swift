@@ -271,8 +271,12 @@ struct RecordCameraPreviewView: NSViewRepresentable {
     let session: AVCaptureSession
     var fit: CompositeSlotFit = .fill
 
+    final class PreviewNSView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
+        let view = PreviewNSView()
         view.wantsLayer = true
         let layer = AVCaptureVideoPreviewLayer(session: session)
         layer.videoGravity = fit == .fill ? .resizeAspectFill : .resizeAspect

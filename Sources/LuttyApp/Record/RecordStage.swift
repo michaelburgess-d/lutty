@@ -152,8 +152,51 @@ private struct RecordSetupStage: View {
             }
             .fixedSize()
             .disabled(record.phase != .idle)
-            .help("Open Layout Studio to move, resize, and style parts directly on the canvas.")
+            .help("Open Layout Studio to add overlays, toggle snap and safe margins, and save custom layouts.")
+
+            if record.phase == .idle, let selectedID = record.selectedStudioPartID {
+                let studio = record.captureStudioAdapter()
+                PreviewTopStripDivider()
+                Text(studio.partName(for: selectedID))
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.accent)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(-1)
+
+                PreviewTopStripButton(
+                    systemImage: studio.isLocked(selectedID) ? "lock.fill" : "lock.open",
+                    isSelected: studio.isLocked(selectedID),
+                    accessibilityLabel: studio.isLocked(selectedID) ? "Unlock selected part" : "Lock selected part"
+                ) {
+                    studio.toggleLock(selectedID)
+                }
+                .fixedSize()
+                .help(studio.isLocked(selectedID) ? "Unlock selected part" : "Lock selected part")
+            }
         } trailing: {
+            if record.phase == .idle && (record.canUndoLayout || record.canRedoLayout) {
+                PreviewTopStripButton(
+                    systemImage: "arrow.uturn.backward",
+                    accessibilityLabel: record.undoLayoutTitle ?? "Undo Layout Change",
+                    action: record.undoLayout
+                )
+                .fixedSize()
+                .disabled(!record.canUndoLayout)
+                .help(record.undoLayoutTitle ?? "Undo Layout Change")
+
+                PreviewTopStripButton(
+                    systemImage: "arrow.uturn.forward",
+                    accessibilityLabel: record.redoLayoutTitle ?? "Redo Layout Change",
+                    action: record.redoLayout
+                )
+                .fixedSize()
+                .disabled(!record.canRedoLayout)
+                .help(record.redoLayoutTitle ?? "Redo Layout Change")
+
+                PreviewTopStripDivider()
+            }
+
             if record.phase == .idle {
                 PreviewTopStripButton(
                     record.previewPaused ? "Resume" : "Pause",
@@ -285,13 +328,16 @@ struct RecordLayoutPreview: View {
         GeometryReader { geometry in
             let fitted = CGSize.aspectFit(aspectRatio: 16.0 / 9.0, in: geometry.size)
             let size = CGSize(width: max(1, fitted.width), height: max(1, fitted.height))
+            let stageItems = record.stageLayers(in: size)
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(Color.black)
 
-                ForEach(record.stageLayers(in: size)) { item in
+                ForEach(stageItems) { item in
                     switch item {
                     case let .slot(slot):
-                        slotView(slot, canvasSize: size)
+                        // While idle, `RecordLayoutEditorCanvas` owns pointer events across the stage; never render
+                        // clickable-looking inline buttons inside the non-interactive layer stack.
+                        slotView(slot, canvasSize: size, suppressInlineQuickAction: record.phase == .idle)
                             .frame(width: max(1, slot.rect.width), height: max(1, slot.rect.height))
                             .offset(x: slot.rect.minX, y: slot.rect.minY)
                     case let .part(part, rect):
@@ -300,17 +346,28 @@ struct RecordLayoutPreview: View {
                             .offset(x: rect.minX, y: rect.minY)
                     }
                 }
+                .allowsHitTesting(record.phase != .idle)
 
-                if record.phase == .idle && record.isLayoutStudioOpen {
+                if record.phase == .idle {
                     RecordLayoutEditorCanvas(
                         studio: record.captureStudioAdapter(),
                         canvasSize: size,
                         onInspectPart: { partID in
                             record.selectedStudioPartID = partID
+                            record.enterLayoutStudio()
                             record.revealAndHighlightSection("record.styles")
                             workspace.showLayoutRegion(.inspector)
                         }
                     )
+
+                    ForEach(stageItems) { item in
+                        if case let .slot(slot) = item,
+                           record.selectedStudioPartID != slot.id,
+                           let quickAction = slotQuickAction(for: slot),
+                           canShowFloatingQuickAction(for: slot, in: stageItems) {
+                            floatingQuickActionOverlay(quickAction, in: slot.rect)
+                        }
+                    }
                 }
             }
             .frame(width: size.width, height: size.height)
@@ -325,7 +382,11 @@ struct RecordLayoutPreview: View {
     }
 
     @ViewBuilder
-    private func slotView(_ slot: RecordLayoutSlot, canvasSize: CGSize) -> some View {
+    private func slotView(
+        _ slot: RecordLayoutSlot,
+        canvasSize: CGSize,
+        suppressInlineQuickAction: Bool
+    ) -> some View {
         let minCanvasDim = min(canvasSize.width, canvasSize.height)
         let resolvedShadow: CompositeSlotShadow? = slot.shadow ?? (
             slot.hasShadow ? CompositeSlotShadow(opacity: 0.35, blurFraction: 0.015, offsetYFraction: 0.008) : nil
@@ -336,7 +397,7 @@ struct RecordLayoutPreview: View {
             // Clipped slot content + optional backdrop
             ZStack {
                 backdropLayer(slot.backdropStyle)
-                slotInnerContent(slot)
+                slotInnerContent(slot, suppressInlineQuickAction: suppressInlineQuickAction)
             }
             .frame(width: slotSize.width, height: slotSize.height)
             .clipShape(RecordSlotShape(shape: slot.shape))
@@ -412,16 +473,201 @@ struct RecordLayoutPreview: View {
         }
     }
 
-    @ViewBuilder
-    private func slotInnerContent(_ slot: RecordLayoutSlot) -> some View {
+    private struct SlotQuickAction {
+        let symbol: String
+        let title: String
+        let subtitle: String?
+        let color: Color
+        let isEmphasized: Bool
+        let accessibilityID: String?
+        let action: () -> Void
+    }
+
+    private func isStartingOrCountdownPhase() -> Bool {
+        switch record.phase {
+        case .countdown, .starting: true
+        default: false
+        }
+    }
+
+    private func slotQuickAction(for slot: RecordLayoutSlot) -> SlotQuickAction? {
         let showsCamera = slot.isCamera && record.cameraID != nil
         let showsScreen = slot.isScreen && record.screen != .none
-        let isStartingOrCountdown: Bool = {
-            switch record.phase {
-            case .countdown, .starting: true
-            default: false
+        let isStartingOrCountdown = isStartingOrCountdownPhase()
+
+        if showsCamera {
+            guard !isStartingOrCountdown,
+                  !record.previewPaused,
+                  !record.previewSuspendedByOcclusion,
+                  record.permission(.camera) != .authorized else {
+                return nil
             }
-        }()
+            let status = record.permission(.camera)
+            return SlotQuickAction(
+                symbol: "video.slash",
+                title: status == .notDetermined ? "Allow Camera…" : "Open Settings",
+                subtitle: status == .notDetermined ? "Camera not yet allowed" : "Camera permission \(status.displayTitle.lowercased())",
+                color: LuttyTheme.warning,
+                isEmphasized: true,
+                accessibilityID: nil
+            ) {
+                if status == .notDetermined {
+                    record.requestPermission(.camera)
+                } else {
+                    record.openPrivacySettings(.camera)
+                }
+            }
+        }
+
+        if showsScreen {
+            if isStartingOrCountdown && record.frozenScreenFrame != nil {
+                return nil
+            }
+            let needsScreenPermission = record.screen != .picker && record.permission(.screen) != .authorized
+            let missingPickerFilter = record.screen == .picker && record.pickerScreenFilter == nil
+            if needsScreenPermission {
+                if record.screenPermissionRequested && record.canRelaunchAppBundle {
+                    return SlotQuickAction(
+                        symbol: "arrow.clockwise.circle",
+                        title: "Restart Lutty to Apply",
+                        subtitle: "Screen Recording requires a restart",
+                        color: LuttyTheme.warning,
+                        isEmphasized: true,
+                        accessibilityID: nil
+                    ) {
+                        record.relaunchAppForPermissions()
+                    }
+                }
+                let status = record.permission(.screen)
+                return SlotQuickAction(
+                    symbol: "lock.shield",
+                    title: status == .notDetermined ? "Allow Screen Recording…" : "Open Settings",
+                    subtitle: "Or use Choose Screen… in Sources",
+                    color: LuttyTheme.warning,
+                    isEmphasized: true,
+                    accessibilityID: nil
+                ) {
+                    if status == .notDetermined {
+                        record.requestPermission(.screen)
+                    } else {
+                        record.openPrivacySettings(.screen)
+                    }
+                }
+            }
+            if missingPickerFilter {
+                return SlotQuickAction(
+                    symbol: "display",
+                    title: "Choose Screen…",
+                    subtitle: nil,
+                    color: LuttyTheme.primary,
+                    isEmphasized: true,
+                    accessibilityID: nil
+                ) {
+                    record.presentScreenPicker()
+                }
+            }
+            return nil
+        }
+
+        if let mediaURL = slot.mediaURL,
+           MediaFormats.isStill(mediaURL),
+           RecordStudioAssetCache.overlayImage(path: mediaURL.path) != nil {
+            return nil
+        }
+
+        guard !slot.filled, record.phase == .idle, slot.role != .card else { return nil }
+        let actionLabel: String = switch slot.role {
+        case .camera: "Choose Camera…"
+        case .focus: "Choose Screen…"
+        case .secondary: "Add Video or Picture…"
+        case .background: "Add Background…"
+        case .card: "Title Card"
+        }
+        return SlotQuickAction(
+            symbol: slot.symbol,
+            title: actionLabel,
+            subtitle: nil,
+            color: LuttyTheme.primary,
+            isEmphasized: false,
+            accessibilityID: "lutty.record.stage.slot.\(slot.role.rawValue)"
+        ) {
+            triggerEmptySlotAction(for: slot)
+        }
+    }
+
+    private func canShowFloatingQuickAction(
+        for slot: RecordLayoutSlot,
+        in items: [RecordStageLayerItem]
+    ) -> Bool {
+        guard slot.rect.width >= 130, slot.rect.height >= 64 else { return false }
+        guard let index = items.firstIndex(where: { $0.id == slot.id }) else { return false }
+        let center = CGPoint(x: slot.rect.midX, y: slot.rect.midY)
+        for higher in items[(index + 1)...] {
+            let higherRect: CGRect = switch higher {
+            case let .slot(other): other.rect
+            case let .part(_, rect): rect
+            }
+            if higherRect.contains(center) {
+                return false
+            }
+        }
+        return true
+    }
+
+    @ViewBuilder
+    private func floatingQuickActionOverlay(_ quickAction: SlotQuickAction, in rect: CGRect) -> some View {
+        let button = Button(action: quickAction.action) {
+            Text(quickAction.title)
+                .font(LuttyTheme.secondaryFont.weight(quickAction.isEmphasized ? .semibold : .medium))
+                .foregroundStyle(quickAction.isEmphasized ? quickAction.color : LuttyTheme.primary)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(
+                    quickAction.isEmphasized ? quickAction.color.opacity(0.14) : LuttyTheme.raised,
+                    in: Capsule()
+                )
+                .overlay {
+                    Capsule().strokeBorder(
+                        quickAction.isEmphasized ? quickAction.color.opacity(0.45) : LuttyTheme.divider
+                    )
+                }
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel(quickAction.title)
+
+        VStack(spacing: 5) {
+            Image(systemName: quickAction.symbol)
+                .font(LuttyTheme.sectionFont)
+                .foregroundStyle(quickAction.isEmphasized ? quickAction.color : LuttyTheme.secondary)
+                .allowsHitTesting(false)
+            if let accessibilityID = quickAction.accessibilityID {
+                button.accessibilityIdentifier(accessibilityID)
+            } else {
+                button
+            }
+            if let subtitle = quickAction.subtitle {
+                Text(subtitle)
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .frame(maxWidth: max(80, rect.width - 24))
+                    .allowsHitTesting(false)
+            }
+        }
+        .position(x: rect.midX, y: rect.midY)
+    }
+
+    @ViewBuilder
+    private func slotInnerContent(
+        _ slot: RecordLayoutSlot,
+        suppressInlineQuickAction: Bool
+    ) -> some View {
+        let showsCamera = slot.isCamera && record.cameraID != nil
+        let showsScreen = slot.isScreen && record.screen != .none
+        let isStartingOrCountdown = isStartingOrCountdownPhase()
 
         if showsCamera {
             if isStartingOrCountdown, let frozen = record.frozenCameraFrame {
@@ -434,17 +680,21 @@ struct RecordLayoutPreview: View {
             } else if record.previewSuspendedByOcclusion {
                 stateBadge(symbol: "eye.slash", title: "Window Occluded", color: LuttyTheme.warning)
             } else if record.permission(.camera) != .authorized {
-                let status = record.permission(.camera)
-                actionBadge(
-                    symbol: "video.slash",
-                    title: status == .notDetermined ? "Allow Camera…" : "Open Settings",
-                    subtitle: status == .notDetermined ? "Camera not yet allowed" : "Camera permission \(status.displayTitle.lowercased())",
-                    color: LuttyTheme.warning
-                ) {
-                    if status == .notDetermined {
-                        record.requestPermission(.camera)
-                    } else {
-                        record.openPrivacySettings(.camera)
+                if suppressInlineQuickAction {
+                    Rectangle().fill(LuttyTheme.inspector)
+                } else {
+                    let status = record.permission(.camera)
+                    actionBadge(
+                        symbol: "video.slash",
+                        title: status == .notDetermined ? "Allow Camera…" : "Open Settings",
+                        subtitle: status == .notDetermined ? "Camera not yet allowed" : "Camera permission \(status.displayTitle.lowercased())",
+                        color: LuttyTheme.warning
+                    ) {
+                        if status == .notDetermined {
+                            record.requestPermission(.camera)
+                        } else {
+                            record.openPrivacySettings(.camera)
+                        }
                     }
                 }
             } else if let failure = cameraPreview.failure {
@@ -452,11 +702,16 @@ struct RecordLayoutPreview: View {
             } else if cameraPreview.deviceID != nil {
                 RecordCameraPreviewView(session: cameraPreview.session, fit: slot.fit)
                     .scaleEffect(x: slot.isMirrored ? -1 : 1, y: 1)
+                    .allowsHitTesting(record.phase != .idle)
             } else {
                 stateBadge(symbol: "video", title: "Starting Camera…", color: LuttyTheme.secondary)
             }
         } else if showsScreen {
-            screenSlotContent(slot, isStartingOrCountdown: isStartingOrCountdown)
+            screenSlotContent(
+                slot,
+                isStartingOrCountdown: isStartingOrCountdown,
+                suppressInlineQuickAction: suppressInlineQuickAction
+            )
         } else if let mediaURL = slot.mediaURL,
                   MediaFormats.isStill(mediaURL),
                   let image = RecordStudioAssetCache.overlayImage(path: mediaURL.path) {
@@ -464,8 +719,29 @@ struct RecordLayoutPreview: View {
                 .resizable()
                 .aspectRatio(contentMode: slot.fit == .fill ? .fill : .fit)
                 .scaleEffect(x: slot.isMirrored ? -1 : 1, y: 1)
+                .allowsHitTesting(record.phase != .idle)
         } else if !slot.filled && record.phase == .idle {
-            emptySlotActionView(slot)
+            if suppressInlineQuickAction {
+                ZStack {
+                    Rectangle().fill(LuttyTheme.inspector)
+                    if slot.rect.width < 130 || slot.rect.height < 64 {
+                        VStack(spacing: 3) {
+                            Image(systemName: slot.symbol)
+                                .font(LuttyTheme.secondaryFont)
+                            if slot.rect.height >= 40 {
+                                Text(slot.title)
+                                    .font(LuttyTheme.captionFont)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .padding(4)
+                    }
+                }
+            } else {
+                emptySlotActionView(slot)
+            }
         } else {
             Rectangle().fill(slot.filled ? LuttyTheme.raised : LuttyTheme.inspector)
             VStack(spacing: 4) {
@@ -554,7 +830,11 @@ struct RecordLayoutPreview: View {
     }
 
     @ViewBuilder
-    private func screenSlotContent(_ slot: RecordLayoutSlot, isStartingOrCountdown: Bool) -> some View {
+    private func screenSlotContent(
+        _ slot: RecordLayoutSlot,
+        isStartingOrCountdown: Bool,
+        suppressInlineQuickAction: Bool
+    ) -> some View {
         let needsScreenPermission = record.screen != .picker && record.permission(.screen) != .authorized
         let missingPickerFilter = record.screen == .picker && record.pickerScreenFilter == nil
 
@@ -567,6 +847,7 @@ struct RecordLayoutPreview: View {
             } else if screenPreview.state == .running || screenPreview.state == .starting {
                 RecordScreenPreviewView(preview: screenPreview, fit: slot.fit)
                     .scaleEffect(x: slot.isMirrored ? -1 : 1, y: 1)
+                    .allowsHitTesting(record.phase != .idle)
             } else {
                 Rectangle().fill(LuttyTheme.inspector)
             }
@@ -574,7 +855,9 @@ struct RecordLayoutPreview: View {
             if isStartingOrCountdown && record.frozenScreenFrame != nil {
                 EmptyView()
             } else if needsScreenPermission {
-                if record.screenPermissionRequested && record.canRelaunchAppBundle {
+                if suppressInlineQuickAction {
+                    EmptyView()
+                } else if record.screenPermissionRequested && record.canRelaunchAppBundle {
                     actionBadge(
                         symbol: "arrow.clockwise.circle",
                         title: "Restart Lutty to Apply",
@@ -599,13 +882,17 @@ struct RecordLayoutPreview: View {
                     }
                 }
             } else if missingPickerFilter {
-                actionBadge(
-                    symbol: "display",
-                    title: "Choose Screen…",
-                    subtitle: nil,
-                    color: LuttyTheme.primary
-                ) {
-                    record.presentScreenPicker()
+                if suppressInlineQuickAction {
+                    EmptyView()
+                } else {
+                    actionBadge(
+                        symbol: "display",
+                        title: "Choose Screen…",
+                        subtitle: nil,
+                        color: LuttyTheme.primary
+                    ) {
+                        record.presentScreenPicker()
+                    }
                 }
             } else {
                 switch screenPreview.state {

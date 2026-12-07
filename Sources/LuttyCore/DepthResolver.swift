@@ -51,7 +51,7 @@ public actor DepthResolver {
 
     static let analysisLongEdge = 1024
     private static let schemaVersion = 1
-    private static let payloadVersion = 1
+    private static let payloadVersion = 2
 
     private let engine: DepthEngine
     private let imageIOProvider: ImageIODepthProvider

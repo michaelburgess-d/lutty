@@ -205,7 +205,7 @@ public struct ShortcutContext: Equatable, Sendable {
             if activeTrayTransport == .composite {
                 scopes.insert(.composite)
             } else if unifyHasPlan {
-                // Space plays and pauses the storyboard; other transport keys are refused in canPerform checks.
+                // Transport shortcuts (Space, J/K/L, ,/., [/]) route to Unify; non-transport video actions are refused below.
                 scopes.insert(.video)
             }
             return scopes
@@ -316,7 +316,7 @@ public struct ShortcutContext: Equatable, Sendable {
             case .none:
                 return false
             case .storyboard:
-                return action == .playPause && unifyHasPlan
+                return unifyHasPlan
             case .composite:
                 return compositeHasDuration
             case .recordReview:
@@ -330,7 +330,7 @@ public struct ShortcutContext: Equatable, Sendable {
             return false
         }
         if page == "unify", action.scope == .video {
-            return action == .playPause && unifyHasPlan
+            return Self.transportActions.contains(action) && unifyHasPlan
         }
         if action == .addSelectionToComposite { return hasBatchSelection }
         if action == .returnToComposite { return hasCompositeReturnTarget && !recordCompositeActive }
@@ -364,14 +364,17 @@ public struct ShortcutContext: Equatable, Sendable {
                     ? "Not used while streaming."
                     : "Not used while setting up Capture."
             }
-            return "Needs a video clip, Review, or Composite"
+            return "Needs a video clip, Unify reel, Review, or Composite"
         }
         if Self.transportActions.contains(action) {
             switch activeTrayTransport {
             case .none:
                 return "Only available while previewing media, Review, or Composite"
             case .storyboard:
-                return (action == .playPause && unifyHasPlan) ? nil : "Select a video in an editing tab"
+                guard unifyHasPlan else {
+                    return "Needs a planned reel"
+                }
+                return (action == .playPause || action == .stop) ? nil : "Available in the app"
             case .composite:
                 guard compositeHasDuration else {
                     return "Only available while previewing media, Review, or Composite"
@@ -415,7 +418,7 @@ public struct ShortcutContext: Equatable, Sendable {
                 : "Open the relevant tab or select its target"
         }
         if page == "unify", action.scope == .video {
-            return action == .playPause ? nil : "Select a video in an editing tab"
+            return Self.transportActions.contains(action) ? nil : "Select a video in an editing tab"
         }
         switch action {
         case .addSelectionToComposite:
@@ -471,7 +474,7 @@ public struct ShortcutContext: Equatable, Sendable {
             case .none:
                 return false
             case .storyboard:
-                return action == .playPause ? (unifyHasPlan ? nil : false) : false
+                return unifyHasPlan ? nil : false
             case .composite:
                 return nil
             case .recordReview:
@@ -485,7 +488,7 @@ public struct ShortcutContext: Equatable, Sendable {
             return false
         }
         if page == "unify", action.scope == .video {
-            return action == .playPause ? nil : false
+            return Self.transportActions.contains(action) ? (unifyHasPlan ? nil : false) : false
         }
         return switch action {
         case .toggleTimelineLanes:

@@ -701,10 +701,14 @@ public enum DepthStabilizer {
                         forwardFlow: fwdFlow
                     )
                     if firstFrameStats == nil {
+                        let guideLuma: [UInt8]? = luma?.map { value in
+                            UInt8(max(0, min(255, (value * 255.0).rounded())))
+                        }
                         firstFrameStats = DepthMap.computeStatistics(
                             pixels: stabilizedPixels,
                             width: depthWidth,
-                            height: depthHeight
+                            height: depthHeight,
+                            guideLuma: guideLuma
                         )
                     }
                     allCompressed.append(DepthTrackStore.compressFrame(

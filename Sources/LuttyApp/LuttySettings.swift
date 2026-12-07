@@ -1001,12 +1001,10 @@ final class LuttySettings: ObservableObject {
             let items = value.stringListValue ?? []
             if items.isEmpty { return "None" }
             return items.map { item in
-                switch item {
-                case "colour": "Colour"
-                case "frame": "Level & Frame"
-                case "audio": "Loudness"
-                default: item.capitalized
+                if let step = EnhanceStep(rawValue: item) {
+                    return step.displayTitle
                 }
+                return item.capitalized
             }.joined(separator: ", ")
         }
     }
@@ -1308,7 +1306,7 @@ final class LuttySettings: ObservableObject {
 
     private static func readEnhanceSteps(from store: SettingsStore, video: Bool) -> [EnhanceStep] {
         let key = video ? "editing.enhance.videoSteps" : "editing.enhance.stillSteps"
-        let chosen = Set(store.stringList(for: key).compactMap(EnhanceStep.init(rawValue:)))
+        let chosen = Set(store.stringList(for: key).flatMap { EnhanceStep.expandToken($0) ?? [] })
         return EnhanceStep.offered(video: video).filter(chosen.contains)
     }
 

@@ -178,7 +178,7 @@ struct WorkspaceNavigationReducerTests {
         let stillMediaCtx = ShortcutContext(page: "media", hasSelection: true, isVideo: false, isStill: true)
         #expect(stillMediaCtx.canPerformAppShortcut(.toggleTimelineLanes) == false)
         #expect(stillMediaCtx.canPerformHeadlessShortcut(.toggleTimelineLanes) == false)
-        #expect(stillMediaCtx.headlessPaletteUnavailableReason(for: .toggleTimelineLanes) == "Needs a video clip, Review, or Composite")
+        #expect(stillMediaCtx.headlessPaletteUnavailableReason(for: .toggleTimelineLanes) == "Needs a video clip, Unify reel, Review, or Composite")
 
         let reviewEmpty = ShortcutContext(
             page: "record", recordSection: .capture, recordPhase: .review, recordReviewHasMedia: false
@@ -191,20 +191,24 @@ struct WorkspaceNavigationReducerTests {
             #expect(reviewEmpty.headlessPaletteUnavailableReason(for: action) == "Only available while previewing media, Review, or Composite")
         }
 
-        // 5. .storyboard transport (Unify)
+        // 5. .storyboard transport (Unify) — full transport & timeline parity
         let unifyPlan = ShortcutContext(page: "unify", unifyHasPlan: true)
         #expect(unifyPlan.activeTrayTransport == .storyboard)
-        #expect(unifyPlan.canPerformAppShortcut(.playPause) == nil)
-        #expect(unifyPlan.canPerformHeadlessShortcut(.playPause) == true)
-        #expect(unifyPlan.headlessPaletteUnavailableReason(for: .playPause) == nil)
-        for nonPlay in ShortcutContext.transportActions where nonPlay != .playPause {
-            #expect(unifyPlan.canPerformAppShortcut(nonPlay) == false, "unify app \(nonPlay)")
-            #expect(unifyPlan.canPerformHeadlessShortcut(nonPlay) == false, "unify headless \(nonPlay)")
+        #expect(unifyPlan.canPerformAppShortcut(.toggleTimelineLanes) == true)
+        #expect(unifyPlan.canPerformHeadlessShortcut(.toggleTimelineLanes) == true)
+        #expect(unifyPlan.headlessPaletteUnavailableReason(for: .toggleTimelineLanes) == nil)
+        for action in ShortcutContext.transportActions {
+            #expect(unifyPlan.canPerformAppShortcut(action) == nil, "unify app \(action)")
+            #expect(unifyPlan.canPerformHeadlessShortcut(action) == true, "unify headless \(action)")
+            let expectedReason: String? = (action == .playPause || action == .stop) ? nil : "Available in the app"
+            #expect(unifyPlan.headlessPaletteUnavailableReason(for: action) == expectedReason, "unify reason \(action)")
         }
 
         let unifyEmpty = ShortcutContext(page: "unify", unifyHasPlan: false)
-        #expect(unifyEmpty.canPerformAppShortcut(.playPause) == false)
-        #expect(unifyEmpty.canPerformHeadlessShortcut(.playPause) == false)
+        for action in ShortcutContext.transportActions {
+            #expect(unifyEmpty.canPerformAppShortcut(action) == false, "unify empty app \(action)")
+            #expect(unifyEmpty.canPerformHeadlessShortcut(action) == false, "unify empty headless \(action)")
+        }
     }
 
     @Test func newRecordTrayAndCompositeRoundTripShortcutActionsAndNoConflicts() {

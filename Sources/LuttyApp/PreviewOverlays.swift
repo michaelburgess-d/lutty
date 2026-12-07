@@ -418,11 +418,11 @@ private struct PreviewOverlayFrame<Content: View>: View {
 
 /// View-only preview controls below the preview canvas:
 /// `Compare`, `Single | Multi`, optional Multi paging (`Side by Side | Profile Grid` + pages + per-page menu),
-/// `Viewer Zoom` (`Fit`), `Expand Preview`, and `Full Screen Preview`.
+/// `Viewer Zoom` (`Fit`), and `Exit Full Screen` while full-screen preview is active.
 ///
-/// File-acting controls (`Moments`, `Save Frame`, `Enhance`, `AI Clean Up`) and External Display
-/// (`Show Viewer On…`) live in the global `StagePreviewTopStrip` above the preview so the bottom bar stays
-/// clean and uncluttered.
+/// File-acting controls (`Enhance`, `AI Clean Up`, `Reset Edits`, `Detect Shots`, `Find Moments`, `Save Frame`)
+/// and display chrome (`Expand Preview`, `Full Screen Preview`, `Show Viewer On…`) live in the global
+/// `StagePreviewTopStrip` above the preview so the bottom bar stays clean and uncluttered.
 @MainActor
 struct PreviewControls: View {
     @ObservedObject var workspace: Workspace
@@ -439,7 +439,7 @@ struct PreviewControls: View {
     var showsVideoFileActions = false
 
     var body: some View {
-        let regions = workspace.columnRegions
+        let isStagePage = WorkspaceSurface.stagePages.contains(workspace.page.automationName)
 
         HStack(spacing: 4) {
             if !foldPreviewChrome {
@@ -452,21 +452,16 @@ struct PreviewControls: View {
                     if workspace.selection != nil, !workspace.multiPreviewEffective {
                         ViewerZoomControl(workspace: workspace)
                     }
-                    if regions.showsRail || WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
-                        HStack(spacing: 4) {
-                            if regions.showsRail { expandButton(showsInspector: regions.showsInspector) }
-                            if WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
-                                fullscreenButton
-                            }
-                        }
-                        .padding(.leading, 4)
+                    if workspace.previewFullscreen, isStagePage {
+                        exitFullscreenButton
+                            .padding(.leading, 4)
                     }
                 }
             } else {
-                if workspace.previewFullscreen, WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
-                    fullscreenButton
+                if workspace.previewFullscreen, isStagePage {
+                    exitFullscreenButton
                 }
-                foldedPreviewMenu(regions: regions)
+                foldedPreviewMenu
             }
         }
         .fixedSize()
@@ -475,13 +470,11 @@ struct PreviewControls: View {
         .accessibilityIdentifier("lutty.stage.controls")
     }
 
-    private func foldedPreviewMenu(regions: LuttyCore.PreviewLayout.Regions) -> some View {
+    private var foldedPreviewMenu: some View {
         let compareDisabled = workspace.cropEditing || workspace.selection == nil
         let isFit = abs(workspace.zoom - 1.0) < 0.01
         let actualZoom = workspace.actualPixelsZoomFactor
         let isActual = actualZoom.map { abs(workspace.zoom - $0) / max(0.01, $0) < 0.025 } ?? false
-        let canFullscreen = workspace.selection != nil
-            && WorkspaceSurface.stagePages.contains(workspace.page.automationName)
 
         return Menu {
             Menu("Compare") {
@@ -570,23 +563,6 @@ struct PreviewControls: View {
                     }
                 }
             }
-            if regions.showsRail {
-                Button {
-                    workspace.toggleLayoutRegion(.inspector)
-                } label: {
-                    if !regions.showsInspector {
-                        Label("Expand Preview", systemImage: "checkmark")
-                    } else {
-                        Text("Expand Preview")
-                    }
-                }
-            }
-            if WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
-                Button(workspace.previewFullscreen ? "Exit Full Screen" : "Full Screen Preview") {
-                    workspace.togglePreviewFullscreen()
-                }
-                .disabled(!canFullscreen && !workspace.previewFullscreen)
-            }
         } label: {
             HStack(spacing: 4) {
                 Text("Preview")
@@ -610,7 +586,7 @@ struct PreviewControls: View {
         .accessibilityLabel("Preview Controls")
         .optionTooltip(
             "Preview Controls",
-            detail: "Compare, Single/Multi arrangement, Viewer Zoom, Expand Preview, and Full Screen."
+            detail: "Compare, Single/Multi arrangement, and Viewer Zoom."
         )
     }
 
@@ -642,67 +618,32 @@ struct PreviewControls: View {
         .accessibilityIdentifier("lutty.stage.arrangement")
     }
 
-    /// Expand Preview hides the Inspector so the preview takes its width (`O-9`, `O-10`, `UX-026`).
-    private func expandButton(showsInspector: Bool) -> some View {
-        let expanded = !showsInspector
-        return Button {
-            workspace.toggleLayoutRegion(.inspector)
-        } label: {
-            TrayIconGlyph(systemImage: "arrow.left.and.right", active: expanded, size: TrayIconButton.rowSize)
-                .background {
-                    if expanded {
-                        RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                            .fill(LuttyTheme.accent.opacity(0.22))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                                    .strokeBorder(LuttyTheme.accent.opacity(0.55), lineWidth: 1)
-                            }
-                    }
-                }
+    /// Mounted only while `workspace.previewFullscreen` is active (since `StagePreviewTopStrip` hides in full screen).
+    private var exitFullscreenButton: some View {
+        Button(action: workspace.togglePreviewFullscreen) {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                    .font(LuttyTheme.captionFont.weight(.semibold))
+                    .accessibilityHidden(true)
+                Text("Exit Full Screen")
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(LuttyTheme.primary)
+            .padding(.horizontal, 9)
+            .frame(minHeight: 24)
+            .background {
+                LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius)
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .optionTooltip(
-            "Expand Preview",
-            detail: expanded
-                ? "Hides the inspector. The inspector is hidden; click to show it beside the preview again."
-                : "Hides the inspector. Click again to show it beside the preview.",
-            action: .toggleInspector
+            "Exit Full Screen",
+            detail: "Show the media selector, Inspector and rail again. Esc returns."
         )
-        .accessibilityLabel("Expand Preview")
-        .accessibilityValue(expanded ? "Expanded" : "Not expanded")
-        .accessibilityIdentifier("lutty.stage.expandPreview")
-    }
-
-    @ViewBuilder
-    private var fullscreenButton: some View {
-        if workspace.previewFullscreen {
-            Button(action: workspace.togglePreviewFullscreen) {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.down.right.and.arrow.up.left")
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .accessibilityHidden(true)
-                    Text("Exit Full Screen")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(LuttyTheme.primary)
-                .padding(.horizontal, 9)
-                .frame(minHeight: 24)
-                .background {
-                    LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .optionTooltip(
-                "Exit Full Screen",
-                detail: "Show the media selector, Inspector and rail again. Esc returns."
-            )
-            .accessibilityLabel("Exit Full Screen")
-            .accessibilityIdentifier("lutty.stage.fullscreen")
-        } else {
-            PreviewFullscreenButton(workspace: workspace)
-        }
+        .accessibilityLabel("Exit Full Screen")
+        .accessibilityIdentifier("lutty.stage.fullscreen")
     }
 }
 

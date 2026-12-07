@@ -1772,4 +1772,83 @@ struct DepthEffectsTests {
         both.picture.depth?.haze.amount = 0.40
         #expect(EditSummaryGenerator.sectionSummary(for: .depthEffects, in: EditSummaryInput(grade: both)) == "Blur 35% · Haze 40%")
     }
+
+    // Regression: sky-heavy coastal/landscape frames (>55% clamped far u16 = 65535, foreground in bottom 30%)
+    // must focus on foreground rather than collapsing onto bin 63 (d = 0.9922) and inverting background blur.
+    @Test func skyHeavyLandscapeAutoForegroundFocusStaysOnForegroundWithAndWithoutGuideLuma() throws {
+        let w = 128
+        let h = 96
+        let count = w * h
+        var pixels = [UInt16](repeating: 65535, count: count)
+        var guide = [UInt8](repeating: 180, count: count)
+        let skyEndRow = Int(Double(h) * 0.60) // 60% clamped far sky & distant ocean (u16 = 65535)
+        let fgStartRow = Int(Double(h) * 0.70) // bottom 30% foreground beach/surf subject
+        for y in skyEndRow..<fgStartRow {
+            let t = Double(y - skyEndRow) / Double(max(1, fgStartRow - skyEndRow))
+            let midDepth = 0.78 - 0.30 * t
+            let u16 = UInt16((midDepth * 65535.0).rounded())
+            for x in 0..<w {
+                pixels[y * w + x] = u16
+                guide[y * w + x] = 120
+            }
+        }
+        for y in fgStartRow..<h {
+            let t = Double(y - fgStartRow) / Double(max(1, h - fgStartRow))
+            let fgDepth = 0.28 - 0.16 * t // 0.28 -> 0.12 near foreground
+            let u16 = UInt16((fgDepth * 65535.0).rounded())
+            for x in 0..<w {
+                pixels[y * w + x] = u16
+                // Textured foreground surf/rocks vs smooth sky
+                guide[y * w + x] = ((x + y) % 2 == 0) ? 210 : 70
+            }
+        }
+
+        let statsWithGuide = DepthMap.computeStatistics(pixels: pixels, width: w, height: h, guideLuma: guide)
+        let statsWithoutGuide = DepthMap.computeStatistics(pixels: pixels, width: w, height: h, guideLuma: nil)
+        #expect(statsWithGuide.autoForegroundFocus < 0.45, "Expected foreground focus < 0.45 with guideLuma, got \(statsWithGuide.autoForegroundFocus)")
+        #expect(statsWithoutGuide.autoForegroundFocus < 0.45, "Expected foreground focus < 0.45 without guideLuma, got \(statsWithoutGuide.autoForegroundFocus)")
+        #expect(statsWithGuide.autoForegroundFocus <= 0.32)
+        #expect(statsWithoutGuide.autoForegroundFocus <= 0.32)
+
+        // Verify LensBlurSettings.resolvedFocus keeps foreground sharp (low CoC) and far sky blurred (high CoC).
+        let img = try #require(DepthMap.makeGray16Image(pixels: pixels, width: w, height: h))
+        let map = DepthMap(key: "sky-heavy", image: img, statistics: statsWithGuide, pixels: pixels)
+        let settings = LensBlurSettings(amount: 0.6, focus: 0.25, focusRange: 0.15, focusMode: .autoForeground)
+        let resolved = settings.resolvedFocus(depthMap: map)
+        #expect(resolved < 0.45)
+
+        let halfRange = settings.focusRange * 0.5
+        let fgCoC = max(0.0, abs(0.20 - resolved) - halfRange)
+        let skyCoC = max(0.0, abs(1.0 - resolved) - halfRange)
+        #expect(fgCoC < 0.08, "Foreground subject should sit inside/near sharp focus band (CoC \(fgCoC))")
+        #expect(skyCoC > 0.50, "Far sky/ocean should be strongly defocused (CoC \(skyCoC))")
+
+        // Render through DepthKernels.applyLensBlur and confirm foreground retains sharpness while far band blurs.
+        let context = CIContext(options: GradeEngine.contextOptions)
+        let scene = makeRGBAfImage(width: w, height: h) { x, _ in
+            let v: Float = ((x / 2) % 2 == 0) ? 0.6 : 0.15
+            return SIMD4(v, v, v, 1.0)
+        }
+        let depthCI = makeRGBAfImage(width: w, height: h) { x, ciY in
+            let topLeftY = h - 1 - ciY
+            let d = Float(pixels[topLeftY * w + x]) / 65535.0
+            return SIMD4(d, d, d, 1.0)
+        }
+        let blurred = DepthKernels.applyLensBlur(
+            to: scene, depthImage: depthCI, settings: settings, focusDepth: resolved, interactive: false
+        )
+        let origBuf = renderRGBAf(scene, context: context, width: w, height: h)
+        let blurBuf = renderRGBAf(blurred, context: context, width: w, height: h)
+        let origFgVar = laplacianVariance(rgba: origBuf, width: w, height: h, xRange: 10..<(w - 10), yRange: (fgStartRow + 4)..<(h - 4))
+        let blurFgVar = laplacianVariance(rgba: blurBuf, width: w, height: h, xRange: 10..<(w - 10), yRange: (fgStartRow + 4)..<(h - 4))
+        let origSkyVar = laplacianVariance(rgba: origBuf, width: w, height: h, xRange: 10..<(w - 10), yRange: 4..<(skyEndRow - 4))
+        let blurSkyVar = laplacianVariance(rgba: blurBuf, width: w, height: h, xRange: 10..<(w - 10), yRange: 4..<(skyEndRow - 4))
+        #expect(blurFgVar >= origFgVar * 0.85, "Foreground should remain sharp under Auto Foreground focus")
+        #expect(blurSkyVar < origSkyVar * 0.35, "Distant sky/ocean should be blurred under Auto Foreground focus")
+
+        // All-clamped-far fallback must never collapse to 0.9922.
+        let allFar = [UInt16](repeating: 65535, count: 64 * 36)
+        let allFarStats = DepthMap.computeStatistics(pixels: allFar, width: 64, height: 36)
+        #expect(allFarStats.autoForegroundFocus <= 0.45)
+    }
 }

@@ -122,6 +122,12 @@ public struct StyleAutoEstimate: Codable, Equatable, Sendable {
         public let control: StyleAutoControl
         public let value: Double
         public let reason: String
+
+        public init(control: StyleAutoControl, value: Double, reason: String) {
+            self.control = control
+            self.value = value
+            self.reason = reason
+        }
     }
 
     public struct Measurement: Codable, Equatable, Sendable {
@@ -140,6 +146,32 @@ public struct StyleAutoEstimate: Codable, Equatable, Sendable {
         /// The average colour of those areas, normalized to green.
         public var neutralBalance: [Double] = [1, 1, 1]
         public var saturation = 0.0
+
+        public init(
+            sampleCount: Int = 0,
+            logAverage: Double = 0.0,
+            median: Double = 0.0,
+            darkest: Double = 0.0,
+            shadows: Double = 0.0,
+            midtones: Double = 0.0,
+            brightest: Double = 0.0,
+            clipped: Double = 0.0,
+            neutralShare: Double = 0.0,
+            neutralBalance: [Double] = [1, 1, 1],
+            saturation: Double = 0.0
+        ) {
+            self.sampleCount = sampleCount
+            self.logAverage = logAverage
+            self.median = median
+            self.darkest = darkest
+            self.shadows = shadows
+            self.midtones = midtones
+            self.brightest = brightest
+            self.clipped = clipped
+            self.neutralShare = neutralShare
+            self.neutralBalance = neutralBalance
+            self.saturation = saturation
+        }
     }
 
     public let method: StyleAutoMethod
@@ -147,6 +179,20 @@ public struct StyleAutoEstimate: Codable, Equatable, Sendable {
     public let adjustments: PictureAdjustments
     public let notes: [Note]
     public let measurement: Measurement
+
+    public init(
+        method: StyleAutoMethod,
+        controls: Set<StyleAutoControl>,
+        adjustments: PictureAdjustments,
+        notes: [Note],
+        measurement: Measurement
+    ) {
+        self.method = method
+        self.controls = controls
+        self.adjustments = adjustments
+        self.notes = notes
+        self.measurement = measurement
+    }
 
     /// The controls' current values with the requested ones replaced by this estimate. Controls the method did
     /// not estimate, and every control outside `requested`, keep their current values.

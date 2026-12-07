@@ -347,9 +347,9 @@ struct CompositeTimeline: View {
 
             LuttyDivider()
                 .frame(width: 28)
-                .padding(.vertical, 3)
+                .padding(.vertical, 2)
 
-            CompositeRailEditMenu(
+            CompositeRailActionGrid(
                 composite: composite,
                 nleState: nleState,
                 totalDuration: totalDuration,
@@ -782,87 +782,115 @@ private struct CompositeTimelineRulerRow: View {
     }
 }
 
-/// Calm **`Edit ▾`** menu button (`54 × 24`) on Composite's LHS rail replacing the cramped 25×18 icon grid (`A1-13`).
+/// Compact 2×2 `LuttyRailCell` (`26 × 24`) grid on Composite's LHS rail: Cut Scene, Delete Scene,
+/// Cut Back to Redo, and the Timeline Settings config popup (Fit Timeline to View & Magnetic Snapping),
+/// matching the single-clip timeline rail.
 @MainActor
-private struct CompositeRailEditMenu: View {
+private struct CompositeRailActionGrid: View {
     @ObservedObject var composite: CompositeWorkspace
     @ObservedObject var nleState: NLETimelineViewState
     let totalDuration: Double
     let canCut: Bool
     let canDelete: Bool
     let redoCount: Int
-    @StateObject private var hover = LuttyHoverBox()
+    @StateObject private var configHover = LuttyHoverBox()
 
     var body: some View {
-        Menu {
-            Button("Cut Scene at Playhead", systemImage: "scissors") {
-                composite.cutSceneAtPlayhead()
-            }
-            .disabled(!canCut)
-
-            Button(role: .destructive) {
-                if let selected = composite.selectedScene {
-                    composite.deleteScene(id: selected.id)
+        VStack(spacing: 2) {
+            HStack(spacing: 2) {
+                LuttyRailCell(
+                    title: "Cut Scene at Playhead",
+                    detail: canCut
+                        ? "Split the scene at the current playhead."
+                        : "Add a source before cutting scenes.",
+                    shortcut: .split
+                ) {
+                    composite.cutSceneAtPlayhead()
+                } label: {
+                    Image(systemName: "scissors")
+                        .font(LuttyTheme.captionFont.weight(.medium))
                 }
-            } label: {
-                Label("Delete Selected Scene", systemImage: "trash")
-            }
-            .disabled(!canDelete)
+                .disabled(!canCut)
+                .accessibilityIdentifier("lutty.composite.timeline.cut")
 
-            if redoCount > 0 {
-                Divider()
-                Button("Cut Back to Redo (\(redoCount))", systemImage: "arrow.uturn.backward.circle") {
+                LuttyRailCell(
+                    title: "Delete Selected Scene",
+                    detail: canDelete
+                        ? "Delete the selected scene from the Composite timeline."
+                        : "Select a scene when more than one scene exists to delete it.",
+                    shortcut: .deleteSection,
+                    isDestructive: true
+                ) {
+                    if let selected = composite.selectedScene {
+                        composite.deleteScene(id: selected.id)
+                    }
+                } label: {
+                    Image(systemName: "trash")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                }
+                .disabled(!canDelete)
+                .accessibilityIdentifier("lutty.composite.timeline.delete")
+            }
+
+            HStack(spacing: 2) {
+                LuttyRailCell(
+                    title: redoCount > 0 ? "Cut Back to Redo (\(redoCount))" : "Cut Back to Redo",
+                    detail: redoCount > 0
+                        ? "Jump back to the previous redo marker (\(redoCount) available)."
+                        : "No redo markers on the timeline.",
+                    active: redoCount > 0
+                ) {
                     composite.cutBackToRedoMarker(nil)
+                } label: {
+                    Image(systemName: "arrow.uturn.backward.circle")
+                        .font(LuttyTheme.captionFont.weight(.medium))
                 }
-            }
+                .disabled(redoCount == 0)
+                .accessibilityIdentifier("lutty.composite.timeline.redo")
 
-            Divider()
+                Menu {
+                    Button("Fit Timeline to View", systemImage: "arrow.up.left.and.arrow.down.right") {
+                        nleState.fitToView()
+                    }
+                    .disabled(totalDuration <= 0 || nleState.isFitted)
 
-            Button("Fit Timeline to View", systemImage: "arrow.up.left.and.arrow.down.right") {
-                nleState.fitToView()
-            }
-            .disabled(totalDuration <= 0 || nleState.isFitted)
-
-            Button {
-                nleState.toggleSnapping()
-            } label: {
-                if nleState.snappingEnabled {
-                    Label("Magnetic Snapping", systemImage: "checkmark")
-                } else {
-                    Text("Magnetic Snapping")
+                    Button {
+                        nleState.toggleSnapping()
+                    } label: {
+                        if nleState.snappingEnabled {
+                            Label("Magnetic Snapping", systemImage: "checkmark")
+                        } else {
+                            Text("Magnetic Snapping")
+                        }
+                    }
+                    .disabled(totalDuration <= 0)
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.primary)
+                        .frame(minWidth: 26, minHeight: 24)
+                        .background {
+                            if configHover.isHovered {
+                                RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                                    .fill(LuttyTheme.raised.opacity(0.85))
+                            }
+                        }
+                        .contentShape(Rectangle())
                 }
+                .menuIndicator(.hidden)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .fixedSize()
+                .onHover { configHover.isHovered = $0 }
+                .accessibilityLabel("Composite Timeline Settings")
+                .accessibilityIdentifier("lutty.composite.timeline.configMenu")
+                .optionTooltip(
+                    "Composite Timeline Settings",
+                    detail: "Fit timeline to view and toggle magnetic snapping."
+                )
             }
-            .disabled(totalDuration <= 0)
-        } label: {
-            HStack(spacing: 3) {
-                Text("Edit")
-                    .font(LuttyTheme.captionFont.weight(.medium))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(LuttyTheme.microFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .accessibilityHidden(true)
-            }
-            .frame(minWidth: 54, minHeight: 24)
-            .background {
-                if hover.isHovered {
-                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                        .fill(LuttyTheme.raised.opacity(0.85))
-                }
-            }
-            .contentShape(Rectangle())
         }
-        .menuIndicator(.hidden)
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .fixedSize()
-        .onHover { hover.isHovered = $0 }
-        .accessibilityLabel("Composite Timeline Edit")
-        .optionTooltip(
-            "Composite Timeline Edit",
-            detail: "Cut scene at playhead (B), delete scene, fit timeline, and snapping."
-        )
+        .frame(width: 54, height: 50)
     }
 }
 

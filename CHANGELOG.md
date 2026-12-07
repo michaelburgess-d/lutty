@@ -2,6 +2,14 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## v1.0.0-rc3 — 2026-12-07
+
+- **Left-Aligned Workspace & Universal Inspector Toggle** — Defaulted the workspace to the left-aligned layout, fixed navigation-rail horizontal shifts when switching tabs, centred opening-stage actions, and placed the Inspector show/hide toggle first in the status tray on every tab.
+- **Direct Preview Top Bar & Streamlined Timeline Controls** — Replaced the preview Actions dropdown with direct icon buttons, promoted Detect Shots, Find Moments, Reset Edits, Expand Preview, and Full Screen Preview to the preview top bar, replaced timeline Edit menus with compact rail icons, moved Fit Timeline and Magnetic Snapping into the Timeline Settings popup, and removed the Open Audio rail button.
+- **Unified Unify Playbar, NLE Timeline & Template Artwork** — Replaced Unify's custom slider with the shared playbar and multi-lane visual timeline (filmstrips, beat grid, transitions, drag-to-reorder, clip audio, and soundtrack tracks) and added expressive miniature artwork for all eleven Unify templates. <!-- whats-new try:page:unify -->
+- **Disjoint Enhance Options Without Auto-Framing** — Removed compositional auto-framing from Enhance and split one-click corrections into eight independent, editable steps across Tone & Exposure, White Balance, Vibrance, Clarity & Detail, Level Horizon, Loudness, Audio Clean-Up, and Stabilise Video. <!-- whats-new try:page:settings -->
+- **Depth Blur Focus, Visual Crop Grid & Direct Record Canvas Editing** — Fixed Depth Blur locking onto sky/distant backgrounds instead of foreground subjects, promoted the visual aspect-ratio icon grid to the top of Crop & Framing while clearing stale crop overlays, and restored direct click, drag, and resize layout editing on the Record preview. <!-- whats-new try:page:picture -->
+
 ## v1.0.0-rc2 — 2026-12-07
 
 - **Smoother Live Playback & Recording** — Isolated live audio level meters, recording timers, Unify draft playback, and Composite scrubbers so background redraws no longer interrupt the workspace during editing or capture. <!-- whats-new try:page:record -->

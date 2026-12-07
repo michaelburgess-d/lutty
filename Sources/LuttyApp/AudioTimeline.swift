@@ -13,9 +13,9 @@ struct AudioTimeline: View {
 
             lane(edits)
 
-            AudioTimelineTrailingControls(workspace: workspace)
-                .frame(width: TimelineLaneLayout.trailingWidth(showingConformChip: workspace.isHighFPSConformEligible),
-                       alignment: .trailing)
+            Color.clear
+                .frame(width: TimelineLaneLayout.trailingWidth(showingConformChip: workspace.isHighFPSConformEligible))
+                .accessibilityHidden(true)
         }
         .font(LuttyTheme.secondaryFont)
         .padding(.horizontal, TimelineLaneLayout.inset)
@@ -232,25 +232,6 @@ struct AudioTimelineLeadingControls: View {
                 }
             }
             .accessibilityValue(isSilent ? "Muted" : (showEditedDot ? "Active with edits" : "Active"))
-        }
-    }
-}
-
-/// Trailing audio controls (`Open Audio` button, stable standard size) shared by `AudioTimeline` and `WorkspaceTray`
-/// (`UX-075`, `UX-089`).
-struct AudioTimelineTrailingControls: View {
-    @ObservedObject var workspace: Workspace
-    var compact = false
-
-    var body: some View {
-        HStack(spacing: 6) {
-            LuttyIconButton(
-                title: "Open Audio",
-                systemImage: "slider.horizontal.3",
-                detail: "Set loudness, equaliser, noise reduction and voice processing.",
-                shortcut: .audioTab,
-                action: workspace.openAudioTools
-            )
         }
     }
 }

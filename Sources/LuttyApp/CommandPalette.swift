@@ -721,12 +721,16 @@ extension Workspace {
             return nil
         case .nleTimeline(let nleCommand):
             guard canUseNLETimelineControls else {
-                return "Needs a video or Composite timeline with visible lanes"
+                return "Needs a video, Unify, or Composite timeline with visible lanes"
             }
             let activeState: NLETimelineViewState
             let activeDuration: Double
             let activeFPS: Double
-            if columnRegions.transport == .composite, let composite = loadedRecord?.composite {
+            if columnRegions.transport == .storyboard, let plan = unify.plan {
+                activeState = unifyNLETimelineState
+                activeDuration = plan.duration
+                activeFPS = Double(max(1, plan.fps))
+            } else if columnRegions.transport == .composite, let composite = loadedRecord?.composite {
                 activeState = compositeNLETimelineState
                 activeDuration = composite.duration
                 activeFPS = composite.project.output.frameRate.value

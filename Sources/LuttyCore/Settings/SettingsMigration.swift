@@ -181,12 +181,14 @@ public enum SettingsMigration {
 
         // 2. Migrate bridged standalone UserDefaults keys
         let framingOptIn = defaults.bool(forKey: "LuttyEnhanceFramingOptIn")
+        let allowedStill = EnhanceStep.offered(forVideo: false).map(\.rawValue)
+        let allowedVideo = EnhanceStep.offered(forVideo: true).map(\.rawValue)
         if let rawStill = defaults.string(forKey: "LuttyEnhanceStepsStill") {
-            let steps = parseLegacyEnhanceSteps(rawStill, allowed: ["colour", "frame"], stripFrame: !framingOptIn)
+            let steps = parseLegacyEnhanceSteps(rawStill, allowed: allowedStill, stripFrame: !framingOptIn)
             candidateOverrides["editing.enhance.stillSteps"] = .stringList(steps)
         }
         if let rawVideo = defaults.string(forKey: "LuttyEnhanceStepsVideo") {
-            let steps = parseLegacyEnhanceSteps(rawVideo, allowed: ["colour", "frame", "audio"], stripFrame: !framingOptIn)
+            let steps = parseLegacyEnhanceSteps(rawVideo, allowed: allowedVideo, stripFrame: !framingOptIn)
             candidateOverrides["editing.enhance.videoSteps"] = .stringList(steps)
         }
         if let rawCredential = defaults.string(forKey: "LuttyOpenRouterCredentialSource") {
@@ -231,7 +233,7 @@ public enum SettingsMigration {
                 defaults.removeObject(forKey: defaultsKey)
             } else if let list = value.stringListValue {
                 defaults.set(list.joined(separator: ","), forKey: defaultsKey)
-                if list.contains("frame") {
+                if list.contains("level") || list.contains("frame") {
                     defaults.set(true, forKey: "LuttyEnhanceFramingOptIn")
                 }
             }
@@ -290,13 +292,17 @@ public enum SettingsMigration {
     }
 
     private static func parseLegacyEnhanceSteps(_ raw: String, allowed: [String], stripFrame: Bool) -> [String] {
-        var chosen = Set(
-            raw.split(separator: ",")
-                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter(allowed.contains)
-        )
-        if stripFrame {
-            chosen.remove("frame")
+        var chosen = Set<String>()
+        for piece in raw.split(separator: ",") {
+            let token = String(piece).trimmingCharacters(in: .whitespacesAndNewlines)
+            if stripFrame && token.lowercased() == "frame" {
+                continue
+            }
+            if let expanded = EnhanceStep.expandToken(token) {
+                for step in expanded where allowed.contains(step.rawValue) {
+                    chosen.insert(step.rawValue)
+                }
+            }
         }
         return allowed.filter(chosen.contains)
     }

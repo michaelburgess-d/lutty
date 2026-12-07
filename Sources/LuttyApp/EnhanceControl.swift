@@ -228,7 +228,7 @@ struct EnhanceSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Enhance runs these automatic corrections in one step, from E or the Enhance button below "
+            Text("Enhance runs these automatic corrections in one step, from E or the Enhance button above "
                  + "the preview. Undo restores everything it changed.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -261,7 +261,7 @@ struct EnhanceSettings: View {
         let overridden = settings.isOverridden(key)
         let noteState = video ? videoNoteState : stillNoteState
         let defaultText = descriptor.map { LuttySettings.formatSettingValue($0.defaultValue, descriptor: $0) }
-            ?? (video ? "Colour, Loudness" : "Colour")
+            ?? (video ? "Tone & Exposure, White Balance, Vibrance, Loudness" : "Tone & Exposure, White Balance, Vibrance")
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 LuttySettingOverriddenDot(isOverridden: overridden)
@@ -294,14 +294,22 @@ struct EnhanceSettings: View {
 
     static func detail(_ step: EnhanceStep, video: Bool) -> String {
         switch step {
-        case .colour:
-            "Turns on Auto Adjust for exposure, contrast and white balance. Skipped when you set tone or white "
-                + "balance by hand."
-        case .frame:
-            video ? "Straightens a tilted horizon, cropping the edges the rotation leaves. Off by default."
-                : "Straightens a tilted horizon and crops to improve the composition. Off by default."
+        case .tone:
+            "Balances exposure, contrast, highlights, shadows, brilliance and black point using your Auto Adjust method. Skipped when you edit tone by hand."
+        case .whiteBalance:
+            "Neutralises colour casts using Warmth and Tint. Skipped when you edit white balance by hand."
+        case .vibrance:
+            "Lifts muted colours while keeping skin tones natural. Skipped when you edit vibrance or saturation by hand."
+        case .clarity:
+            "Adds gentle adaptive local contrast and crispness. Off by default; skipped when you edit definition or sharpness by hand."
+        case .level:
+            "Straightens a tilted horizon with minimal inscribed edge crop (never auto-frames). Off by default."
         case .audio:
             "Normalises loudness to the export target when it is more than 1 LU away."
+        case .audioClean:
+            "Enables gentle background noise reduction and an 80 Hz rumble filter when the clip has audio. Off by default."
+        case .stabilise:
+            "Turns on smooth on-device video stabilisation. Off by default."
         }
     }
 
@@ -357,10 +365,9 @@ private struct EnhanceChipView: View {
     private var toggleDetail: String {
         switch chip.state {
         case .applied:
-            chip.step == .colour ? "Click to switch Auto Adjust off for this item. Enhance leaves it off from then on."
-                : "Click to switch this correction off for this item. Enhance leaves it off until you switch it on."
-        case .off: chip.step == .colour ? "Click to switch this correction on."
-            : "Click to switch this correction on again for this item."
+            "Click to switch this correction off for this item. Enhance leaves it off until you switch it on."
+        case .off:
+            "Click to switch this correction on again for this item."
         case .ok: "The item already looked fine, so nothing changed. Click to open \(chip.step.displayOwner)."
         case .edited: "You changed this setting since Enhance. Click to open \(chip.step.displayOwner)."
         case .kept: "Your crop draft was kept. Apply or cancel it, then press Enhance again."

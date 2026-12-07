@@ -4,55 +4,59 @@ import SwiftUI
 
 // One-press Enhance, stage 1 (Plans/90-one-press-enhance.md): the Enhance control's run, its per-file receipts and the
 // chip toggles. Enhance only sets existing Grade fields through ordinary edits, so preview, export, recipes,
-// Undo and Automation read the result like any other edit. Receipts are session-only and never saved. Frame and
-// Audio opt-outs are saved per file in the library (`EnhanceRecord`), outside the edit and its history.
+// Undo and Automation read the result like any other edit. Receipts are session-only and never saved. Per-step
+// opt-outs are saved per file in the library (`EnhanceRecord`), outside the edit and its history.
 
 extension EnhanceStep {
     /// The chip and menu name. Prefixed so it cannot collide with members LuttyCore may add.
-    var barTitle: String {
-        switch self {
-        case .colour: "Colour"
-        case .frame: "Level & Frame"
-        case .audio: "Loudness"
-        }
-    }
+    var barTitle: String { title }
 
     var barSymbol: String {
         switch self {
-        case .colour: "camera.filters"
-        case .frame: "level"
+        case .tone: "sun.max"
+        case .whiteBalance: "thermometer.medium"
+        case .vibrance: "paintpalette"
+        case .clarity: "sparkles"
+        case .level: "level"
         case .audio: "waveform"
+        case .audioClean: "waveform.badge.minus"
+        case .stabilise: "gyroscope"
         }
     }
 
     /// The tab and control that own the setting, opened by the chip's arrow.
     var barPage: Page {
         switch self {
-        case .colour: .looks
-        case .frame: .picture
-        case .audio: .audio
+        case .tone, .whiteBalance, .vibrance, .clarity: .looks
+        case .level, .stabilise: .picture
+        case .audio, .audioClean: .audio
         }
     }
 
     var barOwner: String {
         switch self {
-        case .colour: "Auto Adjust in Styles"
-        case .frame: "Auto Frame in Picture"
-        case .audio: "Normalise Loudness in Audio"
+        case .tone: "Light in Styles"
+        case .whiteBalance: "Colour in Styles"
+        case .vibrance: "Colour in Styles"
+        case .clarity: "Detail in Styles"
+        case .level: "Crop & Framing in Picture"
+        case .audio: "Loudness in Audio"
+        case .audioClean: "Cleanup in Audio"
+        case .stabilise: "Stabilisation in Picture"
         }
     }
 
     var editScope: EditScope {
         switch self {
-        case .colour: .styles
-        case .frame: .picture
-        case .audio: .audio
+        case .tone, .whiteBalance, .vibrance, .clarity: .styles
+        case .level, .stabilise: .picture
+        case .audio, .audioClean: .audio
         }
     }
 
-    /// Steps offered for a kind of media. Audio clean-up never applies to a still.
+    /// Steps offered for a kind of media. Video-only steps never apply to a still.
     static func offered(video: Bool) -> [EnhanceStep] {
-        allCases.filter { video || $0 != .audio }
+        EnhanceStep.offered(forVideo: video)
     }
 }
 
@@ -65,15 +69,15 @@ enum EnhancePreferences {
     static let videoKey = "LuttyEnhanceStepsVideo"
     static func key(video: Bool) -> String { video ? videoKey : stillKey }
 
-    /// Until the user chooses, the core defaults: Level & Frame, which crops, is opt-in.
+    /// Until the user chooses, the core defaults: opt-in steps stay off until ticked.
     static func steps(video: Bool, stored: String? = nil) -> [EnhanceStep] {
         let offered = EnhanceStep.offered(video: video)
         if let raw = stored {
-            let chosen = Set(raw.split(separator: ",").compactMap { EnhanceStep(rawValue: String($0)) })
+            let chosen = Set(raw.split(separator: ",").flatMap { EnhanceStep.expandToken(String($0)) ?? [] })
             return offered.filter(chosen.contains)
         }
         let registryKey = video ? "editing.enhance.videoSteps" : "editing.enhance.stillSteps"
-        let chosen = Set(SettingsStore.shared.stringList(for: registryKey).compactMap(EnhanceStep.init(rawValue:)))
+        let chosen = Set(SettingsStore.shared.stringList(for: registryKey).flatMap { EnhanceStep.expandToken($0) ?? [] })
         return offered.filter(chosen.contains)
     }
 
@@ -105,18 +109,52 @@ struct EnhanceField {
                      copy: { $0[keyPath: path] = $1[keyPath: path] })
     }
 
-    /// The fields each step owns. The sets are disjoint, so a step's toggle never touches another step's result.
+    /// The fields each step owns. The sets are strictly disjoint, so a step's toggle never touches another step's result.
     static func candidates(for step: EnhanceStep) -> [EnhanceField] {
         switch step {
-        case .colour:
-            [.of("autoMode", \.autoMode), .of("picture", \.picture)]
-        case .frame:
-            [.of("geometry", \.geometry), .of("crop", \.crop), .of("customCropRatio", \.customCropRatio),
-             .of("cropRectangle", \.cropRectangle), .of("cropVariants", \.cropVariants)]
+        case .tone:
+            [
+                .of("picture.exposure", \.picture.exposure),
+                .of("picture.brilliance", \.picture.brilliance),
+                .of("picture.contrast", \.picture.contrast),
+                .of("picture.highlights", \.picture.highlights),
+                .of("picture.shadows", \.picture.shadows),
+                .of("picture.blackPoint", \.picture.blackPoint),
+            ]
+        case .whiteBalance:
+            [
+                .of("picture.warmth", \.picture.warmth),
+                .of("picture.tint", \.picture.tint),
+            ]
+        case .vibrance:
+            [
+                .of("picture.vibrance", \.picture.vibrance),
+            ]
+        case .clarity:
+            [
+                .of("picture.definition", \.picture.definition),
+                .of("picture.sharpness", \.picture.sharpness),
+            ]
+        case .level:
+            [
+                .of("geometry.straighten", \.geometry.straighten),
+                .of("cropRectangle", \.cropRectangle),
+            ]
         case .audio:
-            [.of("audio.normalizeLoudness", \.audio.normalizeLoudness),
-             .of("audio.loudnessTarget", \.audio.loudnessTarget), .of("audio.gainDB", \.audio.gainDB),
-             .of("audio.noiseReduction", \.audio.noiseReduction), .of("audio.voiceMode", \.audio.voiceMode)]
+            [
+                .of("audio.normalizeLoudness", \.audio.normalizeLoudness),
+            ]
+        case .audioClean:
+            [
+                .of("audio.noiseReduction", \.audio.noiseReduction),
+                .of("audio.highPassHz", \.audio.highPassHz),
+            ]
+        case .stabilise:
+            [
+                .of("stabilisation.enabled", \.stabilisation.enabled),
+                .of("stabilisation.mode", \.stabilisation.mode),
+                .of("stabilisation.strength", \.stabilisation.strength),
+            ]
         }
     }
 
@@ -141,7 +179,7 @@ struct EnhanceChip: Identifiable {
 struct EnhanceReceipt {
     let asset: URL
     var fingerprint: UnifyFileFingerprint?
-    /// The run's outcome per step, in the fixed order colour, frame, audio. Unavailable steps are left out.
+    /// The run's outcome per step, in canonical `EnhanceStep.allCases` order. Unavailable steps are left out.
     var chips: [EnhanceChip]
     /// Values from before and after the run (or the latest toggle), read only through `fields`.
     var before: [EnhanceStep: Grade] = [:]
@@ -151,7 +189,7 @@ struct EnhanceReceipt {
 
 @MainActor
 extension Workspace {
-    /// The editing tabs, where the preview shows one file and the controls below it offer Enhance.
+    /// The editing tabs, where the preview shows one file and the controls above it offer Enhance.
     static let enhanceTabs: Set<Page> = [.media, .looks, .picture, .audio, .text, .export]
 
     /// Why Enhance cannot run now, shared by the preview's Enhance control, the `E` shortcut and the palette. Nil
@@ -168,7 +206,7 @@ extension Workspace {
         return nil
     }
 
-    /// Frame and Audio steps the user switched off for this file. Saved, and read with no disk access.
+    /// Steps the user switched off for this file. Saved, and read with no disk access.
     func enhanceDeclined(for asset: URL) -> Set<EnhanceStep> {
         _ = enhancePreferenceRevision
         return enhanceRecord(for: asset)?.declined ?? []
@@ -191,8 +229,8 @@ extension Workspace {
         return chips
     }
 
-    /// Chips core Enhance can decide from the edit alone. Existing framing or loudness takes precedence over an
-    /// opt-out and reads OK, so a toggle opens the owner instead of changing values set by hand.
+    /// Chips core Enhance can decide from the edit alone. Existing hand edits take precedence over an
+    /// opt-out and read OK, so a toggle opens the owner instead of changing values set by hand.
     private static func enhanceStatusChips(_ steps: Set<EnhanceStep>, grade: Grade, asset: URL,
                                            declined: Set<EnhanceStep>) -> [EnhanceChip] {
         let options = Enhance.Options(steps: Array(steps), declined: declined)
@@ -210,14 +248,16 @@ extension Workspace {
         Enhance.status(for: grade, source: asset, options: .init(steps: [step])).first?.state == .ok
     }
 
-    /// A direct, recorded edit that turns neutral framing or loudness on clears that step's saved opt-out. Called
+    /// A direct, recorded edit that turns a neutral step's controls on clears that step's saved opt-out. Called
     /// from the grade's commit path, which Undo, Redo and replay bypass, so they leave the preference alone.
     func enhanceDirectEditCommitted(from old: Grade, to new: Grade, asset: URL) {
         let declined = enhanceDeclined(for: asset)
         guard !declined.isEmpty else { return }
         let allowed = declined.filter { step in
-            let touched = step == .frame ? old.geometry != new.geometry || old.cropRectangle != new.cropRectangle
-                : old.audio != new.audio
+            let touched = !EnhanceField.changed(for: step, from: old, to: new).isEmpty
+                || (step == .level && (old.geometry != new.geometry || old.cropRectangle != new.cropRectangle))
+                || (step == .vibrance && old.picture.saturation != new.picture.saturation)
+                || (step == .audio && old.audio != new.audio)
             return touched && !Self.enhanceEngaged(step, in: old, asset: asset) &&
                 Self.enhanceEngaged(step, in: new, asset: asset)
         }
@@ -228,7 +268,7 @@ extension Workspace {
                           declined: Set<EnhanceStep>) -> EnhanceChip {
         var chip = chip
         let stored = receipt.fields[chip.step] ?? []
-        if chip.step != .colour, stored.isEmpty, chip.state == .off || chip.state == .ok,
+        if stored.isEmpty, chip.state == .off || chip.state == .ok,
            let status = Self.enhanceStatusChips([chip.step], grade: grade, asset: asset, declined: declined).first {
             // Nothing to toggle back: the edit and the saved opt-out decide, as they do without a receipt.
             return status
@@ -246,11 +286,6 @@ extension Workspace {
     var enhanceRunningHere: Bool { enhancingAsset != nil && enhancingAsset == selection }
 
     private func liveState(of chip: EnhanceChip, in receipt: EnhanceReceipt) -> EnhanceChipState {
-        if chip.step == .colour {
-            // Colour reads Auto itself: explicit Off is Off, whichever way it was set.
-            if grade.autoMode == .off { return .off }
-            if chip.state == .off { return grade.autoMode == .auto ? .applied : .edited }
-        }
         guard let names = receipt.fields[chip.step], !names.isEmpty,
               let before = receipt.before[chip.step], let after = receipt.after[chip.step] else {
             return chip.state == .applied ? .edited : chip.state
@@ -293,11 +328,12 @@ extension Workspace {
         }
         let savedDeclines = enhanceDeclined(for: asset)
         var declined = savedDeclines
-        // An open crop draft with changes is the user's work in progress; Enhance leaves the framing alone.
-        let keptDraft = steps.contains(.frame) && pictureDraftInProgress
-        if keptDraft { declined.insert(.frame) }
+        // An open crop draft with changes is the user's work in progress; Enhance leaves the horizon alone.
+        let keptDraft = steps.contains(.level) && pictureDraftInProgress
+        if keptDraft { declined.insert(.level) }
         let start = grade
         let target = previewLoudnessTarget
+        let styleMethod = LuttySettings.shared.styleAutoMethod
         let engine = previewEngine
         enhanceRequest += 1
         let request = enhanceRequest
@@ -313,7 +349,8 @@ extension Workspace {
             let outcome: Result<EnhanceResult, Error>
             do {
                 outcome = .success(try await EnhanceAnalysis.run(start, source: asset, steps: steps, declined: declined,
-                                                                 loudnessTarget: target, engine: engine))
+                                                                 loudnessTarget: target, styleAutoMethod: styleMethod,
+                                                                 engine: engine))
             } catch {
                 outcome = .failure(error)
             }
@@ -348,10 +385,10 @@ extension Workspace {
         var next = applying.grade
         let outcomes = applying.outcomes
         let skippedNewerInputs = outcomes.count < result.outcomes.count
-        // A crop draft changed while the analysis ran is kept, and the frame result is declined.
-        let frameFields = EnhanceField.changed(for: .frame, from: current, to: next)
-        let keepDraft = keptDraft || (!frameFields.isEmpty && pictureDraftInProgress)
-        if keepDraft { for field in frameFields { field.copy(&next, current) } }
+        // A crop draft changed while the analysis ran is kept, and the level result is declined.
+        let levelFields = EnhanceField.changed(for: .level, from: current, to: next)
+        let keepDraft = keptDraft || (!levelFields.isEmpty && pictureDraftInProgress)
+        if keepDraft { for field in levelFields { field.copy(&next, current) } }
         if next.input == current.input, next.autoMode == current.autoMode,
            next.technicalLook?.id == current.technicalLook?.id {
             next.autoAdjustment = current.autoAdjustment
@@ -381,7 +418,7 @@ extension Workspace {
             default: continue // Unavailable steps are hidden.
             }
             var summary = outcome.summary
-            if outcome.step == .frame, keepDraft {
+            if outcome.step == .level, keepDraft {
                 state = .kept
                 summary = "Kept your crop draft"
             }
@@ -412,21 +449,21 @@ extension Workspace {
             } else if !receipt.chips.contains(where: { steps.contains($0.step) }) {
                 reportEnhance(outcomes.first?.summary ?? "Enhance has nothing that applies to this file.", asset: asset)
             } else if receipt.chips.contains(where: { $0.state == .kept }) {
-                reportEnhance("Kept your crop draft. Apply or cancel it, then press E to level and frame.", asset: asset)
+                reportEnhance("Kept your crop draft. Apply or cancel it, then press E to level the horizon.", asset: asset)
             } else {
                 reportEnhance("Enhance left the current settings in place.", asset: asset)
             }
             return
         }
         let recorded = outcomes.filter { outcome in
-            (outcome.state == .applied || outcome.state == .ok) && (outcome.step != .frame || !keepDraft)
+            (outcome.state == .applied || outcome.state == .ok) && (outcome.step != .level || !keepDraft)
         }.map(\.step)
         let recording: EnhanceRecording = if single, let step = applied.first?.step {
             .toggle(step, enabled: true)
         } else {
             .run(recorded, target)
         }
-        commitEnhanceEdit(label, scope: scope, grade: next, touchesFrame: !keepDraft && !frameFields.isEmpty,
+        commitEnhanceEdit(label, scope: scope, grade: next, touchesFrame: !keepDraft && !levelFields.isEmpty,
                           recording: recording)
         EnhanceFrontDoorStore.markSeen(video: GradeEngine.isVideo(asset))
         if let postRun = EnhancePresentation.formatPostRunNotice(chips: applied) {
@@ -460,9 +497,9 @@ extension Workspace {
 
     // MARK: Chip toggles
 
-    /// Switches one step off or back on as its own edit. Off for Color is the explicit Auto Off in the edit. Off for
-    /// Level & Frame and Audio restores the values from before Enhance and saves a per-file opt-out, which Undo
-    /// leaves in place. On clears the opt-out and restores the receipt's values, or analyses that step again.
+    /// Switches one step off or back on as its own edit. Off restores the values from before Enhance and saves a
+    /// per-file opt-out, which Undo leaves in place. On clears the opt-out and restores the receipt's values, or
+    /// analyses that step again.
     func toggleEnhanceStep(_ step: EnhanceStep) {
         guard let asset = selection, let chip = enhanceChips.first(where: { $0.step == step }) else { return }
         if let receipt = enhanceReceipts[asset], UnifyFileFingerprint.resolved(asset) != receipt.fingerprint {
@@ -470,7 +507,7 @@ extension Workspace {
             reportEnhance("The file changed on disk. Press E to enhance it again.", asset: asset)
             return
         }
-        if step == .frame, pictureDraftInProgress {
+        if step == .level, pictureDraftInProgress {
             reportEnhance("Apply or cancel the crop draft first.", notice: false)
             return
         }
@@ -480,43 +517,22 @@ extension Workspace {
             // Nothing to switch, or the fields were changed by hand since: open the owner instead of overwriting.
             openEnhanceOwner(step)
         case .applied:
+            // Applied always has stored values; a chip built without a receipt is only ever OK or Off.
+            guard let receipt, let before = receipt.before[step] else { return }
             var next = grade
-            if step == .colour {
-                next.autoMode = .off
-                next.autoAdjustment = nil
-            } else {
-                // Applied always has stored values; a chip built without a receipt is only ever OK or Off.
-                guard let receipt, let before = receipt.before[step] else { return }
-                for field in fields(of: step, in: receipt) { field.copy(&next, before) }
-            }
+            for field in fields(of: step, in: receipt) { field.copy(&next, before) }
             commitEnhanceEdit("Enhance \(step.barTitle) Off", scope: step.editScope, grade: next,
-                              touchesFrame: step == .frame, recording: .toggle(step, enabled: false))
+                              touchesFrame: step == .level, recording: .toggle(step, enabled: false))
             // Saved after the edit, so the commit hook cannot read the restored values as a hand edit.
-            if step != .colour { saveEnhanceDeclined([step], to: true, for: asset) }
+            saveEnhanceDeclined([step], to: true, for: asset)
             reportEnhance("\(step.barTitle) switched off.", notice: false)
         case .off:
-            if step == .colour {
-                guard var updated = receipt else { return }
-                // Switching Color on explicitly restores Auto, even over an explicit Off set before Enhance.
-                var next = grade
-                let before = next
-                next.autoMode = .auto
-                next.autoAdjustment = nil
-                updated.before[.colour] = before
-                updated.after[.colour] = next
-                updated.fields[.colour] = ["autoMode"]
-                storeEnhanceReceipt(updated)
-                commitEnhanceEdit("Enhance \(step.barTitle) On", scope: step.editScope, grade: next, touchesFrame: false,
-                                  recording: .toggle(step, enabled: true))
-                reportEnhance("Colour switched on.", notice: false)
-                return
-            }
             saveEnhanceDeclined([step], to: false, for: asset)
             if let stored = receipt, let after = stored.after[step], !fields(of: step, in: stored).isEmpty {
                 var next = grade
                 for field in fields(of: step, in: stored) { field.copy(&next, after) }
                 commitEnhanceEdit("Enhance \(step.barTitle) On", scope: step.editScope, grade: next,
-                                  touchesFrame: step == .frame, recording: .toggle(step, enabled: true))
+                                  touchesFrame: step == .level, recording: .toggle(step, enabled: true))
                 reportEnhance("\(step.barTitle) switched on.", notice: false)
             } else {
                 runEnhance(on: asset, steps: [step], label: "Enhance \(step.barTitle) On",
@@ -530,24 +546,37 @@ extension Workspace {
         return EnhanceField.candidates(for: step).filter { names.contains($0.name) }
     }
 
-    /// Opens the tab and control that own a step's setting.
     /// Opens Settings › Editing, where the Enhance section chooses the corrections.
     func openEnhanceSettings() {
         beginPaletteJump(.toolSettings, page: .settings)
     }
 
+    /// Opens the tab and control that own a step's setting.
     func openEnhanceOwner(_ step: EnhanceStep) {
         // The section holding the owner's control opens as a choice made for the person, before its tab mounts.
-        let section = switch step {
-        case .colour: "styles.source"
-        case .frame: "picture.crop"
-        case .audio: "audio.level"
+        switch step {
+        case .tone:
+            LuttySectionRegistry.open("styles.controls")
+            LuttySectionRegistry.open("styles.controls.light")
+        case .whiteBalance, .vibrance:
+            LuttySectionRegistry.open("styles.controls")
+            LuttySectionRegistry.open("styles.controls.color")
+        case .clarity:
+            LuttySectionRegistry.open("styles.controls")
+            LuttySectionRegistry.open("styles.controls.detail")
+        case .level:
+            LuttySectionRegistry.open("picture.crop")
+        case .audio:
+            LuttySectionRegistry.open("audio.level")
+        case .audioClean:
+            LuttySectionRegistry.open("audio.cleanup")
+        case .stabilise:
+            LuttySectionRegistry.open("picture.stabilisation")
         }
-        LuttySectionRegistry.open(section)
         // The owner's control is in the inspector, so a hidden inspector is shown, as a palette jump does.
         showLayoutRegion(.inspector)
         page = step.barPage
-        if step == .frame, page == .picture, !cropEditing { beginCrop() }
+        if step == .level, page == .picture, !cropEditing { beginCrop() }
     }
 
     // MARK: Cancellation
@@ -591,8 +620,12 @@ extension Workspace {
 /// main-actor-isolated crosses into the analysis, and the result is handed back as a fresh value.
 enum EnhanceAnalysis {
     static func run(_ grade: Grade, source: URL, steps: [EnhanceStep], declined: Set<EnhanceStep>,
-                    loudnessTarget: AudioEdits.LoudnessTarget, engine: GradeEngine) async throws -> sending EnhanceResult {
-        let options = Enhance.Options(steps: steps, declined: declined, automaticLoudnessTarget: loudnessTarget)
+                    loudnessTarget: AudioEdits.LoudnessTarget,
+                    styleAutoMethod: StyleAutoMethod = .standard,
+                    engine: GradeEngine) async throws -> sending EnhanceResult {
+        let options = Enhance.Options(steps: steps, declined: declined,
+                                      automaticLoudnessTarget: loudnessTarget,
+                                      styleAutoMethod: styleAutoMethod)
         return try await Enhance.run(grade, source: source, options: options, analyzers: .live(engine: engine))
     }
 }

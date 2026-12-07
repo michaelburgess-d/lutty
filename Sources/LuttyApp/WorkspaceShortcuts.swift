@@ -256,7 +256,7 @@ extension Workspace {
                 }
             }
         }
-        // Unify storyboard: Delete / Backspace removes the inspected shot from the reel (undoable with ⌘Z).
+        // Unify storyboard: Delete / Backspace removes the selected shot or title/end card from the reel (undoable with ⌘Z).
         if event.type == .keyDown, !event.isARepeat,
            page == .unify, !isCompositeActive,
            !LuttySettings.shared.isRecordingShortcut,
@@ -269,8 +269,9 @@ extension Workspace {
                let logical = ShortcutRouter.chord(event, physical: false),
                (logical.key == "delete" || logical.key == "forward-delete"),
                logical.modifiers.isEmpty,
-               let shotURL = unify.inspectedShotURL {
-                unify.remove(shotURL)
+               unify.inspectedSegment != nil,
+               unify.plan != nil {
+                unify.removeSelectedSegment()
                 return true
             }
         }
@@ -365,7 +366,7 @@ extension Workspace {
         if ShortcutContext.transportActions.contains(action) {
             return switch columnRegions.transport {
             case .clip: isVideo
-            case .storyboard: action == .playPause && unify.canTogglePlayback
+            case .storyboard: action == .playPause ? unify.canTogglePlayback : (unify.plan != nil && !unify.isStale)
             case .composite: loadedRecord?.composite.canTogglePlayback ?? false
             case .recordReview: loadedRecord?.reviewPlayback.isLoaded ?? false
             case .none: false
@@ -681,9 +682,9 @@ extension Workspace {
             case .none:
                 "Only available while previewing media, Review, or Composite"
             case .storyboard:
-                action == .playPause
-                    ? (unify.canTogglePlayback ? nil : "Needs a planned reel")
-                    : "On Unify only Play or Pause works"
+                (action == .playPause ? unify.canTogglePlayback : (unify.plan != nil && !unify.isStale))
+                    ? nil
+                    : "Needs a planned reel"
             case .composite:
                 (loadedRecord?.composite.canTogglePlayback ?? false) ? nil : "Add a source in Composite first"
             case .recordReview:
@@ -699,7 +700,7 @@ extension Workspace {
                     ? "Not used while streaming."
                     : "Not used while setting up Capture."
             }
-            return "Needs a video clip, Review, or Composite"
+            return "Needs a video clip, Unify reel, Review, or Composite"
         }
         let scopes = shortcutScopes
         guard action.scope == .global || scopes.contains(action.scope) else {
@@ -731,7 +732,7 @@ extension Workspace {
            [.enhance, .grabFrame, .copyFrame, .compareCreative, .compareNormalized].contains(action) {
             return lockReason
         }
-        if page == .unify, !isCompositeActive, action.scope == .video { return "On Unify only Play or Pause works" }
+        if page == .unify, !isCompositeActive, action.scope == .video { return "Only playback controls work on Unify" }
         return switch action {
         case .focusSearch: "Needs media in the library"
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:

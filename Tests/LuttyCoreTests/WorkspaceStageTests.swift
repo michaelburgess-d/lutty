@@ -57,7 +57,7 @@ struct WorkspaceStageTests {
             #expect(TraySelectorRole(page: page) == expectedRole, "\(page)")
         }
         #expect(TrayTransport.clip.height == PreviewLayout.videoShelfHeight)
-        #expect(TrayTransport.storyboard.height == PreviewLayout.transportHeight)
+        #expect(TrayTransport.storyboard.height == PreviewLayout.transportHeight + PreviewLayout.unifyLanesHeight)
         #expect(TrayTransport.composite.height == PreviewLayout.transportHeight + PreviewLayout.compositeLanesHeight)
         #expect(TrayTransport.recordReview.height == PreviewLayout.transportHeight + PreviewLayout.reviewCueStripHeight)
         #expect(TrayTransport.none.height == 0)
@@ -100,9 +100,9 @@ struct WorkspaceStageTests {
         let storyboard = PreviewLayout(in: size, transport: .storyboard, mode: .editor, hasFilmstrip: true)
         #expect(still.mediaSelectorTop == clip.mediaSelectorTop && clip.mediaSelectorTop == storyboard.mediaSelectorTop)
         #expect(still.canvasHeight - clip.canvasHeight == PreviewLayout.videoShelfHeight)
-        #expect(still.canvasHeight - storyboard.canvasHeight == PreviewLayout.transportHeight)
+        #expect(still.canvasHeight - storyboard.canvasHeight == PreviewLayout.transportHeight + PreviewLayout.unifyLanesHeight)
         #expect(clip.transportTop == clip.mediaSelectorTop - PreviewLayout.videoShelfHeight)
-        #expect(storyboard.transportTop == storyboard.mediaSelectorTop - PreviewLayout.transportHeight)
+        #expect(storyboard.transportTop == storyboard.mediaSelectorTop - (PreviewLayout.transportHeight + PreviewLayout.unifyLanesHeight))
         // The legacy initializer still describes the clip tray.
         let legacy = PreviewLayout(in: size, video: true, mode: .editor, hasFilmstrip: true)
         #expect(legacy.transport == .clip && legacy.trayTop == clip.trayTop)
@@ -237,7 +237,7 @@ struct WorkspaceStageTests {
                         #expect(regions.controlsRowHeight == (expectedPlacement == .standaloneRow ? 34 : 0), "\(label)")
                         #expect(regions.showsStyleCarousel == (mode == .editor && row.hasStyleShelf
                                                                && media == .still), "\(label)")
-                        let expectedLanes = expectedTransport == .clip && !WorkspaceSurface.lanesStartHidden(page: row.page)
+                        let expectedLanes = expectedTransport.supportsLanes && !WorkspaceSurface.lanesStartHidden(page: row.page)
                         #expect(regions.showsLanes == expectedLanes, "\(label)")
                     }
                 }
@@ -261,11 +261,11 @@ struct WorkspaceStageTests {
                 let label = "\(page) \(selector)"
                 // Empty library has no selector and is never marked collapsed.
                 #expect(!empty.showsSelector && empty.filmstripHeight == 0 && !empty.selectorCollapsed, "\(label)")
-                #expect(empty.pictureAnchor == .center, "\(label)")
+                #expect(empty.pictureAnchor == (empty.showsLanes ? .bottom : .center), "\(label)")
                 // Filtered-to-empty library keeps the selector anchored and reports collapse only when hidden.
                 #expect(filtered.selectorCollapsed == (selector == .hidden), "\(label)")
                 #expect(filtered.showsSelector == (selector != .hidden), "\(label)")
-                #expect(filtered.pictureAnchor == (selector == .hidden ? .center : .bottom), "\(label)")
+                #expect(filtered.pictureAnchor == ((filtered.showsLanes || selector != .hidden) ? .bottom : .center), "\(label)")
                 if selector != .hidden {
                     filteredSelectorTops.insert(filtered.mediaSelectorTop)
                     #expect(filtered.mediaSelectorTop + filtered.filmstripHeight == size.height, "\(label)")

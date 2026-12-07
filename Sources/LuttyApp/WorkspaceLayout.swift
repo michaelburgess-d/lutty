@@ -97,6 +97,9 @@ extension Workspace {
         inspectorAutoRevealed = false
         surfaceLanesOverride = nil
         nleTimelineState.resetHeightClassOverrides()
+        if unifyLoaded {
+            unifyNLETimelineState.resetHeightClassOverrides()
+        }
         if loadedRecord != nil {
             compositeNLETimelineState.resetHeightClassOverrides()
         }

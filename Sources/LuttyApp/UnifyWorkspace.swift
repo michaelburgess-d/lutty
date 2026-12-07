@@ -172,6 +172,7 @@ final class UnifyWorkspace: ObservableObject {
             if showsDraft {
                 seekPlayer(to: inspectTime)
             } else {
+                stopReverseShuttle()
                 player.pause()
                 playing = false
                 renderStill()
@@ -180,6 +181,21 @@ final class UnifyWorkspace: ObservableObject {
     }
     /// Whether the draft is playing, as the player reports it.
     @Published private(set) var playing = false
+    /// Active playback speed for draft playback (and shuttle). Positive forward speeds follow `PlaybackRates.forward`.
+    @Published var playbackRate: Double = 1.0 {
+        didSet {
+            guard playbackRate != oldValue else { return }
+            guard playbackRate.isFinite, abs(playbackRate) > 0.001 else {
+                playbackRate = 1.0
+                return
+            }
+            if showsDraft, draftIsCurrent, playing {
+                applyActivePlaybackRate(playbackRate)
+            }
+        }
+    }
+    /// When enabled, reaching the end of the draft seeks back to 0 and keeps playing.
+    @Published var loopEnabled = false
     /// Whether the draft last stopped by reaching its end, so the next Play starts from the beginning.
     private(set) var playbackPosition = UnifyPlaybackPosition()
     @Published private(set) var exports: [Export] = []
@@ -240,6 +256,9 @@ final class UnifyWorkspace: ObservableObject {
     }
     private var draftTask: Task<Void, Never>? {
         didSet { teardownBag.track("draft", task: draftTask) }
+    }
+    private var reverseShuttleTask: Task<Void, Never>? {
+        didSet { teardownBag.track("reverseShuttle", task: reverseShuttleTask) }
     }
     private var draftJob: UUID?
     /// The draft job that plays when it finishes. Pausing or leaving Unify withdraws it.
@@ -472,13 +491,99 @@ final class UnifyWorkspace: ObservableObject {
 
     /// Source URL of the currently inspected storyboard shot, or nil for title/end cards or when no shot is selected.
     var inspectedShotURL: URL? {
+        guard let index = inspectedSegment else { return nil }
+        return sourceURL(forSegmentIndex: index)
+    }
+
+    /// Source URL for a planned segment index, or nil for title/end cards or out-of-bounds indices.
+    func sourceURL(forSegmentIndex index: Int) -> URL? {
         guard let prepared,
-              let index = inspectedSegment,
               prepared.plan.segments.indices.contains(index),
               let item = prepared.plan.segments[index].item,
               prepared.keys.indices.contains(item)
         else { return nil }
         return prepared.keys[item].url
+    }
+
+    /// Effective clip-audio keep/mute state (accounting for template defaults).
+    var keepsClipAudio: Bool {
+        switch options.audio.clipAudio {
+        case .style: options.style.recipe.keepsClipAudio
+        case .keep: true
+        case .mute: false
+        }
+    }
+
+    /// Toggles file audio between Keep and Mute.
+    func toggleClipAudioMute() {
+        options.audio.clipAudio = keepsClipAudio ? .mute : .keep
+    }
+
+    // MARK: NLE Timeline Edit Actions
+
+    /// Reorders a shot segment in `selection` when `options.order == .given`.
+    func reorderSegment(fromIndex: Int, toIndex: Int) {
+        guard options.order == .given,
+              fromIndex != toIndex,
+              let fromURL = sourceURL(forSegmentIndex: fromIndex),
+              let toURL = sourceURL(forSegmentIndex: toIndex) else { return }
+        move(fromURL, onto: toURL)
+    }
+
+    /// Commits a resized transition duration from the NLE timeline bowtie/diamond drag.
+    func resizeTransition(seconds: Double) {
+        guard seconds.isFinite, options.recipe.transition != .cut else { return }
+        let clamped = min(3.0, max(0.05, (seconds * 20).rounded() / 20))
+        options.transitionSeconds = clamped
+    }
+
+    /// Updates a title or end card's duration from an NLE timeline edge trim.
+    func trimCardDuration(segmentIndex: Int, newDuration: Double) {
+        guard let plan, plan.segments.indices.contains(segmentIndex), newDuration.isFinite else { return }
+        let segment = plan.segments[segmentIndex]
+        let range = UnifyCard.secondsRange
+        let clamped = min(range.upperBound, max(range.lowerBound, (newDuration * 10).rounded() / 10))
+        switch segment.kind {
+        case .title:
+            options.title?.seconds = clamped
+        case .end:
+            options.endCard?.seconds = clamped
+        case .photo, .clip:
+            break
+        }
+    }
+
+    /// Applies an NLE timeline trim edge delta to a title/end card or still photo segment.
+    func trimSegmentEdge(segmentIndex: Int, isLeading: Bool, delta: Double) {
+        guard let plan, plan.segments.indices.contains(segmentIndex), delta.isFinite, abs(delta) > 1e-4 else { return }
+        let segment = plan.segments[segmentIndex]
+        let proposed = segment.duration + (isLeading ? -delta : delta)
+        switch segment.kind {
+        case .title, .end:
+            trimCardDuration(segmentIndex: segmentIndex, newDuration: proposed)
+        case .photo:
+            let clamped = min(20.0, max(0.5, (proposed * 10).rounded() / 10))
+            options.photoSeconds = clamped
+        case .clip:
+            break
+        }
+    }
+
+    /// Removes the currently selected shot (or title/end card) from the reel. Undoable with ⌘Z.
+    func removeSelectedSegment() {
+        if let url = inspectedShotURL {
+            remove(url)
+            return
+        }
+        guard let plan, let index = inspectedSegment, plan.segments.indices.contains(index) else { return }
+        switch plan.segments[index].kind {
+        case .title:
+            options.title = nil
+        case .end:
+            options.endCard = nil
+        case .photo, .clip:
+            break
+        }
     }
 
     /// The current failure message, when planning or analysis failed.
@@ -1096,9 +1201,11 @@ final class UnifyWorkspace: ObservableObject {
     func togglePlayback() {
         guard canTogglePlayback, let plan else { return }
         if showsDraft, draftIsCurrent, playing {
-            player.pause()
-            playing = false
+            pausePlayback()
             return
+        }
+        if playbackRate <= 0 {
+            playbackRate = 1.0
         }
         var selectedStart: Double?
         if let index = inspectedSegment, plan.segments.indices.contains(index),
@@ -1111,6 +1218,133 @@ final class UnifyWorkspace: ObservableObject {
         playDraft(from: start)
     }
 
+    /// Stops playback (cancelling any reverse shuttle) and resets playback speed to 1×.
+    func stop() {
+        pausePlayback()
+        if playbackRate != 1.0 {
+            playbackRate = 1.0
+        }
+    }
+
+    /// Steps the playhead by `delta` frames on either the live draft player or the storyboard still preview.
+    func stepFrames(_ delta: Int) {
+        guard delta != 0, let plan, !isStale else { return }
+        pausePlayback()
+        let frameDuration = 1.0 / Double(max(1, plan.fps))
+        let maxTime = max(0, plan.duration - frameDuration)
+        let target = min(max(0, inspectTime + Double(delta) * frameDuration), maxTime)
+        playbackPosition.navigate()
+        if showsDraft, draftIsCurrent {
+            seekDraft(to: target)
+        } else {
+            inspect(time: target)
+        }
+    }
+
+    /// Steps playback speed slower or faster along `PlaybackRates.forward`.
+    func changeSpeed(by steps: Int) {
+        guard steps != 0 else { return }
+        let nextMagnitude = PlaybackRates.forwardStep(from: abs(playbackRate), by: steps)
+        let sign = playbackRate < 0 ? -1.0 : 1.0
+        playbackRate = sign * nextMagnitude
+    }
+
+    /// J / L / Shift+J / Shift+L shuttle control matching `Workspace.shuttle`.
+    func shuttle(direction: Double, fast: Bool) {
+        guard direction != 0, let plan, !isStale else { return }
+        let rates = fast ? [4.0, 8.0] : [1.0, 1.5, 2.0, 3.0]
+        let current = playing ? (playbackRate * direction) : 0
+        let nextMagnitude = rates.first { $0 > current + 0.01 } ?? rates[0]
+        let signedRate = direction * nextMagnitude
+
+        if direction > 0 {
+            stopReverseShuttle()
+            if showsDraft, draftIsCurrent {
+                if inspectTime >= plan.duration - 0.05 {
+                    seekDraft(to: 0)
+                }
+                playbackRate = signedRate
+                player.rate = Float(signedRate)
+                playing = true
+            } else {
+                playbackRate = signedRate
+                if canTogglePlayback {
+                    playDraft(from: inspectTime)
+                }
+            }
+            return
+        }
+
+        // Reverse shuttle
+        if showsDraft, draftIsCurrent {
+            if inspectTime <= 0.05 {
+                seekDraft(to: plan.duration)
+            }
+            let wasPlaying = playing
+            playbackRate = signedRate
+            if !wasPlaying {
+                applyActivePlaybackRate(signedRate)
+            }
+        } else {
+            playbackRate = signedRate
+            // Still-frame preview: step backward smoothly by a cadence proportional to shuttle speed.
+            let step = max(1.0 / Double(max(1, plan.fps)), nextMagnitude * 0.25)
+            inspect(time: max(0, inspectTime - step))
+        }
+    }
+
+    private func applyActivePlaybackRate(_ rate: Double) {
+        stopReverseShuttle()
+        guard showsDraft, draftIsCurrent else { return }
+        if rate > 0 {
+            player.rate = Float(rate)
+            playing = true
+            return
+        }
+        // Negative rate: try native AVPlayer reverse playback when supported, else step smoothly via timer task.
+        let item = player.currentItem
+        let nativeReverse = (rate >= -1.0 && item?.canPlayReverse == true)
+            || (rate < -1.0 && item?.canPlayFastReverse == true)
+        if nativeReverse {
+            player.rate = Float(rate)
+            if player.rate < -0.001 {
+                playing = true
+                return
+            }
+        }
+        player.pause()
+        playing = true
+        let speedMagnitude = abs(rate)
+        reverseShuttleTask = Task { [weak self] in
+            var lastTick = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(33))
+                guard !Task.isCancelled, let self, self.showsDraft, self.draftIsCurrent, let plan = self.plan else { break }
+                let now = ProcessInfo.processInfo.systemUptime
+                let dt = max(0.01, min(0.2, now - lastTick))
+                lastTick = now
+                let next = self.inspectTime - dt * speedMagnitude
+                if next <= 0 {
+                    if self.loopEnabled {
+                        self.seekDraft(to: plan.duration)
+                    } else {
+                        self.seekDraft(to: 0)
+                        self.stopReverseShuttle()
+                        self.playing = false
+                        break
+                    }
+                } else {
+                    self.seekDraft(to: next)
+                }
+            }
+        }
+    }
+
+    private func stopReverseShuttle() {
+        reverseShuttleTask?.cancel()
+        reverseShuttleTask = nil
+    }
+
     /// Render a half-size draft of the current storyboard to a private preview file and play it from `start`.
     func playDraft(from start: Double = 0) {
         guard canRender else { return }
@@ -1118,7 +1352,9 @@ final class UnifyWorkspace: ObservableObject {
         if draftIsCurrent {
             showsDraft = true
             seekDraft(to: start)
-            player.play()
+            let rate = playbackRate > 0 ? playbackRate : 1.0
+            if playbackRate != rate { playbackRate = rate }
+            player.rate = Float(rate)
             playing = true
             return
         }
@@ -1166,7 +1402,9 @@ final class UnifyWorkspace: ObservableObject {
                 // Play only if the user is still waiting for it; after a pause or leaving Unify the draft stays
                 // ready and paused until Play.
                 if self.autoplay.consume(job) {
-                    self.player.play()
+                    let rate = self.playbackRate > 0 ? self.playbackRate : 1.0
+                    if self.playbackRate != rate { self.playbackRate = rate }
+                    self.player.rate = Float(rate)
                     self.playing = true
                 }
             } catch {
@@ -1236,6 +1474,7 @@ final class UnifyWorkspace: ObservableObject {
 
     /// Stop and delete the draft; it no longer matches the storyboard.
     private func discardDraft() {
+        stopReverseShuttle()
         if let draftJob {
             jobs.cancel(draftJob)
             self.draftJob = nil
@@ -1256,6 +1495,7 @@ final class UnifyWorkspace: ObservableObject {
     /// Pause the draft, including one still rendering: it will not start on its own when it is ready.
     func pausePlayback() {
         autoplay.withdraw()
+        stopReverseShuttle()
         player.pause()
         playing = false
     }
@@ -1277,7 +1517,7 @@ final class UnifyWorkspace: ObservableObject {
 
     /// Follow the draft: the time readout, slider and selected segment track the player while it is on screen.
     private func playerDidTick(_ time: CMTime) {
-        let isPlaying = player.timeControlStatus != .paused
+        let isPlaying = reverseShuttleTask != nil || player.timeControlStatus != .paused
         if playing != isPlaying { playing = isPlaying }
         guard showsDraft, draftIsCurrent, let plan, time.seconds.isFinite else { return }
         let seconds = min(max(0, time.seconds), plan.duration)
@@ -1287,11 +1527,22 @@ final class UnifyWorkspace: ObservableObject {
     }
 
     /// At the end the preview returns to the last photo or clip's poster rather than the end card or a black frame,
-    /// and the next play starts from the beginning. Selecting that poster is not a seek, so the end state is set
-    /// after it; choosing a segment, scrubbing, switching Frame and Draft or a new plan clears it.
+    /// and the next play starts from the beginning. When `loopEnabled` is on, seamlessly loops from 0 at `playbackRate`.
     private func draftDidPlayToEnd() {
+        stopReverseShuttle()
+        guard let plan else {
+            playing = false
+            return
+        }
+        if loopEnabled, showsDraft, draftIsCurrent {
+            let rate = playbackRate > 0 ? playbackRate : 1.0
+            if playbackRate != rate { playbackRate = rate }
+            seekDraft(to: 0)
+            player.rate = Float(rate)
+            playing = true
+            return
+        }
         playing = false
-        guard let plan else { return }
         showsDraft = false
         seekPlayer(to: 0)
         if let last = plan.segments.last(where: { $0.item != nil }) ?? plan.segments.last {

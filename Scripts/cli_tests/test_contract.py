@@ -213,13 +213,13 @@ def settings(cli, root):
 
     # Wave 2 settings: appearance.layout.side (UX-134) and appearance.notifications.longJobs (UX-254)
     side_default = cli.call("settings", "get", "appearance.layout.side", without_workspace=True)
-    assert side_default["value"] == "right" and side_default["default"] == "right" and side_default["isOverridden"] is False
-    side_set = cli.call("settings", "set", "appearance.layout.side", "left", without_workspace=True)
-    assert side_set["oldValue"] == "right" and side_set["newValue"] == "left" and side_set["isOverridden"] is True
+    assert side_default["value"] == "left" and side_default["default"] == "left" and side_default["isOverridden"] is False
+    side_set = cli.call("settings", "set", "appearance.layout.side", "right", without_workspace=True)
+    assert side_set["oldValue"] == "left" and side_set["newValue"] == "right" and side_set["isOverridden"] is True
     cli.call("settings", "set", "appearance.layout.side", "center", expected=("E_USAGE", 2), without_workspace=True)
-    assert cli.call("settings", "get", "appearance.layout.side", without_workspace=True)["value"] == "left"
-    cli.call("settings", "reset", "appearance.layout.side", without_workspace=True)
     assert cli.call("settings", "get", "appearance.layout.side", without_workspace=True)["value"] == "right"
+    cli.call("settings", "reset", "appearance.layout.side", without_workspace=True)
+    assert cli.call("settings", "get", "appearance.layout.side", without_workspace=True)["value"] == "left"
 
     notify_default = cli.call("settings", "get", "appearance.notifications.longJobs", without_workspace=True)
     assert notify_default["value"] is True and notify_default["default"] is True and notify_default["isOverridden"] is False
@@ -272,8 +272,8 @@ def settings(cli, root):
     set_multi = cli.call("settings", "set", "appearance.layout.multiPerPage", "6", without_workspace=True)
     assert set_multi["newValue"] == 6 and set_multi["isOverridden"] is True
 
-    set_steps = cli.call("settings", "set", "editing.enhance.stillSteps", "colour,frame", without_workspace=True)
-    assert set_steps["newValue"] == ["colour", "frame"] and set_steps["isOverridden"] is True
+    set_steps = cli.call("settings", "set", "editing.enhance.stillSteps", "tone,level", without_workspace=True)
+    assert set_steps["newValue"] == ["tone", "level"] and set_steps["isOverridden"] is True
 
     set_ffmpeg = cli.call("settings", "set", "tools.ffmpegPath", "/opt/homebrew/bin/ffmpeg", without_workspace=True)
     assert set_ffmpeg["newValue"] == "/opt/homebrew/bin/ffmpeg" and set_ffmpeg["isOverridden"] is True
@@ -336,7 +336,7 @@ def settings(cli, root):
     assert applied["dryRun"] is False and applied["applied"] is True
     assert applied["changeCount"] == 5 and applied["unknownKeys"] == ["future.unrecognizedOption"]
     assert cli.call("settings", "get", "appearance.theme", without_workspace=True)["value"] == "graphite"
-    assert cli.call("settings", "get", "editing.enhance.stillSteps", without_workspace=True)["value"] == ["colour", "frame"]
+    assert cli.call("settings", "get", "editing.enhance.stillSteps", without_workspace=True)["value"] == ["tone", "level"]
     assert cli.call("settings", "get", "tools.ffmpegPath", without_workspace=True)["value"] == "/opt/homebrew/bin/ffmpeg"
 
     # Invalid import value fails cleanly without partial writes
@@ -413,8 +413,8 @@ def settings(cli, root):
     parity_mutations = [
         ("general.recentFolders.limit", "25"),
         ("media.placeNames.enabled", "true"),
-        ("editing.enhance.stillSteps", "colour,frame"),
-        ("editing.enhance.videoSteps", "colour,frame,audio"),
+        ("editing.enhance.stillSteps", "tone,level"),
+        ("editing.enhance.videoSteps", "tone,whiteBalance,vibrance,level,audio"),
         ("editing.stylePreviewDelay", "1.4"),
         ("editing.styleAuto.method", "levels"),
         ("editing.crop.guide", "golden"),
@@ -438,7 +438,7 @@ def settings(cli, root):
         ("appearance.layout.gridFraction", "0.6"),
         ("appearance.layout.showLanes", "false"),
         ("appearance.layout.showInspector", "false"),
-        ("appearance.layout.side", "left"),
+        ("appearance.layout.side", "right"),
         ("appearance.layout.previewArrangement", "multi"),
         ("appearance.layout.multiPerPage", "9"),
         ("appearance.layout.infoOverlayAnchor", "topTrailing"),
@@ -452,7 +452,7 @@ def settings(cli, root):
 
     # Confirm appearance.layout.side override propagates into view layout alongside split status trays.
     side_layout = cli.call("view", "layout", "--width", 800, "--height", 600)
-    assert side_layout["side"] == "left" and side_layout["statusTrays"] == "split", side_layout
+    assert side_layout["side"] == "right" and side_layout["statusTrays"] == "split", side_layout
     assert set(side_layout["infoArea"].keys()) == {"identity", "scope", "applied", "mode", "progress", "recovery", "version"}
 
     after_render = root / "settings-parity-after.png"
@@ -471,13 +471,13 @@ def updates_cli(cli, root):
 
     listing = cli.call("updates", "list", without_workspace=True)
     releases = listing["releases"]
-    assert releases and any(r["version"] == "v1.0.0-rc2" for r in releases) and any(r["version"] == "v1.0.0-rc1" for r in releases), releases
+    assert releases and any(r["version"] == "v1.0.0-rc3" for r in releases) and any(r["version"] == "v1.0.0-rc2" for r in releases), releases
 
     latest = cli.call("updates", "show", "latest", without_workspace=True)
-    assert latest["version"] == "v1.0.0-rc2" and not latest["isUnreleased"]
-    assert len(latest["changes"]) == next(r["changeCount"] for r in releases if r["version"] == "v1.0.0-rc2")
+    assert latest["version"] == "v1.0.0-rc3" and not latest["isUnreleased"]
+    assert len(latest["changes"]) == next(r["changeCount"] for r in releases if r["version"] == "v1.0.0-rc3")
 
-    explicit = cli.call("updates", "show", "1.0.0-rc2", without_workspace=True)
+    explicit = cli.call("updates", "show", "1.0.0-rc3", without_workspace=True)
     assert explicit == latest
 
     cli.call("updates", "show", "v99.0.0", without_workspace=True, expected=("E_USAGE", 2))

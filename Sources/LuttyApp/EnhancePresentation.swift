@@ -14,22 +14,10 @@ struct EnhanceOutcomeLine: Identifiable, Equatable, Sendable {
 
 extension EnhanceStep {
     /// Unified en-GB step title across Enhance popover, chips, Settings, Batch, and History (`O-6`, `O-12`).
-    var displayTitle: String {
-        switch self {
-        case .colour: "Colour"
-        case .frame: "Level & Frame"
-        case .audio: "Loudness"
-        }
-    }
+    var displayTitle: String { title }
 
     /// Plain-language owner name opened by the chip's trailing arrow (`O-6`, `O-12`).
-    var displayOwner: String {
-        switch self {
-        case .colour: "Auto Adjust in Styles"
-        case .frame: "Auto Frame in Picture"
-        case .audio: "Normalise Loudness in Audio"
-        }
-    }
+    var displayOwner: String { barOwner }
 }
 
 /// Persists whether the user has already seen Enhance's first-press explanation for each media kind (`O-5`, `UX-028`).
@@ -189,25 +177,20 @@ struct EnhancePresentation {
             knownByStep = [:]
         }
 
-        // Order for readability in the front-door popover: Colour, Loudness (video), Level & Frame.
-        let orderedSteps: [EnhanceStep] = offered.sorted { lhs, rhs in
-            let rank: (EnhanceStep) -> Int = { step in
-                switch step {
-                case .colour: 0
-                case .audio: 1
-                case .frame: 2
-                }
-            }
-            return rank(lhs) < rank(rhs)
-        }
+        let orderedSteps = offered
 
         return orderedSteps.map { step in
             let isOn = chosenSet.contains(step)
             if !isOn {
                 let offCopy: String = switch step {
-                case .colour: "off: Auto Adjust sets exposure and white balance. Turn on in Settings ›"
+                case .tone: "off: balances exposure, contrast, highlights and shadows. Turn on in Settings ›"
+                case .whiteBalance: "off: neutralises colour casts. Turn on in Settings ›"
+                case .vibrance: "off: lifts muted colours gently. Turn on in Settings ›"
+                case .clarity: "off: adds subtle local contrast and crispness. Turn on in Settings ›"
+                case .level: "off: straightens tilted horizons without auto-framing. Turn on in Settings ›"
                 case .audio: "off: normalises loudness to the export target. Turn on in Settings ›"
-                case .frame: "off: straightens and crops. Turn on in Settings ›"
+                case .audioClean: "off: reduces background noise and low rumble. Turn on in Settings ›"
+                case .stabilise: "off: smooths camera shake. Turn on in Settings ›"
                 }
                 return EnhanceOutcomeLine(step: step, title: step.displayTitle, summary: offCopy, isEnabled: false)
             }
@@ -218,27 +201,42 @@ struct EnhancePresentation {
                 return EnhanceOutcomeLine(step: step, title: step.displayTitle, summary: cleaned, isEnabled: true)
             }
             let plannedCopy: String = switch step {
-            case .colour:
-                "Auto Adjust sets exposure and white balance"
+            case .tone:
+                "balances exposure, contrast, highlights and shadows"
+            case .whiteBalance:
+                "neutralises colour casts with Warmth and Tint"
+            case .vibrance:
+                "lifts muted colours without oversaturating skin tones"
+            case .clarity:
+                "adds gentle adaptive clarity and detail"
+            case .level:
+                "straightens tilted horizons with minimal edge crop"
             case .audio:
                 "normalise to \(loudnessTarget.title) \(Int(loudnessTarget.lufs)) LUFS (follows the export preset)"
-            case .frame:
-                video ? "straightens tilted horizons, cropping the edges" : "straightens tilted horizons and refines framing"
+            case .audioClean:
+                "reduces background noise and filters rumble below 80 Hz"
+            case .stabilise:
+                "turns on smooth video stabilisation"
             }
             return EnhanceOutcomeLine(step: step, title: step.displayTitle, summary: plannedCopy, isEnabled: true)
         }
     }
 
     /// Formats the post-run preview tray confirmation (`UX-028`, `OA-2`):
-    /// `"Enhanced: Colour applied · Loudness normalised — hold Compare to see the original, ⌘Z undoes all"`.
+    /// `"Enhanced: Tone & Exposure · White Balance · Loudness — hold Compare to see the original, ⌘Z undoes all"`.
     static func formatPostRunNotice(chips: [EnhanceChip]) -> String? {
         let applied = chips.filter { $0.state == .applied }
         guard !applied.isEmpty else { return nil }
         let parts = applied.map { chip -> String in
             switch chip.step {
-            case .colour: "Colour applied"
-            case .frame: "Level & Frame applied"
+            case .tone: "Tone & Exposure"
+            case .whiteBalance: "White Balance"
+            case .vibrance: "Vibrance"
+            case .clarity: "Clarity & Detail"
+            case .level: "Horizon levelled"
             case .audio: "Loudness normalised"
+            case .audioClean: "Audio cleaned"
+            case .stabilise: "Video stabilised"
             }
         }
         return "Enhanced: \(parts.joined(separator: " · ")) — hold Compare to see the original, ⌘Z undoes all"

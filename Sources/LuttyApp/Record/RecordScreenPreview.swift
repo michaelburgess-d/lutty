@@ -604,6 +604,8 @@ struct RecordScreenPreviewView: NSViewRepresentable {
         let surfaceLayer = CALayer()
         weak var attachedHub: RecordScreenPreview.SurfaceHub?
 
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
         override init(frame frameRect: NSRect) {
             super.init(frame: frameRect)
             wantsLayer = true

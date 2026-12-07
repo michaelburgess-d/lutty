@@ -41,7 +41,7 @@ enum WorkflowQuickStepPreset: String, CaseIterable, Identifiable, Sendable {
 
     var subtitle: String {
         switch self {
-        case .autoEnhance: "Colour & audio enhance"
+        case .autoEnhance: "Tone, white balance, vibrance & loudness"
         case .lowLightDenoise: "Noise reduction 45%"
         case .portraitCrop: "9:16 Auto Frame"
         case .landscapeCrop: "16:9 Auto Frame"

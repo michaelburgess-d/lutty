@@ -81,52 +81,6 @@ struct PicturePanel: View {
     // Sections open as saved in `LuttySettings` (plan 57); Crop & Framing is the starting section (O-1).
     @StateObject private var form = FormState()
 
-    private struct FramingDestination: Identifiable {
-        let id: String
-        let title: String
-        let preset: FrameCrop
-        let safeZoneGuide: SafeZoneGuide?
-        let detail: String
-    }
-
-    private static let destinations: [FramingDestination] = [
-        FramingDestination(
-            id: "original",
-            title: "Original",
-            preset: .original,
-            safeZoneGuide: nil,
-            detail: "Use the camera's original full frame. Export keeps your active preset."
-        ),
-        FramingDestination(
-            id: "ig-feed",
-            title: "Instagram Feed 4:5",
-            preset: .portrait,
-            safeZoneGuide: .instagramGridCrop,
-            detail: "Frame 4:5 for Instagram Feed and show the Instagram Grid Crop safe-zone guide (view only)."
-        ),
-        FramingDestination(
-            id: "ig-reel",
-            title: "Reel/Story 9:16",
-            preset: .vertical,
-            safeZoneGuide: .instagramReel,
-            detail: "Frame 9:16 for Instagram Reels and Stories and show the Instagram Reel safe-zone guide (view only)."
-        ),
-        FramingDestination(
-            id: "youtube",
-            title: "YouTube 16:9",
-            preset: .wide,
-            safeZoneGuide: nil,
-            detail: "Frame 16:9 widescreen for YouTube and standard HD/4K displays."
-        ),
-        FramingDestination(
-            id: "square",
-            title: "Square 1:1",
-            preset: .square,
-            safeZoneGuide: nil,
-            detail: "Frame a 1:1 square post for social grids and carousels."
-        ),
-    ]
-
     private final class FormState: ObservableObject {
         @Published var customRatioText = "16:10"
         @Published var hasNonSquarePixels = false
@@ -155,19 +109,18 @@ struct PicturePanel: View {
         LuttyDisclosure("Crop & Framing", id: "picture.crop", systemImage: "crop",
                         detail: cropAndFramingHeaderSummary,
                         revealed: revealsCrop) {
-            // Level 1: Primary action row + Destinations + everyday Rotate/Flip & Straighten
+            // Level 1: Primary action row + Visual Aspect Ratio icon grid + everyday Rotate/Flip & Straighten
             cropPrimaryBar
             autoFramePinnedNotice
             cropPixelReadout
-            destinationStrip
+            aspectRatioGroup
             framingEverydayGroup
 
-            // Level 2: Collapsed nested groups (auto-revealed when non-default, tutorial-targeted, or palette-jumped)
-            LuttyDisclosure("More Ratios & Saved Crops", id: "picture.crop.allRatios",
-                            detail: moreRatiosGroupDetail,
+            // Level 2: Collapsed nested groups (auto-revealed when non-default or palette-jumped)
+            LuttyDisclosure("Saved Crops", id: "picture.crop.savedCrops",
+                            detail: savedCropsGroupDetail,
                             level: .group,
-                            revealed: revealsAllRatios) {
-                aspectRatioGroup
+                            revealed: revealsSavedCrops) {
                 savedCropsGroup
             }
 
@@ -180,7 +133,7 @@ struct PicturePanel: View {
             }
         }
         .resetAction(title: "Reset Crop",
-                     detail: "Reset the active crop to the original frame while preserving geometry and saved crops.",
+                     detail: "Reset the active crop to the original frame and clear any safe-zone guide while preserving geometry and saved crops.",
                      target: "the original frame",
                      disabled: !workspace.canResetCrop) {
             workspace.resetCrop()
@@ -262,34 +215,19 @@ struct PicturePanel: View {
         return tutorials.expected == .applyCrop
     }
 
-    private var revealsAllRatios: Bool {
-        if case .crop = tutorials.expected { return true }
-        let destinationPresets = Set(Self.destinations.map(\.preset))
-        let active = workspace.activeCropPreset
-        return !destinationPresets.contains(active)
-            || active == .custom
-            || !workspace.activeCropVariants.isEmpty
+    private var revealsSavedCrops: Bool {
+        !workspace.activeCropVariants.isEmpty
     }
 
-    private var moreRatiosGroupDetail: String? {
+    private var savedCropsGroupDetail: String? {
         guard workspace.selection != nil else { return nil }
-        var parts: [String] = []
-        let destinationPresets = Set(Self.destinations.map(\.preset))
-        let active = workspace.activeCropPreset
-        if !destinationPresets.contains(active) {
-            parts.append(active == .custom
-                ? (workspace.activeCustomCropRatio.map(FrameCrop.formatRatio) ?? "Custom")
-                : active.rawValue)
-        }
         let savedCount = workspace.activeCropVariants.count
-        if savedCount > 0 {
-            parts.append(savedCount == 1 ? "1 saved" : "\(savedCount) saved")
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        guard savedCount > 0 else { return nil }
+        return savedCount == 1 ? "1 saved" : "\(savedCount) saved"
     }
 
     private var revealsScaleAndGuides: Bool {
-        workspace.cropScale > 1.005
+        workspace.cropScale > 1.005 || workspace.layout.safeZoneGuide != .off
     }
 
     private var scaleAndGuidesGroupDetail: String? {
@@ -453,34 +391,6 @@ struct PicturePanel: View {
                 }
             }
         }
-    }
-
-    // MARK: - Destination Strip (UX-062)
-
-    private var destinationStrip: some View {
-        let active = workspace.activeCropPreset
-        return VStack(alignment: .leading, spacing: 6) {
-            LuttyGroupLabel("Destinations")
-                .optionTooltip("Destinations", detail: "Pick a common framing shape. Export will offer the matching preset.")
-            LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
-                ForEach(Self.destinations) { dest in
-                    let selected = active == dest.preset
-                    let hasSaved = workspace.hasSavedCropVariant(for: dest.preset)
-                    LuttyChip(
-                        dest.title,
-                        detail: hasSaved ? "\(dest.detail) Saved crop · Click to load it." : dest.detail,
-                        isSelected: selected
-                    ) {
-                        workspace.selectFramingDestination(preset: dest.preset, safeZoneGuide: dest.safeZoneGuide)
-                        if workspace.selection == tutorials.run?.source {
-                            tutorials.perform(.crop(dest.preset))
-                        }
-                    }
-                    .accessibilityLabel(hasSaved ? "\(dest.title), has saved crop" : dest.title)
-                }
-            }
-        }
-        .disabled(workspace.selection == nil)
     }
 
     // MARK: - Shape-Ordered Aspect Ratio Grid (UX-062)
@@ -653,29 +563,25 @@ struct PicturePanel: View {
                 Spacer(minLength: 0)
             }
 
-            if !keys.isEmpty || workspace.cropEditing {
-                LuttyGroupLabel("Saved Crops")
-
-                if keys.isEmpty {
-                    LuttyRowNote("No saved crops yet. Frame a ratio, then Save Crop so exports at that ratio reuse it.")
-                } else {
-                    LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
-                        ForEach(keys, id: \.self) { key in
-                            let isActive = activeKey == key
-                            LuttyChip(
-                                key,
-                                detail: "Saved crop · Click to load it.",
-                                isSelected: isActive
-                            ) {
-                                workspace.selectCropVariant(key)
-                            }
-                            .accessibilityLabel("Saved crop, \(key)")
+            if keys.isEmpty {
+                LuttyRowNote("No saved crops yet. Frame a ratio, then Save Crop so exports at that ratio reuse it.")
+            } else {
+                LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+                    ForEach(keys, id: \.self) { key in
+                        let isActive = activeKey == key
+                        LuttyChip(
+                            key,
+                            detail: "Saved crop · Click to load it.",
+                            isSelected: isActive
+                        ) {
+                            workspace.selectCropVariant(key)
                         }
+                        .accessibilityLabel("Saved crop, \(key)")
                     }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Saved crops")
-                    .disabled(workspace.sourceSize == .zero)
                 }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Saved crops")
+                .disabled(workspace.sourceSize == .zero)
             }
 
             if workspace.cropEditing, let staged = workspace.cropRegion.savedVariantStagedNotice {

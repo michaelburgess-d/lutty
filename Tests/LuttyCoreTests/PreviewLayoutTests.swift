@@ -89,7 +89,7 @@ struct PreviewLayoutTests {
     @Test func trayTransportPropertiesAndWorkspaceSurfaceRules() {
         #expect(!TrayTransport.none.supportsLanes && TrayTransport.none.height == 0)
         #expect(TrayTransport.clip.supportsLanes && TrayTransport.clip.height == PreviewLayout.videoShelfHeight)
-        #expect(!TrayTransport.storyboard.supportsLanes && TrayTransport.storyboard.height == PreviewLayout.transportHeight)
+        #expect(TrayTransport.storyboard.supportsLanes && TrayTransport.storyboard.height == PreviewLayout.transportHeight + PreviewLayout.unifyLanesHeight)
         #expect(TrayTransport.composite.supportsLanes && TrayTransport.composite.height == 34 + 122)
         #expect(TrayTransport.recordReview.supportsLanes && TrayTransport.recordReview.height == 34 + 44)
 
@@ -732,5 +732,36 @@ struct PreviewLayoutTests {
             extraTrayHeight: 52
         )
         #expect(short.canvasHeight >= 1)
+
+        // Unify storyboard supports custom timelineLanesHeight (e.g. 152 pt with soundtrack music lane) when lanes are shown.
+        let unifyInputs = PreviewLayout.Inputs(
+            page: "unify",
+            preferences: LayoutPreferences(selector: .strip, lanes: true),
+            mode: .editor,
+            media: .none,
+            hasLibraryMedia: true
+        )
+        let unifyDefault = PreviewLayout(in: size, inputs: unifyInputs)
+        #expect(unifyDefault.showsLanes && unifyDefault.lanesHeight == PreviewLayout.unifyLanesHeight)
+        #expect(unifyDefault.videoControlsHeight == PreviewLayout.transportHeight + PreviewLayout.unifyLanesHeight)
+
+        let unifyWithMusic = PreviewLayout(in: size, inputs: unifyInputs, timelineLanesHeight: 152)
+        #expect(unifyWithMusic.showsLanes && unifyWithMusic.lanesHeight == 152)
+        #expect(unifyWithMusic.videoControlsHeight == PreviewLayout.transportHeight + 152)
+        #expect(abs(unifyWithMusic.canvasHeight + unifyWithMusic.trayHeight - size.height) < 0.001)
+
+        let unifyCollapsed = PreviewLayout(
+            in: size,
+            inputs: PreviewLayout.Inputs(
+                page: "unify",
+                preferences: LayoutPreferences(selector: .strip, lanes: false),
+                mode: .editor,
+                media: .none,
+                hasLibraryMedia: true
+            ),
+            timelineLanesHeight: 152
+        )
+        #expect(!unifyCollapsed.showsLanes && unifyCollapsed.lanesCollapsed && unifyCollapsed.lanesHeight == 0)
+        #expect(unifyCollapsed.videoControlsHeight == PreviewLayout.transportHeight)
     }
 }

@@ -8,6 +8,7 @@ import LuttyTimeline
 @MainActor
 extension Workspace {
     private static let nleTimelineStates = NSMapTable<AnyObject, NLETimelineViewState>.weakToStrongObjects()
+    private static let unifyNLEStates = NSMapTable<AnyObject, NLETimelineViewState>.weakToStrongObjects()
 
     /// Per-workspace UI state for `NLETimelineView` (zoom, magnetic snapping, hover, snap guide, transition selection).
     var nleTimelineState: NLETimelineViewState {
@@ -19,13 +20,25 @@ extension Workspace {
         return created
     }
 
-    /// True when NLE timeline view controls (zoom, fit, snap) are active for the current video or Composite timeline.
+    /// Per-workspace UI state (zoom, magnetic snapping, hover, scroll offset) for `UnifyNLETimelineView`.
+    var unifyNLETimelineState: NLETimelineViewState {
+        if let existing = Self.unifyNLEStates.object(forKey: self) {
+            return existing
+        }
+        let created = NLETimelineViewState()
+        Self.unifyNLEStates.setObject(created, forKey: self)
+        return created
+    }
+
+    /// True when NLE timeline view controls (zoom, fit, snap) are active for the current video, Unify, or Composite timeline.
     var canUseNLETimelineControls: Bool {
         let regions = columnRegions
         guard regions.showsLanes else { return false }
         switch regions.transport {
         case .clip:
             return isVideo && duration > 0
+        case .storyboard:
+            return (unify.plan?.duration ?? 0) > 0
         case .composite:
             return (loadedRecord?.composite.duration ?? 0) > 0
         default:
@@ -178,6 +191,16 @@ extension Workspace {
 
     func zoomInTimeline() {
         guard canUseNLETimelineControls else { return }
+        if columnRegions.transport == .storyboard, let plan = unify.plan {
+            let state = unifyNLETimelineState
+            state.zoomIn(
+                duration: plan.duration,
+                viewportWidth: state.lastViewportWidth,
+                frameRate: Double(max(1, plan.fps)),
+                anchorTime: state.hoveredTime ?? unify.playbackClock.inspectTime
+            )
+            return
+        }
         if columnRegions.transport == .composite, let composite = loadedRecord?.composite {
             let state = compositeNLETimelineState
             state.zoomIn(
@@ -198,6 +221,16 @@ extension Workspace {
 
     func zoomOutTimeline() {
         guard canUseNLETimelineControls else { return }
+        if columnRegions.transport == .storyboard, let plan = unify.plan {
+            let state = unifyNLETimelineState
+            state.zoomOut(
+                duration: plan.duration,
+                viewportWidth: state.lastViewportWidth,
+                frameRate: Double(max(1, plan.fps)),
+                anchorTime: state.hoveredTime ?? unify.playbackClock.inspectTime
+            )
+            return
+        }
         if columnRegions.transport == .composite, let composite = loadedRecord?.composite {
             let state = compositeNLETimelineState
             state.zoomOut(
@@ -218,6 +251,10 @@ extension Workspace {
 
     func fitTimeline() {
         guard canUseNLETimelineControls else { return }
+        if columnRegions.transport == .storyboard {
+            unifyNLETimelineState.fitToView()
+            return
+        }
         if columnRegions.transport == .composite {
             compositeNLETimelineState.fitToView()
             return
@@ -227,6 +264,10 @@ extension Workspace {
 
     func toggleTimelineSnapping() {
         guard canUseNLETimelineControls else { return }
+        if columnRegions.transport == .storyboard {
+            unifyNLETimelineState.toggleSnapping()
+            return
+        }
         if columnRegions.transport == .composite {
             compositeNLETimelineState.toggleSnapping()
             return

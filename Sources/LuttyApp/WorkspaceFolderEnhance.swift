@@ -232,9 +232,11 @@ extension Workspace {
             guard !steps.isEmpty else { continue }
             let grade = resolvedGrade(for: url)
             let declined = record.declined
+            let styleMethod = LuttySettings.shared.styleAutoMethod
             do {
                 let result = try await EnhanceAnalysis.run(grade, source: url, steps: steps, declined: declined,
                                                            loudnessTarget: previewLoudnessTarget,
+                                                           styleAutoMethod: styleMethod,
                                                            engine: previewEngine)
                 guard folderEnhanceCurrent(request, scan: scan, folder: folder) else { return }
                 items.append(FolderEnhanceItem(url: url, grade: grade, fingerprint: revision, declined: declined,
@@ -311,7 +313,7 @@ extension Workspace {
             }
 
             guard EditHistoryChange(media: url, before: current, after: next).inferredScope != nil else { continue }
-            if url == selection, cropEditing, !EnhanceField.changed(for: .frame, from: current, to: next).isEmpty {
+            if url == selection, cropEditing, !EnhanceField.changed(for: .level, from: current, to: next).isEmpty {
                 reopenCrop = true
             }
             changes.append(EditHistoryChange(media: url, before: current, after: next))

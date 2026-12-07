@@ -2,12 +2,107 @@
 import Foundation
 
 public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
-    case colour, frame, audio
+    case tone
+    case whiteBalance
+    case vibrance
+    case clarity
+    case level
+    case audio
+    case audioClean
+    case stabilise
+
+    /// Compatibility alias for legacy `.frame` callers; Enhance never performs compositional auto-framing.
+    public static let frame: EnhanceStep = .level
+
+    /// Default Enhance steps for photos.
+    public static let defaultStillSteps: [EnhanceStep] = [.tone, .whiteBalance, .vibrance]
+
+    /// Default Enhance steps for videos.
+    public static let defaultVideoSteps: [EnhanceStep] = [.tone, .whiteBalance, .vibrance, .audio]
 
     /// What Enhance runs until the user chooses otherwise, in the app's Settings › Editing › Enhance or with the
-    /// CLI's `--steps`. Level & Frame is opt-in: it straightens and crops, and a crop should never be a surprise
-    /// (owner, 2026-12-04).
-    public static let defaultSteps: [EnhanceStep] = [.colour, .audio]
+    /// CLI's `--steps`. Horizon levelling, clarity, audio clean-up and stabilisation are opt-in.
+    public static let defaultSteps: [EnhanceStep] = [.tone, .whiteBalance, .vibrance, .audio]
+
+    /// True when this step only applies to video clips.
+    public var isVideoOnly: Bool {
+        switch self {
+        case .audio, .audioClean, .stabilise: true
+        case .tone, .whiteBalance, .vibrance, .clarity, .level: false
+        }
+    }
+
+    /// True when this step reads from the shared `StyleAutoEstimate` pass.
+    public var usesStyleAutoEstimate: Bool {
+        switch self {
+        case .tone, .whiteBalance, .vibrance, .clarity: true
+        case .level, .audio, .audioClean, .stabilise: false
+        }
+    }
+
+    /// Steps applicable to the given media kind, in canonical execution order.
+    public static func offered(forVideo video: Bool) -> [EnhanceStep] {
+        allCases.filter { video || !$0.isVideoOnly }
+    }
+
+    /// Canonical British English step title.
+    public var title: String {
+        switch self {
+        case .tone: "Tone & Exposure"
+        case .whiteBalance: "White Balance"
+        case .vibrance: "Vibrance"
+        case .clarity: "Clarity & Detail"
+        case .level: "Level Horizon"
+        case .audio: "Loudness"
+        case .audioClean: "Audio Clean-Up"
+        case .stabilise: "Stabilise Video"
+        }
+    }
+
+    /// Strictly disjoint `Grade` field names owned by this step.
+    public var ownedFieldNames: [String] {
+        switch self {
+        case .tone:
+            ["picture.exposure", "picture.brilliance", "picture.contrast",
+             "picture.highlights", "picture.shadows", "picture.blackPoint"]
+        case .whiteBalance:
+            ["picture.warmth", "picture.tint"]
+        case .vibrance:
+            ["picture.vibrance"]
+        case .clarity:
+            ["picture.definition", "picture.sharpness"]
+        case .level:
+            ["geometry.straighten", "cropRectangle"]
+        case .audio:
+            ["audio.normalizeLoudness"]
+        case .audioClean:
+            ["audio.noiseReduction", "audio.highPassHz"]
+        case .stabilise:
+            ["stabilisation.enabled", "stabilisation.mode", "stabilisation.strength"]
+        }
+    }
+
+    /// Expands a canonical step rawValue or legacy alias (`colour`/`color`, `frame`) into disjoint `EnhanceStep` values.
+    public static func expandToken(_ raw: String) -> [EnhanceStep]? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let direct = Self(rawValue: trimmed) {
+            return [direct]
+        }
+        switch trimmed.lowercased() {
+        case "tone": return [.tone]
+        case "whitebalance", "white-balance", "wb": return [.whiteBalance]
+        case "vibrance": return [.vibrance]
+        case "clarity": return [.clarity]
+        case "level", "horizon": return [.level]
+        case "audio", "loudness": return [.audio]
+        case "audioclean", "audio-clean": return [.audioClean]
+        case "stabilise", "stabilize": return [.stabilise]
+        case "colour", "color": return [.tone, .whiteBalance, .vibrance]
+        case "frame": return [.level]
+        default: return nil
+        }
+    }
 }
 
 /// Per-file Enhance preferences. Rendering and the edit journal do not read this record.
@@ -23,15 +118,19 @@ public struct EnhanceRecord: Codable, Equatable, Sendable {
     public init() {}
 
     public var declined: Set<EnhanceStep> {
-        Set((off ?? []).compactMap(EnhanceStep.init(rawValue:))).intersection([.frame, .audio])
+        Set((off ?? []).flatMap { EnhanceStep.expandToken($0) ?? [] })
     }
 
     public var isEmpty: Bool { (off?.isEmpty ?? true) && opened == nil }
 
     public func stepsNotAttempted(_ steps: [EnhanceStep], revision: UnifyFileFingerprint) -> [EnhanceStep] {
         let requested = Set(steps)
-        let attempted = opened?.revision == revision ? Set(opened?.steps ?? []) : []
-        return EnhanceStep.allCases.filter { requested.contains($0) && !attempted.contains($0.rawValue) }
+        let attempted: Set<EnhanceStep> = if opened?.revision == revision {
+            Set((opened?.steps ?? []).flatMap { EnhanceStep.expandToken($0) ?? [] })
+        } else {
+            []
+        }
+        return EnhanceStep.allCases.filter { requested.contains($0) && !attempted.contains($0) }
     }
 
     public mutating func markAttempted(_ steps: [EnhanceStep], revision: UnifyFileFingerprint) {
@@ -42,9 +141,21 @@ public struct EnhanceRecord: Codable, Equatable, Sendable {
     }
 
     public mutating func setDeclined(_ steps: Set<EnhanceStep>, to disabled: Bool) {
-        let names = Set(steps.intersection([.frame, .audio]).map(\.rawValue))
-        let previous = Set(off ?? [])
-        let updated = disabled ? previous.union(names) : previous.subtracting(names)
+        var unknown: Set<String> = []
+        var known: Set<EnhanceStep> = []
+        for raw in off ?? [] {
+            if let expanded = EnhanceStep.expandToken(raw) {
+                known.formUnion(expanded)
+            } else {
+                unknown.insert(raw)
+            }
+        }
+        if disabled {
+            known.formUnion(steps)
+        } else {
+            known.subtract(steps)
+        }
+        let updated = unknown.union(known.map(\.rawValue))
         off = updated.isEmpty ? nil : updated.sorted()
     }
 }
@@ -111,16 +222,23 @@ public struct EnhanceResult: Sendable {
 }
 
 public enum Enhance {
+    /// Default RNNoise strength enabled by the `.audioClean` step.
+    public static let defaultAudioCleanNoiseReduction = 0.35
+
     public struct Options: Sendable {
         public var steps: [EnhanceStep]
         public var declined: Set<EnhanceStep>
         public var automaticLoudnessTarget: AudioEdits.LoudnessTarget
+        public var styleAutoMethod: StyleAutoMethod
 
-        public init(steps: [EnhanceStep] = EnhanceStep.allCases, declined: Set<EnhanceStep> = [],
-                    automaticLoudnessTarget: AudioEdits.LoudnessTarget = .podcast) {
+        public init(steps: [EnhanceStep] = EnhanceStep.allCases,
+                    declined: Set<EnhanceStep> = [],
+                    automaticLoudnessTarget: AudioEdits.LoudnessTarget = .podcast,
+                    styleAutoMethod: StyleAutoMethod = .standard) {
             self.steps = steps
             self.declined = declined
             self.automaticLoudnessTarget = automaticLoudnessTarget
+            self.styleAutoMethod = styleAutoMethod
         }
 
         fileprivate var orderedSteps: [EnhanceStep] {
@@ -136,27 +254,54 @@ public enum Enhance {
     }
 
     public struct Analyzers: Sendable {
+        public var estimateStyleControls: @Sendable (URL, Grade, StyleAutoMethod) async throws -> StyleAutoEstimate
         public var frameAdvice: @Sendable (URL, Grade, AutoFrameMode) async throws -> FrameAdvice
         public var measureLoudness: @Sendable (URL, TimelineEdits, AudioEdits) async throws -> LoudnessMeasurement
+        public var hasAudioTrack: @Sendable (URL, TimelineEdits) async throws -> Bool
 
-        public init(frameAdvice: @escaping @Sendable (URL, Grade, AutoFrameMode) async throws -> FrameAdvice,
-                    measureLoudness: @escaping @Sendable (URL, TimelineEdits, AudioEdits) async throws -> LoudnessMeasurement) {
+        public init(
+            estimateStyleControls: @escaping @Sendable (URL, Grade, StyleAutoMethod) async throws -> StyleAutoEstimate = { _, _, method in
+                StyleAutoEstimate(method: method, controls: method.controls, adjustments: PictureAdjustments(),
+                                  notes: [], measurement: .init())
+            },
+            frameAdvice: @escaping @Sendable (URL, Grade, AutoFrameMode) async throws -> FrameAdvice,
+            measureLoudness: @escaping @Sendable (URL, TimelineEdits, AudioEdits) async throws -> LoudnessMeasurement,
+            hasAudioTrack: (@Sendable (URL, TimelineEdits) async throws -> Bool)? = nil
+        ) {
+            self.estimateStyleControls = estimateStyleControls
             self.frameAdvice = frameAdvice
             self.measureLoudness = measureLoudness
+            self.hasAudioTrack = hasAudioTrack ?? { source, timeline in
+                let result = try await measureLoudness(source, timeline, AudioEdits())
+                if case .noAudio = result { return false }
+                return true
+            }
         }
 
         public static func live(engine: GradeEngine) -> Self {
-            Self(frameAdvice: { source, grade, mode in
-                try await engine.frameAdvice(for: source, grade: grade, mode: mode)
-            }, measureLoudness: { source, timeline, edits in
-                let asset = try await timeline.asset(from: source)
-                let tracks = try await asset.loadTracks(withMediaType: .audio)
-                try Task.checkCancellation()
-                guard !tracks.isEmpty else { return .noAudio }
-                let analysis = try await AudioEditing.measureLoudness(for: asset, edits: edits)
-                guard let integrated = analysis?.integratedLUFS, integrated.isFinite else { return .silent }
-                return .measured(integrated)
-            })
+            Self(
+                estimateStyleControls: { source, grade, method in
+                    try await engine.estimateStyleControls(source: source, grade: grade, method: method)
+                },
+                frameAdvice: { source, grade, mode in
+                    try await engine.frameAdvice(for: source, grade: grade, mode: mode)
+                },
+                measureLoudness: { source, timeline, edits in
+                    let asset = try await timeline.asset(from: source)
+                    let tracks = try await asset.loadTracks(withMediaType: .audio)
+                    try Task.checkCancellation()
+                    guard !tracks.isEmpty else { return .noAudio }
+                    let analysis = try await AudioEditing.measureLoudness(for: asset, edits: edits)
+                    guard let integrated = analysis?.integratedLUFS, integrated.isFinite else { return .silent }
+                    return .measured(integrated)
+                },
+                hasAudioTrack: { source, timeline in
+                    let asset = try await timeline.asset(from: source)
+                    let tracks = try await asset.loadTracks(withMediaType: .audio)
+                    try Task.checkCancellation()
+                    return !tracks.isEmpty
+                }
+            )
         }
     }
 
@@ -169,15 +314,46 @@ public enum Enhance {
                            analyzers: Analyzers) async throws -> EnhanceResult {
         try Task.checkCancellation()
         let steps = options.orderedSteps
-        let proposals = try await withThrowingTaskGroup(of: Proposal.self) { group in
-            for step in steps {
-                group.addTask {
-                    try await propose(step, grade: grade, source: source, options: options, analyzers: analyzers)
-                }
+
+        var proposals: [EnhanceStep: Proposal] = [:]
+        var pendingPictureSteps: [EnhanceStep] = []
+        var pendingOtherSteps: [EnhanceStep] = []
+        for step in steps {
+            if let outcome = knownOutcome(for: step, grade: grade, source: source, options: options) {
+                proposals[step] = Proposal(grade: grade, outcome: outcome)
+            } else if step.usesStyleAutoEstimate {
+                pendingPictureSteps.append(step)
+            } else {
+                pendingOtherSteps.append(step)
             }
-            var proposals: [EnhanceStep: Proposal] = [:]
-            for try await proposal in group { proposals[proposal.outcome.step] = proposal }
-            return proposals
+        }
+
+        if !pendingPictureSteps.isEmpty || !pendingOtherSteps.isEmpty {
+            let computed = try await withThrowingTaskGroup(of: [Proposal].self) { group in
+                if !pendingPictureSteps.isEmpty {
+                    let pictureSteps = pendingPictureSteps
+                    group.addTask {
+                        try await proposePictureSteps(pictureSteps, grade: grade, source: source,
+                                                      options: options, analyzers: analyzers)
+                    }
+                }
+                for step in pendingOtherSteps {
+                    group.addTask {
+                        [try await proposeNonPictureStep(step, grade: grade, source: source,
+                                                         options: options, analyzers: analyzers)]
+                    }
+                }
+                var results: [EnhanceStep: Proposal] = [:]
+                for try await batch in group {
+                    for proposal in batch {
+                        results[proposal.outcome.step] = proposal
+                    }
+                }
+                return results
+            }
+            for (step, proposal) in computed {
+                proposals[step] = proposal
+            }
         }
 
         var after = grade
@@ -195,7 +371,7 @@ public enum Enhance {
             }
             after = change.grade
             if change.fields.isEmpty {
-                outcomes.append(.init(step, .ok, "Framing already looks good.", frameMode: outcome.frameMode))
+                outcomes.append(.init(step, .ok, noChangeSummary(for: step), frameMode: outcome.frameMode))
             } else {
                 outcomes.append(.init(step, outcome.state, outcome.summary,
                                       changed: change.fields, frameMode: outcome.frameMode))
@@ -210,38 +386,108 @@ public enum Enhance {
         let outcome: EnhanceOutcome
     }
 
-    private static func propose(_ step: EnhanceStep, grade: Grade, source: URL, options: Options,
-                                analyzers: Analyzers) async throws -> Proposal {
+    /// Runs `StyleControlsAuto` at most ONCE and distributes disjoint proposals across `.tone`, `.whiteBalance`,
+    /// `.vibrance` and `.clarity`.
+    private static func proposePictureSteps(
+        _ steps: [EnhanceStep],
+        grade: Grade,
+        source: URL,
+        options: Options,
+        analyzers: Analyzers
+    ) async throws -> [Proposal] {
         try Task.checkCancellation()
-        if let outcome = knownOutcome(for: step, grade: grade, source: source, options: options) {
-            return Proposal(grade: grade, outcome: outcome)
+        let estimate: StyleAutoEstimate
+        do {
+            estimate = try await analyzers.estimateStyleControls(source, grade, options.styleAutoMethod)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            let message = error.localizedDescription
+            return steps.map { Proposal(grade: grade, outcome: .init($0, .unavailable, message)) }
         }
+        try Task.checkCancellation()
+        return steps.map { step in
+            switch step {
+            case .tone:
+                var next = grade
+                next.picture = estimate.applying(to: grade.picture, controls: StyleAutoControl.tone)
+                if next.picture == grade.picture {
+                    return Proposal(grade: grade, outcome: .init(.tone, .ok, "Tone and exposure already look balanced."))
+                }
+                return Proposal(grade: next, outcome: .init(.tone, .applied, "Balanced tone and exposure."))
+            case .whiteBalance:
+                var next = grade
+                next.picture = estimate.applying(to: grade.picture, controls: StyleAutoControl.temperature)
+                if next.picture == grade.picture {
+                    return Proposal(grade: grade, outcome: .init(.whiteBalance, .ok, "White balance already looks neutral."))
+                }
+                return Proposal(grade: next, outcome: .init(.whiteBalance, .applied, "Neutralised colour cast."))
+            case .vibrance:
+                var next = grade
+                next.picture = estimate.applying(to: grade.picture, controls: [.vibrance])
+                if next.picture == grade.picture {
+                    return Proposal(grade: grade, outcome: .init(.vibrance, .ok, "Colour vibrance already looks balanced."))
+                }
+                return Proposal(grade: next, outcome: .init(.vibrance, .applied, "Lifted muted colour vibrance."))
+            case .clarity:
+                return proposeClarity(from: estimate, grade: grade)
+            case .level, .audio, .audioClean, .stabilise:
+                return Proposal(grade: grade, outcome: .init(step, .ok, noChangeSummary(for: step)))
+            }
+        }
+    }
 
-        let mode: AutoFrameMode? = step == .frame ? frameMode(for: source) : nil
+    private static func proposeClarity(from estimate: StyleAutoEstimate, grade: Grade) -> Proposal {
+        let m = estimate.measurement
+        guard m.sampleCount > 0 else {
+            return Proposal(grade: grade, outcome: .init(.clarity, .ok, "Clarity and detail left unchanged."))
+        }
+        let scale = estimate.method == .subtle ? 0.5 : 1.0
+        let spread = max(0.0, m.brightest - m.darkest)
+        let flatness = min(1.0, max(0.0, (0.85 - spread) / 0.55))
+        let clipDamping = max(0.35, 1.0 - min(0.65, m.clipped * 2.0))
+        let rawDefinition = (0.08 + 0.14 * flatness) * clipDamping * scale
+        let rawSharpness = (0.06 + 0.08 * flatness) * clipDamping * scale
+        let definition = min(0.22, max(0.0, (rawDefinition * 100.0).rounded() / 100.0))
+        let sharpness = min(0.16, max(0.0, (rawSharpness * 100.0).rounded() / 100.0))
+        guard definition >= 0.02 || sharpness >= 0.02 else {
+            return Proposal(grade: grade, outcome: .init(.clarity, .ok, "Clarity and detail already look crisp."))
+        }
+        var next = grade
+        next.picture.definition = definition
+        next.picture.sharpness = sharpness
+        return Proposal(grade: next, outcome: .init(.clarity, .applied, "Added subtle clarity and detail."))
+    }
+
+    private static func proposeNonPictureStep(
+        _ step: EnhanceStep,
+        grade: Grade,
+        source: URL,
+        options: Options,
+        analyzers: Analyzers
+    ) async throws -> Proposal {
+        try Task.checkCancellation()
+        let mode: AutoFrameMode? = step == .level ? .level : nil
         var next = grade
         do {
             switch step {
-            case .colour:
-                next.autoMode = .auto
-                return Proposal(grade: next, outcome: .init(step, .applied, "Turned on Auto colour and tone."))
-            case .frame:
-                let frameMode = frameMode(for: source)
-                let advice = try await analyzers.frameAdvice(source, grade, frameMode)
+            case .level:
+                // Horizon levelling only — compositional auto-framing is never run by Enhance.
+                let advice = try await analyzers.frameAdvice(source, grade, .level)
                 try Task.checkCancellation()
-                guard let suggestion = advice.suggestion else {
-                    let summary = advice.summary.isEmpty ? "Framing already looks good." : advice.summary
-                    return Proposal(grade: grade, outcome: .init(step, .ok, summary, frameMode: frameMode))
+                guard let suggestion = advice.suggestion,
+                      abs(suggestion.geometry.straighten - grade.geometry.straighten) > 1e-6 else {
+                    let summary = advice.summary.isEmpty ? "Horizon already looks level." : advice.summary
+                    return Proposal(grade: grade, outcome: .init(step, .ok, summary, frameMode: .level))
                 }
-                // The rectangle is in the suggested geometry's canvas. Keep the crop preset and its variants.
                 next.geometry.straighten = suggestion.geometry.straighten
-                next.geometry.vertical = suggestion.geometry.vertical
-                next.geometry.horizontal = suggestion.geometry.horizontal
-                if suggestion.geometry.hasPerspective { next.geometry.focalLength35 = suggestion.geometry.focalLength35 }
-                if next.geometry != grade.geometry || suggestion.rectangle != grade.normalizedCrop(for: advice.sourceSize) {
+                if suggestion.rectangle != grade.normalizedCrop(for: advice.sourceSize) {
                     next.cropRectangle = suggestion.rectangle
                 }
                 let summary = advice.summary.isEmpty ? suggestion.reason : advice.summary
-                return Proposal(grade: next, outcome: .init(step, .applied, summary, frameMode: frameMode))
+                return Proposal(grade: next, outcome: .init(step, .applied, summary, frameMode: .level))
+
             case .audio:
                 var edits = grade.audio.resolvingLoudnessTarget(options.automaticLoudnessTarget)
                 edits.normalizeLoudness = true
@@ -257,11 +503,30 @@ public enum Enhance {
                         return Proposal(grade: grade, outcome: .init(step, .ok, summary))
                     }
                     next.audio.normalizeLoudness = true
-                    let summary = "Turned on loudness normalization targeting \(Int(target)) LUFS."
+                    let summary = "Turned on loudness normalisation targeting \(Int(target)) LUFS."
                     return Proposal(grade: next, outcome: .init(step, .applied, summary))
                 case .measured, .silent:
                     return Proposal(grade: grade, outcome: .init(step, .unavailable, "No measurable loudness in the edited audio."))
                 }
+
+            case .audioClean:
+                let hasAudio = try await analyzers.hasAudioTrack(source, grade.timeline)
+                try Task.checkCancellation()
+                guard hasAudio else {
+                    return Proposal(grade: grade, outcome: .init(step, .unavailable, "This clip has no audio track."))
+                }
+                next.audio.noiseReduction = Self.defaultAudioCleanNoiseReduction
+                next.audio.highPassHz = AudioEdits.defaultHighPassHz
+                return Proposal(grade: next, outcome: .init(step, .applied, "Enabled background noise reduction and 80 Hz rumble filter."))
+
+            case .stabilise:
+                next.stabilisation.enabled = true
+                next.stabilisation.mode = .smooth
+                next.stabilisation.strength = StabilisationSettings.defaultStrength
+                return Proposal(grade: next, outcome: .init(step, .applied, "Turned on smooth video stabilisation."))
+
+            case .tone, .whiteBalance, .vibrance, .clarity:
+                return Proposal(grade: grade, outcome: .init(step, .ok, noChangeSummary(for: step)))
             }
         } catch is CancellationError {
             throw CancellationError()
@@ -271,30 +536,70 @@ public enum Enhance {
         }
     }
 
-    private static func frameMode(for source: URL) -> AutoFrameMode {
-        GradeEngine.isVideo(source) ? .level : .auto
+    private static func noChangeSummary(for step: EnhanceStep) -> String {
+        switch step {
+        case .tone: "Tone and exposure already look balanced."
+        case .whiteBalance: "White balance already looks neutral."
+        case .vibrance: "Colour vibrance already looks balanced."
+        case .clarity: "Clarity and detail already look crisp."
+        case .level: "Horizon already looks level."
+        case .audio: "Loudness already matches the target."
+        case .audioClean: "Audio clean-up is already configured."
+        case .stabilise: "Video stabilisation is already on."
+        }
     }
 
-    private static func hasManualToneOrTemperature(_ picture: PictureAdjustments) -> Bool {
-        StyleAutoControl.tone.union(StyleAutoControl.temperature).contains { picture[keyPath: $0.keyPath] != 0 }
+    private static func hasManualTone(_ picture: PictureAdjustments) -> Bool {
+        StyleAutoControl.tone.contains { picture[keyPath: $0.keyPath] != 0 }
+    }
+
+    private static func hasManualWhiteBalance(_ picture: PictureAdjustments) -> Bool {
+        picture.warmth != 0 || picture.tint != 0
+    }
+
+    private static func hasManualVibrance(_ picture: PictureAdjustments) -> Bool {
+        picture.vibrance != 0 || picture.saturation != 0
+    }
+
+    private static func hasManualClarity(_ picture: PictureAdjustments) -> Bool {
+        picture.definition != 0 || picture.sharpness != 0
+    }
+
+    private static func sameTone(_ a: PictureAdjustments, _ b: PictureAdjustments) -> Bool {
+        StyleAutoControl.tone.allSatisfy { a[keyPath: $0.keyPath] == b[keyPath: $0.keyPath] }
     }
 
     private static func knownOutcome(for step: EnhanceStep, grade: Grade, source: URL, options: Options) -> EnhanceOutcome? {
-        if step == .audio && !GradeEngine.isVideo(source) {
-            return .init(step, .unavailable, "Audio normalization is available for video clips.")
+        if step.isVideoOnly && !GradeEngine.isVideo(source) {
+            let message: String = switch step {
+            case .audio: "Audio normalisation is available for video clips."
+            case .audioClean: "Audio clean-up is available for video clips."
+            case .stabilise: "Video stabilisation is available for video clips."
+            default: "This step is available for video clips."
+            }
+            return .init(step, .unavailable, message)
         }
         switch step {
-        case .colour:
-            if grade.autoMode == .off { return .init(step, .off, "Auto is explicitly off.") }
-            let resolved = grade.autoMode.resolved(for: source, input: grade.input.supported(for: source))
-            if resolved != .off { return .init(step, .ok, "\(resolved.title) is already on.") }
-            if hasManualToneOrTemperature(grade.picture) {
-                return .init(step, .ok, "Kept your tone and white balance edits.")
+        case .tone:
+            if hasManualTone(grade.picture) {
+                return .init(step, .ok, "Kept your tone and exposure edits.")
             }
-        case .frame:
+        case .whiteBalance:
+            if hasManualWhiteBalance(grade.picture) {
+                return .init(step, .ok, "Kept your white balance edits.")
+            }
+        case .vibrance:
+            if hasManualVibrance(grade.picture) {
+                return .init(step, .ok, "Kept your colour saturation edits.")
+            }
+        case .clarity:
+            if hasManualClarity(grade.picture) {
+                return .init(step, .ok, "Kept your clarity and detail edits.")
+            }
+        case .level:
             if grade.cropRectangle.map(CropGeometry.isValid) == true ||
                 grade.geometry.straighten != 0 || grade.geometry.hasPerspective {
-                return .init(step, .ok, "Kept your framing edits.", frameMode: frameMode(for: source))
+                return .init(step, .ok, "Kept your framing edits.", frameMode: .level)
             }
         case .audio:
             if grade.audio.silencesTrack { return .init(step, .off, "Audio is muted or removed.") }
@@ -303,11 +608,20 @@ public enum Enhance {
             } catch {
                 return .init(step, .unavailable, "Loudness analysis is unavailable for timeline speed changes or holds.")
             }
-            if grade.audio.normalizeLoudness { return .init(step, .ok, "Loudness normalization is already on.") }
+            if grade.audio.normalizeLoudness { return .init(step, .ok, "Loudness normalisation is already on.") }
             if grade.audio.gainDB != 0 { return .init(step, .ok, "Kept your manual audio gain.") }
+        case .audioClean:
+            if grade.audio.silencesTrack { return .init(step, .off, "Audio is muted or removed.") }
+            if grade.audio.noiseReduction > 0 || grade.audio.highPassHz != nil {
+                return .init(step, .ok, "Kept your audio clean-up edits.")
+            }
+        case .stabilise:
+            if grade.stabilisation.enabled {
+                return .init(step, .ok, "Video stabilisation is already on.")
+            }
         }
         if options.declined.contains(step) {
-            return .init(step, .off, "Switched off.")
+            return .init(step, .off, "Switched off.", frameMode: step == .level ? .level : nil)
         }
         return nil
     }
@@ -318,17 +632,45 @@ public enum Enhance {
         var timeline = current.timeline
         timeline.rippleDelete = before.timeline.rippleDelete
         switch step {
-        case .colour:
+        case .tone:
             return before.autoMode == current.autoMode &&
                 before.input.supported(for: source) == current.input.supported(for: source) &&
-                hasManualToneOrTemperature(before.picture) == hasManualToneOrTemperature(current.picture)
-        case .frame:
+                sameTone(before.picture, current.picture)
+        case .whiteBalance:
+            return before.autoMode == current.autoMode &&
+                before.input.supported(for: source) == current.input.supported(for: source) &&
+                before.picture.warmth == current.picture.warmth &&
+                before.picture.tint == current.picture.tint
+        case .vibrance:
+            return before.autoMode == current.autoMode &&
+                before.input.supported(for: source) == current.input.supported(for: source) &&
+                before.picture.vibrance == current.picture.vibrance &&
+                before.picture.saturation == current.picture.saturation
+        case .clarity:
+            return before.autoMode == current.autoMode &&
+                before.input.supported(for: source) == current.input.supported(for: source) &&
+                before.picture.definition == current.picture.definition &&
+                before.picture.sharpness == current.picture.sharpness
+        case .level:
             return before.crop == current.crop && before.cropRectangle == current.cropRectangle &&
                 before.effectiveCropRatio == current.effectiveCropRatio && before.geometry == current.geometry &&
                 (!video || (before.timeline == timeline && before.input == current.input &&
                             (!before.input.isLog || sameInputTransform(before.technicalLook, current.technicalLook))))
         case .audio:
-            return !video || (before.audio == current.audio && before.timeline == timeline)
+            return !video || (before.audio.normalizeLoudness == current.audio.normalizeLoudness &&
+                              before.audio.loudnessTarget == current.audio.loudnessTarget &&
+                              before.audio.gainDB == current.audio.gainDB &&
+                              before.audio.muted == current.audio.muted &&
+                              before.audio.removed == current.audio.removed &&
+                              before.timeline == timeline)
+        case .audioClean:
+            return !video || (before.audio.noiseReduction == current.audio.noiseReduction &&
+                              before.audio.highPassHz == current.audio.highPassHz &&
+                              before.audio.muted == current.audio.muted &&
+                              before.audio.removed == current.audio.removed &&
+                              before.timeline == timeline)
+        case .stabilise:
+            return !video || before.stabilisation == current.stabilisation
         }
     }
 
@@ -346,7 +688,7 @@ public enum Enhance {
 }
 
 private extension EnhanceStep {
-    /// Copy only changed fields and require all of them to still match the expected values.
+    /// Copy only changed fields owned by this step and require all of them to still match the expected values.
     func transferringChanges(from expected: Grade, to replacement: Grade, into current: Grade)
         -> (grade: Grade, fields: [String])? {
         var grade = current
@@ -361,18 +703,33 @@ private extension EnhanceStep {
             grade[keyPath: path] = after
         }
         switch self {
-        case .colour:
-            transfer("autoMode", \.autoMode)
-            // Auto analysis is derived from the mode and will be refreshed by the existing pipeline.
-            if !fields.isEmpty { grade.autoAdjustment = nil }
-        case .frame:
+        case .tone:
+            transfer("picture.exposure", \.picture.exposure)
+            transfer("picture.brilliance", \.picture.brilliance)
+            transfer("picture.contrast", \.picture.contrast)
+            transfer("picture.highlights", \.picture.highlights)
+            transfer("picture.shadows", \.picture.shadows)
+            transfer("picture.blackPoint", \.picture.blackPoint)
+        case .whiteBalance:
+            transfer("picture.warmth", \.picture.warmth)
+            transfer("picture.tint", \.picture.tint)
+        case .vibrance:
+            transfer("picture.vibrance", \.picture.vibrance)
+        case .clarity:
+            transfer("picture.definition", \.picture.definition)
+            transfer("picture.sharpness", \.picture.sharpness)
+        case .level:
             transfer("geometry.straighten", \.geometry.straighten)
-            transfer("geometry.vertical", \.geometry.vertical)
-            transfer("geometry.horizontal", \.geometry.horizontal)
-            transfer("geometry.focalLength35", \.geometry.focalLength35)
             transfer("cropRectangle", \.cropRectangle)
         case .audio:
             transfer("audio.normalizeLoudness", \.audio.normalizeLoudness)
+        case .audioClean:
+            transfer("audio.noiseReduction", \.audio.noiseReduction)
+            transfer("audio.highPassHz", \.audio.highPassHz)
+        case .stabilise:
+            transfer("stabilisation.enabled", \.stabilisation.enabled)
+            transfer("stabilisation.mode", \.stabilisation.mode)
+            transfer("stabilisation.strength", \.stabilisation.strength)
         }
         return matches ? (grade, fields) : nil
     }

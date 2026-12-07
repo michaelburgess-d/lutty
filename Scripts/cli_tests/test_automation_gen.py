@@ -106,27 +106,27 @@ def automation_enhance(cli, root):
     cli.call("workspace", "init")
     cli.call("media", "add", first, other)
     cli.call("media", "select", other)
-    cli.call("grade", "auto", "off")
-    cli.call("edit", "enhance", "--file", first, "--off", "frame")
+    cli.call("edit", "enhance", "--file", other, "--off", "clarity")
+    cli.call("edit", "enhance", "--file", first, "--off", "level")
     payload = {
         "id": str(uuid4()), "version": 6, "name": "Enhance each item",
         "steps": [{"id": str(uuid4()), "title": "Enhance", "dependencyNames": {},
-                   "enhance": {"steps": ["colour", "frame"], "automaticLoudnessTarget": "podcast"}}],
+                   "enhance": {"steps": ["clarity", "level"], "automaticLoudnessTarget": "podcast"}}],
     }
     workflow = root / "enhance.json"
     workflow.write_text(json.dumps(payload))
     before = digest(cli.workspace)
     result = cli.call("automation", "preview", workflow, "--scope", "all")
     rows = {row["file"]: row for row in result["items"]}
-    assert rows[str(first)]["compatible"] and rows[str(first)]["decision"]["auto"] == "auto"
+    assert rows[str(first)]["compatible"] and rows[str(first)]["decision"]["picture"]["definition"] > 0
     assert "rectangle" not in rows[str(first)]["decision"]
-    assert rows[str(other)]["compatible"] and rows[str(other)]["decision"]["auto"] == "off"
+    assert rows[str(other)]["compatible"] and "picture" not in rows[str(other)]["decision"]
     assert digest(cli.workspace) == before
     cli.call("automation", "apply", workflow, "--scope", "all")
     state = cli.call("workspace", "status")
-    assert state["decisions"][str(first)]["auto"] == "auto"
-    assert state["enhanceByFile"][str(first)] == {"off": ["frame"]}
-    assert state["decisions"][str(other)]["auto"] == "off"
+    assert state["decisions"][str(first)]["picture"]["definition"] > 0
+    assert state["enhanceByFile"][str(first)] == {"off": ["level"]}
+    assert str(other) not in state["decisions"] or "picture" not in state["decisions"][str(other)]
 
     payload["version"] = 5
     workflow.write_text(json.dumps(payload))

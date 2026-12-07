@@ -7,7 +7,7 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Picture page framing: explicit crop drafts (O-3/O-4), live geometry (O-14), destinations, and Auto Frame.
+/// Picture page framing: explicit crop drafts (O-3/O-4), live geometry (O-14), and Auto Frame.
 @MainActor
 extension Workspace {
     /// Projects the active framing canvas into the preview viewport using the live viewer `zoom` and `pan`,
@@ -45,6 +45,7 @@ extension Workspace {
         if cropRegion.variants != grade.cropVariants { cropRegion.variants = grade.cropVariants }
         if cropRegion.rect != rectangle { cropRegion.rect = rectangle }
         cropDragStart = nil
+        geometryDragging = false
         cropRegion.endInteraction()
         cropRegion.pendingDraftTransition = nil
         cropRegion.savedVariantStagedNotice = nil
@@ -170,6 +171,9 @@ extension Workspace {
     /// editing (O-3, UX-062); when cropping, updates the open crop draft. Always loads any saved variant for that ratio.
     func setCropPreset(_ preset: FrameCrop) {
         if cropEditing {
+            cropDragStart = nil
+            geometryDragging = false
+            cropRegion.endInteraction()
             cropPreset = preset
             if preset == .custom, cropRegion.customRatio == nil {
                 cropRegion.customRatio = grade.customCropRatio ?? 1.6
@@ -203,15 +207,7 @@ extension Workspace {
                 settings.cropRectangle = nil
             }
             edit("Set Aspect Ratio", scope: .picture, grade: settings)
-        }
-    }
-
-    /// Picks a named framing destination (UX-062): one undoable ratio edit (loading any saved per-ratio crop),
-    /// plus a separate view-only Safe-Zone Guide update for Instagram destinations outside undo and Automation.
-    func selectFramingDestination(preset: FrameCrop, safeZoneGuide: SafeZoneGuide?) {
-        setCropPreset(preset)
-        if let safeZoneGuide {
-            setSafeZoneGuide(safeZoneGuide)
+            syncCropRegionFromGrade()
         }
     }
 
@@ -219,6 +215,9 @@ extension Workspace {
         guard ratio.isFinite, FrameCrop.customRatioRange.contains(ratio) else { return }
         let key = FrameCrop.formatRatio(ratio)
         if cropEditing {
+            cropDragStart = nil
+            geometryDragging = false
+            cropRegion.endInteraction()
             cropPreset = .custom
             cropRegion.customRatio = ratio
             if let saved = cropRegion.variants[key], CropGeometry.isValid(saved) {
@@ -244,6 +243,7 @@ extension Workspace {
                 settings.cropRectangle = nil
             }
             edit("Set Custom Aspect Ratio", scope: .picture, grade: settings)
+            syncCropRegionFromGrade()
         }
     }
 
@@ -273,17 +273,32 @@ extension Workspace {
         stopAutoFrame()
         autoFrameUndo = nil
         autoFrameResult = nil
-        cropDragStart = nil
-        cropRegion.endInteraction()
         cropRegion.pendingDraftTransition = nil
         cropRegion.savedVariantStagedNotice = nil
         cropRegion.autoFrameReason = nil
         cropRegion.autoFrameHasPendingSuggestion = false
-        geometryDragging = false
         cropEditing = false
+        syncCropRegionFromGrade()
         updateStabilisationCropPreview()
         // A draft-only RAW lens change is discarded with the draft, so show the saved setting again.
         refreshRawLensPreview()
+    }
+
+    /// Clears transient crop interaction state and keeps `cropRegion` strictly synced with the committed `grade`.
+    private func syncCropRegionFromGrade() {
+        cropDragStart = nil
+        geometryDragging = false
+        cropRegion.endInteraction()
+        if cropPreset != grade.crop { cropPreset = grade.crop }
+        cropRegion.geometry = grade.geometry
+        cropRegion.customRatio = grade.customCropRatio
+        if cropRegion.variants != grade.cropVariants { cropRegion.variants = grade.cropVariants }
+        if sourceSize.width > 0, sourceSize.height > 0 {
+            let committedRect = grade.normalizedCrop(for: sourceSize)
+            if cropRegion.rect != committedRect { cropRegion.rect = committedRect }
+        } else if cropRegion.rect != CropGeometry.full {
+            cropRegion.rect = CropGeometry.full
+        }
     }
 
     /// The Auto Frame mode to record for Apply, when the draft is exactly an Auto Frame suggestion made from the
@@ -338,6 +353,9 @@ extension Workspace {
     func selectCropVariant(_ key: String) {
         guard let rect = activeCropVariants[key], CropGeometry.isValid(rect) else { return }
         if cropEditing {
+            cropDragStart = nil
+            geometryDragging = false
+            cropRegion.endInteraction()
             if let preset = FrameCrop(rawValue: key) {
                 cropPreset = preset
                 cropRegion.customRatio = nil
@@ -361,6 +379,7 @@ extension Workspace {
             let framing = settings.framing(in: CGRect(origin: .zero, size: sourceSize))
             settings.cropRectangle = sourceSize.width > 0 && sourceSize.height > 0 ? framing.fit(rect) : rect
             edit("Load Saved \(key) Crop", scope: .picture, grade: settings)
+            syncCropRegionFromGrade()
         }
     }
 
@@ -373,6 +392,9 @@ extension Workspace {
         committed.turnPicture(clockwise: clockwise, sourceSize: sourceSize)
         edit(label, scope: .picture, grade: committed)
         if cropEditing {
+            cropDragStart = nil
+            geometryDragging = false
+            cropRegion.endInteraction()
             var draft = currentDraftGrade()
             draft.turnPicture(clockwise: clockwise, sourceSize: sourceSize)
             cropPreset = draft.crop
@@ -381,6 +403,8 @@ extension Workspace {
             cropRegion.variants = draft.cropVariants
             cropRegion.rect = draft.normalizedCrop(for: sourceSize)
             updateStabilisationCropPreview()
+        } else {
+            syncCropRegionFromGrade()
         }
     }
 
@@ -393,6 +417,9 @@ extension Workspace {
         committed.flipPicture(horizontal: horizontal)
         edit(label, scope: .picture, grade: committed)
         if cropEditing {
+            cropDragStart = nil
+            geometryDragging = false
+            cropRegion.endInteraction()
             var draft = currentDraftGrade()
             draft.flipPicture(horizontal: horizontal)
             cropPreset = draft.crop
@@ -401,6 +428,8 @@ extension Workspace {
             cropRegion.variants = draft.cropVariants
             cropRegion.rect = draft.normalizedCrop(for: sourceSize)
             updateStabilisationCropPreview()
+        } else {
+            syncCropRegionFromGrade()
         }
     }
 
@@ -660,9 +689,12 @@ extension Workspace {
 
     func applyFramingMutation(_ settings: Grade, label: String) {
         if cropEditing {
+            cropDragStart = nil
+            geometryDragging = false
+            cropRegion.endInteraction()
             // O-14: geometry mutations (perspective, lens, reset geometry) commit live even while a crop draft is
             // open, carrying the draft crop box inside the updated quad so the crop box remains a pending draft.
-            if settings.geometry.normalized != grade.geometry.normalized {
+            if settings.geometry.normalized != cropRegion.geometry.normalized {
                 let previousGeometry = cropRegion.geometry
                 var committed = grade
                 committed.geometry = settings.geometry.normalized
@@ -694,11 +726,14 @@ extension Workspace {
             cropRegion.geometry = settings.geometry
             cropRegion.variants = settings.cropVariants
             cropRegion.rect = settings.normalizedCrop(for: sourceSize)
+            cropRegion.autoFrameReason = nil
+            cropRegion.autoFrameHasPendingSuggestion = false
             updateStabilisationCropPreview()
             refreshRawLensPreview()
             return
         }
         edit(label, scope: .picture, grade: settings)
+        syncCropRegionFromGrade()
     }
 
     /// Develops a RAW still again when the RAW lens profile setting on show differs from the one it was developed

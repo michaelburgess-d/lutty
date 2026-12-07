@@ -36,6 +36,7 @@ struct PreviewTopStripBar<Leading: View, Trailing: View>: View {
         .padding(.horizontal, PreviewTopStripMetrics.horizontalPadding)
         .frame(height: PreviewTopStripMetrics.height)
         .frame(maxWidth: .infinity)
+        .clipped()
         .background(LuttyTheme.rail)
         .overlay(alignment: .bottom) {
             LuttyDivider()
@@ -130,7 +131,7 @@ struct PreviewTopStripButton: View {
 /// Flat, borderless menu label styled identically to `PreviewTopStripButton` (for template pickers, actions menus, etc.).
 @MainActor
 struct PreviewTopStripMenuLabel: View {
-    let title: String
+    let title: String?
     let systemImage: String?
     var isSelected: Bool = false
     var showsChevron: Bool = true
@@ -139,7 +140,7 @@ struct PreviewTopStripMenuLabel: View {
     @Environment(\.isEnabled) private var isEnabled
 
     init(
-        title: String,
+        title: String?,
         systemImage: String? = nil,
         isSelected: Bool = false,
         showsChevron: Bool = true
@@ -157,17 +158,19 @@ struct PreviewTopStripMenuLabel: View {
                     .font(LuttyTheme.captionFont.weight(isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? LuttyTheme.accent : LuttyTheme.secondary)
             }
-            Text(title)
-                .font(LuttyTheme.secondaryFont.weight(isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? LuttyTheme.accent : (hover.isHovered && isEnabled ? LuttyTheme.primary : LuttyTheme.primary.opacity(0.88)))
-                .lineLimit(1)
+            if let title {
+                Text(title)
+                    .font(LuttyTheme.secondaryFont.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? LuttyTheme.accent : (hover.isHovered && isEnabled ? LuttyTheme.primary : LuttyTheme.primary.opacity(0.88)))
+                    .lineLimit(1)
+            }
             if showsChevron {
                 Image(systemName: "chevron.down")
                     .font(LuttyTheme.microFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.secondary)
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, title == nil ? 6 : 8)
         .frame(minHeight: 24)
         .background {
             if isSelected {
@@ -263,33 +266,75 @@ struct ExternalDisplayTransportMenu: View {
 }
 
 /// Standard editing-stage top strip populated with **Add Media** on the leading side (file identity lives in
-/// `InfoTray`, avoiding duplicate filename chrome) and stable **Enhance**, **Actions ▾** (`Moments`, `Save Frame`,
-/// `AI Clean Up`), and **External Display** (`Show Viewer On…`) on the trailing side (`A1-06`, `A1-11`).
+/// `InfoTray`, avoiding duplicate filename chrome) and direct icon groups on the trailing side:
+/// - **Edit / Auto:** `Enhance`, `AI Clean Up`, `Reset Edits`
+/// - **Video Analysis & Frame:** `Detect Shots`, `Find Moments`, `Save Frame`
+/// - **Display / View:** `Expand Preview`, `Full Screen Preview`, `External Display` (`Show Viewer On…`)
 @MainActor
 struct StagePreviewTopStrip: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var moments: MomentsController
     @ObservedObject private var settings = LuttySettings.shared
+    @StateObject private var widthBox = ValueBox<CGFloat>(720)
 
     init(workspace: Workspace) {
         self.workspace = workspace
+        _moments = ObservedObject(wrappedValue: workspace.moments)
     }
 
     var body: some View {
         let regions = workspace.columnRegions
         let lockReason = workspace.activeCanvasModeLockReason
-        let showsAddMedia = workspace.page != .settings && workspace.page != .help && workspace.page != .updates
+        let isReferenceTab = workspace.page == .settings || workspace.page == .help || workspace.page == .updates
+        let showsAddMedia = !isReferenceTab
         let showsVideoActions = workspace.isVideo && workspace.selection != nil
         let showsEnhance = Workspace.enhanceTabs.contains(workspace.page)
-        let showsCleanup = regions.showsRail && workspace.page != .settings
-        let hasSecondaryActions = showsVideoActions || showsCleanup
-        let hasFileActions = showsEnhance || hasSecondaryActions
+        let showsCleanup = regions.showsRail && !isReferenceTab
+        let showsResetEdits = !isReferenceTab
+        let compactStrip = widthBox.value < 520
+        let hasGroupA = showsEnhance || showsCleanup || showsResetEdits
+        let showsExpand = regions.showsRail
+        let showsFullscreen = WorkspaceSurface.stagePages.contains(workspace.page.automationName)
+
+        let canRevertEdits = workspace.selection.map { workspace.isEdited($0) } ?? false
+        let resetDetail: String = if let lockReason {
+            lockReason
+        } else if canRevertEdits, let name = workspace.selection?.lastPathComponent, !name.isEmpty {
+            "Revert edits on \(name) to its original look. Undo (⌘Z) restores them."
+        } else {
+            "No edits to reset."
+        }
+
+        let detectingShots = workspace.shots.phase == .detecting
+        let hasShotSuggestions = !workspace.visibleShotSuggestions.isEmpty
+        let detectShotsTitle = detectingShots ? "Cancel Shot Detection" : "Detect Shots"
+        let detectShotsDetail = lockReason
+            ?? (detectingShots
+                ? "Detecting shot changes… Click to cancel."
+                : (workspace.shotDetectionUnavailableReason
+                   ?? "Find shot changes in this video and suggest cuts. Nothing changes until you accept."))
+
+        let selectedVideoCount = workspace.batchSelection.count { GradeEngine.isVideo($0) }
+        let useMultiMomentsScope = selectedVideoCount > 1
+        let findMomentsAvailability = useMultiMomentsScope
+            ? workspace.findMomentsInFolderAvailability
+            : workspace.findMomentsAvailability
+        let findMomentsTitle = useMultiMomentsScope
+            ? "Find Moments in \(selectedVideoCount) Selected Videos"
+            : "Find Moments"
+        let findMomentsDetail = lockReason
+            ?? findMomentsAvailability.menuHelpTag
+            ?? "Analyse sound and motion to suggest standout moments. Right-click for Moments options."
+
+        let expanded = !regions.showsInspector
 
         PreviewTopStripBar {
             if showsAddMedia {
-                StageTopStripAddMediaMenu(workspace: workspace, settings: settings)
+                StageTopStripAddMediaMenu(workspace: workspace, settings: settings, compact: compactStrip)
             }
         } trailing: {
-            HStack(spacing: PreviewTopStripMetrics.itemSpacing) {
+            HStack(spacing: compactStrip ? 2 : PreviewTopStripMetrics.itemSpacing) {
+                // Group A: Edit / Auto
                 if showsEnhance {
                     EnhanceControl(
                         model: workspace.enhancePresentation(
@@ -297,27 +342,138 @@ struct StagePreviewTopStrip: View {
                             videoSteps: EnhancePreferences.encode(Set(settings.enhanceVideoSteps)),
                             modeLockReason: lockReason
                         ),
-                        compact: false
+                        compact: compactStrip
                     )
                 }
 
-                if hasSecondaryActions {
-                    StageTopStripActionsMenu(
-                        workspace: workspace,
-                        showsVideoActions: showsVideoActions,
-                        showsCleanup: showsCleanup,
-                        modeLockReason: lockReason
+                if showsCleanup {
+                    PreviewTopStripButton(
+                        systemImage: "sparkles",
+                        accessibilityLabel: "AI Clean Up",
+                        action: workspace.openCleanup
+                    )
+                    .disabled(lockReason != nil || workspace.selection == nil)
+                    .accessibilityIdentifier("lutty.stage.topStrip.cleanup")
+                    .optionTooltip(
+                        "AI Clean Up",
+                        detail: lockReason ?? (workspace.selection == nil
+                            ? "Select a photo or video to clean up."
+                            : "Open AI Clean Up for the current file.")
                     )
                 }
 
-                if hasFileActions {
+                if showsResetEdits {
+                    PreviewTopStripButton(
+                        systemImage: "arrow.counterclockwise",
+                        accessibilityLabel: "Reset Edits",
+                        action: workspace.resetCurrentEdits
+                    )
+                    .disabled(lockReason != nil || !canRevertEdits)
+                    .accessibilityIdentifier("lutty.stage.resetEdits")
+                    .optionTooltip("Reset Edits", detail: resetDetail, action: .resetEdits)
+                }
+
+                // Group B: Video Analysis & Frame
+                if showsVideoActions {
+                    if hasGroupA {
+                        PreviewTopStripDivider()
+                    }
+
+                    PreviewTopStripButton(
+                        systemImage: "scissors.badge.ellipsis",
+                        isSelected: detectingShots || hasShotSuggestions,
+                        accessibilityLabel: detectShotsTitle
+                    ) {
+                        if detectingShots {
+                            workspace.cancelShotDetection()
+                        } else {
+                            workspace.detectShots()
+                        }
+                    }
+                    .disabled(lockReason != nil || (!detectingShots && !workspace.canDetectShots))
+                    .accessibilityIdentifier("lutty.stage.topStrip.detectShots")
+                    .optionTooltip(detectShotsTitle, detail: detectShotsDetail, action: .detectShots)
+
+                    PreviewTopStripButton(
+                        systemImage: moments.playMomentsOnly ? "sparkles.rectangle.stack.fill" : "sparkles.rectangle.stack",
+                        isSelected: moments.running || moments.playMomentsOnly,
+                        accessibilityLabel: findMomentsTitle
+                    ) {
+                        if useMultiMomentsScope {
+                            workspace.findMomentsInFolder()
+                        } else {
+                            workspace.findMomentsForCurrent()
+                        }
+                    }
+                    .disabled(lockReason != nil || findMomentsAvailability.isDisabled)
+                    .contextMenu {
+                        TransportMomentsMenuItems(workspace: workspace, moments: moments)
+                    }
+                    .accessibilityIdentifier("lutty.stage.topStrip.findMoments")
+                    .optionTooltip(findMomentsTitle, detail: findMomentsDetail, action: .findMoments)
+
+                    StageTopStripSaveFrameMenu(workspace: workspace, modeLockReason: lockReason)
+                }
+
+                // Group C: Display / View
+                if hasGroupA || showsVideoActions {
                     PreviewTopStripDivider()
+                }
+
+                if showsExpand {
+                    PreviewTopStripButton(
+                        systemImage: "arrow.left.and.right",
+                        isSelected: expanded,
+                        accessibilityLabel: "Expand Preview"
+                    ) {
+                        workspace.toggleLayoutRegion(.inspector)
+                    }
+                    .accessibilityValue(expanded ? "Expanded" : "Not expanded")
+                    .accessibilityIdentifier("lutty.stage.expandPreview")
+                    .optionTooltip(
+                        "Expand Preview",
+                        detail: expanded
+                            ? "Hides the Inspector. The Inspector is hidden; click to show it beside the preview again."
+                            : "Hides the Inspector so the preview takes the width. Click again to show it.",
+                        action: .toggleInspector
+                    )
+                }
+
+                if showsFullscreen {
+                    PreviewTopStripButton(
+                        systemImage: "arrow.up.left.and.arrow.down.right",
+                        accessibilityLabel: "Full Screen Preview",
+                        action: workspace.togglePreviewFullscreen
+                    )
+                    .disabled(workspace.selection == nil)
+                    .accessibilityIdentifier("lutty.stage.fullscreen")
+                    .optionTooltip(
+                        "Full Screen Preview",
+                        detail: workspace.selection == nil
+                            ? "Select media before opening full-screen preview."
+                            : "Fills the screen with the picture. Esc returns."
+                    )
                 }
 
                 ExternalDisplayTransportMenu(workspace: workspace)
             }
             .fixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
+        }
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear {
+                        if abs(widthBox.value - proxy.size.width) > 1 {
+                            widthBox.value = proxy.size.width
+                        }
+                    }
+                    .onChange(of: proxy.size.width) { _, next in
+                        if abs(widthBox.value - next) > 1 {
+                            widthBox.value = next
+                        }
+                    }
+            }
         }
     }
 }
@@ -327,6 +483,7 @@ struct StagePreviewTopStrip: View {
 private struct StageTopStripAddMediaMenu: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var settings: LuttySettings
+    var compact = false
 
     var body: some View {
         Menu {
@@ -342,10 +499,10 @@ private struct StageTopStripAddMediaMenu: View {
             }
         } label: {
             PreviewTopStripMenuLabel(
-                title: "Add Media",
+                title: compact ? nil : "Add Media",
                 systemImage: "folder.badge.plus",
                 isSelected: workspace.media.isEmpty,
-                showsChevron: true
+                showsChevron: !compact
             )
         }
         .menuIndicator(.hidden)
@@ -362,61 +519,49 @@ private struct StageTopStripAddMediaMenu: View {
     }
 }
 
-/// Stable `Actions ▾` menu holding secondary file actions (`Moments`, `Save Frame`, `AI Clean Up`) at all widths
-/// so top-strip controls never vanish unexpectedly when resizing (`A1-11`).
+/// Direct icon-only **Save Frame** menu (`camera`) on `StagePreviewTopStrip` for video clips.
 @MainActor
-private struct StageTopStripActionsMenu: View {
+private struct StageTopStripSaveFrameMenu: View {
     @ObservedObject var workspace: Workspace
-    @ObservedObject private var moments: MomentsController
-    let showsVideoActions: Bool
-    let showsCleanup: Bool
     let modeLockReason: String?
-
-    init(workspace: Workspace, showsVideoActions: Bool, showsCleanup: Bool, modeLockReason: String?) {
-        self.workspace = workspace
-        _moments = ObservedObject(wrappedValue: workspace.moments)
-        self.showsVideoActions = showsVideoActions
-        self.showsCleanup = showsCleanup
-        self.modeLockReason = modeLockReason
-    }
+    @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
-        let disabled = modeLockReason != nil
-        let momentsActive = showsVideoActions && moments.playMomentsOnly
+        let disabled = modeLockReason != nil || workspace.duration <= 0
         Menu {
-            if showsVideoActions {
-                Menu("Moments") {
-                    TransportMomentsMenuItems(workspace: workspace, moments: moments)
-                }
-                .disabled(modeLockReason != nil)
-                Menu("Save Frame") {
-                    SaveFrameMenuItems(workspace: workspace)
-                }
-                .disabled(modeLockReason != nil || workspace.duration <= 0)
-            }
-            if showsCleanup {
-                if showsVideoActions { Divider() }
-                Button("AI Clean Up", systemImage: "sparkles", action: workspace.openCleanup)
-                    .disabled(modeLockReason != nil || workspace.selection == nil)
-            }
+            SaveFrameMenuItems(workspace: workspace)
         } label: {
-            PreviewTopStripMenuLabel(
-                title: "Actions",
-                systemImage: momentsActive ? "sparkles.rectangle.stack.fill" : nil,
-                isSelected: momentsActive,
-                showsChevron: true
-            )
+            Image(systemName: "camera")
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .foregroundStyle(
+                    hover.isHovered && !disabled ? LuttyTheme.primary : LuttyTheme.primary.opacity(0.88)
+                )
+                .padding(.horizontal, 6)
+                .frame(minWidth: 24, minHeight: 24)
+                .background {
+                    if hover.isHovered && !disabled {
+                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                            .fill(LuttyTheme.raised.opacity(0.85))
+                    }
+                }
+                .contentShape(Rectangle())
         }
         .menuIndicator(.hidden)
         .menuStyle(.button)
         .buttonStyle(.plain)
         .fixedSize()
+        .onHover { hover.isHovered = $0 }
         .disabled(disabled)
-        .accessibilityLabel("Actions")
-        .accessibilityIdentifier("lutty.stage.topStrip.actions")
+        .opacity(disabled ? LuttyTheme.disabledOpacity : 1)
+        .accessibilityLabel("Save Frame")
+        .accessibilityIdentifier("lutty.stage.topStrip.saveFrame")
         .optionTooltip(
-            "Actions",
-            detail: modeLockReason ?? "Moments, Save Frame, and AI Clean Up for the current file."
+            "Save Frame",
+            detail: modeLockReason
+                ?? (workspace.duration > 0
+                    ? "Save or copy the current frame at full resolution, or set it as the reel cover."
+                    : "Select a video first."),
+            action: .grabFrame
         )
     }
 }

@@ -197,7 +197,7 @@ public enum TrayTransport: String, Codable, CaseIterable, Sendable {
     case none
     /// The selected clip: transport row, video lane and audio lane.
     case clip
-    /// The Unify storyboard: one transport row for the planned video. Clip lanes are hidden.
+    /// The Unify storyboard: unified transport row plus collapsible Unify NLE timeline lanes.
     case storyboard
     /// Record › Composite: unified Composite transport row plus collapsible Composite timeline lanes.
     case composite
@@ -206,14 +206,14 @@ public enum TrayTransport: String, Codable, CaseIterable, Sendable {
 
     /// Whether this transport mode has a collapsible lanes/cue region below its transport row.
     public var supportsLanes: Bool {
-        self == .clip || self == .composite || self == .recordReview
+        self == .clip || self == .storyboard || self == .composite || self == .recordReview
     }
 
     public var height: CGFloat {
         switch self {
         case .none: 0
         case .clip: PreviewLayout.videoShelfHeight
-        case .storyboard: PreviewLayout.transportHeight
+        case .storyboard: PreviewLayout.transportHeight + PreviewLayout.unifyLanesHeight
         case .composite: PreviewLayout.transportHeight + PreviewLayout.compositeLanesHeight
         case .recordReview: PreviewLayout.transportHeight + PreviewLayout.reviewCueStripHeight
         }

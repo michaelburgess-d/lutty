@@ -1594,6 +1594,8 @@ final class RecordWorkspace: ObservableObject {
         hasUserChosenLayout = true
         if layoutID != id {
             layoutID = id
+        } else if hasCustomizedActiveLayout, let builtIn = CompositeLayout.builtIn(id: id) {
+            applyTemplateLayoutSelection(builtIn, previousLayoutID: id)
         }
     }
 
@@ -2498,9 +2500,9 @@ final class RecordWorkspace: ObservableObject {
             onRevealLayoutSection: { [weak self] in
                 self?.revealAndHighlightSection("record.layout")
             },
-            onExitStudio: { [weak self] in
+            onExitStudio: isLayoutStudioOpen ? { [weak self] in
                 self?.exitLayoutStudio()
-            }
+            } : nil
         )
     }
 

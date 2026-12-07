@@ -66,7 +66,7 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
     @StateObject private var sectionTracker = LuttySectionTracker()
 
     let width: CGFloat
-    var side: LayoutSide = .right
+    var side: LayoutSide = .left
     var windowWidth: CGFloat? = nil
     let title: String
     let page: Page
@@ -419,7 +419,7 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
 
     var body: some View {
         let inspectorVisible = (showsInspector ?? true) && (layoutContext?.layout.showsInspector ?? true)
-        let side = layoutContext?.layout.side ?? .right
+        let side = layoutContext?.layout.side ?? .left
         let nestedContext = layoutContext.map { $0.reservingTray() }
         WorkspaceSplitLayout(side: side) {
             VStack(spacing: 0) {

@@ -72,7 +72,7 @@ struct WorkspaceView: View {
         let statusTray = workspace.statusTrayModel(regions: regions, recovery: recovery)
         GeometryReader { geometry in
             let inspectorWidth = regions.effectiveInspectorWidth(in: geometry.size.width)
-            VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 WorkspaceOuterLayout(side: regions.side, railWidth: LuttyTheme.railWidth) {
                     workspaceContent(regions: regions,
                                      inspectorWidth: inspectorWidth,
@@ -104,6 +104,7 @@ struct WorkspaceView: View {
                                 windowWidth: geometry.size.width)
                 }
             }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
         }
         .background(LuttyTheme.canvas)
         .tint(LuttyTheme.accent)
@@ -207,6 +208,7 @@ struct WorkspaceView: View {
             let safeInspector = inspectorWidth.isFinite ? max(0, inspectorWidth) : 0
             let safeWindow = windowWidth.isFinite ? max(0, windowWidth) : (safeInspector + 1 + LuttyTheme.railWidth)
             let infoColumnWidth = min(max(0, safeWindow - 1), safeInspector + 1 + LuttyTheme.railWidth)
+            let previewColumnWidth = max(0, safeWindow - infoColumnWidth - 1)
             HStack(spacing: 0) {
                 if regions.side == .left {
                     InfoTrayHost(
@@ -218,12 +220,25 @@ struct WorkspaceView: View {
                         onRecoveryAction: handleRecoveryTap
                     )
                     .frame(width: infoColumnWidth)
+                    .clipped()
                     LuttyDivider(vertical: true)
-                    previewTrayView(regions: regions, statusTray: statusTray, foldedInfo: nil)
-                        .frame(maxWidth: .infinity)
+                    previewTrayView(
+                        regions: regions,
+                        statusTray: statusTray,
+                        foldedInfo: nil,
+                        availableWidth: previewColumnWidth
+                    )
+                    .frame(width: previewColumnWidth)
+                    .clipped()
                 } else {
-                    previewTrayView(regions: regions, statusTray: statusTray, foldedInfo: nil)
-                        .frame(maxWidth: .infinity)
+                    previewTrayView(
+                        regions: regions,
+                        statusTray: statusTray,
+                        foldedInfo: nil,
+                        availableWidth: previewColumnWidth
+                    )
+                    .frame(width: previewColumnWidth)
+                    .clipped()
                     LuttyDivider(vertical: true)
                     InfoTrayHost(
                         workspace: workspace,
@@ -234,24 +249,35 @@ struct WorkspaceView: View {
                         onRecoveryAction: handleRecoveryTap
                     )
                     .frame(width: infoColumnWidth)
+                    .clipped()
                 }
             }
+            .frame(width: safeWindow, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
         } else {
             // OA-2: when Inspector is hidden, PreviewTray spans full width with folded Identity · Mode / Recovery.
-            previewTrayView(regions: regions, statusTray: statusTray, foldedInfo: statusTray.info.foldedSummary)
-                .frame(maxWidth: .infinity)
+            let safeWindow = windowWidth.isFinite ? max(0, windowWidth) : 0
+            previewTrayView(
+                regions: regions,
+                statusTray: statusTray,
+                foldedInfo: statusTray.info.foldedSummary,
+                availableWidth: safeWindow
+            )
+            .frame(width: safeWindow)
+            .clipped()
         }
     }
 
     private func previewTrayView(
         regions: LuttyCore.PreviewLayout.Regions,
         statusTray: StatusTrayModel,
-        foldedInfo: InfoAreaModel.FoldedSummary?
+        foldedInfo: InfoAreaModel.FoldedSummary?,
+        availableWidth: CGFloat
     ) -> some View {
         PreviewTray(
             model: statusTray.preview,
             foldedInfo: foldedInfo,
+            availableWidth: availableWidth,
             onToggleTimeline: { workspace.toggleLayoutRegion(.lanes) },
             onToggleMedia: {
                 if regions.selectorEligible {
@@ -262,7 +288,6 @@ struct WorkspaceView: View {
             onUndo: { workspace.performHistory(.undo) },
             onRedo: { workspace.performHistory(.redo) },
             onResetUI: workspace.resetUI,
-            onRevertEdits: workspace.resetCurrentEdits,
             onReturnToComposite: workspace.completeReturnToCompositeFromEditor,
             onDismissCompositeReturn: workspace.dismissCompositeEditorReturnContext,
             onTapRecording: handleRecordingTap,
@@ -404,13 +429,22 @@ struct WorkspaceView: View {
     ) -> some View {
         GeometryReader { geometry in
             let columnWidth = regions.columnWidth(in: geometry.size.width, inspectorWidth: inspectorWidth)
-            let timelineLanesHeight: CGFloat? = (regions.transport == .clip && regions.showsLanes)
-                ? WorkspaceTray.requiredTimelineLanesHeight(
-                    for: workspace,
-                    windowHeight: windowHeight,
-                    showsMoments: regions.showsMomentsLane
-                )
-                : nil
+            let timelineLanesHeight: CGFloat? = if regions.showsLanes {
+                switch regions.transport {
+                case .clip:
+                    WorkspaceTray.requiredTimelineLanesHeight(
+                        for: workspace,
+                        windowHeight: windowHeight,
+                        showsMoments: regions.showsMomentsLane
+                    )
+                case .storyboard:
+                    UnifyNLETimelineView.measuredLanesHeight(for: workspace.unify)
+                default:
+                    nil
+                }
+            } else {
+                nil
+            }
             let extraTrayHeight = WorkspaceTray.requiredExtraTrayHeight(
                 for: workspace,
                 showsLanes: regions.showsLanes
@@ -905,13 +939,13 @@ struct StatusToggle: Identifiable {
 }
 
 extension Workspace {
-    /// The status line's toggles, always in the same order at its left end, so the place to hide or show a region
-    /// never moves: Timeline, then Media, then Inspector on the tabs that have no preview controls (elsewhere
-    /// Expand Preview, beside Full Screen, does that). A hidden region takes no room of its own.
+    /// The status line's toggles, always in the same order at its left end on every tab, so the place to hide or
+    /// show a region never moves: Inspector, then Timeline, then Media. A hidden region takes no room of its own.
     var statusToggles: [StatusToggle] { statusToggles(for: columnRegions) }
 
     func statusToggles(for regions: LuttyCore.PreviewLayout.Regions) -> [StatusToggle] {
         guard regions.showsRail else { return [] }
+        let inspector = regions.preferences.inspector
         let lanes = regions.effectiveLanes
         let supportsLanes = regions.transport.supportsLanes
         let timelineDetail: String = switch regions.transport {
@@ -934,9 +968,14 @@ extension Workspace {
                 "Timeline — cuts, speed and moments of the current file."
             }
         case .storyboard:
-            "Timeline — cuts, speed and moments of the current file."
+            lanes ? "Hide the Unify reel timeline, transitions and soundtrack."
+                : "Show the Unify reel timeline, transitions and soundtrack."
         }
         var toggles = [
+            StatusToggle(id: "inspector", title: "Inspector", shown: inspector,
+                         detail: inspector ? "Hide the Inspector so the preview takes the width."
+                             : "Show the Inspector beside the preview again.",
+                         shortcut: .toggleInspector) { [weak self] in self?.toggleLayoutRegion(.inspector) },
             StatusToggle(id: "timeline", title: "Timeline", shown: lanes && supportsLanes, enabled: supportsLanes,
                          detail: timelineDetail,
                          shortcut: .toggleTimelineLanes) { [weak self] in self?.toggleLayoutRegion(.lanes) },
@@ -972,13 +1011,6 @@ extension Workspace {
                     // As Hide or Show Media Selector does: a hidden selector comes back as the strip.
                     self?.toggleLayoutRegion(.selector)
                 })
-        }
-        if !regions.showsPreviewControls {
-            let inspector = regions.preferences.inspector
-            toggles.append(StatusToggle(id: "inspector", title: "Inspector", shown: inspector,
-                                        detail: inspector ? "Hide the Inspector so the preview takes the width."
-                                            : "Show the Inspector beside the preview again.",
-                                        shortcut: .toggleInspector) { [weak self] in self?.toggleLayoutRegion(.inspector) })
         }
         return toggles
     }

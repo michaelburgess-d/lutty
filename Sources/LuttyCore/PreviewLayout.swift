@@ -69,6 +69,7 @@ public struct PreviewLayout {
     public static let videoLaneHeight: CGFloat = 40
     public static let momentLaneHeight: CGFloat = 24
     public static let audioLaneHeight: CGFloat = 58
+    public static let unifyLanesHeight: CGFloat = 122
     public static let compositeLanesHeight: CGFloat = 122
     public static let reviewCueStripHeight: CGFloat = 44
     public static let videoShelfHeight = transportHeight + videoLaneHeight + audioLaneHeight
@@ -81,8 +82,8 @@ public struct PreviewLayout {
     public let styleCarouselHeight: CGFloat
     /// Extra vertical height reserved inside the shared tray for transient banners/pills/traces above the media selector.
     public let extraTrayHeight: CGFloat
-    /// Optional explicit clip-lanes height override supplied by the live timeline stack (Compact/Standard + overlays).
-    private let customClipLanesHeight: CGFloat?
+    /// Optional explicit lanes height override supplied by the live timeline stack (single-clip or Unify NLE).
+    private let customLanesHeight: CGFloat?
 
     /// Surface resolved for the active page.
     public var surface: WorkspaceSurface { regions.surface }
@@ -103,12 +104,11 @@ public struct PreviewLayout {
     public var momentsReady: Bool { regions.momentsReady }
     /// What the tray's transport slot shows.
     public var transport: TrayTransport { regions.transport }
-    /// Height of the tray's transport slot: lanes for a clip, one row for the storyboard, zero otherwise.
+    /// Height of the tray's transport slot: transport row plus any visible lanes, or zero when unused.
     public var videoControlsHeight: CGFloat {
         switch regions.transport {
         case .none: 0
-        case .storyboard: Self.transportHeight
-        case .clip, .composite, .recordReview: Self.transportHeight + lanesHeight
+        case .clip, .storyboard, .composite, .recordReview: Self.transportHeight + lanesHeight
         }
     }
     public var momentsLaneHeight: CGFloat { regions.momentsLaneHeight }
@@ -130,8 +130,9 @@ public struct PreviewLayout {
     public var lanesCollapsed: Bool { regions.lanesCollapsed }
     /// Height of the transport's collapsible lanes/cue stack below the transport row (0 when hidden or `!transport.supportsLanes`).
     public var lanesHeight: CGFloat {
-        if regions.transport == .clip && regions.showsLanes, let customClipLanesHeight {
-            return customClipLanesHeight
+        if (regions.transport == .clip || regions.transport == .storyboard) && regions.showsLanes,
+           let customLanesHeight {
+            return customLanesHeight
         }
         return regions.lanesHeight
     }
@@ -234,22 +235,22 @@ public struct PreviewLayout {
     /// Measures heights and vertical offsets in a column of `bounds` for already-resolved `regions`.
     public init(in bounds: CGSize, regions: Regions, timelineLanesHeight: CGFloat? = nil, extraTrayHeight: CGFloat = 0) {
         self.regions = regions
-        let resolvedClipLanes: CGFloat? = if regions.transport == .clip && regions.showsLanes,
-                                             let timelineLanesHeight,
-                                             timelineLanesHeight.isFinite {
+        let resolvedCustomLanes: CGFloat? = if (regions.transport == .clip || regions.transport == .storyboard)
+            && regions.showsLanes,
+            let timelineLanesHeight,
+            timelineLanesHeight.isFinite {
             max(0, timelineLanesHeight)
         } else {
             nil
         }
         let resolvedExtra: CGFloat = (extraTrayHeight.isFinite && extraTrayHeight > 0) ? extraTrayHeight : 0
-        self.customClipLanesHeight = resolvedClipLanes
+        self.customLanesHeight = resolvedCustomLanes
         self.extraTrayHeight = resolvedExtra
 
         let resolvedVideoControlsHeight: CGFloat = switch regions.transport {
         case .none: 0
-        case .storyboard: Self.transportHeight
-        case .clip, .composite, .recordReview:
-            Self.transportHeight + (resolvedClipLanes ?? regions.lanesHeight)
+        case .clip, .storyboard, .composite, .recordReview:
+            Self.transportHeight + (resolvedCustomLanes ?? regions.lanesHeight)
         }
 
         let usable = max(1, bounds.height - resolvedVideoControlsHeight - resolvedExtra - regions.controlsRowHeight)
@@ -457,11 +458,13 @@ extension PreviewLayout {
             switch transport {
             case .clip:
                 return PreviewLayout.videoLaneHeight + PreviewLayout.audioLaneHeight + momentsLaneHeight
+            case .storyboard:
+                return PreviewLayout.unifyLanesHeight
             case .composite:
                 return PreviewLayout.compositeLanesHeight
             case .recordReview:
                 return PreviewLayout.reviewCueStripHeight
-            case .none, .storyboard:
+            case .none:
                 return 0
             }
         }
@@ -469,8 +472,7 @@ extension PreviewLayout {
         public var videoControlsHeight: CGFloat {
             switch transport {
             case .none: 0
-            case .storyboard: PreviewLayout.transportHeight
-            case .clip, .composite, .recordReview: PreviewLayout.transportHeight + lanesHeight
+            case .clip, .storyboard, .composite, .recordReview: PreviewLayout.transportHeight + lanesHeight
             }
         }
 

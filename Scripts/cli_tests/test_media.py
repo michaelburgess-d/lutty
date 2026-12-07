@@ -939,8 +939,8 @@ def media_preview_layout(cli, root):
         assert not empty["showsFilmstrip"] and not empty["selectorCollapsed"] and not empty["lanesCollapsed"], page
         assert empty["showsPreviewControls"] == stage, page
         assert empty["previewControlsHeight"] == (34 if stage else 0), page
-        assert empty["trayHeight"] == (34 if page == "unify" else 0), page
-        assert empty["pictureAnchor"] == "center", page
+        assert empty["trayHeight"] == (34 + 122 if page == "unify" else 0), page
+        assert empty["pictureAnchor"] == ("bottom" if page == "unify" else "center"), page
         for key in ("mediaSelectorTop", "timelineTop", "audioLaneTop", "momentsLaneTop"):
             assert key not in empty, (page, key)
     cli.call("view", "page", "media")
@@ -1060,7 +1060,7 @@ def media_preview_layout(cli, root):
     assert unify["surface"] == "storyboard" and unify["trayTransport"] == "storyboard"
     assert unify["traySelector"] == "storyboardMembership" and "timelineTop" not in unify
     assert unify["mediaSelectorTop"] == video_grid["mediaSelectorTop"]
-    assert unify["transportTop"] == unify["mediaSelectorTop"] - 34
+    assert unify["transportTop"] == unify["mediaSelectorTop"] - (34 + 122)
     assert not unify["showsPreviewControls"] and "previewControlsTop" not in unify
     cli.call("media", "select", photo)
     for page in other_tabs:
@@ -1147,7 +1147,7 @@ def custom_layout(cli, root):
     assert default["filmstripHeight"] == 112 and default["timelineTop"] - default["transportTop"] == 34
     assert not default["selectorCollapsed"] and not default["lanesCollapsed"]
     assert default["showsPreviewControls"] and default["previewControlsTop"] == default["transportTop"]
-    assert default["side"] == "right" and default["inspectorWidth"] is None
+    assert default["side"] == "left" and default["inspectorWidth"] is None
     assert default["statusTrays"] == "split"
     info_area = default["infoArea"]
     assert set(info_area.keys()) == {"identity", "scope", "applied", "mode", "progress", "recovery", "version"}, info_area
@@ -1179,13 +1179,13 @@ def custom_layout(cli, root):
             reference = reference or tab
             assert tab["filmstripHeight"] == reference["filmstripHeight"], (size, page)
             assert abs(tab["trayTop"] + tab["trayHeight"] - 700) < 0.01, (size, page)
-            # Clip lanes start hidden on Settings/Help/Updates (UX-020) and Unify uses a storyboard row, so hiding the
-            # selector on those tabs centres the picture.
-            lanes_hidden_tab = page in ("unify", "settings", "help", "updates")
+            # Clip lanes start hidden on Settings/Help/Updates (UX-020), so hiding the selector on those tabs centres
+            # the picture. Unify shows its own NLE timeline lanes (`122 pt`), keeping the picture anchored at bottom.
+            lanes_hidden_tab = page in ("settings", "help", "updates")
             assert tab["pictureAnchor"] == ("center" if size == "hidden" and lanes_hidden_tab else "bottom"), (size, page)
             if page in ("settings", "help", "updates"):
                 assert not tab["lanes"] and tab["lanesCollapsed"], (size, page)
-            if not lanes_hidden_tab:
+            if not lanes_hidden_tab and page != "unify":
                 for key in ("canvasHeight", "trayTop", "trayHeight", "transportTop", "timelineTop"):
                     assert tab[key] == reference[key], (size, page, key)
         cli.call("view", "page", "media")
@@ -1213,8 +1213,8 @@ def custom_layout(cli, root):
         assert key not in lanes_off, key
     cli.call("view", "page", "unify")
     storyboard = layout()
-    # Unify's transport has no lanes to hide.
-    assert storyboard["transportTop"] == lanes_off["transportTop"] and not storyboard["lanesCollapsed"]
+    # Unify's transport supports collapsible NLE lanes, so turning lanes off collapses them just like clips.
+    assert storyboard["transportTop"] == lanes_off["transportTop"] and storyboard["lanesCollapsed"]
     cli.call("view", "page", "media")
     assert cli.call("view", "lanes", "toggle")["layout"]["lanes"]
     restored_lanes = layout()
@@ -1241,7 +1241,7 @@ def custom_layout(cli, root):
     moments_unify = layout()
     for key in ("momentsLaneTop", "momentsLaneHeight", "timelineTop", "audioLaneTop"):
         assert key not in moments_unify, key
-    assert moments_unify["trayHeight"] == 34 + 112
+    assert moments_unify["trayHeight"] == 34 + 122 + 112
     cli.call("view", "page", "media")
     cli.call("media", "moments", "set", moment_id, "--state", "dismissed")
     moments_dismissed = layout()
@@ -1412,17 +1412,17 @@ def custom_layout(cli, root):
     assert layout()["inspectorWidth"] is None
     cli.call("view", "layout", "--inspector-width", "wide", expected=("E_USAGE", 2))
 
-    # Left/right bias setting updates view layout side; reset-ui and view layout-reset restore right cleanly.
-    cli.call("settings", "set", "appearance.layout.side", "left", without_workspace=True)
-    assert layout()["side"] == "left"
-    assert cli.call("ui", "action", "reset-ui")["state"]["side"] == "right"
-    assert layout()["side"] == "left"
+    # Left/right bias setting updates view layout side; reset-ui and view layout-reset restore left cleanly.
+    cli.call("settings", "set", "appearance.layout.side", "right", without_workspace=True)
+    assert layout()["side"] == "right"
+    assert cli.call("ui", "action", "reset-ui")["state"]["side"] == "left"
+    assert layout()["side"] == "right"
     cli.call("view", "layout-reset")
-    assert layout()["side"] == "right"
-    cli.call("settings", "set", "appearance.layout.side", "left", without_workspace=True)
     assert layout()["side"] == "left"
-    cli.call("settings", "reset", "appearance.layout.side", without_workspace=True)
+    cli.call("settings", "set", "appearance.layout.side", "right", without_workspace=True)
     assert layout()["side"] == "right"
+    cli.call("settings", "reset", "appearance.layout.side", without_workspace=True)
+    assert layout()["side"] == "left"
 
     # Settings and Help start with effective lanes hidden without mutating stored lanes, and explicit toggle overrides per visit.
     cli.call("view", "lanes", "on")

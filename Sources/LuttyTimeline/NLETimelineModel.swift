@@ -337,6 +337,7 @@ public struct NLEVideoItem: Identifiable, Codable, Equatable, Hashable, Sendable
     public let speedSummary: NLESpeedSummary?
     public let isSelected: Bool
     public let isLocked: Bool
+    public let canTrim: Bool
     public let hasWarning: Bool
     public let hasPerShotOverride: Bool
     public let shotIndex: Int?
@@ -355,6 +356,7 @@ public struct NLEVideoItem: Identifiable, Codable, Equatable, Hashable, Sendable
         speedSummary: NLESpeedSummary? = nil,
         isSelected: Bool = false,
         isLocked: Bool = false,
+        canTrim: Bool = true,
         hasWarning: Bool = false,
         hasPerShotOverride: Bool = false,
         shotIndex: Int? = nil
@@ -372,6 +374,7 @@ public struct NLEVideoItem: Identifiable, Codable, Equatable, Hashable, Sendable
         self.speedSummary = speedSummary
         self.isSelected = isSelected
         self.isLocked = isLocked
+        self.canTrim = canTrim
         self.hasWarning = hasWarning
         self.hasPerShotOverride = hasPerShotOverride
         self.shotIndex = shotIndex

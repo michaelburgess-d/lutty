@@ -153,8 +153,18 @@ extension Workspace {
             default: break
             }
         case .storyboard:
-            if action == .playPause {
-                unify.togglePlayback()
+            switch action {
+            case .playPause: unify.togglePlayback()
+            case .stop: unify.stop()
+            case .previousFrame: unify.stepFrames(-1)
+            case .nextFrame: unify.stepFrames(1)
+            case .slower: unify.changeSpeed(by: -1)
+            case .faster: unify.changeSpeed(by: 1)
+            case .shuttleReverse: unify.shuttle(direction: -1, fast: false)
+            case .shuttleForward: unify.shuttle(direction: 1, fast: false)
+            case .fastReverse: unify.shuttle(direction: -1, fast: true)
+            case .fastForward: unify.shuttle(direction: 1, fast: true)
+            default: break
             }
         case .composite:
             let composite = record.composite

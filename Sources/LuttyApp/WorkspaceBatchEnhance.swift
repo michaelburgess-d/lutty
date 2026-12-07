@@ -25,11 +25,12 @@ private struct BatchEnhanceTarget: Sendable {
     let grade: Grade
     let fingerprint: UnifyFileFingerprint?
     let steps: [EnhanceStep]
-    /// The file's saved Frame and Audio opt-outs, which apply with or without a session receipt.
+    /// The file's saved per-step opt-outs, which apply with or without a session receipt.
     let declined: Set<EnhanceStep>
-    /// The current file had an open crop draft, so its framing is left alone.
+    /// The current file had an open crop draft, so its horizon levelling is left alone.
     let keepFraming: Bool
     let loudnessTarget: AudioEdits.LoudnessTarget
+    let styleAutoMethod: StyleAutoMethod
 }
 
 private enum BatchEnhanceItem: Sendable {
@@ -82,13 +83,15 @@ extension Workspace {
         let revisions = Dictionary(uniqueKeysWithValues: selected.compactMap { url, _ in
             UnifyFileFingerprint.resolved(url).map { (url, $0) }
         })
+        let styleMethod = LuttySettings.shared.styleAutoMethod
         let begin: @MainActor () -> Void = { [weak self] in
             guard let self, self.batchEnhanceRequest == request else { return }
             let targets = selected.map { url, steps in
                 BatchEnhanceTarget(url: url, grade: self.resolvedGrade(for: url), fingerprint: revisions[url],
                                    steps: steps, declined: self.enhanceDeclined(for: url),
                                    keepFraming: url == self.selection && self.pictureDraftInProgress,
-                                   loudnessTarget: automaticLoudness)
+                                   loudnessTarget: automaticLoudness,
+                                   styleAutoMethod: styleMethod)
             }
             self.analyseBatchEnhance(targets, request: request, members: members,
                                      noSteps: ordered.count - selected.count, outsideFolder: members.count - ordered.count)
@@ -187,7 +190,7 @@ extension Workspace {
             // The current file's crop draft is the user's work in progress, even if it was opened during the run.
             let keepFraming = target.keepFraming || (url == selection && pictureDraftInProgress)
             if keepFraming {
-                for field in EnhanceField.changed(for: .frame, from: current, to: next) { field.copy(&next, current) }
+                for field in EnhanceField.changed(for: .level, from: current, to: next) { field.copy(&next, current) }
             }
             let change = EditHistoryChange(media: url, before: current, after: next)
             guard change.inferredScope != nil else {
@@ -202,14 +205,14 @@ extension Workspace {
             }
             if outcomes.count < result.outcomes.count { keptNewer += 1 }
             if url == selection, cropEditing, !keepFraming,
-               !EnhanceField.changed(for: .frame, from: current, to: next).isEmpty {
+               !EnhanceField.changed(for: .level, from: current, to: next).isEmpty {
                 reopenCrop = true
             }
             changes.append(change)
             grades[url] = next
             if automation.recordingAsset == url {
                 let steps = outcomes.filter {
-                    ($0.state == .applied || $0.state == .ok) && ($0.step != .frame || !keepFraming)
+                    ($0.state == .applied || $0.state == .ok) && ($0.step != .level || !keepFraming)
                 }.map(\.step)
                 if !steps.isEmpty { recording = .run(steps, target.loudnessTarget) }
             }
@@ -220,7 +223,7 @@ extension Workspace {
                 let fields = EnhanceField.changed(for: outcome.step, from: current, to: next)
                 var chip = EnhanceChip(step: outcome.step, state: outcome.state == .off ? .off : .ok,
                                        summary: outcome.summary)
-                if outcome.step == .frame, keepFraming {
+                if outcome.step == .level, keepFraming {
                     chip.state = .kept
                     chip.summary = "Kept your crop draft"
                 } else if !fields.isEmpty {
@@ -666,10 +669,11 @@ private enum BatchEnhanceAnalysis {
             return .unavailable(target.url, "unreadable")
         }
         var declined = target.declined
-        if target.keepFraming { declined.insert(.frame) }
+        if target.keepFraming { declined.insert(.level) }
         do {
             let result = try await EnhanceAnalysis.run(target.grade, source: target.url, steps: target.steps,
                                                        declined: declined, loudnessTarget: target.loudnessTarget,
+                                                       styleAutoMethod: target.styleAutoMethod,
                                                        engine: engine)
             return .analysed(target, fingerprint, result)
         } catch is CancellationError {

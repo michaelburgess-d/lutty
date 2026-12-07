@@ -107,6 +107,12 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         reason="Synthetic fallback landscape sample scene rendered as CIImage input for LUT/style tiles.",
     ),
     AllowlistEntry(
+        path_suffix="Sources/LuttyApp/UnifyTemplateArtwork.swift",
+        categories=frozenset({"raw-color-literal"}),
+        bucket="lut_sample_scene",
+        reason="Expressive template palette swatches and stylised miniature scene artwork for Unify template cards.",
+    ),
+    AllowlistEntry(
         path_suffix="Sources/LuttyApp/SafeZoneOverlayView.swift",
         categories=frozenset({"raw-color-literal"}),
         bucket="overlay_guide",

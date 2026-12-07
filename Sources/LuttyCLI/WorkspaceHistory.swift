@@ -1131,10 +1131,10 @@ struct WorkspaceHistory: Codable {
     private static func editEnhanceSpec(for command: Invocation, patches: [CompoundPatch]) -> (scope: EditScope, label: String) {
         let batchScope = (command["scope"].map { $0 != "current" } ?? false) || patches.count > 1
         if command["off"] != nil {
-            return (batchScope ? .batch : .styles, "Enhance Color Off")
+            return (batchScope ? .batch : .styles, "Enhance Off")
         }
         if command["on"] != nil {
-            return (batchScope ? .batch : .styles, "Enhance Color On")
+            return (batchScope ? .batch : .styles, "Enhance On")
         }
         return batchScope ? (.batch, "Enhance Selection") : (.media, "Enhance")
     }

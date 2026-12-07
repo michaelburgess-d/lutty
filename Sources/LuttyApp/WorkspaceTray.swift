@@ -190,9 +190,25 @@ struct WorkspaceTray: View {
                         .frame(height: Self.hiddenEditsTraceHeight)
                 }
             case .storyboard:
-                UnifyTransport(unify: workspace.unify)
-                    .accessibilityIdentifier("lutty.tray.transport")
-                    .devLabel("UnifyTransport", row: 1)
+                UnifyTransportBar(
+                    workspace: workspace,
+                    unify: workspace.unify,
+                    layout: layout
+                )
+                .accessibilityIdentifier("lutty.tray.transport")
+                .devLabel("UnifyTransportBar", row: 1)
+                if layout.showsLanes {
+                    UnifyNLETimelineView(
+                        workspace: workspace,
+                        unify: workspace.unify,
+                        availableWidth: columnWidth
+                    )
+                    .frame(height: layout.lanesHeight, alignment: .top)
+                    .clipped()
+                    .background(LuttyTheme.rail)
+                    .accessibilityIdentifier("lutty.tray.timeline")
+                    .devLabel("UnifyNLETimelineView", row: 1)
+                }
             case .composite:
                 CompositeTransportBar(
                     composite: workspace.record.composite,
@@ -588,7 +604,7 @@ private struct WorkspaceTrayTimelineStack: View {
         }
     }
 
-    // 1. Calm vertical LHS rail (58 pt): Zoom −/+ cells, clear Edit ▾ menu, and Audio Mute cell (`A1-13`).
+    // 1. Compact vertical LHS rail (58 pt): Zoom −/+ cells, 2×2 edit icon cells, and Audio Mute cell.
     private func leadingTrackColumn(ctx: TrackContext) -> some View {
         let upperRailHeight = max(0, ctx.metrics.totalHeight - ctx.metrics.audioHeight)
         return VStack(alignment: .center, spacing: 0) {
@@ -606,7 +622,7 @@ private struct WorkspaceTrayTimelineStack: View {
 
                 LuttyDivider()
                     .frame(width: 28)
-                    .padding(.vertical, 3)
+                    .padding(.vertical, 2)
 
                 TimelineEditorLeadingControls(
                     workspace: workspace,
@@ -995,8 +1011,9 @@ private struct WorkspaceTrayTimelineStack: View {
             TimelineEditorTrailingControls(workspace: workspace, nleState: nleState, compact: true)
                 .frame(width: ctx.trailingWidth, height: ctx.metrics.videoHeight, alignment: .center)
 
-            AudioTimelineTrailingControls(workspace: workspace, compact: true)
-                .frame(width: ctx.trailingWidth, height: ctx.metrics.audioHeight, alignment: .center)
+            Color.clear
+                .frame(width: ctx.trailingWidth, height: ctx.metrics.audioHeight)
+                .accessibilityHidden(true)
         }
         .frame(width: ctx.trailingWidth, alignment: .center)
         .clipped()

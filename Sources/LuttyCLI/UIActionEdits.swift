@@ -192,8 +192,10 @@ struct UIActionEdits {
         let file = URL(fileURLWithPath: try state.item())
         let previous = try grade(for: file, in: state)
         var declined = state.enhanceRecord(for: file.path).declined
-        if keepingCropDraft { declined.insert(.frame) }
-        let options = Enhance.Options(steps: EnhanceStep.defaultSteps, declined: declined)
+        if keepingCropDraft { declined.insert(.level) }
+        let styleAutoMethod = SettingsStore.shared.string(for: "editing.styleAuto.method")
+            .flatMap(StyleAutoMethod.init(rawValue:)) ?? .standard
+        let options = Enhance.Options(steps: EnhanceStep.defaultSteps, declined: declined, styleAutoMethod: styleAutoMethod)
         let result = try await Enhance.run(previous, source: file, options: options, analyzers: .live(engine: GradeEngine()))
         record(file, previous: previous, next: result.after, label: "Enhance", scope: .media)
     }

@@ -469,9 +469,9 @@ struct WorkflowNodeCanvasTests {
         #expect(autoFrameNode.preflightStatus == .onDevice)
 
         // Enhance summary.
-        let enhanceStep = try AutomationStep.enhanceStep(steps: [.colour, .audio])
+        let enhanceStep = try AutomationStep.enhanceStep(steps: [.tone, .audio])
         let enhanceNode = WorkflowNode(kind: .step(enhanceStep))
-        #expect(enhanceNode.parameterSummary() == "Enhance: Colour, Audio")
+        #expect(enhanceNode.parameterSummary() == "Enhance: Tone & Exposure, Loudness")
 
         // Bypassed node reports `.bypassed` regardless of underlying step.
         var disabledNode = styleNode

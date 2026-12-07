@@ -518,7 +518,7 @@ struct LibraryStoreTests {
         batch.setMark(.pick, forFilePath: "/Shoot/a.jpg")
         batch.setMark(.reject, forFilePath: "/Users/dev/Samples/Media/OnlyMoments.mp4")
         var enhance = EnhanceRecord()
-        enhance.setDeclined([.frame], to: true)
+        enhance.setDeclined([.level], to: true)
         batch.setEnhance(enhance, forFilePath: "/Shoot/a.jpg")
         batch.setInheritedDefaults(LibrarySnapshot.FolderSettings(input: InputProfile.slog3Cine.rawValue), forFilePath: "/Shoot/inherited-only.jpg")
         batch.setInheritedDefaults(LibrarySnapshot.FolderSettings(), forFilePath: "/Shoot/empty-inherited.jpg")

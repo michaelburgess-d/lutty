@@ -243,14 +243,14 @@ struct SettingsRegistryTests {
         }
 
         // StringList normalization & validation (CSV and JSON array share case-insensitive normalization & errors)
-        #expect(try SettingsRegistry.parseCLIValue("frame,colour,frame", for: "editing.enhance.stillSteps") == .stringList(["colour", "frame"]))
-        #expect(try SettingsRegistry.parseCLIValue(#"["COLOUR","Frame"]"#, for: "editing.enhance.stillSteps") == .stringList(["colour", "frame"]))
+        #expect(try SettingsRegistry.parseCLIValue("level,tone,level", for: "editing.enhance.stillSteps") == .stringList(["tone", "level"]))
+        #expect(try SettingsRegistry.parseCLIValue(#"["TONE","Level"]"#, for: "editing.enhance.stillSteps") == .stringList(["tone", "level"]))
         #expect(try SettingsRegistry.parseCLIValue("none", for: "editing.enhance.stillSteps") == .stringList([]))
         #expect(throws: Error.self) {
-            _ = try SettingsRegistry.parseCLIValue("colour,audio", for: "editing.enhance.stillSteps")
+            _ = try SettingsRegistry.parseCLIValue("tone,audio", for: "editing.enhance.stillSteps")
         }
         do {
-            _ = try SettingsRegistry.parseCLIValue(#"["colour","audio"]"#, for: "editing.enhance.stillSteps")
+            _ = try SettingsRegistry.parseCLIValue(#"["tone","audio"]"#, for: "editing.enhance.stillSteps")
             Issue.record("Expected invalid JSON array item to throw")
         } catch {
             #expect(error.localizedDescription.contains("item 'audio' is not allowed; valid items:"),
@@ -258,7 +258,7 @@ struct SettingsRegistryTests {
         }
 
         // JSON primitive round-trip for SettingValue (ensuring bool != int)
-        let values: [SettingValue] = [.bool(true), .bool(false), .int(0), .int(1), .double(0.5), .string("graphite"), .stringList(["colour"]), .null]
+        let values: [SettingValue] = [.bool(true), .bool(false), .int(0), .int(1), .double(0.5), .string("graphite"), .stringList(["tone"]), .null]
         let encoded = try JSONEncoder().encode(values)
         let decoded = try JSONDecoder().decode([SettingValue].self, from: encoded)
         #expect(decoded == values)
@@ -286,7 +286,7 @@ struct SettingsRegistryTests {
         try store.set(.string("graphite"), for: "appearance.theme")
         try store.set(.int(6), for: "appearance.layout.multiPerPage")
         try store.set(.double(1.25), for: "editing.stylePreviewDelay")
-        try store.set(.stringList(["colour", "frame"]), for: "editing.enhance.stillSteps")
+        try store.set(.stringList(["tone", "level"]), for: "editing.enhance.stillSteps")
         try store.set(.string("/opt/bin/ffmpeg"), for: "tools.ffmpegPath")
 
         // Reload in a fresh SettingsStore instance from the same directory.
@@ -294,7 +294,7 @@ struct SettingsRegistryTests {
         #expect(reopened.string(for: "appearance.theme") == "graphite")
         #expect(reopened.int(for: "appearance.layout.multiPerPage") == 6)
         #expect(reopened.double(for: "editing.stylePreviewDelay") == 1.25)
-        #expect(reopened.stringList(for: "editing.enhance.stillSteps") == ["colour", "frame"])
+        #expect(reopened.stringList(for: "editing.enhance.stillSteps") == ["tone", "level"])
         #expect(reopened.optionalString(for: "tools.ffmpegPath") == "/opt/bin/ffmpeg")
 
         // Export overrides-only JSON, reset everything, then dry-run & import back.
@@ -326,7 +326,7 @@ struct SettingsRegistryTests {
         #expect(reopened.string(for: "appearance.theme") == "graphite")
         #expect(reopened.int(for: "appearance.layout.multiPerPage") == 6)
         #expect(reopened.double(for: "editing.stylePreviewDelay") == 1.25)
-        #expect(reopened.stringList(for: "editing.enhance.stillSteps") == ["colour", "frame"])
+        #expect(reopened.stringList(for: "editing.enhance.stillSteps") == ["tone", "level"])
         #expect(reopened.optionalString(for: "tools.ffmpegPath") == "/opt/bin/ffmpeg")
         #expect(reopened.allOverrides().count == 5)
 
@@ -418,10 +418,10 @@ struct SettingsRegistryTests {
         #expect(store.bool(for: "tools.developerMode") == true)
         #expect(store.bool(for: "media.placeNames.enabled") == true)
 
-        // Enhance framing opt-in false stripped "frame", leaving defaults (["colour"] and ["colour", "audio"])
-        #expect(store.stringList(for: "editing.enhance.stillSteps") == ["colour"])
+        // Enhance framing opt-in false stripped "frame", expanding legacy "colour" to disjoint defaults
+        #expect(store.stringList(for: "editing.enhance.stillSteps") == ["tone", "whiteBalance", "vibrance"])
         #expect(!store.isOverridden("editing.enhance.stillSteps"))
-        #expect(store.stringList(for: "editing.enhance.videoSteps") == ["colour", "audio"])
+        #expect(store.stringList(for: "editing.enhance.videoSteps") == ["tone", "whiteBalance", "vibrance", "audio"])
         #expect(!store.isOverridden("editing.enhance.videoSteps"))
 
         // Standalone keys
@@ -750,9 +750,9 @@ struct SettingsRegistryTests {
         #expect(store.double(for: "editing.stylePreviewDelay") == 0.2)
         // tooltipTimingVersion == 1 preserves duration == 0.5.
         #expect(store.double(for: "appearance.tooltips.duration") == 0.5)
-        // LuttyEnhanceFramingOptIn == true preserves "frame".
-        #expect(store.stringList(for: "editing.enhance.stillSteps") == ["colour", "frame"])
-        #expect(store.stringList(for: "editing.enhance.videoSteps") == ["colour", "frame", "audio"])
+        // LuttyEnhanceFramingOptIn == true migrates legacy "colour,frame" -> ["tone", "whiteBalance", "vibrance", "level"].
+        #expect(store.stringList(for: "editing.enhance.stillSteps") == ["tone", "whiteBalance", "vibrance", "level"])
+        #expect(store.stringList(for: "editing.enhance.videoSteps") == ["tone", "whiteBalance", "vibrance", "level", "audio"])
         // All 8 layout keys migrated.
         #expect(store.string(for: "appearance.layout.selector") == "grid")
         #expect(store.double(for: "appearance.layout.gridFraction") == 0.65)
@@ -763,17 +763,17 @@ struct SettingsRegistryTests {
         #expect(store.string(for: "appearance.layout.infoOverlayAnchor") == OverlayAnchor.topTrailing.rawValue)
         #expect(store.bool(for: "appearance.layout.infoOverlayHidden") == false)
 
-        // Mirroring enhance steps with "frame" sets LuttyEnhanceFramingOptIn = true for older builds.
+        // Mirroring enhance steps with "level" sets LuttyEnhanceFramingOptIn = true for older builds.
         let (mirrorDefaults, mirrorSuite) = makeSuiteDefaults("mirror-framing-optin")
         defer { mirrorDefaults.removePersistentDomain(forName: mirrorSuite) }
         #expect(!mirrorDefaults.bool(forKey: "LuttyEnhanceFramingOptIn"))
         SettingsMigration.mirrorToLegacyDefaults(
-            .stringList(["colour", "frame"]),
+            .stringList(["tone", "level"]),
             for: "editing.enhance.stillSteps",
             defaults: mirrorDefaults
         )
         #expect(mirrorDefaults.bool(forKey: "LuttyEnhanceFramingOptIn"))
-        #expect(mirrorDefaults.string(forKey: "LuttyEnhanceStepsStill") == "colour,frame")
+        #expect(mirrorDefaults.string(forKey: "LuttyEnhanceStepsStill") == "tone,level")
     }
 
     @Test func migrationPreservesInstagramExportAndProfileGridPreferences() throws {
@@ -1038,7 +1038,7 @@ struct SettingsRegistryTests {
         #expect(anchorChoices == OverlayAnchor.allCases.map(\.rawValue))
 
         let sideDescriptor = try #require(SettingsRegistry.descriptor(for: "appearance.layout.side"))
-        #expect(sideDescriptor.defaultValue == .string(LayoutSide.right.rawValue))
+        #expect(sideDescriptor.defaultValue == .string(LayoutSide.left.rawValue))
         #expect(sideDescriptor.choices?.map(\.value) == LayoutSide.allCases.map(\.rawValue))
         let parsedLeft = try SettingsRegistry.parseCLIValue("LEFT", for: "appearance.layout.side")
         #expect(parsedLeft == .string("left"))

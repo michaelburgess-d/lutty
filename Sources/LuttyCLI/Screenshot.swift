@@ -63,11 +63,11 @@ enum Screenshot {
         let side: LayoutSide
         if let rawSide = command["side"] {
             let chosen = try command.choice(rawSide.lowercased(), from: LayoutSide.allCases.map(\.rawValue), label: "side")
-            side = LayoutSide(rawValue: chosen) ?? .right
+            side = LayoutSide(rawValue: chosen) ?? .left
         } else if let storedSide = SettingsStore.shared.string(for: "appearance.layout.side").flatMap(LayoutSide.init(rawValue:)) {
             side = storedSide
         } else {
-            side = .right
+            side = .left
         }
         let mode = try command.choice(command["backend"] ?? "auto",
                                       from: ["auto", "content", "window"], label: "backend")

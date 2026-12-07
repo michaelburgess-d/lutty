@@ -13,7 +13,7 @@ struct LayoutPreferencesTests {
         let defaults = LayoutPreferences.defaults
         #expect(defaults.selector == .strip && defaults.gridFraction == 0.45)
         #expect(defaults.lanes && defaults.inspector && defaults.arrangement == .single && defaults.multiPerPage == 4)
-        #expect(defaults.side == .right && defaults.inspectorWidth == nil)
+        #expect(defaults.side == .left && defaults.inspectorWidth == nil)
         // Info is the only overlay: the preview's controls sit in a row below the preview.
         #expect(PreviewOverlay.allCases == [.info])
         #expect(defaults.placement(for: .info) == PreviewOverlayPlacement(anchor: .bottomLeading, hidden: true))
@@ -160,7 +160,8 @@ struct LayoutPreferencesTests {
         #expect(layout.selectorCollapsed == (selector == .hidden && mode == .editor), "\(label)")
         let slot: CGFloat = switch transport {
         case .none: 0
-        case .storyboard: PreviewLayout.transportHeight
+        case .storyboard: lanes ? PreviewLayout.transportHeight + PreviewLayout.unifyLanesHeight
+            : PreviewLayout.transportHeight
         case .clip: lanes ? PreviewLayout.videoShelfHeight + (moments ? PreviewLayout.momentLaneHeight : 0)
             : PreviewLayout.transportHeight
         case .composite: lanes ? PreviewLayout.transportHeight + PreviewLayout.compositeLanesHeight
@@ -293,8 +294,9 @@ struct LayoutPreferencesTests {
         // No media has no selector, and full screen centres even while a clip's lanes show.
         #expect(anchor(.none, media: false) == .center)
         #expect(anchor(.clip, mode: .fullscreen) == .center && anchor(.none, mode: .fullscreen) == .center)
-        // The Unify storyboard row is not a region of its own.
-        #expect(anchor(.storyboard, LayoutPreferences(selector: .hidden)) == .center)
+        // The Unify storyboard anchors at bottom while its NLE lanes show, and centres when both lanes and selector are hidden.
+        #expect(anchor(.storyboard, LayoutPreferences(selector: .hidden, lanes: true)) == .bottom)
+        #expect(anchor(.storyboard, LayoutPreferences(selector: .hidden, lanes: false)) == .center)
     }
 
     @Test func gridFollowsItsFractionAndKeepsTheCanvas() {
@@ -701,9 +703,14 @@ struct LayoutPreferencesTests {
                                             let lanesTop = layout.lanesTop
                                             #expect(lanesTop == layout.transportTop + PreviewLayout.transportHeight, "\(label)")
                                             #expect(layout.momentsLaneTop == (layout.showsMomentsLane ? lanesTop : nil), "\(label)")
-                                            #expect(layout.timelineTop == lanesTop.map { $0 + layout.momentsLaneHeight }, "\(label)")
-                                            #expect(layout.audioLaneTop == layout.timelineTop.map { $0 + PreviewLayout.videoLaneHeight }, "\(label)")
-                                            #expect(layout.audioLaneTop.map { $0 + PreviewLayout.audioLaneHeight } == layout.mediaSelectorTop, "\(label)")
+                                            if layout.transport == .clip {
+                                                #expect(layout.timelineTop == lanesTop.map { $0 + layout.momentsLaneHeight }, "\(label)")
+                                                #expect(layout.audioLaneTop == layout.timelineTop.map { $0 + PreviewLayout.videoLaneHeight }, "\(label)")
+                                                #expect(layout.audioLaneTop.map { $0 + PreviewLayout.audioLaneHeight } == layout.mediaSelectorTop, "\(label)")
+                                            } else {
+                                                #expect(layout.timelineTop == nil && layout.audioLaneTop == nil, "\(label)")
+                                                #expect(lanesTop.map { $0 + layout.lanesHeight } == layout.mediaSelectorTop, "\(label)")
+                                            }
                                         } else {
                                             #expect(layout.lanesHeight == 0 && layout.momentsLaneHeight == 0, "\(label)")
                                             #expect(layout.lanesTop == nil && layout.momentsLaneTop == nil
@@ -777,13 +784,14 @@ struct LayoutPreferencesTests {
         #expect(!still.momentsReady && !still.showsMomentsLane && still.momentsLaneHeight == 0)
         #expect(still.momentsLaneTop == nil && still.timelineTop == nil && still.audioLaneTop == nil)
 
-        // Unify storyboard hides clip lanes even while the clip's moments are ready.
+        // Unify storyboard shows its own NLE lanes (not clip moments/timeline/audio tops) even while the clip's moments are ready.
         let unify = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
             page: "unify", media: .video, hasLibraryMedia: true, hasStoredMoments: true, durationReady: true
         ))
         #expect(unify.momentsReady && !unify.showsMomentsLane && unify.momentsLaneHeight == 0)
         #expect(unify.momentsLaneTop == nil && unify.timelineTop == nil && unify.audioLaneTop == nil)
-        #expect(unify.lanesHeight == 0 && unify.videoControlsHeight == PreviewLayout.transportHeight)
+        #expect(unify.showsLanes && unify.lanesHeight == PreviewLayout.unifyLanesHeight
+                && unify.videoControlsHeight == PreviewLayout.transportHeight + PreviewLayout.unifyLanesHeight)
         #expect(unify.mediaSelectorTop == readyClip.mediaSelectorTop)
     }
 
@@ -879,13 +887,13 @@ struct LayoutPreferencesTests {
         #expect(unifyVideo.surface == .storyboard && unifyVideo.selectorRole == .storyboardMembership)
         #expect(unifyVideo.transport == .storyboard && unifyVideo.controlsPlacement == .none)
         #expect(!unifyVideo.showsPreviewControls && unifyVideo.controlsRowHeight == 0 && unifyVideo.previewControlsTop == nil)
-        #expect(unifyVideo.momentsReady && !unifyVideo.showsLanes && !unifyVideo.lanesCollapsed && !unifyVideo.showsMomentsLane)
-        #expect(unifyVideo.videoControlsHeight == 34 && unifyVideo.lanesHeight == 0 && unifyVideo.momentsLaneHeight == 0)
+        #expect(unifyVideo.momentsReady && unifyVideo.showsLanes && !unifyVideo.lanesCollapsed && !unifyVideo.showsMomentsLane)
+        #expect(unifyVideo.videoControlsHeight == 156 && unifyVideo.lanesHeight == 122 && unifyVideo.momentsLaneHeight == 0)
         #expect(unifyVideo.styleCarouselHeight == 0 && unifyVideo.filmstripHeight == 112 && unifyVideo.showsSelector)
-        #expect(unifyVideo.canvasHeight == 554 && unifyVideo.trayTop == 554 && unifyVideo.transportTop == 554)
-        #expect(unifyVideo.mediaSelectorTop == 588 && unifyVideo.trayHeight == 146 && unifyVideo.showsTray)
+        #expect(unifyVideo.canvasHeight == 432 && unifyVideo.trayTop == 432 && unifyVideo.transportTop == 432)
+        #expect(unifyVideo.mediaSelectorTop == 588 && unifyVideo.trayHeight == 268 && unifyVideo.showsTray)
         #expect(unifyVideo.columnHeight == 700 && unifyVideo.pictureAnchor == .bottom)
-        #expect(unifyVideo.lanesTop == nil && unifyVideo.momentsLaneTop == nil
+        #expect(unifyVideo.lanesTop == 466 && unifyVideo.momentsLaneTop == nil
                 && unifyVideo.timelineTop == nil && unifyVideo.audioLaneTop == nil)
 
         // (e) Generation & Automation + still + hidden + no library media (plan 57 E: stage surface with standalone controls row)
@@ -1030,16 +1038,16 @@ struct LayoutPreferencesTests {
     // MARK: - UX-134: Left- or right-biased layout side
 
     @Test func layoutSideDefaultsRoundTripsAndExposesInPreviewLayout() throws {
-        #expect(LayoutSide.allCases == [.right, .left])
-        #expect(LayoutPreferences.defaults.side == .right)
+        #expect(LayoutSide.allCases == [.left, .right])
+        #expect(LayoutPreferences.defaults.side == .left)
 
-        // Missing, null, or invalid `side` decodes cleanly to `.right`.
+        // Missing, null, or invalid `side` decodes cleanly to `.left`.
         let missingSide = try decode(#"{"selector":"strip"}"#)
-        #expect(missingSide.side == .right)
+        #expect(missingSide.side == .left)
         let nullSide = try decode(#"{"side":null}"#)
-        #expect(nullSide.side == .right)
+        #expect(nullSide.side == .left)
         let invalidSide = try decode(#"{"side":"top"}"#)
-        #expect(invalidSide.side == .right)
+        #expect(invalidSide.side == .left)
 
         // Round-trip `.left` and `.right`.
         for side in LayoutSide.allCases {
@@ -1056,10 +1064,10 @@ struct LayoutPreferencesTests {
             #expect(regions.side == side && measured.side == side)
         }
 
-        // Reset restores `.right`.
-        var leftPrefs = LayoutPreferences(side: .left)
-        leftPrefs.reset()
-        #expect(leftPrefs.side == .right && leftPrefs == .defaults)
+        // Reset restores `.left`.
+        var rightPrefs = LayoutPreferences(side: .right)
+        rightPrefs.reset()
+        #expect(rightPrefs.side == .left && rightPrefs == .defaults)
     }
 
     // MARK: - UX-288: Resizable Inspector width

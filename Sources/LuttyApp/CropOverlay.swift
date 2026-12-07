@@ -130,6 +130,8 @@ struct CropOverlay: View {
                 let screen = screenRect(for: crop, in: frame)
                 // Read here so the canvas redraws: its renderer runs outside observation tracking.
                 let flash = workspace.cropRegion.flashEdgeRect
+                let cropGuide = workspace.cropGuide
+                let showAlignmentGrid = workspace.geometryDragging
                 let _ = stabilisationSession.solutionRevision
                 let stabilisationSafeArea: CGRect? = if workspace.cropEditing, workspace.isVideo,
                     workspace.grade.stabilisation.enabled,
@@ -183,8 +185,8 @@ struct CropOverlay: View {
                             }
                         }
                         context.stroke(Path(screen), with: .color(.white), lineWidth: 1)
-                        drawGuides(in: screen, guide: workspace.cropGuide, context: &context)
-                        if workspace.geometryDragging {
+                        drawGuides(in: screen, guide: cropGuide, context: &context)
+                        if showAlignmentGrid {
                             drawAlignmentGrid(in: screen, context: &context)
                         }
                         if let flash {

@@ -61,13 +61,13 @@ struct LastCommandState: Equatable, Sendable {
 
 /// The preview tray (`UX-131`, `UX-021`): controls under the preview column, ending at the preview's inner edge.
 struct PreviewTrayModel: Equatable, Sendable {
-    /// The right zone's actions. Their order is the contract (`OA-1`): `Reset UI` and `Revert Edits` stay
-    /// separated by `Jobs` and `History`, and internal Left / Middle / Right order never mirrors (`OA-4`).
+    /// The right zone's actions. Their order is the contract (`OA-1`), and internal Left / Middle / Right order
+    /// never mirrors (`OA-4`). Reset Edits lives in the preview top icon bar (`StagePreviewTopStrip`).
     enum RightAction: CaseIterable, Equatable, Hashable, Sendable {
-        case resetUI, jobs, history, revertEdits
+        case resetUI, jobs, history
     }
 
-    /// Left: `Timeline`, then `Media` (no file-count note), then `Show Inspector` while the inspector is hidden.
+    /// Left: `Inspector` (or `Show Inspector` while hidden), then `Timeline`, then `Media` (no file-count note).
     var left: [TrayToggleState] = []
     /// Middle: `Undo` and `Redo` plus the live last-command read-out.
     var middle = LastCommandState()
@@ -75,25 +75,13 @@ struct PreviewTrayModel: Equatable, Sendable {
     /// Never contains a tool hint (see `StatusTrayModel.isTransientToolHint`).
     var centreStatusText = ""
     var rightOrder: [RightAction] = RightAction.allCases
-    /// Whether the Inspector column is currently visible. When false (`OA-2`), `Show Inspector` joins the left zone
-    /// and `InfoAreaModel.foldedSummary` folds into the middle zone.
+    /// Whether the Inspector column is currently visible. When false (`OA-2`), `Show Inspector` stays first in
+    /// the left zone and `InfoAreaModel.foldedSummary` folds into the middle zone.
     var inspectorShown = true
     /// Dynamic `Reset UI` tooltip naming any currently hidden regions (`UX-021`, `O-1`).
     var resetUIDetail: String = Workspace.resetUIDetail
-    /// Current file's short name, for the `Revert Edits` tooltip.
-    var selectedFileName: String? = nil
-    /// Whether the selected file has committed edits that `Revert Edits` can revert.
-    var canRevertEdits = false
     /// Optional Back to Composite return pill label when editing a Composite source on another tab.
     var compositeReturnLabel: String? = nil
-
-    /// Specific `O-18` / `UX-021` tooltip for `Revert Edits`.
-    var revertEditsDetail: String {
-        guard canRevertEdits, let name = selectedFileName, !name.isEmpty else {
-            return "No edits to revert"
-        }
-        return "Revert edits on \(name) to its original look. Undo (⌘Z) restores them."
-    }
 }
 
 // MARK: Info area
@@ -460,13 +448,11 @@ extension Workspace {
         var model = StatusTrayModel()
         model.preview.inspectorShown = regions.showsInspector
         model.preview.resetUIDetail = Self.resetUIDetail(for: regions)
-        model.preview.selectedFileName = selection?.lastPathComponent
-        model.preview.canRevertEdits = selection.map { isEdited($0) } ?? false
         let hasCompositeReturn = compositeReturn.isActive || loadedRecord?.composite.activeEditorReturnContext != nil
         model.preview.compositeReturnLabel = (!isCompositeActive && hasCompositeReturn)
             ? (compositeReturn.returnLabel ?? loadedRecord?.composite.activeEditorReturnContext?.sourceURL.lastPathComponent ?? "Composite") : nil
 
-        // Left zone (`OA-1`, `OA-2`): strip file-count note from Media and always offer Show Inspector when hidden.
+        // Left zone (`OA-1`, `OA-2`): Inspector first, then Timeline, then Media (without file-count trivia).
         var leftToggles = statusToggles(for: regions).map { toggle -> TrayToggleState in
             let sanitizedNote: String = if toggle.id == "media" {
                 regions.selectorEligible ? "" : toggle.note
@@ -501,7 +487,7 @@ extension Workspace {
             )
         }
         if !regions.showsInspector, !leftToggles.contains(where: { $0.id == "inspector" }) {
-            leftToggles.append(.showInspector)
+            leftToggles.insert(.showInspector, at: 0)
         }
         model.preview.left = leftToggles
 

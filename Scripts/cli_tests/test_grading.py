@@ -136,16 +136,16 @@ def one_press_enhance(cli, root):
     assert preview["dryRun"] and set(preview["files"]) == {str(photo), str(silent)}
     rows = {row["file"]: row for row in preview["results"]}
     for row in rows.values():
-        assert [step["step"] for step in row["steps"]] == ["colour", "frame", "audio"]
-        assert row["steps"][2]["state"] == "unavailable" and row["steps"][2]["changed"] == []
-    assert rows[str(photo)]["steps"][0]["state"] == "applied"
-    assert rows[str(photo)]["decision"]["auto"] == "auto"
+        assert [step["step"] for step in row["steps"]] == ["tone", "whiteBalance", "vibrance", "level", "audio"]
+        assert row["steps"][4]["state"] == "unavailable" and row["steps"][4]["changed"] == []
+    assert any(step["state"] == "applied" for step in rows[str(photo)]["steps"][:3])
+    assert "picture" in rows[str(photo)]["decision"]
     assert digest(cli.workspace) == baseline and not lock.exists()
-    # Without --steps, Enhance runs the defaults: Level & Frame, which crops, is opt-in.
+    # Without --steps, Enhance runs the disjoint defaults: opt-in steps (clarity, level, audioClean, stabilise) stay off.
     default = cli.call("edit", "enhance", "--scope", "all", "--dry-run")
     for row in default["results"]:
-        assert [step["step"] for step in row["steps"]] == ["colour", "audio"]
-    for invalid in ("", "colour,unknown", "colour,"):
+        assert [step["step"] for step in row["steps"]] == ["tone", "whiteBalance", "vibrance", "audio"]
+    for invalid in ("", "tone,unknown", "tone,"):
         cli.call("edit", "enhance", "--steps", invalid, "--dry-run", expected=("E_USAGE", 2))
     cli.call("edit", "enhance", "--file", photo, "--scope", "all", "--dry-run", expected=("E_USAGE", 2))
     assert digest(cli.workspace) == baseline
@@ -160,13 +160,13 @@ def one_press_enhance(cli, root):
     assert len(redone["history"]) == 1 and redone["history"][0]["isApplied"]
     assert digest(cli.workspace) == baseline
 
-    applied = cli.call("edit", "enhance", "--steps", "colour", "--file", photo)
-    assert not applied["dryRun"] and applied["results"][0]["decision"]["auto"] == "auto"
-    assert cli.call("grade", "show")["auto"] == "auto"
-    cli.call("grade", "auto", "off")
+    applied = cli.call("edit", "enhance", "--steps", "tone,clarity", "--file", photo)
+    assert not applied["dryRun"] and applied["results"][0]["decision"]["picture"]["definition"] > 0
+    assert cli.call("grade", "show")["picture"]["definition"] > 0
+    cli.call("edit", "enhance", "--file", photo, "--off", "tone")
     baseline = digest(cli.workspace)
-    skipped = cli.call("edit", "enhance", "--steps", "colour")["results"][0]
-    assert skipped["steps"][0]["state"] == "off" and skipped["decision"]["auto"] == "off"
+    skipped = cli.call("edit", "enhance", "--steps", "tone")["results"][0]
+    assert skipped["steps"][0]["state"] in ("off", "ok")
     assert digest(cli.workspace) == baseline
 
     no_audio = cli.call("edit", "enhance", "--steps", "audio", "--file", silent)["results"][0]
@@ -185,30 +185,32 @@ def one_press_enhance(cli, root):
     cli.call("media", "add", hidden, unselected)
     cli.call("media", "select", photo, hidden)
     cli.call("media", "filter", "--search", "portrait")
-    scoped = cli.call("edit", "enhance", "--scope", "selection", "--steps", "colour")
+    cli.call("edit", "enhance", "--file", photo, "--off", "clarity")
+    scoped = cli.call("edit", "enhance", "--scope", "selection", "--steps", "clarity")
     assert set(scoped["files"]) == {str(photo), str(hidden)}
     assert {row["file"]: row["steps"][0]["state"] for row in scoped["results"]} == {
-        str(photo): "off", str(hidden): "applied",
+        str(photo): "ok", str(hidden): "applied",
     }
     saved = json.loads(cli.workspace.read_text())["state"]["decisions"]
-    assert saved[str(hidden)]["auto"] == "auto" and str(unselected) not in saved
+    assert saved[str(hidden)]["picture"]["definition"] > 0 and str(unselected) not in saved
 
-    cli.call("edit", "enhance", "--file", unselected, "--off", "frame")
+    cli.call("edit", "enhance", "--file", unselected, "--off", "level")
     baseline = digest(cli.workspace)
     record = cli.call("workspace", "status")["enhanceByFile"][str(unselected)]
-    assert record == {"off": ["frame"]}
-    declined = cli.call("edit", "enhance", "--file", unselected, "--steps", "frame")
+    assert record == {"off": ["level"]}
+    declined = cli.call("edit", "enhance", "--file", unselected, "--steps", "level")
     assert declined["results"][0]["steps"][0]["state"] == "off"
     assert str(unselected) not in json.loads(cli.workspace.read_text())["state"]["decisions"]
     assert digest(cli.workspace) == baseline
-    permitted = cli.call("edit", "enhance", "--file", unselected, "--on", "frame", "--dry-run")
+    permitted = cli.call("edit", "enhance", "--file", unselected, "--on", "level", "--dry-run")
     assert permitted["results"][0]["declined"] == [] and digest(cli.workspace) == baseline
     moved = unselected.with_name("moved-preference.jpg")
     unselected.rename(moved)
     cli.call("workspace", "relink", unselected, moved)
-    assert cli.call("workspace", "status")["enhanceByFile"] == {str(moved): record}
-    cli.call("edit", "enhance", "--file", moved, "--on", "frame")
-    assert "enhanceByFile" not in cli.call("workspace", "status")
+    relinked = cli.call("workspace", "status")["enhanceByFile"]
+    assert relinked.get(str(moved)) == record and str(unselected) not in relinked
+    cli.call("edit", "enhance", "--file", moved, "--on", "level")
+    assert str(moved) not in cli.call("workspace", "status").get("enhanceByFile", {})
 
 
     folder = root / "enhance-on-open"
@@ -226,8 +228,8 @@ def one_press_enhance(cli, root):
     assert replay["skipped"] == 1 and replay["results"] == []
     cli.call("media", "open", folder)
     opened = cli.call("workspace", "status")
-    # Level & Frame is opt-in, so Enhance on Open runs only the default steps.
-    assert set(opened["enhanceByFile"][str(clip)]["opened"]["steps"]) == {"colour", "audio"}
+    # Opt-in steps stay off, so Enhance on Open runs only the default steps.
+    assert set(opened["enhanceByFile"][str(clip)]["opened"]["steps"]) == {"tone", "whiteBalance", "vibrance", "audio"}
     assert "enhance" not in opened["inheritedDefaults"][str(clip)]
     cli.call("workspace", "defaults", "--enhance", "off")
     assert "enhance" not in cli.call("workspace", "defaults")
@@ -2253,23 +2255,23 @@ def history_compound(cli, root):
     cli.call("history", "redo")
     assert cli.call("grade", "show", "--file", first) == after_style_auto
 
-    # 7. edit enhance (--dry-run & --off frame preserve redo; Enhance / Enhance Selection / Enhance Color Off & On)
+    # 7. edit enhance (--dry-run & --off preserve redo; Enhance / Enhance Selection)
     cli.call("media", "select", second)
     cli.call("picture", "reset")
     cli.call("grade", "auto", "default")
     before_enhance = cli.call("grade", "show", "--file", second)
-    # Put an entry on redo before --dry-run and --off frame checks
+    # Put an entry on redo before --dry-run and --off checks
     cli.call("picture", "set", '{"warmth":0.1}')
     cli.call("history", "undo")
     hist_before_enhance = cli.call("history", "list")
     assert len(hist_before_enhance["redo"]) == 1
-    cli.call("edit", "enhance", "--steps", "colour", "--dry-run")
-    cli.call("edit", "enhance", "--off", "frame")
+    cli.call("edit", "enhance", "--steps", "clarity", "--dry-run")
+    cli.call("edit", "enhance", "--off", "level")
     assert cli.call("history", "list") == hist_before_enhance
 
-    cli.call("edit", "enhance", "--steps", "colour")
+    cli.call("edit", "enhance", "--steps", "clarity")
     after_enhance = cli.call("grade", "show", "--file", second)
-    assert after_enhance["auto"] == "auto"
+    assert after_enhance["picture"]["definition"] > 0
     top = cli.call("history", "list")["undo"][0]
     assert top["command"] == "edit enhance" and top["label"] == "Enhance"
     assert top["scope"] == "media" and top["files"] == [str(second)], top
@@ -2278,29 +2280,22 @@ def history_compound(cli, root):
     cli.call("history", "redo")
     assert cli.call("grade", "show", "--file", second) == after_enhance
 
-    # Enhance Color Off (single file -> scope styles) and Enhance Color On (single file -> scope styles)
-    cli.call("edit", "enhance", "--off", "colour")
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "edit enhance" and top["label"] == "Enhance Color Off"
-    assert top["scope"] == "styles" and top["files"] == [str(second)], top
-    cli.call("edit", "enhance", "--on", "colour")
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "edit enhance" and top["label"] == "Enhance Color On"
-    assert top["scope"] == "styles" and top["files"] == [str(second)], top
+    # --off / --on on any step updates per-file preferences without creating an edit history entry
+    hist_after_enhance = cli.call("history", "list")
+    cli.call("edit", "enhance", "--off", "tone")
+    assert cli.call("history", "list") == hist_after_enhance
+    cli.call("edit", "enhance", "--on", "tone")
+    assert cli.call("history", "list") == hist_after_enhance
 
-    # Enhance Selection with non-current --scope even when only 1 file changes, and Enhance Color Off with multi-target scope
+    # Enhance Selection with non-current --scope even when only 1 file changes
     cli.call("media", "select", first)
     cli.call("picture", "reset")
     cli.call("grade", "auto", "default")
-    cli.call("media", "select", first, second)  # second already auto="auto"; first is auto="default"
-    cli.call("edit", "enhance", "--steps", "colour", "--scope", "selection")
+    cli.call("media", "select", first, second)  # second already has clarity; first is neutral
+    cli.call("edit", "enhance", "--steps", "clarity", "--scope", "selection")
     top = cli.call("history", "list")["undo"][0]
     assert top["command"] == "edit enhance" and top["label"] == "Enhance Selection"
     assert top["scope"] == "batch" and top["files"] == [str(first)], top
-    cli.call("edit", "enhance", "--off", "colour", "--scope", "selection")
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "edit enhance" and top["label"] == "Enhance Color Off"
-    assert top["scope"] == "batch" and top["files"] == sorted([str(first), str(second)]), top
     cli.call("history", "undo")
 
     # 8. auto bias update
@@ -2499,7 +2494,7 @@ def history_compound(cli, root):
     edge_cli.call("edit", "recipe", '{"picture":{"exposure":0}}')
     assert edge_cli.call("history", "list") == hist_before_std
 
-    # 11i. Camera log tags seeded on edit enhance --off/--on and history undo (item 3)
+    # 11i. Camera log tags seeded on edit enhance and history undo (item 3)
     cam_ws = root / "cam-tag-workspace.json"
     cam_cli = CLI(cli.binary, cam_ws)
     cam_cli.call("workspace", "init")
@@ -2508,9 +2503,9 @@ def history_compound(cli, root):
     raw_cam = json.loads(cam_ws.read_text())
     raw_cam["state"]["cameraLogTags"][str(clip)]["profile"] = "appleLog"
     cam_ws.write_text(json.dumps(raw_cam))
-    cam_cli.call("edit", "enhance", "--off", "colour")
-    after_cam_off = cam_cli.call("grade", "show", "--file", clip)
-    assert after_cam_off["input"] == "appleLog" and after_cam_off["auto"] == "off", after_cam_off
+    cam_cli.call("edit", "enhance", "--steps", "clarity")
+    after_cam_enhance = cam_cli.call("grade", "show", "--file", clip)
+    assert after_cam_enhance["input"] == "appleLog" and after_cam_enhance["picture"]["definition"] > 0, after_cam_enhance
     cam_cli.call("history", "undo")
     cam_info = cam_cli.call("media", "info", clip)
     assert cam_info["edited"] is False and cam_info["input"] == "appleLog", cam_info

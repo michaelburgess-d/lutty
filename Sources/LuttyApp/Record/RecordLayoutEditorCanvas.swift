@@ -214,6 +214,16 @@ struct RecordLayoutEditorCanvas: View {
         let layers = buildRenderOrder(slots: activeSlots, customParts: studio.layout.customParts ?? [])
 
         ZStack(alignment: .topLeading) {
+            if studio.isEditable {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if studio.selectedPartID != nil {
+                            studio.onSelectPart(nil)
+                        }
+                    }
+            }
+
             // Safe-margin reference overlay (16 px / 32 px on logical canvas)
             if studio.showSafeMargins {
                 safeMarginOverlay
@@ -280,6 +290,7 @@ struct RecordLayoutEditorCanvas: View {
             }
         }
         .frame(width: max(1, canvasSize.width), height: max(1, canvasSize.height))
+        .coordinateSpace(name: "recordLayoutEditorCanvas")
         .onDrop(
             of: [.fileURL],
             delegate: RecordCanvasSlotDropDelegate(
@@ -415,7 +426,6 @@ struct RecordLayoutEditorCanvas: View {
             }
         }
         .frame(width: max(1, layer.rect.width), height: max(1, layer.rect.height))
-        .offset(x: layer.rect.minX, y: layer.rect.minY)
         .onTapGesture {
             guard studio.isEditable else { return }
             studio.onSelectPart(layer.id)
@@ -430,7 +440,7 @@ struct RecordLayoutEditorCanvas: View {
             }
         })
         .gesture(
-            DragGesture(minimumDistance: 3)
+            DragGesture(minimumDistance: 3, coordinateSpace: .named("recordLayoutEditorCanvas"))
                 .onChanged { value in
                     guard studio.isEditable, !layer.isLocked else { return }
                     if interaction.draggingPartID != layer.id {
@@ -489,6 +499,14 @@ struct RecordLayoutEditorCanvas: View {
                 partNativeContextMenu(for: layer)
             }
         )
+        .offset(x: layer.rect.minX, y: layer.rect.minY)
+        .onDisappear {
+            if interaction.draggingPartID == layer.id {
+                interaction.draggingPartID = nil
+                interaction.dragStartFrame = nil
+                interaction.activeSnapGuides = []
+            }
+        }
     }
 
     // MARK: - 8-Point Resize Handles
@@ -640,8 +658,9 @@ struct RecordLayoutEditorCanvas: View {
     // MARK: - Snap & Safe-Margin Overlays
 
     private var snapGuidesOverlay: some View {
-        Canvas { context, size in
-            for guide in interaction.activeSnapGuides {
+        let guides = interaction.activeSnapGuides
+        return Canvas { context, size in
+            for guide in guides {
                 var path = Path()
                 switch guide.axis {
                 case .vertical:

@@ -223,7 +223,7 @@ struct SettingsInterfaceSection: View {
             }
             LuttySettingPickerRow(key: "appearance.layout.side",
                                   selection: layout.binding({ $0.side }, { $0.setSide($1) }),
-                                  choices: [.init(.right, "Right"), .init(.left, "Left")],
+                                  choices: [.init(.left, "Left"), .init(.right, "Right")],
                                   title: "Side",
                                   isOverriddenOverride: preferences.side != LayoutPreferences.defaults.side,
                                   onReset: { layout.change { $0.setSide(LayoutPreferences.defaults.side) } })

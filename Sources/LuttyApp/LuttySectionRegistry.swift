@@ -185,7 +185,7 @@ enum LuttySectionRegistry {
 
     private static let picture: [LuttySectionEntry] = [
         .section("picture.crop", .page(.picture)),
-        .group("picture.crop.allRatios", .page(.picture)),
+        .group("picture.crop.savedCrops", .page(.picture)),
         .group("picture.crop.guides", .page(.picture)),
         .section("picture.perspective", .page(.picture)),
         .group("picture.perspective.lens", .page(.picture)),

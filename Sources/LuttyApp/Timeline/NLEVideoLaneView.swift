@@ -5,6 +5,21 @@ import LuttyTimeline
 
 // MARK: - NLEVideoLaneView
 
+@MainActor
+private final class NLEReorderDragState: ObservableObject {
+    @Published var draggingItemID: String?
+    @Published var draggingFromIndex: Int?
+    @Published var targetItemIndex: Int?
+    @Published var insertionX: CGFloat?
+
+    func reset() {
+        draggingItemID = nil
+        draggingFromIndex = nil
+        targetItemIndex = nil
+        insertionX = nil
+    }
+}
+
 /// Proportional video/segment lane with tiled async filmstrip thumbnails, speed ramp sparklines,
 /// per-shot override pip, optional coverage/suggested-cut slots, hover trim handles,
 /// transition join bowties, and bottom `NLEEffectBadgeStrip`.
@@ -39,6 +54,7 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+    @StateObject private var reorderState = NLEReorderDragState()
 
     init(
         items: [NLEVideoItem],
@@ -134,9 +150,10 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
                 .nleContextMenu(native: emptyLaneNativeMenu)
 
             // 2. Proportional video items (visuals + inset upper-body gesture surface, badges strictly above)
-            ForEach(items) { item in
+            ForEach(Array(items.enumerated()), id: \.element.id) { itemIndex, item in
                 videoItemSlot(
                     item: item,
+                    itemIndex: itemIndex,
                     windowStartX: window.startX,
                     windowEndX: window.startX + window.width,
                     scale: scale,
@@ -164,11 +181,17 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
             // 5. Transition / cut joins layered strictly ABOVE segment body gestures (`UX-080`, `UX-090`)
             transitionJoinsOverlay(joinHitHeight: joinHitHeight)
 
+            // 5b. Live vertical drop-insertion indicator while dragging a reorderable clip
+            if let dropX = reorderState.insertionX {
+                reorderInsertionIndicator(atX: dropX)
+            }
+
             // 6. Live floating trim readout while dragging an edge or rolling a cut (`UX-080`)
             if let trimTooltip = state.activeTrimTooltip {
                 activeTrimTooltipOverlay(trimTooltip)
             }
         }
+        .coordinateSpace(name: "nleVideoLane")
         .frame(width: contentWidth, height: height, alignment: .topLeading)
         .onAppear {
             filmstripLoader.updateVisibleTiles(requests, sourceSignature: sourceSignature)
@@ -176,11 +199,15 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
         .onChange(of: requestSig) { _, _ in
             filmstripLoader.updateVisibleTiles(requests, sourceSignature: sourceSignature)
         }
+        .onDisappear {
+            reorderState.reset()
+        }
     }
 
     @ViewBuilder
     private func videoItemSlot(
         item: NLEVideoItem,
+        itemIndex: Int,
         windowStartX: CGFloat,
         windowEndX: CGFloat,
         scale: Double,
@@ -199,8 +226,11 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
         let upperBodyHeight = max(8, height - effectiveBadgeHeight)
         let a11yLabel = itemAccessibilityLabel?(item) ?? defaultAccessibilityLabel(for: item)
         let hasTrimHandles = capabilities.canTrim
+            && item.canTrim
             && Double(itemWidth) >= NLETimelineGeometry.defaultMinimumTrimItemWidth
             && item.kind != .gap
+        let canReorder = capabilities.canReorder && !item.isLocked && items.count > 1
+        let isDraggingThis = reorderState.draggingItemID == item.id
         let leadingInset = max(hasTrimHandles ? CGFloat(8) : CGFloat(0), joinInset(forEdgeOf: item, isLeading: true))
         let trailingInset = max(hasTrimHandles ? CGFloat(8) : CGFloat(0), joinInset(forEdgeOf: item, isLeading: false))
         let gestureWidth = max(0, itemWidth - leadingInset - trailingInset)
@@ -218,15 +248,19 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
                 isHoverHighlighted: isHoverHighlighted,
                 displayedBadgesCount: itemBadges.count
             )
+            .opacity(isDraggingThis ? 0.60 : 1.0)
             .allowsHitTesting(false)
 
             // Upper-body interactive gesture region inset away from trim handles and joins
             if gestureWidth > 0 {
                 itemBodyGestureSurface(
                     item: item,
+                    itemIndex: itemIndex,
                     itemStartX: rect.minX + leadingInset,
                     width: gestureWidth,
                     bodyHeight: upperBodyHeight,
+                    scale: scale,
+                    canReorder: canReorder,
                     accessibilityLabel: a11yLabel
                 )
                 .offset(x: leadingInset)
@@ -356,7 +390,7 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
     @ViewBuilder
     private func transitionJoinsOverlay(joinHitHeight: CGFloat) -> some View {
         ForEach(joins) { join in
-            let canRemoveCut = join.kind == .cut && join.duration <= 0 && capabilities.canTrim
+            let canRemoveCut = join.kind == .cut && join.duration <= 0 && capabilities.canSplit && capabilities.canTrim
             NLETransitionJoinView(
                 join: join,
                 pixelsPerSecond: pixelsPerSecond,
@@ -416,59 +450,178 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
     @ViewBuilder
     private func itemBodyGestureSurface(
         item: NLEVideoItem,
+        itemIndex: Int,
         itemStartX: CGFloat,
         width: CGFloat,
         bodyHeight: CGFloat,
+        scale: Double,
+        canReorder: Bool,
         accessibilityLabel: String
     ) -> some View {
-        let hasContextMenu = itemNativeMenu != nil
-        let singleHandler: (EditorClicks.Click) -> Void = { click in
-            // Control-click belongs to the context menu when present; never treat it as a scrub click (`IDEAS #4`).
-            if hasContextMenu, click.modifiers.contains(.control) { return }
-            let laneX = Double(itemStartX + click.point.x)
-            if let onBodySingleClick {
-                onBodySingleClick(laneX)
-            } else {
-                interaction.selectItem(id: item.id)
+        if canReorder {
+            let singleTapAction: (CGPoint) -> Void = { location in
+                let laneX = Double(itemStartX + location.x)
+                if let onBodySingleClick {
+                    onBodySingleClick(laneX)
+                } else {
+                    interaction.selectItem(id: item.id)
+                }
             }
-        }
-        // UX-081: double-click NEVER deletes a shot; it selects/zooms or opens Freeze Length.
-        let doubleHandler: ((EditorClicks.Click) -> Void)? = if let onBodyDoubleClickItem {
-            { _ in onBodyDoubleClickItem(item) }
-        } else if let onBodyDoubleClick {
-            { click in onBodyDoubleClick(Double(itemStartX + click.point.x)) }
-        } else {
-            nil
-        }
-        // UX-081: right-click NEVER inserts a cut; when a context menu is present, let it own right-click.
-        let secondaryHandler: ((EditorClicks.Click) -> Void)? = if hasContextMenu {
-            nil
-        } else if let onBodySecondaryClick {
-            { click in onBodySecondaryClick(Double(itemStartX + click.point.x)) }
-        } else {
-            nil
-        }
-
-        Color.clear
-            .frame(width: width, height: bodyHeight)
-            .contentShape(Rectangle())
-            .overlay {
-                EditorClicks(
-                    single: singleHandler,
-                    double: doubleHandler,
-                    secondary: secondaryHandler
+            Color.clear
+                .frame(width: width, height: bodyHeight)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    if let onBodyDoubleClickItem {
+                        onBodyDoubleClickItem(item)
+                    } else if let onBodyDoubleClick {
+                        onBodyDoubleClick(Double(itemStartX + width * 0.5))
+                    } else {
+                        interaction.selectItem(id: item.id)
+                    }
+                }
+                .onTapGesture(count: 1, coordinateSpace: .local) { location in
+                    singleTapAction(location)
+                }
+                .gesture(reorderDragGesture(item: item, itemIndex: itemIndex, scale: scale))
+                .nleContextMenu(
+                    native: itemNativeMenu.map { build in { @MainActor in build(item) } }
                 )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibilityLabel)
+                .accessibilityHint("Drag horizontally to reorder.")
+                .accessibilityAddTraits(item.isSelected ? [.isButton, .isSelected] : [.isButton])
+                .accessibilityAction {
+                    interaction.selectItem(id: item.id)
+                }
+                .help(accessibilityLabel)
+        } else {
+            let hasContextMenu = itemNativeMenu != nil
+            let singleHandler: (EditorClicks.Click) -> Void = { click in
+                // Control-click belongs to the context menu when present; never treat it as a scrub click (`IDEAS #4`).
+                if hasContextMenu, click.modifiers.contains(.control) { return }
+                let laneX = Double(itemStartX + click.point.x)
+                if let onBodySingleClick {
+                    onBodySingleClick(laneX)
+                } else {
+                    interaction.selectItem(id: item.id)
+                }
             }
-            .nleContextMenu(
-                native: itemNativeMenu.map { build in { @MainActor in build(item) } }
+            // UX-081: double-click NEVER deletes a shot; it selects/zooms or opens Freeze Length.
+            let doubleHandler: ((EditorClicks.Click) -> Void)? = if let onBodyDoubleClickItem {
+                { _ in onBodyDoubleClickItem(item) }
+            } else if let onBodyDoubleClick {
+                { click in onBodyDoubleClick(Double(itemStartX + click.point.x)) }
+            } else {
+                nil
+            }
+            // UX-081: right-click NEVER inserts a cut; when a context menu is present, let it own right-click.
+            let secondaryHandler: ((EditorClicks.Click) -> Void)? = if hasContextMenu {
+                nil
+            } else if let onBodySecondaryClick {
+                { click in onBodySecondaryClick(Double(itemStartX + click.point.x)) }
+            } else {
+                nil
+            }
+
+            Color.clear
+                .frame(width: width, height: bodyHeight)
+                .contentShape(Rectangle())
+                .overlay {
+                    EditorClicks(
+                        single: singleHandler,
+                        double: doubleHandler,
+                        secondary: secondaryHandler
+                    )
+                }
+                .nleContextMenu(
+                    native: itemNativeMenu.map { build in { @MainActor in build(item) } }
+                )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibilityLabel)
+                .accessibilityAddTraits(item.isSelected ? [.isButton, .isSelected] : [.isButton])
+                .accessibilityAction {
+                    interaction.selectItem(id: item.id)
+                }
+                .help(accessibilityLabel)
+        }
+    }
+
+    private func reorderDragGesture(
+        item: NLEVideoItem,
+        itemIndex: Int,
+        scale: Double
+    ) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .named("nleVideoLane"))
+            .onChanged { value in
+                guard capabilities.canReorder, !item.isLocked else { return }
+                if reorderState.draggingItemID != item.id {
+                    reorderState.draggingItemID = item.id
+                    reorderState.draggingFromIndex = itemIndex
+                }
+                let target = reorderDropTarget(forX: value.location.x, fromIndex: itemIndex, scale: scale)
+                reorderState.targetItemIndex = target?.targetIndex
+                reorderState.insertionX = target?.insertionX
+            }
+            .onEnded { value in
+                let fromIndex = reorderState.draggingFromIndex ?? itemIndex
+                let target = reorderDropTarget(forX: value.location.x, fromIndex: fromIndex, scale: scale)
+                reorderState.reset()
+                if let toIndex = target?.targetIndex, toIndex != fromIndex {
+                    interaction.reorderItem(from: fromIndex, to: toIndex)
+                }
+            }
+    }
+
+    private func reorderDropTarget(
+        forX pointerX: CGFloat,
+        fromIndex: Int,
+        scale: Double
+    ) -> (targetIndex: Int, insertionX: CGFloat)? {
+        let unlocked: [(index: Int, rect: CGRect)] = items.enumerated().compactMap { idx, candidate in
+            guard !candidate.isLocked else { return nil }
+            let rect = NLETimelineGeometry.rect(
+                for: candidate.timeRange,
+                pixelsPerSecond: pixelsPerSecond,
+                height: Double(height),
+                displayScale: scale
             )
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(accessibilityLabel)
-            .accessibilityAddTraits(item.isSelected ? [.isButton, .isSelected] : [.isButton])
-            .accessibilityAction {
-                interaction.selectItem(id: item.id)
+            return (idx, rect)
+        }
+        guard unlocked.count > 1 else { return nil }
+        for (pos, entry) in unlocked.enumerated() {
+            if pointerX < entry.rect.midX {
+                if entry.index == fromIndex || (pos > 0 && unlocked[pos - 1].index == fromIndex) {
+                    return (fromIndex, entry.rect.minX)
+                }
+                let targetIndex = entry.index > fromIndex ? unlocked[pos - 1].index : entry.index
+                return (targetIndex, entry.rect.minX)
             }
-            .help(accessibilityLabel)
+        }
+        if let last = unlocked.last {
+            return (last.index, last.rect.maxX)
+        }
+        return nil
+    }
+
+    private func reorderInsertionIndicator(atX x: CGFloat) -> some View {
+        let clampedX = min(max(0, contentWidth - 2.5), max(0, x - 1.25))
+        return ZStack(alignment: .top) {
+            Rectangle()
+                .fill(LuttyTheme.accent)
+                .frame(width: 2.5, height: height)
+            Circle()
+                .fill(LuttyTheme.accent)
+                .frame(width: 6, height: 6)
+                .offset(y: -1)
+            Circle()
+                .fill(LuttyTheme.accent)
+                .frame(width: 6, height: 6)
+                .offset(y: max(0, height - 5))
+        }
+        .frame(width: 6, height: height)
+        .offset(x: clampedX - 1.75)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder
