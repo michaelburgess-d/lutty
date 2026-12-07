@@ -743,33 +743,37 @@ struct ExportVideoSource {
         if let pixels {
             // The viewer places frames through the same geometry, so both show the clean aperture at natural size.
             var currentCI = geometry.present(pixels, using: engine, input: grade.input)
-            let temporalStrength = PictureAdjustments.clamp(grade.picture.noiseReduction, to: 0...1)
-            if grade.picture.temporalNoiseReduction, temporalStrength > 0, !sourceIsHDR {
-                var previousEntries: [(image: CIImage, time: CMTime)] = []
+            if grade.picture.temporalNoiseReduction,
+               PictureAdjustments.clamp(grade.picture.noiseReduction, to: 0...1) > 0,
+               !sourceIsHDR {
+                let prevNeighbor: (image: CIImage, time: CMTime)?
                 if let blurPreviousPixels, let blurPreviousTime, blurPreviousTime.isNumeric {
                     let prevCI = geometry.present(blurPreviousPixels, using: engine, input: grade.input)
                     presentedBlurPrevCI = prevCI
-                    previousEntries.append((image: prevCI, time: blurPreviousTime))
+                    prevNeighbor = (image: prevCI, time: blurPreviousTime)
+                } else {
+                    prevNeighbor = nil
                 }
-                var nextEntries: [(image: CIImage, time: CMTime)] = []
+                let nextNeighbor: (image: CIImage, time: CMTime)?
                 if let nextPixels, let nextTime, nextTime.isNumeric {
                     let nextCI = geometry.present(nextPixels, using: engine, input: grade.input)
                     presentedNextCI = nextCI
-                    nextEntries.append((image: nextCI, time: nextTime))
+                    nextNeighbor = (image: nextCI, time: nextTime)
+                } else {
+                    nextNeighbor = nil
                 }
-                let currentTime = previousTime ?? sourceTime ?? time
-                if let denoised = frameFX.temporalDenoise(
+                let denoised = frameFX.denoiseIfNeeded(
                     current: currentCI,
-                    currentTime: currentTime,
-                    previous: previousEntries,
-                    next: nextEntries,
-                    strength: temporalStrength,
+                    currentTime: previousTime ?? sourceTime ?? time,
+                    previous: prevNeighbor,
+                    next: nextNeighbor,
+                    picture: grade.picture,
                     isDiscontinuity: isDiscontinuity,
+                    sourceIsHDR: sourceIsHDR,
                     context: engine.context
-                ) {
-                    currentCI = denoised
-                    temporalApplied = true
-                }
+                )
+                currentCI = denoised.image
+                temporalApplied = denoised.applied
             }
             if let nextPixels, blendPhase > 1e-4, blendPhase < 1.0 - 1e-4, slowMotionMethod != .nearest {
                 let prevCI = currentCI
@@ -810,41 +814,33 @@ struct ExportVideoSource {
         } else {
             image = CIImage(color: .black).cropped(to: bounds)
         }
-        let blurStrength = PictureAdjustments.clamp(grade.picture.motionBlur, to: 0...1)
-        if pixels != nil, blurStrength > 0 {
-            let currentTime = sourceTime ?? previousTime ?? time
-            let prevCI: CIImage?
-            let prevTime: CMTime?
+        if pixels != nil, PictureAdjustments.clamp(grade.picture.motionBlur, to: 0...1) > 0 {
+            let prevNeighbor: (image: CIImage, time: CMTime)?
             if let blurPreviousPixels, let blurPreviousTime {
-                prevCI = presentedBlurPrevCI ?? geometry.present(blurPreviousPixels, using: engine, input: grade.input)
-                prevTime = blurPreviousTime
+                let prevCI = presentedBlurPrevCI ?? geometry.present(blurPreviousPixels, using: engine, input: grade.input)
+                presentedBlurPrevCI = prevCI
+                prevNeighbor = (image: prevCI, time: blurPreviousTime)
             } else {
-                prevCI = nil
-                prevTime = nil
+                prevNeighbor = nil
             }
-            let nextCI: CIImage?
-            let blurNextTime: CMTime?
+            let nextNeighbor: (image: CIImage, time: CMTime)?
             if let nextPixels, let nextTime {
-                nextCI = presentedNextCI ?? geometry.present(nextPixels, using: engine, input: grade.input)
-                blurNextTime = nextTime
+                let nextCI = presentedNextCI ?? geometry.present(nextPixels, using: engine, input: grade.input)
+                presentedNextCI = nextCI
+                nextNeighbor = (image: nextCI, time: nextTime)
             } else {
-                nextCI = nil
-                blurNextTime = nil
+                nextNeighbor = nil
             }
-            if let blurred = frameFX.motionBlur(
+            image = frameFX.blurIfNeeded(
                 current: image,
-                currentTime: currentTime,
-                previous: prevCI,
-                previousTime: prevTime,
-                next: nextCI,
-                nextTime: blurNextTime,
-                strength: blurStrength,
+                currentTime: sourceTime ?? previousTime ?? time,
+                previous: prevNeighbor,
+                next: nextNeighbor,
+                picture: grade.picture,
                 isDiscontinuity: isDiscontinuity,
                 quality: frameProcessingQuality,
                 context: engine.context
-            ) {
-                image = blurred
-            }
+            )
         }
         let srEnhance: ((CIImage) -> CIImage)?
         if pixels != nil, Self.superResolutionEngages(plan: plan) {

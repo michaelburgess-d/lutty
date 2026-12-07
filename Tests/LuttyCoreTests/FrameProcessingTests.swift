@@ -2416,4 +2416,356 @@ struct FrameProcessingTests {
                 == FrameProcessingCapabilities.probe().frameRateConversion.available
         )
     }
+
+    // MARK: - Stage 4 Slice 1: Shared FX Helpers & FrameFXPreviewRenderer
+
+    private static func renderRGBA(
+        _ image: CIImage,
+        engine: GradeEngine,
+        colorSpace: CGColorSpace
+    ) -> [UInt8] {
+        let bounds = image.extent.integral
+        let width = Int(bounds.width)
+        let height = Int(bounds.height)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        pixels.withUnsafeMutableBytes { bytes in
+            engine.context.render(
+                image, toBitmap: bytes.baseAddress!, rowBytes: width * 4,
+                bounds: bounds, format: .RGBA8, colorSpace: colorSpace
+            )
+        }
+        return pixels
+    }
+
+    private static func writeNoisyGradientClip(
+        to url: URL,
+        width: Int = 320,
+        height: Int = 180,
+        frameCount: Int = 25
+    ) async throws {
+        let denom = max(1, width - 1)
+        try await writeTestVideo(
+            to: url,
+            width: width,
+            height: height,
+            frameRate: .rate25,
+            frameCount: frameCount,
+            colorForPixel: { frameIndex, x, y in
+                let base = 48 + (x * 160) / denom
+                var h = UInt64(x &* 374_761_393 &+ y &* 668_265_263 &+ frameIndex &* 2_147_483_647)
+                h = (h ^ (h >> 13)) &* 1_274_126_177
+                h = h ^ (h >> 16)
+                let noise = Int(h % 51) - 25
+                let value = UInt8(max(0, min(255, base + noise)))
+                return (value, value, value)
+            }
+        )
+    }
+
+    @Test(.fastTest) func chainHelpersRespectGates() {
+        let engine = GradeEngine()
+        let pipeline = VTFrameProcessorPipeline()
+        defer { pipeline.endAllSessions() }
+
+        let curr = Self.makeNoisyGradientImage(width: 320, height: 180, frameIndex: 1)
+        let prev = Self.makeNoisyGradientImage(width: 320, height: 180, frameIndex: 0)
+        let next = Self.makeNoisyGradientImage(width: 320, height: 180, frameIndex: 2)
+        let t0 = CMTime(value: 0, timescale: 25)
+        let t1 = CMTime(value: 1, timescale: 25)
+        let t2 = CMTime(value: 2, timescale: 25)
+
+        // Temporal denoise gate: off when temporalNoiseReduction == false, strength == 0, or sourceIsHDR == true.
+        var spatialOnly = PictureAdjustments()
+        spatialOnly.noiseReduction = 0.5
+        spatialOnly.temporalNoiseReduction = false
+        let spatialResult = pipeline.denoiseIfNeeded(
+            current: curr, currentTime: t1,
+            previous: (prev, t0), next: (next, t2),
+            picture: spatialOnly, isDiscontinuity: true,
+            sourceIsHDR: false, context: engine.context
+        )
+        #expect(!spatialResult.applied)
+
+        var zeroTemporal = PictureAdjustments()
+        zeroTemporal.noiseReduction = 0.0
+        zeroTemporal.temporalNoiseReduction = true
+        let zeroResult = pipeline.denoiseIfNeeded(
+            current: curr, currentTime: t1,
+            previous: (prev, t0), next: (next, t2),
+            picture: zeroTemporal, isDiscontinuity: true,
+            sourceIsHDR: false, context: engine.context
+        )
+        #expect(!zeroResult.applied)
+
+        var hdrTemporal = PictureAdjustments()
+        hdrTemporal.noiseReduction = 0.5
+        hdrTemporal.temporalNoiseReduction = true
+        let hdrResult = pipeline.denoiseIfNeeded(
+            current: curr, currentTime: t1,
+            previous: (prev, t0), next: (next, t2),
+            picture: hdrTemporal, isDiscontinuity: true,
+            sourceIsHDR: true, context: engine.context
+        )
+        #expect(!hdrResult.applied)
+
+        // Motion blur gate: off when motionBlur == 0 returns identical pixels.
+        let currBytes = Self.renderRGBA(curr, engine: engine)
+        let noBlur = pipeline.blurIfNeeded(
+            current: curr, currentTime: t1,
+            previous: (prev, t0), next: (next, t2),
+            picture: PictureAdjustments(), isDiscontinuity: true,
+            quality: .balanced, context: engine.context
+        )
+        #expect(Self.renderRGBA(noBlur, engine: engine) == currBytes)
+    }
+
+    @Test(.tags(.media), .mediaTest) func pausedFrameAppliesBlurAndTemporalDenoise() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "frame-fx-preview-paused-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let engine = GradeEngine()
+        let caps = FrameProcessingCapabilities.probe()
+        let t10 = CMTime(value: 10, timescale: 25) // 0.4s, frame 10
+
+        // Part 1: Motion blur on moving-bar clip.
+        let barURL = folder.appending(path: "moving-bar-25fps.mp4")
+        try await Self.writeMovingBarClip(to: barURL)
+
+        var blurGrade = Grade()
+        blurGrade.picture.motionBlur = 0.5
+
+        let dryBar = try await engine.editedVideoFrame(from: barURL, at: 0.4, with: Grade())
+        let blurRenderer = FrameFXPreviewRenderer()
+        let fxBar = try await blurRenderer.renderPausedFrame(
+            source: barURL,
+            grade: blurGrade,
+            atEditedTime: t10,
+            quality: .highQuality,
+            engine: engine
+        )
+        #expect(!fxBar.isGap)
+        #expect(!fxBar.temporalApplied)
+        #expect(fxBar.sourceTime != nil)
+        #expect(abs(fxBar.editedTime.seconds - 0.4) < 1e-6)
+        #expect(Int(fxBar.image.extent.width.rounded()) == 320)
+        #expect(Int(fxBar.image.extent.height.rounded()) == 180)
+
+        if caps.motionBlur.available {
+            let dryBytes = Self.renderRGBA(dryBar.image, engine: engine)
+            let fxBytes = Self.renderRGBA(fxBar.image, engine: engine)
+            // Frame 10 bar spans x=100..<120 (+8 px/frame): leading gap 120..<124, trailing gap 96..<100, static 260..<320.
+            let dryLead = Self.regionMeanLuma(dryBytes, width: 320, xRange: 120..<124, yRange: 0..<180)
+            let fxLead = Self.regionMeanLuma(fxBytes, width: 320, xRange: 120..<124, yRange: 0..<180)
+            let dryTrail = Self.regionMeanLuma(dryBytes, width: 320, xRange: 96..<100, yRange: 0..<180)
+            let fxTrail = Self.regionMeanLuma(fxBytes, width: 320, xRange: 96..<100, yRange: 0..<180)
+            let staticDiff = Self.meanAbsoluteByteDiff(dryBytes, fxBytes, width: 320, xRange: 260..<320, yRange: 0..<180)
+            // Observed on Apple silicon (320x180 25fps, motionBlur 0.5, highQuality, frame 10):
+            //   leading 120..<124: dry 0.00 -> fx 24.61; trailing 96..<100: dry 0.00 -> fx 25.75; staticDiff 0.00.
+            #expect(fxLead - dryLead >= 10.0)
+            #expect(fxTrail - dryTrail >= 10.0)
+            #expect(staticDiff < 3.0)
+        }
+
+        // Part 2: Temporal denoise vs spatial-only grade on noisy gradient clip.
+        let noisyURL = folder.appending(path: "noisy-gradient-25fps.mp4")
+        try await Self.writeNoisyGradientClip(to: noisyURL)
+
+        let dryNoisy = try await engine.editedVideoFrame(from: noisyURL, at: 0.4, with: Grade())
+
+        var temporalGrade = Grade()
+        temporalGrade.picture.noiseReduction = 0.5
+        temporalGrade.picture.temporalNoiseReduction = true
+        let temporalRenderer = FrameFXPreviewRenderer()
+        let temporalFrame = try await temporalRenderer.renderPausedFrame(
+            source: noisyURL,
+            grade: temporalGrade,
+            atEditedTime: t10,
+            quality: .balanced,
+            engine: engine
+        )
+
+        var spatialGrade = Grade()
+        spatialGrade.picture.noiseReduction = 0.5
+        spatialGrade.picture.temporalNoiseReduction = false
+        let spatialRenderer = FrameFXPreviewRenderer()
+        let spatialFrame = try await spatialRenderer.renderPausedFrame(
+            source: noisyURL,
+            grade: spatialGrade,
+            atEditedTime: t10,
+            quality: .balanced,
+            engine: engine
+        )
+        #expect(!spatialFrame.isGap)
+        #expect(!spatialFrame.temporalApplied)
+
+        if caps.temporalDenoise.available {
+            #expect(temporalFrame.temporalApplied)
+            let dryBytes = Self.renderRGBA(dryNoisy.image, engine: engine)
+            let temporalBytes = Self.renderRGBA(temporalFrame.image, engine: engine)
+            let xRange = 16..<(320 - 16)
+            let yRange = 16..<(180 - 16)
+            let dryVar = Self.columnDetrendedLumaVariance(dryBytes, width: 320, xRange: xRange, yRange: yRange)
+            let temporalVar = Self.columnDetrendedLumaVariance(temporalBytes, width: 320, xRange: xRange, yRange: yRange)
+            // Observed on Apple silicon (320x180 25fps noisy gradient, noiseReduction 0.5, frame 10):
+            //   dryVar ~180.80 -> temporalVar ~73.28 (0.405x, -59.5%).
+            #expect(dryVar > 0)
+            #expect(temporalVar < dryVar * 0.65)
+        } else {
+            #expect(!temporalFrame.temporalApplied)
+        }
+    }
+
+    @Test(.tags(.media), .mediaTest) func loopRendersGridAndSynthesizes() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "frame-fx-preview-loop-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let sourceURL = folder.appending(path: "moving-bar-25fps.mp4")
+        try await Self.writeMovingBarClip(to: sourceURL)
+
+        let engine = GradeEngine()
+        let center = CMTime(value: 1, timescale: 2) // 0.5s
+
+        final class ProgressBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [Double] = []
+            func append(_ v: Double) {
+                lock.lock()
+                values.append(v)
+                lock.unlock()
+            }
+            func snapshot() -> [Double] {
+                lock.lock()
+                defer { lock.unlock() }
+                return values
+            }
+        }
+
+        let progressBox = ProgressBox()
+        let opticalFlowRenderer = FrameFXPreviewRenderer()
+        let ofFrames = try await opticalFlowRenderer.renderLoop(
+            source: sourceURL,
+            grade: Grade(),
+            center: center,
+            duration: 2.0,
+            frameRate: .rate50,
+            frameRateMode: .opticalFlow,
+            quality: .balanced,
+            engine: engine
+        ) { fraction in
+            progressBox.append(fraction)
+        }
+
+        #expect(ofFrames.count == 50)
+        #expect(progressBox.snapshot().last == 1.0)
+        for i in 1..<ofFrames.count {
+            let delta = (ofFrames[i].editedTime - ofFrames[i - 1].editedTime).seconds
+            #expect(delta > 0)
+            #expect(abs(delta - 0.02) < 0.001)
+        }
+        #expect(!ofFrames[0].isGap && !ofFrames[1].isGap && !ofFrames[2].isGap)
+
+        let of0Stats = Self.lumaStats(Self.renderRGBA(ofFrames[0].image, engine: engine), width: 320, height: 180)
+        let of1Stats = Self.lumaStats(Self.renderRGBA(ofFrames[1].image, engine: engine), width: 320, height: 180)
+        let of2Stats = Self.lumaStats(Self.renderRGBA(ofFrames[2].image, engine: engine), width: 320, height: 180)
+        #expect(of1Stats.centroidX > of0Stats.centroidX + 2.5)
+        #expect(of2Stats.centroidX > of1Stats.centroidX + 2.5)
+
+        let cadenceRenderer = FrameFXPreviewRenderer()
+        let cadenceFrames = try await cadenceRenderer.renderLoop(
+            source: sourceURL,
+            grade: Grade(),
+            center: center,
+            duration: 2.0,
+            frameRate: .rate50,
+            frameRateMode: .cadence,
+            quality: .balanced,
+            engine: engine
+        )
+        #expect(cadenceFrames.count == 50)
+        let cad0Stats = Self.lumaStats(Self.renderRGBA(cadenceFrames[0].image, engine: engine), width: 320, height: 180)
+        let cad1Stats = Self.lumaStats(Self.renderRGBA(cadenceFrames[1].image, engine: engine), width: 320, height: 180)
+        // Observed on Apple silicon (320x180 25fps -> 50fps loop, 1.0s clip):
+        //   ofCount=50, cadCount=50; of centroids 29.50 -> 33.52 -> 37.50; cadence 29.50 -> 29.50.
+        #expect(abs(cad1Stats.centroidX - cad0Stats.centroidX) <= 1.5)
+    }
+
+    @Test(.tags(.media), .mediaTest) func previewExportParity() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "frame-fx-preview-parity-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let sourceURL = folder.appending(path: "moving-bar-25fps.mp4")
+        try await Self.writeMovingBarClip(to: sourceURL)
+
+        var grade = Grade()
+        grade.picture.motionBlur = 0.5
+        let settings = ["frameProcessingQuality": "high"]
+        let exportURL = folder.appending(path: "export-blur-high.mp4")
+
+        let plan = try await ProductionExport.plan(
+            source: sourceURL,
+            grade: grade,
+            destination: exportURL,
+            preset: "custom",
+            aspect: "keep",
+            settings: settings
+        )
+
+        try await ProductionExport.run(
+            source: sourceURL,
+            grade: grade,
+            destination: exportURL,
+            preset: "custom",
+            aspect: "keep",
+            includeLocation: false,
+            settings: settings
+        )
+
+        let exportResult = try await Self.readVideoFramesAndStats(
+            from: AVURLAsset(url: exportURL),
+            captureIndices: [10]
+        )
+        #expect(exportResult.timestamps.count == 25)
+        let exportFrame10 = try #require(exportResult.captured[10])
+        #expect(exportFrame10.width == 320 && exportFrame10.height == 180)
+
+        let engine = GradeEngine()
+        let renderer = FrameFXPreviewRenderer()
+        let fxFrame = try await renderer.renderPausedFrame(
+            source: sourceURL,
+            grade: grade,
+            atEditedTime: CMTime(value: 10, timescale: 25),
+            quality: .highQuality,
+            engine: engine
+        )
+        #expect(!fxFrame.isGap)
+        #expect(!fxFrame.temporalApplied)
+
+        let rendered = ProductionExport.render(
+            fxFrame.image,
+            plan: plan,
+            grade: grade,
+            engine: engine,
+            opaque: true,
+            time: 0.4,
+            pictureOwner: fxFrame.pictureOwner,
+            sourceTime: fxFrame.sourceTime,
+            skipSpatialNoiseReduction: fxFrame.temporalApplied
+        )
+        // Replicate VideoExport.append()'s 8-bit SDR dither and Rec.709 render space in the test harness.
+        let isEightBit = !plan.codec.hasPrefix("prores") && plan.codec != MediaFormats.VideoCodec.hevc10.rawValue
+        let quantized = (plan.dynamicRange == .sdr && isEightBit)
+            ? ExportDither.apply8Bit(rendered, in: GradeEngine.rec709, seed: 10)
+            : rendered
+        let previewBytes = Self.renderRGBA(quantized, engine: engine, colorSpace: GradeEngine.rec709)
+
+        let psnr = Self.lumaPSNR(previewBytes, exportFrame10.rgba, width: 320, height: 180)
+        // Observed on Apple silicon (H.264 8-bit SDR, 320x180 25fps, motionBlur 0.5 highQuality, frame 10): ~46.82 dB.
+        #expect(psnr >= 42.0, "Preview vs export parity PSNR \(psnr) dB below 42.0 dB gate")
+    }
 }

@@ -1340,4 +1340,76 @@ final class VTFrameProcessorPipeline {
         }
         return buffer
     }
+
+    // MARK: - Shared Chain Helpers
+
+    /// Applies temporal denoise when the grade requests it. Returns the (possibly unchanged)
+    /// image and whether temporal denoise actually ran (callers then skip spatial denoise).
+    func denoiseIfNeeded(
+        current: CIImage,
+        currentTime: CMTime,
+        previous: (image: CIImage, time: CMTime)?,
+        next: (image: CIImage, time: CMTime)?,
+        picture: PictureAdjustments,
+        isDiscontinuity: Bool,
+        sourceIsHDR: Bool,
+        context: CIContext
+    ) -> (image: CIImage, applied: Bool) {
+        let strength = PictureAdjustments.clamp(picture.noiseReduction, to: 0...1)
+        guard picture.temporalNoiseReduction, strength > 0, !sourceIsHDR else {
+            return (current, false)
+        }
+        var previousEntries: [(image: CIImage, time: CMTime)] = []
+        if let previous, previous.time.isNumeric {
+            previousEntries.append(previous)
+        }
+        var nextEntries: [(image: CIImage, time: CMTime)] = []
+        if let next, next.time.isNumeric {
+            nextEntries.append(next)
+        }
+        if let denoised = temporalDenoise(
+            current: current,
+            currentTime: currentTime,
+            previous: previousEntries,
+            next: nextEntries,
+            strength: strength,
+            isDiscontinuity: isDiscontinuity,
+            context: context
+        ) {
+            return (denoised, true)
+        }
+        return (current, false)
+    }
+
+    /// Applies synthetic motion blur when the grade requests it; returns current unchanged otherwise.
+    func blurIfNeeded(
+        current: CIImage,
+        currentTime: CMTime,
+        previous: (image: CIImage, time: CMTime)?,
+        next: (image: CIImage, time: CMTime)?,
+        picture: PictureAdjustments,
+        isDiscontinuity: Bool,
+        quality: FrameProcessingQuality,
+        context: CIContext
+    ) -> CIImage {
+        let strength = PictureAdjustments.clamp(picture.motionBlur, to: 0...1)
+        guard strength > 0 else {
+            return current
+        }
+        if let blurred = motionBlur(
+            current: current,
+            currentTime: currentTime,
+            previous: previous?.image,
+            previousTime: previous?.time,
+            next: next?.image,
+            nextTime: next?.time,
+            strength: strength,
+            isDiscontinuity: isDiscontinuity,
+            quality: quality,
+            context: context
+        ) {
+            return blurred
+        }
+        return current
+    }
 }
