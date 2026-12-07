@@ -285,6 +285,11 @@ struct StylesPanel: View {
                                               isVideo: workspace.isVideo)
                         .disabled(workspace.selection == nil)
 
+                    if workspace.isVideo && FrameFXSupport.capabilities.motionBlur.available {
+                        MotionFrameFXControls(adjustments: $workspace.grade.picture, onEditingChanged: workspace.sliderEditing)
+                            .disabled(workspace.selection == nil)
+                    }
+
                     if workspace.grade.picture.withoutVignette != PictureAdjustments() {
                         saveCustomStyleFooterButton(
                             layerID: nil,

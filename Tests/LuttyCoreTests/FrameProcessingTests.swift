@@ -445,7 +445,8 @@ struct FrameProcessingTests {
         #expect(!active.isIdentity)
         #expect(active.isValid)
         #expect(active.hasValidBounds)
-        #expect(!active.hasDetailAdjustments())
+        // Temporal denoise lives inside Tone and Detail, so it counts as a detail adjustment.
+        #expect(active.hasDetailAdjustments())
 
         let activeData = try encoder.encode(active)
         let activeJSON = try #require(try JSONSerialization.jsonObject(with: activeData) as? [String: Any])
@@ -454,12 +455,13 @@ struct FrameProcessingTests {
         let decodedActive = try decoder.decode(PictureAdjustments.self, from: activeData)
         #expect(decodedActive == active)
 
-        // resetDetail must leave Motion / Temporal Denoise untouched.
+        // resetDetail resets Temporal Denoise (inside Detail) while leaving Motion Blur untouched.
         active.sharpness = 0.3
         active.resetDetail()
         #expect(active.sharpness == 0)
-        #expect(active.temporalNoiseReduction == true)
+        #expect(active.temporalNoiseReduction == false)
         #expect(active.motionBlur == 0.5)
+        #expect(!active.hasDetailAdjustments())
 
         // Identity reacts to each field independently.
         var motionOnly = PictureAdjustments()

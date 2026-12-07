@@ -161,12 +161,13 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
     }
 
     public func hasDetailAdjustments(includeVignette: Bool = true) -> Bool {
-        definition != 0 || noiseReduction != 0 || sharpness != 0 || (includeVignette && vignette != 0)
+        definition != 0 || noiseReduction != 0 || temporalNoiseReduction || sharpness != 0 || (includeVignette && vignette != 0)
     }
 
     public mutating func resetDetail(includeVignette: Bool = true) {
         definition = 0
         noiseReduction = 0
+        temporalNoiseReduction = false
         sharpness = 0
         if includeVignette { vignette = 0 }
     }

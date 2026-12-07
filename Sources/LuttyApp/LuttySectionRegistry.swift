@@ -179,6 +179,7 @@ enum LuttySectionRegistry {
         .group("styles.controls.color", .page(.looks)),
         .group("styles.controls.rgb", .page(.looks)),
         .group("styles.controls.detail", .page(.looks)),
+        .group("styles.controls.motion", .page(.looks)),
         .group("styles.autoNotes", .page(.looks)),
         .group("styles.matchFineTune", .page(.looks)),
     ]

@@ -465,7 +465,7 @@ extension Workspace {
             ("blackPoint", \.blackPoint), ("saturation", \.saturation), ("vibrance", \.vibrance),
             ("highlights", \.highlights), ("shadows", \.shadows), ("warmth", \.warmth),
             ("tint", \.tint), ("definition", \.definition), ("noiseReduction", \.noiseReduction),
-            ("sharpness", \.sharpness), ("vignette", \.vignette),
+            ("sharpness", \.sharpness), ("vignette", \.vignette), ("motionBlur", \.motionBlur),
         ]
         var changed: [String] = []
         for (name, path) in scalars where old[keyPath: path] != next[keyPath: path] {
@@ -477,6 +477,9 @@ extension Workspace {
                     changed.append("rgb.\(range.rawValue).\(channel.rawValue)")
                 }
             }
+        }
+        if old.temporalNoiseReduction != next.temporalNoiseReduction {
+            return nil
         }
         return changed.count == 1 ? "\(prefix).\(changed[0])" : nil
     }
