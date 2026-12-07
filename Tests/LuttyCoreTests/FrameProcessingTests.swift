@@ -1,4 +1,5 @@
 import CoreImage
+import CoreMedia
 import Foundation
 import Testing
 import VideoToolbox
@@ -935,6 +936,427 @@ struct FrameProcessingTests {
         let decodedInvalid = try decoder.decode(AutomationStep.self, from: invalidMotionJSON)
         #expect(throws: LuttyError.self) {
             try decodedInvalid.validate()
+        }
+    }
+
+    // MARK: - Stage 2 Slice 1: VTFrameProcessorPipeline
+
+    private static func makeVerticalBarImage(
+        width: Int = 320,
+        height: Int = 180,
+        barX: Range<Int>,
+        barY: Range<Int>? = nil,
+        staticBorderHeight: Int = 0
+    ) -> CIImage {
+        let activeY = barY ?? 0..<height
+        var raw = [UInt8](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            let inStaticBorder = staticBorderHeight > 0 && (y < staticBorderHeight || y >= height - staticBorderHeight)
+            for x in 0..<width {
+                let offset = (y * width + x) * 4
+                if inStaticBorder {
+                    raw[offset] = 128
+                    raw[offset + 1] = 128
+                    raw[offset + 2] = 128
+                    raw[offset + 3] = 255
+                } else if activeY.contains(y) && barX.contains(x) {
+                    raw[offset] = 255
+                    raw[offset + 1] = 255
+                    raw[offset + 2] = 255
+                    raw[offset + 3] = 255
+                } else {
+                    raw[offset] = 0
+                    raw[offset + 1] = 0
+                    raw[offset + 2] = 0
+                    raw[offset + 3] = 255
+                }
+            }
+        }
+        return CIImage(
+            bitmapData: Data(raw),
+            bytesPerRow: width * 4,
+            size: CGSize(width: width, height: height),
+            format: .RGBA8,
+            colorSpace: GradeEngine.sRGB
+        )
+    }
+
+    private static func makePatternedImage(width: Int = 320, height: Int = 180) -> CIImage {
+        var raw = [UInt8](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = (y * width + x) * 4
+                let tile: UInt8 = (((x / 16) + (y / 16)) % 2 == 0) ? 210 : 70
+                raw[offset] = tile
+                raw[offset + 1] = UInt8((x * 2 + y) % 256)
+                raw[offset + 2] = 255 - tile
+                raw[offset + 3] = 255
+            }
+        }
+        return CIImage(
+            bitmapData: Data(raw),
+            bytesPerRow: width * 4,
+            size: CGSize(width: width, height: height),
+            format: .RGBA8,
+            colorSpace: GradeEngine.sRGB
+        )
+    }
+
+    private static func lumaStats(
+        _ pixels: [UInt8],
+        width: Int,
+        height: Int
+    ) -> (centroidX: Double, maxLumaColumn: Int) {
+        var columnSums = [Double](repeating: 0, count: width)
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = (y * width + x) * 4
+                let luma = 0.2126 * Double(pixels[offset])
+                    + 0.7152 * Double(pixels[offset + 1])
+                    + 0.0722 * Double(pixels[offset + 2])
+                columnSums[x] += luma
+            }
+        }
+        var weightedSum = 0.0
+        var totalLuma = 0.0
+        var bestCol = 0
+        var bestSum = -1.0
+        for x in 0..<width {
+            let sum = columnSums[x]
+            weightedSum += Double(x) * sum
+            totalLuma += sum
+            if sum > bestSum {
+                bestSum = sum
+                bestCol = x
+            }
+        }
+        let centroidX = totalLuma > 0 ? weightedSum / totalLuma : 0.0
+        return (centroidX, bestCol)
+    }
+
+    private static func regionMeanLuma(
+        _ pixels: [UInt8],
+        width: Int,
+        xRange: Range<Int>,
+        yRange: Range<Int>
+    ) -> Double {
+        var total = 0.0
+        var count = 0
+        for y in yRange {
+            for x in xRange {
+                let offset = (y * width + x) * 4
+                total += 0.2126 * Double(pixels[offset])
+                    + 0.7152 * Double(pixels[offset + 1])
+                    + 0.0722 * Double(pixels[offset + 2])
+                count += 1
+            }
+        }
+        return count > 0 ? total / Double(count) : 0.0
+    }
+
+    private static func meanAbsoluteByteDiff(
+        _ lhs: [UInt8],
+        _ rhs: [UInt8],
+        width: Int,
+        xRange: Range<Int>,
+        yRange: Range<Int>
+    ) -> Double {
+        var total = 0.0
+        var count = 0
+        for y in yRange {
+            for x in xRange {
+                let offset = (y * width + x) * 4
+                for c in 0..<4 {
+                    total += abs(Double(lhs[offset + c]) - Double(rhs[offset + c]))
+                    count += 1
+                }
+            }
+        }
+        return count > 0 ? total / Double(count) : 0.0
+    }
+
+    @Test(.fastTest) func frcMidpoint() throws {
+        let engine = GradeEngine()
+        let pipeline = VTFrameProcessorPipeline()
+        defer { pipeline.endAllSessions() }
+
+        let width = 320
+        let height = 180
+        let frameA = Self.makeVerticalBarImage(width: width, height: height, barX: 40..<80)
+        let frameB = Self.makeVerticalBarImage(width: width, height: height, barX: 120..<160)
+        let t0 = CMTime(value: 0, timescale: 30)
+        let t1 = CMTime(value: 1, timescale: 30)
+
+        let caps = FrameProcessingCapabilities.probe()
+        if !caps.frameRateConversion.available {
+            #expect(pipeline.interpolate(
+                previous: frameA, previousTime: t0,
+                next: frameB, nextTime: t1,
+                phase: 0.5, isDiscontinuity: true,
+                quality: .balanced, context: engine.context
+            ) == nil)
+            return
+        }
+
+        let mid = try #require(pipeline.interpolate(
+            previous: frameA, previousTime: t0,
+            next: frameB, nextTime: t1,
+            phase: 0.5, isDiscontinuity: true,
+            quality: .balanced, context: engine.context
+        ))
+        let aBytes = Self.renderRGBA(frameA, engine: engine)
+        let bBytes = Self.renderRGBA(frameB, engine: engine)
+        let midBytes = Self.renderRGBA(mid, engine: engine)
+
+        let stats = Self.lumaStats(midBytes, width: width, height: height)
+        #expect((90.0...110.0).contains(stats.centroidX))
+        #expect((85...115).contains(stats.maxLumaColumn))
+        #expect(midBytes != aBytes)
+        #expect(midBytes != bBytes)
+    }
+
+    @Test(.fastTest) func frcStaticIdentical() throws {
+        let engine = GradeEngine()
+        let pipeline = VTFrameProcessorPipeline()
+        defer { pipeline.endAllSessions() }
+
+        let width = 320
+        let height = 180
+        let frame = Self.makePatternedImage(width: width, height: height)
+        let t0 = CMTime(value: 0, timescale: 30)
+        let t1 = CMTime(value: 1, timescale: 30)
+
+        let caps = FrameProcessingCapabilities.probe()
+        if !caps.frameRateConversion.available {
+            #expect(pipeline.interpolate(
+                previous: frame, previousTime: t0,
+                next: frame, nextTime: t1,
+                phase: 0.5, isDiscontinuity: true,
+                quality: .balanced, context: engine.context
+            ) == nil)
+            return
+        }
+
+        let mid = try #require(pipeline.interpolate(
+            previous: frame, previousTime: t0,
+            next: frame, nextTime: t1,
+            phase: 0.5, isDiscontinuity: true,
+            quality: .balanced, context: engine.context
+        ))
+        let refBytes = Self.renderRGBA(frame, engine: engine)
+        let midBytes = Self.renderRGBA(mid, engine: engine)
+        let meanDiff = Self.meanAbsoluteByteDiff(
+            refBytes, midBytes,
+            width: width, xRange: 0..<width, yRange: 0..<height
+        )
+        #expect(meanDiff < 2.0)
+    }
+
+    @Test(.fastTest) func motionBlurDirectional() throws {
+        let engine = GradeEngine()
+        let pipeline = VTFrameProcessorPipeline()
+        defer { pipeline.endAllSessions() }
+
+        // 320x180 fixture: constant gray border on top/bottom 16 rows (y 0..<16 and 164..<180),
+        // white 40px-wide bar across y 24..<156 moving +40 px/frame: prev 40..<80, curr 80..<120, next 120..<160.
+        // At strength 0.5 (~180-degree shutter), blur spreads ~10px into the adjacent black gap columns
+        // immediately outside the current bar: trailing x 72..<80 and leading x 120..<128.
+        let width = 320
+        let height = 180
+        let barY = 24..<156
+        let prev = Self.makeVerticalBarImage(width: width, height: height, barX: 40..<80, barY: barY, staticBorderHeight: 16)
+        let curr = Self.makeVerticalBarImage(width: width, height: height, barX: 80..<120, barY: barY, staticBorderHeight: 16)
+        let next = Self.makeVerticalBarImage(width: width, height: height, barX: 120..<160, barY: barY, staticBorderHeight: 16)
+        let t0 = CMTime(value: 0, timescale: 30)
+        let t1 = CMTime(value: 1, timescale: 30)
+        let t2 = CMTime(value: 2, timescale: 30)
+
+        let caps = FrameProcessingCapabilities.probe()
+        if !caps.motionBlur.available {
+            #expect(pipeline.motionBlur(
+                current: curr, currentTime: t1,
+                previous: prev, previousTime: t0,
+                next: next, nextTime: t2,
+                strength: 0.5, isDiscontinuity: true,
+                quality: .highQuality, context: engine.context
+            ) == nil)
+            return
+        }
+
+        let blurred = try #require(pipeline.motionBlur(
+            current: curr, currentTime: t1,
+            previous: prev, previousTime: t0,
+            next: next, nextTime: t2,
+            strength: 0.5, isDiscontinuity: true,
+            quality: .highQuality, context: engine.context
+        ))
+        let currBytes = Self.renderRGBA(curr, engine: engine)
+        let blurredBytes = Self.renderRGBA(blurred, engine: engine)
+
+        let currLeadingGap = Self.regionMeanLuma(currBytes, width: width, xRange: 120..<128, yRange: barY)
+        let blurredLeadingGap = Self.regionMeanLuma(blurredBytes, width: width, xRange: 120..<128, yRange: barY)
+        let currTrailingGap = Self.regionMeanLuma(currBytes, width: width, xRange: 72..<80, yRange: barY)
+        let blurredTrailingGap = Self.regionMeanLuma(blurredBytes, width: width, xRange: 72..<80, yRange: barY)
+        #expect(blurredLeadingGap > currLeadingGap)
+        #expect(blurredTrailingGap > currTrailingGap)
+
+        let borderDiff = Self.meanAbsoluteByteDiff(
+            currBytes, blurredBytes,
+            width: width, xRange: 0..<width, yRange: 0..<16
+        )
+        #expect(borderDiff < 2.0)
+    }
+
+    @Test(.fastTest) func sharedFlow() throws {
+        let engine = GradeEngine()
+        let pipeline = VTFrameProcessorPipeline()
+        defer { pipeline.endAllSessions() }
+
+        let width = 320
+        let height = 180
+        let framePrev = Self.makeVerticalBarImage(width: width, height: height, barX: 10..<50)
+        let frameA = Self.makeVerticalBarImage(width: width, height: height, barX: 40..<80)
+        let frameB = Self.makeVerticalBarImage(width: width, height: height, barX: 120..<160)
+        let t0 = CMTime(value: 0, timescale: 30)
+        let t1 = CMTime(value: 1, timescale: 30)
+        let t2 = CMTime(value: 2, timescale: 30)
+
+        let caps = FrameProcessingCapabilities.probe()
+        if !caps.frameRateConversion.available || !caps.opticalFlow.available || !caps.motionBlur.available {
+            #expect(pipeline.opticalFlow(
+                previous: frameA, previousTime: t1,
+                next: frameB, nextTime: t2,
+                isDiscontinuity: true, quality: .balanced,
+                context: engine.context
+            ) == nil)
+            return
+        }
+
+        let flowAB = try #require(pipeline.opticalFlow(
+            previous: frameA, previousTime: t1,
+            next: frameB, nextTime: t2,
+            isDiscontinuity: true, quality: .balanced,
+            context: engine.context
+        ))
+
+        let interp = try #require(pipeline.interpolate(
+            previous: frameA, previousTime: t1,
+            next: frameB, nextTime: t2,
+            phase: 0.5, isDiscontinuity: true,
+            quality: .balanced, precomputedFlow: flowAB,
+            context: engine.context
+        ))
+        let interpBytes = Self.renderRGBA(interp, engine: engine)
+        let stats = Self.lumaStats(interpBytes, width: width, height: height)
+        #expect((85...115).contains(stats.maxLumaColumn))
+
+        let flowPrevA = try #require(pipeline.opticalFlow(
+            previous: framePrev, previousTime: t0,
+            next: frameA, nextTime: t1,
+            isDiscontinuity: true, quality: .balanced,
+            context: engine.context
+        ))
+
+        let blurred = pipeline.motionBlur(
+            current: frameA, currentTime: t1,
+            previous: framePrev, previousTime: t0,
+            next: frameB, nextTime: t2,
+            strength: 0.5, isDiscontinuity: true,
+            quality: .balanced, nextFlow: flowAB, previousFlow: flowPrevA,
+            context: engine.context
+        )
+        #expect(blurred != nil)
+    }
+
+    @Test(.fastTest) func guards() {
+        let engine = GradeEngine()
+        let pipeline = VTFrameProcessorPipeline()
+        defer { pipeline.endAllSessions() }
+
+        let t0 = CMTime(value: 0, timescale: 30)
+        let t1 = CMTime(value: 1, timescale: 30)
+        let t2 = CMTime(value: 2, timescale: 30)
+
+        // Sub-minimum 8x8 images must return nil across all three operations.
+        let tinyA = Self.makeVerticalBarImage(width: 8, height: 8, barX: 1..<3)
+        let tinyB = Self.makeVerticalBarImage(width: 8, height: 8, barX: 4..<6)
+        #expect(pipeline.opticalFlow(
+            previous: tinyA, previousTime: t0,
+            next: tinyB, nextTime: t1,
+            isDiscontinuity: true, quality: .balanced,
+            context: engine.context
+        ) == nil)
+        #expect(pipeline.interpolate(
+            previous: tinyA, previousTime: t0,
+            next: tinyB, nextTime: t1,
+            phase: 0.5, isDiscontinuity: true,
+            quality: .balanced, context: engine.context
+        ) == nil)
+        #expect(pipeline.motionBlur(
+            current: tinyA, currentTime: t0,
+            previous: nil, previousTime: nil,
+            next: tinyB, nextTime: t1,
+            strength: 0.5, isDiscontinuity: true,
+            quality: .balanced, context: engine.context
+        ) == nil)
+
+        // Boundary strength and phase guards on valid 320x180 images.
+        let frameA = Self.makeVerticalBarImage(width: 320, height: 180, barX: 40..<80)
+        let frameB = Self.makeVerticalBarImage(width: 320, height: 180, barX: 120..<160)
+        #expect(pipeline.motionBlur(
+            current: frameA, currentTime: t0,
+            previous: nil, previousTime: nil,
+            next: frameB, nextTime: t1,
+            strength: 0.0, isDiscontinuity: true,
+            quality: .balanced, context: engine.context
+        ) == nil)
+        #expect(pipeline.interpolate(
+            previous: frameA, previousTime: t0,
+            next: frameB, nextTime: t1,
+            phase: 0.0, isDiscontinuity: true,
+            quality: .balanced, context: engine.context
+        ) == nil)
+        #expect(pipeline.interpolate(
+            previous: frameA, previousTime: t0,
+            next: frameB, nextTime: t1,
+            phase: 1.0, isDiscontinuity: true,
+            quality: .balanced, context: engine.context
+        ) == nil)
+
+        // isDiscontinuity: true variants return non-nil on supported hardware.
+        let caps = FrameProcessingCapabilities.probe()
+        if !caps.frameRateConversion.available {
+            #expect(pipeline.interpolate(
+                previous: frameA, previousTime: t0,
+                next: frameB, nextTime: t1,
+                phase: 0.5, isDiscontinuity: true,
+                quality: .balanced, context: engine.context
+            ) == nil)
+            return
+        }
+
+        #expect(pipeline.interpolate(
+            previous: frameA, previousTime: t0,
+            next: frameB, nextTime: t1,
+            phase: 0.5, isDiscontinuity: true,
+            quality: .balanced, context: engine.context
+        ) != nil)
+        if caps.motionBlur.available {
+            #expect(pipeline.motionBlur(
+                current: frameA, currentTime: t1,
+                previous: frameA, previousTime: t0,
+                next: frameB, nextTime: t2,
+                strength: 0.5, isDiscontinuity: true,
+                quality: .balanced, context: engine.context
+            ) != nil)
+        }
+        if caps.opticalFlow.available {
+            #expect(pipeline.opticalFlow(
+                previous: frameA, previousTime: t0,
+                next: frameB, nextTime: t1,
+                isDiscontinuity: true, quality: .balanced,
+                context: engine.context
+            ) != nil)
         }
     }
 }
