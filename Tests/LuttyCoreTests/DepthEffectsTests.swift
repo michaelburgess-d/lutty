@@ -621,7 +621,7 @@ struct DepthEffectsTests {
 
         // Verify StyleMaskChoice ordering has .depth immediately before .brush.
         let choices = StyleMaskChoice.allCases
-        #expect(choices == [.whole, .subject, .person, .click, .depth, .brush])
+        #expect(choices == [.whole, .subject, .person, .click, .object, .depth, .brush])
     }
 
     // 7. Focus Picking & FrameTransformStack Alignment across rotation + crop

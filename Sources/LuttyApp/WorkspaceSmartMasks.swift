@@ -1487,6 +1487,12 @@ extension Workspace {
                 onReady: { $0.activateDepthMask(for: id) },
                 onUnavailable: { $0.smartMaskSession.depthDownloadPromptLayerID = id }
             )
+
+        case .object:
+            // Object binding needs a detected/sticky seed (Plan 15 Stage 1); choosing the
+            // picker value alone must never create an unbound (invalid) object config.
+            cancelSmartMaskTracking(id)
+            return
         }
     }
 
@@ -1660,6 +1666,7 @@ extension Workspace {
         case .subject: .subject
         case .person: .person
         case .click: .click
+        case .object: .object
         case .depth: .depth
         default: .subject
         }

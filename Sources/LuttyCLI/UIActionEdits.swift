@@ -100,6 +100,9 @@ struct UIActionEdits {
         let current = next.styleLayers[index]
         let label: String
         switch choice {
+        case .object:
+            // Object masks bind via `mask set --kind object` with a seed, not the bare picker.
+            throw CLIError.pending("mask.object")
         case .whole, .brush:
             SmartMaskEditing.setChoice(choice, on: &next.styleLayers[index])
             label = "Set Mask to \(choice.title)"
