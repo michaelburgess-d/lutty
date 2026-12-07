@@ -525,6 +525,21 @@ final class Workspace: ObservableObject {
                 quickLookOriginalSelectionChanged()
                 carouselSplitFocusSlide = nil
                 exportSelectionChanged()
+                if semanticLoaded {
+                    semantic.refreshSuggestions(for: selection)
+                    if let selected = selection,
+                       GradeEngine.isVideo(selected),
+                       let matchTime = semantic.consumePendingSeekTime(for: selected) {
+                        if duration > 0 {
+                            seek(to: matchTime, precise: true)
+                        } else {
+                            // `select(_:)` resets `duration = 0` before setting `selection` and then
+                            // runs `loadVideo(_:)`, which drains `queuedSeek` once the player item attaches.
+                            queueSeek(to: TimelineEdits.roundedTime(max(0, matchTime)), precise: true)
+                            playhead = max(0, matchTime)
+                        }
+                    }
+                }
             }
         }
     }
@@ -575,10 +590,20 @@ final class Workspace: ObservableObject {
                !placeNames.savedNames.isEmpty || mediaCatalog.phase != .idle {
                 refreshMediaCatalog()
             }
+            if semanticLoaded {
+                semantic.updateTextQuery(newValue, library: media)
+            }
         }
     }
     @Published var mediaKind = MediaKind.all { didSet { invalidateMediaLists() } }
-    @Published var mediaSort = MediaSort.name { didSet { mediaOrderChanged(oldValue != mediaSort) } }
+    @Published var mediaSort = MediaSort.name {
+        didSet {
+            if oldValue != mediaSort, mediaSort != .relevance, semanticLoaded, semantic.similarAnchor != nil {
+                semantic.clearSimilar(restoreSort: false)
+            }
+            mediaOrderChanged(oldValue != mediaSort)
+        }
+    }
     @Published var mediaGroup = MediaGroup.none { didSet { mediaOrderChanged(oldValue != mediaGroup) } }
     /// Metadata filters, applied before sorting and grouping. Session-only, like search.
     @Published var mediaFilter = MediaFilterState() {
@@ -630,6 +655,12 @@ final class Workspace: ObservableObject {
     private(set) lazy var moments: MomentsController = {
         momentsLoaded = true
         return MomentsController(workspace: self)
+    }()
+    /// Visual similarity search (plan 50 Stage 1): Find Similar via Apple Vision.
+    private(set) var semanticLoaded = false
+    private(set) lazy var semantic: SemanticSearchController = {
+        semanticLoaded = true
+        return SemanticSearchController(workspace: self)
     }()
     /// Quick Look panel for unmodified original preview (`⌘Y`, plan 53 / 94).
     private(set) lazy var quickLookOriginal = QuickLookOriginalController(workspace: self)
@@ -725,7 +756,9 @@ final class Workspace: ObservableObject {
     }
 
     /// Whether any filter hides part of the library, including Media's metadata filters.
-    var libraryFiltersActive: Bool { libraryFilter.isActive || !mediaFilter.isEmpty }
+    var libraryFiltersActive: Bool {
+        libraryFilter.isActive || !mediaFilter.isEmpty || (semanticLoaded && semantic.similarAnchor != nil)
+    }
 
     /// Shows the whole library again. The selection does not change.
     func clearLibraryFilters() {
@@ -733,6 +766,8 @@ final class Workspace: ObservableObject {
         if mediaKind != .all { mediaKind = .all }
         if workflow.mediaMarkFilter != nil { workflow.mediaMarkFilter = nil }
         if !mediaFilter.isEmpty { mediaFilter = MediaFilterState() }
+        if semanticLoaded && semantic.similarAnchor != nil { semantic.clearSimilar() }
+        if semanticLoaded { semantic.clearTextQuery() }
     }
 
     /// Selected files that the filters hide. They stay selected and are included when the selection is used.
@@ -748,22 +783,87 @@ final class Workspace: ObservableObject {
     /// What a "Selected" command acts on: the selection when the current file is in it, otherwise the current file.
     var selectedTargets: Set<URL> { LibrarySelection.targets(current: selection, selection: batchSelection) }
 
+    /// True when the env-gated hybrid filename+semantic text search branch is active in `filteredMedia`.
+    var isHybridTextSearchActive: Bool {
+        semanticLoaded
+            && semantic.similarAnchor == nil
+            && !mediaSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && semantic.isTextSearchAvailable
+            && (!semantic.isSearchingText || !semantic.textMatches.isEmpty)
+    }
+
+    /// Existing filename / saved-place search predicate shared by standard and hybrid text filtering.
+    func filenameOrPlaceMatches(_ url: URL, search: String) -> Bool {
+        guard !search.isEmpty else { return true }
+        if url.lastPathComponent.localizedCaseInsensitiveContains(search) { return true }
+        // Only saved place names match, never coordinates.
+        guard !placeNames.savedNames.isEmpty,
+              let place = placeNames.savedName(for: mediaCatalog.metadata(for: url)) else {
+            return false
+        }
+        return place.localizedCaseInsensitiveContains(search)
+    }
+
     private func filteredMedia(_ urls: [URL]) -> [URL] {
+        if semanticLoaded, let anchor = semantic.similarAnchor, !semantic.isFinding || !semantic.rankedMatches.isEmpty {
+            let kindFilter = LibraryFilter(search: "", kind: mediaKind.filterKind)
+            let available = Set(urls)
+            var ordered: [URL] = []
+            ordered.reserveCapacity(1 + semantic.rankedMatches.count)
+            var seen: Set<URL> = []
+            if available.contains(anchor),
+               kindFilter.matches(name: anchor.lastPathComponent, isVideo: GradeEngine.isVideo(anchor), mark: .unmarked),
+               seen.insert(anchor).inserted {
+                ordered.append(anchor)
+            }
+            for match in semantic.rankedMatches {
+                let url = match.url
+                guard available.contains(url),
+                      seen.insert(url).inserted,
+                      kindFilter.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
+                    continue
+                }
+                ordered.append(url)
+            }
+            return ordered
+        }
+        if isHybridTextSearchActive {
+            let kindFilter = LibraryFilter(search: "", kind: mediaKind.filterKind)
+            let search = mediaSearch
+            var urlByStandardized: [URL: URL] = [:]
+            urlByStandardized.reserveCapacity(urls.count)
+            for url in urls {
+                urlByStandardized[url.standardizedFileURL] = url
+            }
+            let filenameMatches = urls.filter { filenameOrPlaceMatches($0, search: search) }
+            let scopedSemanticMatches = semantic.textMatches.filter {
+                urlByStandardized[$0.url.standardizedFileURL] != nil
+            }
+            let merged = SemanticRanking.mergeHybrid(
+                filenameMatches: filenameMatches,
+                semanticMatches: scopedSemanticMatches
+            )
+            var ordered: [URL] = []
+            ordered.reserveCapacity(merged.count)
+            var seen: Set<URL> = []
+            for match in merged {
+                guard let url = urlByStandardized[match.url.standardizedFileURL],
+                      seen.insert(url).inserted,
+                      kindFilter.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
+                    continue
+                }
+                ordered.append(url)
+            }
+            return ordered
+        }
         // Mark filtering is cached separately in `visibleMedia`, because marks change without a list change.
         let filter = LibraryFilter(search: "", kind: mediaKind.filterKind)
         let search = mediaSearch
-        let searchesPlaces = !search.isEmpty && !placeNames.savedNames.isEmpty
         let filtered = urls.filter { url in
             guard filter.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
                 return false
             }
-            guard !search.isEmpty else { return true }
-            if url.lastPathComponent.localizedCaseInsensitiveContains(search) { return true }
-            // Only saved place names match, never coordinates.
-            guard searchesPlaces, let place = placeNames.savedName(for: mediaCatalog.metadata(for: url)) else {
-                return false
-            }
-            return place.localizedCaseInsensitiveContains(search)
+            return filenameOrPlaceMatches(url, search: search)
         }
         // Name and Modified without a group or metadata filter keep the immediate scan-based order.
         if mediaCatalogNeeded { return catalogOrdered(filtered) }

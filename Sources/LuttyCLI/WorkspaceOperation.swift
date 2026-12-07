@@ -27,6 +27,9 @@ struct WorkspaceOperation {
         if id == "style layers list" || id == "style custom list" {
             return try StyleLayerCommands.run(command, state: state)
         }
+        if id == "style suggest" {
+            return try await styleSuggest()
+        }
         if id == "mask status" {
             return try await MaskCommands.run(command, state: state)
         }
@@ -110,6 +113,12 @@ struct WorkspaceOperation {
             return try await changeMedia()
         case "media list":
             return (try await mediaList(), nil)
+        case "media search":
+            return try await mediaSearch()
+        case "media similar":
+            return try await mediaSimilar()
+        case "media index":
+            return try await mediaIndex()
         case "media mark":
             let name = try command.choice(args[0], from: MediaMark.allCases.map(\.rawValue), label: "mark")
             let files = try state.scope(command["scope"] ?? "current")

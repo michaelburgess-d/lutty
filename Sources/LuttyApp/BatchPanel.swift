@@ -305,6 +305,7 @@ struct BatchPanel: View {
     @ObservedObject private var clipboard = EditClipboard.shared
     @ObservedObject private var tutorials: GuidedTutorials
     @ObservedObject private var versions: MediaVersionsController
+    @ObservedObject private var semantic: SemanticSearchController
     @ObservedObject private var settings = LuttySettings.shared
     @ObservedObject private var session = BatchApplySessionStore.shared
     @StateObject private var audioMatch = BatchAudioMatchController()
@@ -314,6 +315,7 @@ struct BatchPanel: View {
         self.automation = workspace.automation
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
         _versions = ObservedObject(wrappedValue: workspace.versions)
+        _semantic = ObservedObject(wrappedValue: workspace.semantic)
     }
 
     // MARK: Section Header Details (`UX-096`)
@@ -478,6 +480,33 @@ struct BatchPanel: View {
         }
 
         // Primary selection row: Select Shown + Clear + Select… menu (A5-03).
+        if let anchor = semantic.similarAnchor {
+            HStack(spacing: LuttyTheme.rowSpacing) {
+                Image(systemName: "sparkles")
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .foregroundStyle(LuttyTheme.accent)
+                    .accessibilityHidden(true)
+                Text("Similar to \(anchor.lastPathComponent)")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                if semantic.isFinding {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("Finding similar media")
+                }
+                Button("Clear") {
+                    semantic.clearSimilar()
+                }
+                .buttonStyle(LuttyLinkButtonStyle())
+                .accessibilityIdentifier("lutty.batch.clearSimilar")
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("lutty.batch.similarNote")
+        }
+
         HStack(spacing: 6) {
             LuttyIconButton(
                 title: "Select Shown (\(shown))",

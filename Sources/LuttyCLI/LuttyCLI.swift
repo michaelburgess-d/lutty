@@ -391,6 +391,7 @@ struct LuttyCLI {
 
     private static let readOnlySnapshotCommands: Set<String> = [
         "media list",
+        "media index",
         "media moments analyze",
         "media moments list",
         "picture retouch list",
@@ -399,6 +400,7 @@ struct LuttyCLI {
         "text list",
         "style layers list",
         "style custom list",
+        "style suggest",
         "mask status",
         "mask export",
         "depth status",
@@ -445,6 +447,8 @@ struct LuttyCLI {
             return MediaVersionsCommands.isReadOnly(command)
         case "media places":
             return command["resolve"] == nil && command["clear"] == nil
+        case "media search", "media similar":
+            return command["select"] == nil
         case "picture retouch find-dust":
             return command["accept"] == nil
         case "picture stabilize":

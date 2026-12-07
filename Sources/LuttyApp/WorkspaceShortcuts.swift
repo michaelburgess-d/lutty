@@ -167,6 +167,10 @@ extension Workspace {
                 if page == .looks || hasPhotoStyles {
                     StyleTileHoverController.shared.cancel(in: self)
                 }
+                if semanticLoaded, semantic.similarAnchor != nil {
+                    semantic.clearSimilar()
+                    return true
+                }
             }
         }
         // Style brush `[` and `]` size stepping works on both stills and videos while painting,
@@ -487,6 +491,10 @@ extension Workspace {
                 showLayoutRegion(.inspector)
             }
             searchFocusRequest = SearchFocusRequest(target: target, serial: (searchFocusRequest?.serial ?? 0) + 1)
+        case .findSimilar:
+            if let selection {
+                semantic.findSimilar(to: selection)
+            }
         case .selectVisible:
             if page == .unify { unify.add(unifyVisibleMedia) } else { selectShown() }
         case .clearSelection:
@@ -735,6 +743,7 @@ extension Workspace {
         if page == .unify, !isCompositeActive, action.scope == .video { return "Only playback controls work on Unify" }
         return switch action {
         case .focusSearch: "Needs media in the library"
+        case .findSimilar: selection == nil ? "Needs selected media" : nil
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             "Needs selected media on the Media tab"
         case .markPick, .markReject, .clearMark:

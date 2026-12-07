@@ -243,6 +243,14 @@ enum CanonicalMediaThumbnailMenu {
         ) {
             workspace.openInComposite(url)
         }
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: "Find Similar",
+            symbol: "sparkles",
+            toolTip: "Show media visually similar to this item."
+        ) {
+            workspace.semantic.findSimilar(to: url)
+        }
 
         // 2. Selection
         LuttyNativeMenu.addSeparator(to: menu)

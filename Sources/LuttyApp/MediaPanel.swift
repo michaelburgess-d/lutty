@@ -34,7 +34,7 @@ enum MediaKind: String, CaseIterable {
 }
 enum MediaSort: String, CaseIterable {
     case name = "Name", modified = "Modified", captured = "Captured", duration = "Duration", size = "Size",
-         interest = "Score", burst = "Burst", moments = "Moments"
+         interest = "Score", burst = "Burst", moments = "Moments", relevance = "Relevance"
 
     static var score: MediaSort { .interest }
 }
@@ -51,6 +51,8 @@ struct MediaPanel: View {
     @ObservedObject private var versions: MediaVersionsController
     /// Automatic Moments (plan 54): cached signal lookup, analysis progress, and heat strips.
     @ObservedObject private var moments: MomentsController
+    /// Visual similarity search (plan 50 Stage 1): Find Similar via Apple Vision.
+    @ObservedObject private var semantic: SemanticSearchController
     /// Observed so Selection's Copy / Paste Edits buttons reflect pasteboard availability live (`UX-039`).
     @ObservedObject private var clipboard = EditClipboard.shared
     @FocusState private var searchFocused: Bool
@@ -62,6 +64,7 @@ struct MediaPanel: View {
         _cull = ObservedObject(wrappedValue: workspace.cull)
         _versions = ObservedObject(wrappedValue: workspace.versions)
         _moments = ObservedObject(wrappedValue: workspace.moments)
+        _semantic = ObservedObject(wrappedValue: workspace.semantic)
     }
 
     var body: some View {
@@ -184,6 +187,77 @@ struct MediaPanel: View {
                     workspace.searchFocusRequest = nil
                     DispatchQueue.main.async { searchFocused = true }
                 }
+            if semantic.isTextSearchAvailable,
+               semantic.isIndexing || !workspace.mediaSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                semanticIndexStatusCaption
+            }
+            HStack(spacing: LuttyTheme.rowSpacing) {
+                Button {
+                    if let selected = workspace.selection {
+                        semantic.findSimilar(to: selected)
+                    }
+                } label: {
+                    Label("Find Similar", systemImage: "sparkles")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: semantic.similarAnchor != nil))
+                .disabled(workspace.selection == nil)
+                .optionTooltip(
+                    "Find Similar",
+                    detail: "Show photos and clips visually similar to the selected item.",
+                    action: .findSimilar
+                )
+                .accessibilityLabel("Find similar media")
+                .accessibilityIdentifier("lutty.media.filter.findSimilar")
+
+                Spacer(minLength: 0)
+            }
+            if let anchor = semantic.similarAnchor {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.accent)
+                            .accessibilityHidden(true)
+                        Text("Similar to \(anchor.lastPathComponent)")
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        if semantic.isFinding {
+                            ProgressView()
+                                .controlSize(.small)
+                                .accessibilityLabel("Finding similar media")
+                        }
+                        Button {
+                            semantic.clearSimilar()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(LuttyTheme.captionFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                                .frame(width: 20, height: 20)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear similarity filter")
+                        .optionTooltip("Clear Similar", detail: "Clear visual similarity ranking and restore the previous sort order.")
+                        .accessibilityIdentifier("lutty.media.filter.clearSimilar")
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background {
+                        LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius)
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("lutty.media.filter.similarChip")
+
+                    Text("Visual similarity via Apple Vision")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+            }
             LuttySegments(
                 title: "Media kind",
                 selection: $workspace.mediaKind,
@@ -300,6 +374,30 @@ struct MediaPanel: View {
                         cull: cull,
                         flagFilter: workspace.mediaFilter.flag
                     )
+                } else if workspace.isHybridTextSearchActive {
+                    let search = workspace.mediaSearch
+                    let filenameMatches = folderMedia.filter { url in
+                        let source = semantic.hybridMatchSource(
+                            for: url,
+                            matchesFilename: workspace.filenameOrPlaceMatches(url, search: search)
+                        )
+                        return source == .filename || source == .both
+                    }
+                    let visualMatches = folderMedia.filter { url in
+                        let source = semantic.hybridMatchSource(
+                            for: url,
+                            matchesFilename: workspace.filenameOrPlaceMatches(url, search: search)
+                        )
+                        return source == .semantic
+                    }
+                    if !filenameMatches.isEmpty {
+                        hybridMatchSubheading("Filename matches (\(filenameMatches.count))")
+                        MediaTileGrid(workspace: workspace, cull: cull, versions: versions, urls: filenameMatches, shown: folderShown)
+                    }
+                    if !visualMatches.isEmpty {
+                        hybridMatchSubheading("Visual matches (\(visualMatches.count))")
+                        MediaTileGrid(workspace: workspace, cull: cull, versions: versions, urls: visualMatches, shown: folderShown)
+                    }
                 } else if let sections = workspace.mediaSections(folderMedia) {
                     ForEach(sections) { section in
                         MediaSectionHeader(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section,
@@ -489,6 +587,51 @@ struct MediaPanel: View {
         }
         .accessibilityIdentifier("lutty.media.selection")
         .accessibilityValue(workspace.selectionSummary)
+    }
+
+    /// Env-gated semantic index status caption shown only when `LUTTY_SEMANTIC_MODEL_DIR` is active
+    /// and either indexing is running or a search query is active.
+    private var semanticIndexStatusCaption: some View {
+        HStack(spacing: 5) {
+            switch semantic.indexState {
+            case .indexing(let done, let total):
+                ProgressView()
+                    .controlSize(.mini)
+                Text("Indexing \(done)/\(total)…")
+            case .ready:
+                Text("On-device index · \(semantic.indexedItemCount) \(semantic.indexedItemCount == 1 ? "item" : "items")")
+            case .failed(let message):
+                Text("Index unavailable · \(message)")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            case .idle:
+                if semantic.isSearchingText {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("On-device index · \(semantic.indexedItemCount) \(semantic.indexedItemCount == 1 ? "item" : "items")")
+                } else {
+                    Text("On-device index · \(semantic.indexedItemCount) \(semantic.indexedItemCount == 1 ? "item" : "items")")
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .font(LuttyTheme.captionFont)
+        .foregroundStyle(LuttyTheme.secondary)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Semantic index status")
+        .optionTooltip(
+            "On-Device Search Index",
+            detail: "Embeddings stay on this Mac. Manage in Settings › Models."
+        )
+        .accessibilityIdentifier("lutty.media.filter.semanticIndexStatus")
+    }
+
+    private func hybridMatchSubheading(_ title: String) -> some View {
+        Text(title)
+            .font(LuttyTheme.captionFont.weight(.semibold))
+            .foregroundStyle(LuttyTheme.secondary)
+            .padding(.top, 4)
+            .accessibilityAddTraits(.isHeader)
     }
 
     /// The example an `example` step highlights: the step's named sample, else the kind's preferred example.
@@ -689,7 +832,26 @@ private struct MediaTile: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if GradeEngine.isVideo(url) { MediaDurationBadge(catalog: workspace.mediaCatalog, url: url) }
+                    if GradeEngine.isVideo(url) {
+                        if workspace.semanticLoaded,
+                           let bestTime = workspace.semantic.bestTime(for: url),
+                           let formatted = SemanticSearchController.formatTimestamp(bestTime) {
+                            Text(formatted)
+                                .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .fixedSize()
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(LuttyTheme.accent.opacity(0.88),
+                                            in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                                .padding(3)
+                                .allowsHitTesting(false)
+                                .accessibilityLabel("Matched frame at \(formatted)")
+                        } else {
+                            MediaDurationBadge(catalog: workspace.mediaCatalog, url: url)
+                        }
+                    }
                 }
                 .overlay(alignment: .bottom) {
                     if cullActive, GradeEngine.isVideo(url),

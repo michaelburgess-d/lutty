@@ -720,3 +720,29 @@ import Testing
         #expect(empty.canPerformAppShortcut(action) == false)
     }
 }
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func findSimilarShortcutMirrorsFocusSearchAndMigratesSafely() throws {
+    let profile = ShortcutProfile()
+    let chord = ShortcutChord("f", [.command, .shift])
+    #expect(profile.validationProblems().isEmpty)
+    #expect(ShortcutAction.findSimilar.title == "Find Similar Media")
+    #expect(ShortcutAction.findSimilar.scope == ShortcutAction.focusSearch.scope)
+    #expect(ShortcutAction.findSimilar.group == ShortcutAction.focusSearch.group)
+    #expect(ShortcutAction.findSimilar.defaults == [chord])
+    #expect(chord.isValid && !chord.isReserved)
+    #expect(profile.conflicts(for: chord, assigning: .findSimilar).isEmpty)
+    #expect(profile.matching(chord, in: [.media]) == .findSimilar)
+
+    // Older saved profile that already bound ⇧⌘F keeps its custom mapping; findSimilar yields cleanly.
+    var legacy = ShortcutProfile()
+    legacy.set(chord, for: .quickExport)
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(legacy))
+    #expect(migrated.validationProblems().isEmpty)
+    #expect(migrated.bindings(for: .quickExport) == [chord])
+    #expect(migrated.bindings(for: .findSimilar).isEmpty)
+
+    let withoutSelection = ShortcutContext(page: "media", hasSelection: false, isVideo: false)
+    let withSelection = ShortcutContext(page: "media", hasSelection: true, isVideo: false)
+    #expect(withoutSelection.canPerformAppShortcut(.findSimilar) == false)
+    #expect(withSelection.canPerformAppShortcut(.findSimilar) == true)
+}
