@@ -12,17 +12,29 @@ struct GenerationReviewSheet: View {
     /// The name the model's tile shows. The model ID stays below it for the record.
     var modelName: String?
     let budget: GenerationBudget
+    var periodSpendUSD: Decimal = 0
     let submit: (GenerationQuote) -> Void
     @Environment(\.dismiss) private var dismiss
 
     private var tooExpensive: Bool {
         guard let upper = quote.upperBoundUSD else { return true }
-        return [budget.perJobUSD, budget.periodUSD].compactMap { $0 }.contains { upper > $0 }
+        if let perJob = budget.perJobUSD, upper > perJob { return true }
+        if let period = budget.periodUSD, periodSpendUSD + upper > period { return true }
+        return false
+    }
+
+    private var periodSpendText: String {
+        let days = budget.periodDays
+        let dayWord = days == 1 ? "day" : "days"
+        if let periodCap = budget.periodUSD {
+            return "\(generationMoney(periodSpendUSD)) spent of \(generationMoney(periodCap)) in last \(days) \(dayWord)"
+        }
+        return "\(generationMoney(periodSpendUSD)) spent in last \(days) \(dayWord)"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Review Generation Cost").font(.title3.weight(.semibold))
+            Text("Review Cloud Cost").font(.title3.weight(.semibold))
             LabeledContent("Model") {
                 VStack(alignment: .trailing, spacing: 1) {
                     Text(modelName ?? quote.request.modelID)
@@ -38,6 +50,11 @@ struct GenerationReviewSheet: View {
                 LabeledContent("Estimated cost", value: generationMoney(estimate))
             }
             LabeledContent("Maximum approved cost", value: quote.upperBoundUSD.map(generationMoney) ?? "Unavailable")
+            if let perJobCap = budget.perJobUSD {
+                LabeledContent("Per-job cap", value: generationMoney(perJobCap))
+            }
+            LabeledContent("Local period spend", value: periodSpendText)
+                .accessibilityIdentifier("lutty.generation.review.periodSpend")
             if let directory = quote.request.outputDirectory {
                 // The folder name first, then where it is with the home folder shortened, in full in the tooltip.
                 let destination = EditorLabels.outputDestination(directory)
@@ -253,6 +270,7 @@ struct GenerationBudgetSheet: View {
             TextField("Per job (USD)", text: $draft.perJob)
             TextField("Per period (USD)", text: $draft.period)
             Stepper("Rolling period  \(draft.days) days", value: $draft.days, in: 1...365)
+            LabeledContent("Spent (last \(model.budget.periodDays) days)", value: generationMoney(model.periodSpendUSD))
             if let usage = model.keyUsage, let limit = usage.limitUSD {
                 LabeledContent("OpenRouter key cap", value: generationMoney(limit))
             }

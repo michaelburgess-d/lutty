@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import LuttyCore
@@ -21,6 +22,7 @@ final class GenerationWorkspace: ObservableObject {
     @Published private(set) var credentialSource: CredentialSource
     @Published private(set) var keyUsage: GenerationKeyUsage?
     @Published private(set) var budget = GenerationBudget()
+    @Published private(set) var periodSpendUSD: Decimal = 0
     @Published private(set) var waiting: Set<UUID> = []
     @Published private(set) var working = false
     @Published var message: String?
@@ -40,12 +42,18 @@ final class GenerationWorkspace: ObservableObject {
     /// Notifies `Workspace` whenever `activePreviewJob` changes so `WorkspaceStage` updates without observing all of
     /// `GenerationWorkspace`.
     var onPreviewJobChanged: ((GenerationJob?) -> Void)?
+    /// Opens Cloud AI in the workspace when an Activity row asks to preview a job.
+    var onOpenCloudAIPage: (() -> Void)?
+    /// Imports generated output files into Media and switches to Media when an Activity row asks to show them.
+    var onShowFilesInMedia: (([URL]) -> Void)?
 
     private let jobMonitor: BackgroundJobs
     private let defaults: UserDefaults
     private var service: GenerationService?
+    private var serviceLoadedCredentials = false
     private var preparingGopass = false
     private var checkingGopass: GenerationService?
+    private var dismissedActivityJobIDs: Set<UUID> = []
     private let teardownBag = KeyedTaskBag()
     private var reviewTask: Task<Void, Never>? {
         didSet { teardownBag.track("review", task: reviewTask) }
@@ -104,8 +112,8 @@ final class GenerationWorkspace: ObservableObject {
     }
 
     private let drafts: [GenerationKind: GenerationDraft]
-    private let cleanupImage = GenerationDraft(.image, cleanup: true)
-    private let cleanupVideo = GenerationDraft(.video, cleanup: true)
+    private let cleanupImage: GenerationDraft
+    private let cleanupVideo: GenerationDraft
     private weak var reviewingDraft: GenerationDraft?
     private var focusedRequest = 0
     private var openedCleanupRequest = 0
@@ -115,12 +123,20 @@ final class GenerationWorkspace: ObservableObject {
         self.jobMonitor = jobMonitor
         self.defaults = defaults
         let usesSharedSettings = defaults === UserDefaults.standard
+        let defaultStripMetadata = usesSharedSettings
+            ? LuttySettings.shared.stripGenerationReferenceMetadata
+            : true
         credentialSource = usesSharedSettings
             ? LuttySettings.shared.openRouterCredentialSource
             : (defaults.string(forKey: CredentialSource.preference)
                 .flatMap(CredentialSource.init(rawValue:)) ?? .disconnected)
         shelves = GenerationShelfChoices(defaults: defaults)
-        let drafts: [GenerationKind: GenerationDraft] = [.image: GenerationDraft(.image), .video: GenerationDraft(.video)]
+        let drafts: [GenerationKind: GenerationDraft] = [
+            .image: GenerationDraft(.image, stripMetadata: defaultStripMetadata),
+            .video: GenerationDraft(.video, stripMetadata: defaultStripMetadata),
+        ]
+        cleanupImage = GenerationDraft(.image, cleanup: true, stripMetadata: defaultStripMetadata)
+        cleanupVideo = GenerationDraft(.video, cleanup: true, stripMetadata: defaultStripMetadata)
         // An earlier version saved SVG here. It opens Image and is overwritten the next time the output changes.
         let mode = usesSharedSettings
             ? LuttySettings.shared.generationDefaultMode
@@ -145,6 +161,23 @@ final class GenerationWorkspace: ObservableObject {
                         let normalized = Self.composerKind(next)
                         guard self.mode != normalized else { return }
                         self.selectMode(normalized, persist: false)
+                    }
+                }
+                .store(in: &settingsObservers)
+            LuttySettings.shared.$stripGenerationReferenceMetadata.dropFirst().removeDuplicates()
+                .sink { [weak self] next in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        for draft in self.allDrafts {
+                            draft.stripMetadata = next
+                        }
+                    }
+                }
+                .store(in: &settingsObservers)
+            LuttySettings.shared.$cloudAIEnabled.dropFirst().removeDuplicates()
+                .sink { [weak self] enabled in
+                    MainActor.assumeIsolated {
+                        self?.handleCloudAIEnabledChanged(enabled)
                     }
                 }
                 .store(in: &settingsObservers)
@@ -216,7 +249,42 @@ final class GenerationWorkspace: ObservableObject {
     var canReview: Bool { canReview(activeDraft) }
 
     func canReview(_ draft: GenerationDraft) -> Bool {
-        hasCredential && !working && draft.request(outputDirectory: nil) != nil
+        LuttySettings.shared.cloudAIEnabled && hasCredential && !working && draft.request(outputDirectory: nil) != nil
+    }
+
+    private func enableCloudAIIfNeeded() {
+        if defaults === UserDefaults.standard && !LuttySettings.shared.cloudAIEnabled {
+            LuttySettings.shared.cloudAIEnabled = true
+        }
+    }
+
+    private func handleCloudAIEnabledChanged(_ enabled: Bool) {
+        if !enabled {
+            reviewTask?.cancel()
+            submission?.cancel()
+            teardownBag.cancel("keyUsage")
+            for id in Array(pending.keys) { stopWaiting(id) }
+            quote = nil
+            reviewingDraft = nil
+            return
+        }
+        if credentialSource == .gopass && (!serviceLoadedCredentials || !hasCredential) {
+            if !serviceLoadedCredentials {
+                installService(nil, hasKey: false)
+            }
+            teardownBag.replace("enableReconnect", task: Task { [weak self] in
+                await self?.open()
+            })
+        } else if service == nil {
+            teardownBag.replace("enableReconnect", task: Task { [weak self] in
+                await self?.open()
+            })
+        } else if hasCredential {
+            teardownBag.replace("keyUsage", task: Task { [weak self] in
+                await self?.refreshKeyUsage()
+            })
+        }
+        catalogRevision += 1
     }
 
     /// Makes a draft the one Review Cost and the shortcuts act on. Leaving a draft cancels a cost review still
@@ -307,15 +375,29 @@ final class GenerationWorkspace: ObservableObject {
     }
 
     func open() async {
+        let enabled = LuttySettings.shared.cloudAIEnabled
         if let service {
-            if credentialSource == .gopass, !hasCredential {
-                _ = await checkGopass(for: service)
+            if enabled && credentialSource == .gopass && (!serviceLoadedCredentials || !hasCredential) {
+                if !serviceLoadedCredentials {
+                    installService(nil, hasKey: false)
+                    _ = await openGopass()
+                } else {
+                    _ = await checkGopass(for: service)
+                }
             }
             return
         }
         let source = credentialSource
         if source == .gopass {
-            _ = await openGopass()
+            if enabled {
+                _ = await openGopass()
+                return
+            }
+            // Zero-egress local-only SQLite open so prior local outputs and local budget snapshot still display.
+            if let localOnly = try? await Task.detached(operation: { try GenerationService(apiKey: nil) }).value,
+               !Task.isCancelled, service == nil, credentialSource == source {
+                installService(localOnly, hasKey: false, loadedCredentials: false)
+            }
             return
         }
         do {
@@ -324,15 +406,15 @@ final class GenerationWorkspace: ObservableObject {
                 return (try GenerationService(apiKey: key), key != nil)
             }.value
             guard !Task.isCancelled, service == nil, credentialSource == source else { return }
-            installService(newService, hasKey: hasKey)
-            if hasKey {
+            installService(newService, hasKey: hasKey, loadedCredentials: true)
+            if hasKey && LuttySettings.shared.cloudAIEnabled {
                 teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
             }
         } catch {
             guard service == nil, credentialSource == source else { return }
             if let anonymous = try? await Task.detached(operation: { try GenerationService(apiKey: nil) }).value,
                service == nil, credentialSource == source {
-                installService(anonymous, hasKey: false)
+                installService(anonymous, hasKey: false, loadedCredentials: false)
             }
             if credentialSource == source { report(error) }
         }
@@ -354,7 +436,7 @@ final class GenerationWorkspace: ObservableObject {
                 try GenerationService(apiKey: nil, loadAPIKey: { try await GopassCredential.read() })
             }.value
             guard !Task.isCancelled, credentialSource == .gopass, service == nil else { return false }
-            installService(newService, hasKey: false)
+            installService(newService, hasKey: false, loadedCredentials: true)
             return await checkGopass(for: newService)
         } catch {
             if credentialSource == .gopass { report(error) }
@@ -373,7 +455,10 @@ final class GenerationWorkspace: ObservableObject {
             guard !Task.isCancelled, service === generation else { return false }
             hasCredential = true
             message = nil
-            teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
+            enableCloudAIIfNeeded()
+            if LuttySettings.shared.cloudAIEnabled {
+                teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
+            }
             return true
         } catch {
             if service === generation { report(error) }
@@ -388,8 +473,11 @@ final class GenerationWorkspace: ObservableObject {
                 return try GenerationService(apiKey: key)
             }.value
             selectCredentialSource(.keychain)
-            installService(newService, hasKey: true)
-            teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
+            installService(newService, hasKey: true, loadedCredentials: true)
+            enableCloudAIIfNeeded()
+            if LuttySettings.shared.cloudAIEnabled {
+                teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
+            }
             return true
         } catch {
             report(error)
@@ -407,9 +495,12 @@ final class GenerationWorkspace: ObservableObject {
                 return service
             }.value
             selectCredentialSource(key == nil ? .disconnected : .keychain)
-            installService(newService, hasKey: key != nil)
+            installService(newService, hasKey: key != nil, loadedCredentials: true)
             if key != nil {
-                teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
+                enableCloudAIIfNeeded()
+                if LuttySettings.shared.cloudAIEnabled {
+                    teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
+                }
             }
             return true
         } catch {
@@ -429,17 +520,18 @@ final class GenerationWorkspace: ObservableObject {
         }
     }
 
-    private func installService(_ newService: GenerationService?, hasKey: Bool) {
+    private func installService(_ newService: GenerationService?, hasKey: Bool, loadedCredentials: Bool = false) {
         reviewTask?.cancel()
         submission?.cancel()
         teardownBag.cancel("keyUsage")
         teardownBag.cancel("serviceRefresh")
-        for id in pending.keys { stopWaiting(id) }
+        for id in Array(pending.keys) { stopWaiting(id) }
         pending.removeAll()
         waiting.removeAll()
         quote = nil
         reviewingDraft = nil
         service = newService
+        serviceLoadedCredentials = newService != nil && loadedCredentials
         hasCredential = hasKey
         keyUsage = nil
         message = nil
@@ -453,8 +545,9 @@ final class GenerationWorkspace: ObservableObject {
     }
 
     func loadModels(for draft: GenerationDraft, refresh: Bool = false) async {
+        guard LuttySettings.shared.cloudAIEnabled else { return }
         if service == nil { await open() }
-        guard let service, !Task.isCancelled else { return }
+        guard LuttySettings.shared.cloudAIEnabled, let service, !Task.isCancelled else { return }
         do {
             try await draft.loadModels(using: service, refresh: refresh) { catalog in
                 displayedModels(for: draft, catalog: catalog)
@@ -463,10 +556,11 @@ final class GenerationWorkspace: ObservableObject {
         catch { if self.service === service, !Task.isCancelled { report(error) } }
     }
 
-    /// Lists every group's catalog for Settings ▸ AI, one after another.
+    /// Lists every group's catalog for Settings ▸ Cloud AI, one after another.
     func loadShelfCatalogs(refresh: Bool = false) async {
+        guard LuttySettings.shared.cloudAIEnabled else { return }
         for draft in allDrafts {
-            guard !Task.isCancelled else { return }
+            guard LuttySettings.shared.cloudAIEnabled, !Task.isCancelled else { return }
             await loadModels(for: draft, refresh: refresh)
         }
     }
@@ -529,12 +623,12 @@ final class GenerationWorkspace: ObservableObject {
     }
 
     func loadDetails(for draft: GenerationDraft) async {
-        guard let service else { return }
+        guard LuttySettings.shared.cloudAIEnabled, let service else { return }
         do { try await draft.loadDetails(using: service) }
         catch { if self.service === service, !Task.isCancelled { report(error) } }
     }
 
-    /// Adds references to the composer. Clean Up takes its one source from Media, so references added while it is
+    /// Adds references to the composer. Cloud Edit takes its one source from Media, so references added while it is
     /// shown go to the composer's current output, which then becomes the visible task.
     func addReferences(_ files: [URL]) { addReferences(files, to: activeDraft.cleanup ? draft(mode) : activeDraft) }
 
@@ -548,6 +642,7 @@ final class GenerationWorkspace: ObservableObject {
     }
 
     func review(folder: URL?, draft: GenerationDraft? = nil) {
+        guard LuttySettings.shared.cloudAIEnabled else { return }
         let draft = draft ?? activeDraft
         let output = folder?.appending(path: "generated") ?? service?.defaultOutputDirectory
         guard let service, canReview(draft), let candidate = draft.request(outputDirectory: output) else { return }
@@ -555,7 +650,7 @@ final class GenerationWorkspace: ObservableObject {
         working = true
         message = nil
         reviewingDraft = draft
-        let background = jobMonitor.start("Get generation estimate", kind: .generation)
+        let background = jobMonitor.start("Get generation estimate", kind: .generation, sourceDestination: .generation)
         let monitor = jobMonitor
         let task = Task { [weak self] in
             defer {
@@ -568,6 +663,7 @@ final class GenerationWorkspace: ObservableObject {
                 let reviewed = try await service.plan(candidate)
                 try Task.checkCancellation()
                 if let self, self.service === service, candidate == draft.request(outputDirectory: output) {
+                    await self.refreshBudget()
                     self.quote = reviewed
                 }
                 monitor.finish(background)
@@ -583,12 +679,14 @@ final class GenerationWorkspace: ObservableObject {
     }
 
     func submit(_ reviewed: GenerationQuote) {
-        guard let service, let approved = reviewed.upperBoundUSD, !working else { return }
+        guard LuttySettings.shared.cloudAIEnabled, let service, let approved = reviewed.upperBoundUSD, !working else { return }
         working = true
         quote = nil
         message = nil
-        let background = jobMonitor.start("Generate \(reviewed.request.kind.rawValue)", kind: .generation,
-                                          detail: "Submitting to OpenRouter")
+        let title = "Generate \(reviewed.request.kind.rawValue)"
+        let shortModel = reviewed.request.modelID.split(separator: "/").last.map(String.init) ?? reviewed.request.modelID
+        let background = jobMonitor.start(title, kind: .generation, detail: "Submitting to OpenRouter",
+                                          scope: shortModel, sourceDestination: .generation)
         let monitor = jobMonitor
         let task = Task { [weak self] in
             defer {
@@ -618,9 +716,26 @@ final class GenerationWorkspace: ObservableObject {
                 }
             } catch {
                 let cancelled = Task.isCancelled || error is CancellationError
-                monitor.finish(background, state: cancelled ? .paused : .failed,
-                               detail: cancelled ? "Check AI Generation for any submitted job." : error.localizedDescription)
-                if !cancelled { self?.report(error) }
+                if cancelled {
+                    if let self {
+                        self.pauseMonitorJob(
+                            background,
+                            title: title,
+                            scope: shortModel,
+                            detail: "Check Cloud AI for any submitted job.",
+                            resumable: false,
+                            attachment: nil,
+                            actions: nil,
+                            onResume: nil
+                        )
+                    } else {
+                        monitor.markPaused(background, reason: .userPaused,
+                                           detail: "Check Cloud AI for any submitted job.", resumable: false)
+                    }
+                } else {
+                    monitor.finish(background, state: .failed, detail: error.localizedDescription)
+                    self?.report(error)
+                }
                 await self?.refreshJobs()
             }
         }
@@ -635,11 +750,53 @@ final class GenerationWorkspace: ObservableObject {
             if self.service === service {
                 jobs = loaded
                 if let selected = selectedJobID, !loaded.contains(where: { $0.id == selected }) { selectedJobID = nil }
-                jobMonitor.keepRecent(loaded.prefix(24).map { job in
+                var recentEntries: [BackgroundJob] = []
+                var actionsByID: [UUID: ActivityRowActions] = [:]
+                var resumableJobs: [(id: UUID, isReady: Bool)] = []
+                for job in loaded.prefix(24) {
+                    let keepVisible = waiting.contains(job.id)
+                        || job.state == .ready
+                        || job.state == .unresolved
+                        || !dismissedActivityJobIDs.contains(job.id)
+                    guard keepVisible else { continue }
                     let (state, detail) = monitorState(for: job)
-                    return BackgroundJob(id: job.id, title: "Generate \(job.kind.rawValue)", kind: .generation,
-                                         state: state, detail: detail, recentAt: job.createdAt)
-                })
+                    let isPaused = state == .paused
+                    let attachment = activityAttachment(for: job)
+                    let actions = activityActions(for: job)
+                    let outputURL = job.state == .completed ? Self.preferredOutputURL(for: job) : nil
+                    recentEntries.append(BackgroundJob(
+                        id: job.id,
+                        title: "Generate \(job.kind.rawValue)",
+                        kind: .generation,
+                        state: state,
+                        detail: detail,
+                        recentAt: job.createdAt,
+                        outputURL: outputURL,
+                        pauseReason: isPaused ? .userPaused : nil,
+                        scope: job.shortModel,
+                        resumable: isPaused,
+                        sourceDestination: .generation,
+                        attachment: attachment
+                    ))
+                    actionsByID[job.id] = actions
+                    if isPaused && !waiting.contains(job.id) {
+                        resumableJobs.append((job.id, job.state == .ready))
+                    }
+                }
+                jobMonitor.keepRecent(recentEntries, actionsByID: actionsByID)
+                for item in resumableJobs {
+                    let jobID = item.id
+                    let isReady = item.isReady
+                    let resumeAction: () -> Void = { [weak self] in
+                        if isReady {
+                            self?.download(jobID)
+                        } else {
+                            self?.startWaiting(jobID)
+                        }
+                    }
+                    jobMonitor.setPauseResumeHandlers(jobID, resume: resumeAction, runNow: resumeAction)
+                }
+                await refreshBudget()
             }
         } catch { report(error) }
     }
@@ -647,8 +804,11 @@ final class GenerationWorkspace: ObservableObject {
     func refreshBudget() async {
         guard let service else { return }
         do {
-            let loaded = try await service.budget()
-            if self.service === service { budget = loaded }
+            let snapshot = try await service.budgetSnapshot()
+            if self.service === service {
+                budget = snapshot.budget
+                periodSpendUSD = snapshot.periodSpendUSD
+            }
         } catch {
             if self.service === service { report(error) }
         }
@@ -667,7 +827,7 @@ final class GenerationWorkspace: ObservableObject {
     }
 
     func refreshKeyUsage() async {
-        guard let service, hasCredential else { return }
+        guard LuttySettings.shared.cloudAIEnabled, let service, hasCredential else { return }
         do {
             let usage = try await service.keyUsage()
             if self.service === service { keyUsage = usage }
@@ -675,6 +835,10 @@ final class GenerationWorkspace: ObservableObject {
     }
 
     func startWaiting(_ id: UUID) {
+        guard LuttySettings.shared.cloudAIEnabled else {
+            message = "Enable Cloud AI in Settings › Cloud AI to check remote jobs."
+            return
+        }
         let monitor = jobMonitor
         performJobAction(id, detail: "Waiting for OpenRouter", stopLabel: "Stop Monitoring") { [weak self] service in
             let job = try await service.wait(id)
@@ -692,12 +856,15 @@ final class GenerationWorkspace: ObservableObject {
 
     func stopWaiting(_ id: UUID) {
         if let task = pending[id] {
-            jobMonitor.markCancelRequested(id)
             task.cancel()
         }
     }
 
     func download(_ id: UUID) {
+        guard LuttySettings.shared.cloudAIEnabled else {
+            message = "Enable Cloud AI in Settings › Cloud AI to download results."
+            return
+        }
         performJobAction(id, detail: "Downloading result", stopLabel: "Stop Download") { service in
             try await service.download(id)
         }
@@ -705,12 +872,22 @@ final class GenerationWorkspace: ObservableObject {
 
     private func performJobAction(_ id: UUID, detail: String, stopLabel: String,
                                   action: @escaping @MainActor (GenerationService) async throws -> GenerationJob) {
-        guard let service, pending[id] == nil else { return }
-        let title = jobs.first(where: { $0.id == id }).map { "Generate \($0.kind.rawValue)" } ?? "Generated media"
+        guard LuttySettings.shared.cloudAIEnabled, let service, pending[id] == nil else { return }
+        dismissedActivityJobIDs.remove(id)
+        let knownJob = jobs.first(where: { $0.id == id })
+        let title = knownJob.map { "Generate \($0.kind.rawValue)" } ?? "Generated media"
+        let scope = knownJob?.shortModel
+        let initialAttachment = knownJob.map(activityAttachment(for:))
+        let initialActions = knownJob.map(activityActions(for:))
         waiting.insert(id)
         jobMonitor.queue([BackgroundJob(id: id, title: title, kind: .generation, detail: detail,
-                                        cancellationLabel: stopLabel)]) { [weak self] id in
+                                        cancellationLabel: stopLabel, scope: scope, resumable: true,
+                                        sourceDestination: .generation, attachment: initialAttachment)]) { [weak self] id in
             self?.stopWaiting(id)
+        }
+        jobMonitor.setPauseResumeHandlers(id, pause: { [weak self] in self?.stopWaiting(id) })
+        if let initialActions {
+            jobMonitor.setActivityActions(id, initialActions)
         }
         let monitor = jobMonitor
         pending[id] = Task { [weak self] in
@@ -731,14 +908,36 @@ final class GenerationWorkspace: ObservableObject {
             catch {
                 let cancelled = Task.isCancelled || error is CancellationError
                 if let self {
+                    let currentJob = self.jobs.first(where: { $0.id == id })
+                    let attachment = currentJob.map(self.activityAttachment(for:)) ?? initialAttachment
+                    let actions = currentJob.map(self.activityActions(for:)) ?? initialActions
                     if self.service === service || self.pending[id] == nil {
-                        monitor.finish(id, state: cancelled ? .paused : .failed,
-                                       detail: cancelled ? "Resume in AI Generation." : error.localizedDescription)
+                        if cancelled {
+                            let isReady = currentJob?.state == .ready
+                            self.pauseMonitorJob(
+                                id,
+                                title: title,
+                                scope: currentJob?.shortModel ?? scope,
+                                detail: isReady ? "Result ready to download." : "Resume monitoring in Cloud AI.",
+                                resumable: true,
+                                attachment: attachment,
+                                actions: actions,
+                                onResume: { [weak self] in
+                                    if isReady { self?.download(id) } else { self?.startWaiting(id) }
+                                }
+                            )
+                        } else {
+                            monitor.finish(id, state: .failed, detail: error.localizedDescription,
+                                           attachment: attachment, actions: actions)
+                        }
                     }
                     if !cancelled, self.service === service { self.report(error) }
+                } else if cancelled {
+                    monitor.markPaused(id, reason: .userPaused, detail: "Resume monitoring in Cloud AI.",
+                                       resumable: true, attachment: initialAttachment)
                 } else {
-                    monitor.finish(id, state: cancelled ? .paused : .failed,
-                                   detail: cancelled ? "Resume in AI Generation." : error.localizedDescription)
+                    monitor.finish(id, state: .failed, detail: error.localizedDescription,
+                                   attachment: initialAttachment, actions: initialActions)
                 }
             }
             await self?.refreshJobs()
@@ -748,9 +947,158 @@ final class GenerationWorkspace: ObservableObject {
         }
     }
 
+    private func pauseMonitorJob(
+        _ id: UUID,
+        title: String,
+        scope: String?,
+        detail: String,
+        resumable: Bool,
+        attachment: ActivityAttachment?,
+        actions: ActivityRowActions?,
+        onResume: (() -> Void)?
+    ) {
+        if jobMonitor.entries.first(where: { $0.id == id })?.state == .cancelling {
+            let paused = BackgroundJob(
+                id: id,
+                title: title,
+                kind: .generation,
+                state: .paused,
+                detail: detail,
+                recentAt: .now,
+                outputURL: nil,
+                pauseReason: .userPaused,
+                scope: scope,
+                resumable: resumable,
+                sourceDestination: .generation,
+                attachment: attachment
+            )
+            jobMonitor.queue([paused]) { _ in }
+        }
+        jobMonitor.markPaused(
+            id,
+            reason: .userPaused,
+            detail: detail,
+            resumable: resumable,
+            attachment: attachment,
+            onResume: onResume
+        )
+        if let actions {
+            jobMonitor.setActivityActions(id, actions)
+        }
+    }
+
     private func finishMonitoring(_ job: GenerationJob) {
-        let (state, detail) = monitorState(for: job)
-        jobMonitor.finish(job.id, state: state, detail: detail)
+        let attachment = activityAttachment(for: job)
+        let actions = activityActions(for: job)
+        switch job.state {
+        case .completed:
+            jobMonitor.finish(
+                job.id,
+                state: .completed,
+                detail: job.message,
+                outputURL: Self.preferredOutputURL(for: job),
+                attachment: attachment,
+                actions: actions
+            )
+        case .cancelled:
+            jobMonitor.finish(
+                job.id,
+                state: .cancelled,
+                detail: job.message,
+                attachment: attachment,
+                actions: actions
+            )
+        case .failed, .expired, .unresolved:
+            jobMonitor.finish(
+                job.id,
+                state: .failed,
+                detail: job.message,
+                attachment: attachment,
+                actions: actions
+            )
+        case .submitting, .pending, .running:
+            let jobID = job.id
+            pauseMonitorJob(
+                job.id,
+                title: "Generate \(job.kind.rawValue)",
+                scope: job.shortModel,
+                detail: "Resume monitoring in Cloud AI.",
+                resumable: true,
+                attachment: attachment,
+                actions: actions,
+                onResume: { [weak self] in self?.startWaiting(jobID) }
+            )
+        case .ready:
+            let jobID = job.id
+            pauseMonitorJob(
+                job.id,
+                title: "Generate \(job.kind.rawValue)",
+                scope: job.shortModel,
+                detail: "Result ready to download.",
+                resumable: true,
+                attachment: attachment,
+                actions: actions,
+                onResume: { [weak self] in self?.download(jobID) }
+            )
+        }
+    }
+
+    private static func preferredOutputURL(for job: GenerationJob) -> URL? {
+        job.resultFiles.first { FileManager.default.fileExists(atPath: $0.path) } ?? job.resultFiles.first
+    }
+
+    func activityAttachment(for job: GenerationJob) -> ActivityAttachment {
+        let costLabel: String? = if let actual = job.actualUSD {
+            generationMoney(actual)
+        } else if job.reservedUSD > 0 {
+            "~\(generationMoney(job.reservedUSD))"
+        } else {
+            nil
+        }
+        return ActivityAttachment(
+            costLabel: costLabel,
+            resultCount: job.resultFiles.count,
+            isReadyDownload: job.state == .ready,
+            isUnresolvedCharge: job.state == .unresolved,
+            secondaryURLs: Array(job.resultFiles.dropFirst())
+        )
+    }
+
+    func activityActions(for job: GenerationJob) -> ActivityRowActions {
+        let existing = job.resultFiles.filter { FileManager.default.fileExists(atPath: $0.path) }
+        let media = existing.filter(MediaFiles.isMedia)
+        let fallbackFolder: URL? = existing.isEmpty
+            ? (job.resultFiles.first?.deletingLastPathComponent()).flatMap {
+                FileManager.default.fileExists(atPath: $0.path) ? $0 : nil
+            }
+            : nil
+        let jobID = job.id
+        return ActivityRowActions(
+            onReveal: (!existing.isEmpty || fallbackFolder != nil) ? {
+                if !existing.isEmpty {
+                    NSWorkspace.shared.activateFileViewerSelecting(existing)
+                } else if let fallbackFolder {
+                    NSWorkspace.shared.activateFileViewerSelecting([fallbackFolder])
+                }
+            } : nil,
+            onDownload: job.state == .ready ? { [weak self] in
+                self?.download(jobID)
+            } : nil,
+            onPreview: { [weak self] in
+                guard let self else { return }
+                self.selectJobForPreview(jobID)
+                self.onOpenCloudAIPage?()
+            },
+            onShowInMedia: (job.state == .completed && !media.isEmpty) ? { [weak self] in
+                self?.clearJobPreview()
+                self?.onShowFilesInMedia?(media)
+            } : nil,
+            onDismiss: { [weak self] in
+                guard let self else { return }
+                self.dismissedActivityJobIDs.insert(jobID)
+                if self.selectedJobID == jobID { self.selectedJobID = nil }
+            }
+        )
     }
 
     private func monitorState(for job: GenerationJob) -> (BackgroundJob.State, String?) {
@@ -758,7 +1106,7 @@ final class GenerationWorkspace: ObservableObject {
         case .completed: (.completed, job.message)
         case .cancelled: (.cancelled, job.message)
         case .failed, .expired, .unresolved: (.failed, job.message)
-        case .submitting, .pending, .running: (.paused, "Resume monitoring in AI Generation.")
+        case .submitting, .pending, .running: (.paused, "Resume monitoring in Cloud AI.")
         case .ready: (.paused, "Result ready to download.")
         }
     }

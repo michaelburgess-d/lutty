@@ -262,6 +262,11 @@ final class MediaCatalog: ObservableObject {
 
     func metadata(for url: URL) -> MediaMetadata? { entries[url] }
 
+    var isReading: Bool {
+        if case .reading = phase { return true }
+        return false
+    }
+
     func sortDirection(for sort: MediaSort) -> MediaGrouping.SortDirection {
         sortDirectionOverrides[sort] ?? MediaGrouping.defaultDirection(for: sort.order)
     }

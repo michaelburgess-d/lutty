@@ -19,7 +19,7 @@ enum GenerationShelf: String, CaseIterable, Identifiable {
         switch self {
         case .video: "Video"
         case .image: "Image"
-        case .cleanup: "Clean Up"
+        case .cleanup: "Cloud Edit"
         }
     }
 
@@ -27,7 +27,7 @@ enum GenerationShelf: String, CaseIterable, Identifiable {
         switch self {
         case .video: GenerationKind.video.symbol
         case .image: GenerationKind.image.symbol
-        case .cleanup: "sparkles"
+        case .cleanup: "cloud"
         }
     }
 
@@ -35,7 +35,7 @@ enum GenerationShelf: String, CaseIterable, Identifiable {
         switch self {
         case .video: "Models offered when the output is Video."
         case .image: "Models offered when the output is Image."
-        case .cleanup: "Editing models. Photo and Current Frame use image editors; Full Clip uses video editors. "
+        case .cleanup: "Cloud Edit models. Photo and Current Frame use image editors; Full Clip uses video editors. "
             + "Each target shows the chosen models it can use."
         }
     }
@@ -109,22 +109,39 @@ enum GenerationShelfLayout {
     }
 }
 
-/// The active draft's shown models as a two-column grid that fits the inspector at its narrowest.
+/// The active draft's shown models as a two-column grid paired with nested model options (`generation.models` + `generation.options`).
 struct GenerationModelShelfGrid: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
     @ObservedObject var draft: GenerationDraft
-    /// Opens Settings ▸ AI.
+    @ObservedObject private var settings = LuttySettings.shared
+    /// Opens Settings ▸ Cloud AI.
     var chooseModels: (() -> Void)?
+
+    private struct ShelfLoadKey: Hashable {
+        let revision: Int
+        let enabled: Bool
+    }
+
+    private func sectionDetail(shown: [GenerationModel]) -> String? {
+        if let selectedName = draft.details?.tileText.title
+            ?? shown.first(where: { $0.id == draft.selectedModelID })?.tileText.title {
+            return draft.hasCustomOptions ? "\(selectedName) · Adjusted" : selectedName
+        }
+        return draft.loading ? "Loading…" : nil
+    }
 
     var body: some View {
         let shown = model.displayedModels(for: draft)
-        LuttyDisclosure(draft.cleanup ? "Editing Model" : "\(draft.kind.title) Model", id: "generation.models") {
-            if draft.loading && shown.isEmpty {
-                // The catalog is public, so it loads with or without a key; say what the spinner is doing.
+        LuttyDisclosure("Model & Options", id: "generation.models", detail: sectionDetail(shown: shown)) {
+            if !settings.cloudAIEnabled {
+                Text("Enable Cloud AI in Settings › Cloud AI to list OpenRouter models.")
+                    .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if draft.loading && shown.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Listing \(draft.cleanup ? "editing" : draft.kind.title) models…")
+                    Text("Listing \(draft.cleanup ? "Cloud Edit" : draft.kind.title) models…")
                         .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 }
                 .accessibilityElement(children: .combine)
@@ -138,7 +155,12 @@ struct GenerationModelShelfGrid: View {
                     ForEach(shown) { tile($0) }
                 }
                 .accessibilityElement(children: .contain)
-                .accessibilityLabel("\(draft.cleanup ? "Editing" : draft.kind.title) models")
+                .accessibilityLabel("\(draft.cleanup ? "Cloud Edit" : draft.kind.title) models")
+            }
+            if GenerationModelOptions.available(for: draft) {
+                LuttyDivider()
+                GenerationModelOptions(draft: draft)
+                    .id(ObjectIdentifier(draft))
             }
         }
         .accessory {
@@ -148,18 +170,22 @@ struct GenerationModelShelfGrid: View {
                                 action: chooseModels)
             }
             LuttyIconButton(title: "Refresh Models", systemImage: "arrow.clockwise",
-                            detail: "Reload the OpenRouter model list for this shelf.") {
+                            detail: settings.cloudAIEnabled
+                                ? "Reload the OpenRouter model list for this shelf."
+                                : "Enable Cloud AI in Settings › Cloud AI before loading models.") {
                 Task { await model.loadModels(for: draft, refresh: true) }
             }
-            .disabled(draft.loading)
+            .disabled(draft.loading || !settings.cloudAIEnabled)
         }
-        .task(id: model.catalogRevision) { if !workspace.isCaptureSession { await model.loadModels(for: draft) } }
+        .task(id: ShelfLoadKey(revision: model.catalogRevision, enabled: settings.cloudAIEnabled)) {
+            if !workspace.isCaptureSession && settings.cloudAIEnabled {
+                await model.loadModels(for: draft)
+            }
+        }
     }
 
     static func emptyMessage(for draft: GenerationDraft) -> String {
-        // OpenRouter lists models without a key, so an empty list after loading means the list could not be read
-        // or holds nothing for this output, not that a key is missing.
-        if draft.cleanup { return "No compatible editing model is listed. Refresh Models to try again." }
+        if draft.cleanup { return "No compatible Cloud Edit model is listed. Refresh Models to try again." }
         return "No \(draft.kind.title) models are listed. Check the connection, then Refresh Models."
     }
 
@@ -215,7 +241,13 @@ struct GenerationModelSettingsGroups: View {
     let search: String
     /// False in capture sessions, which never reach the network.
     let loadsModels: Bool
+    @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var model = Model()
+
+    private struct CatalogLoadKey: Hashable {
+        let revision: Int
+        let enabled: Bool
+    }
 
     /// Groups closed during the current search. A search opens each group with a match until the person closes it.
     @MainActor
@@ -237,8 +269,8 @@ struct GenerationModelSettingsGroups: View {
                                          expanded: searchExpansion(.cleanup))
         }
         .onChange(of: search) { _, _ in model.searchCollapsed = [] }
-        .task(id: generation.catalogRevision) {
-            if loadsModels { await generation.loadShelfCatalogs() }
+        .task(id: CatalogLoadKey(revision: generation.catalogRevision, enabled: settings.cloudAIEnabled)) {
+            if loadsModels && settings.cloudAIEnabled { await generation.loadShelfCatalogs() }
         }
     }
 
@@ -357,29 +389,37 @@ private struct GenerationShelfSettingsGroup: View {
     }
 }
 
-/// The top of Settings ▸ AI: model search, Refresh Models and Use Automatic for All.
+/// The top of Settings ▸ Cloud AI: model search, Refresh Models and Use Automatic for All.
 struct GenerationModelSettingsControls: View {
     @ObservedObject var generation: GenerationWorkspace
     @Binding var search: String
+    @ObservedObject private var settings = LuttySettings.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             LuttySearchField("Filter models", text: $search)
-            Text("Choose up to six models for each group. AI Generation shows only these. A group left on Automatic "
-                 + "shows the first six models Lutty lists for it. The catalogue comes from OpenRouter and is listed "
-                 + "without a key.")
+            Text("Choose up to six models for each group. Cloud AI shows only these. A group left on Automatic "
+                 + "shows the first six models Lutty lists for it. The catalogue loads from OpenRouter only while "
+                 + "Cloud AI is enabled.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                LuttyIconButton(title: "Refresh Models", systemImage: "arrow.clockwise",
-                                detail: "Reload the OpenRouter model catalogue.", showsTitle: true) {
+                LuttyIconButton(
+                    title: "Refresh Models",
+                    systemImage: "arrow.clockwise",
+                    detail: settings.cloudAIEnabled
+                        ? "Reload the OpenRouter model catalogue."
+                        : "Enable Cloud AI above before refreshing the OpenRouter model catalogue.",
+                    showsTitle: true
+                ) {
                     Task { await generation.loadShelfCatalogs(refresh: true) }
                 }
+                .disabled(!settings.cloudAIEnabled)
                 let allAutomatic = GenerationShelf.allCases.allSatisfy { generation.shelves.chosen($0) == nil }
                 if !allAutomatic {
                     LuttyResetButton(
                         title: "Reset All Model Groups",
-                        detail: "Return Video, Image and Clean Up to the first six models listed."
+                        detail: "Return Video, Image and Cloud Edit to the first six models listed."
                     ) {
                         for shelf in GenerationShelf.allCases { generation.setShelf(shelf, models: nil) }
                     }

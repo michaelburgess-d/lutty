@@ -9,6 +9,9 @@ struct CullInspectorControls: View {
 
     var body: some View {
         let _ = workspace.workflow.markRevision
+        if workspace.multiPreviewEffective {
+            multiPreviewNotice
+        }
         markingRow
         header
         filterPills
@@ -40,6 +43,38 @@ struct CullInspectorControls: View {
                 .optionTooltip("Toggle Quality Overlay", detail: "Score, best-in-group rank and issues over the preview. "
                                + "It never changes what exports.", action: .toggleCullOverlay)
         }
+    }
+
+    private var multiPreviewNotice: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "info.circle")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .accessibilityHidden(true)
+                Text("Eye Loupe and Compare Best require Single preview.")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            LuttyIconButton(
+                title: "Switch to Single",
+                systemImage: "rectangle",
+                detail: "Switch from Multi to Single preview so the Cull overlay, Eye Loupe, and Compare Best appear.",
+                showsTitle: true
+            ) {
+                workspace.setPreviewArrangement(.single)
+            }
+            .accessibilityIdentifier("lutty.cull.switchToSingle")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.cull.multiPreviewNotice")
     }
 
     // MARK: Marking Row (UX-093)

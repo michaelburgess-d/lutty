@@ -4,20 +4,20 @@ import SwiftUI
 import UniformTypeIdentifiers
 import LuttyGeneration
 
-/// AI Generation inspector (plan 57 E). The shared preview stage on the left shows the selected generation job's
-/// output (or Clean Up's source / selected library media). The standard inspector holds every control in collapsible
-/// sections: Task, the active mode's prompt, models, options, references and Review, Account, and the merged Jobs
-/// list with selected-job details and actions. Everything fits the inspector at its narrowest width.
+/// Top-level `Cloud AI` inspector (Plan 116). Shows a zero-network setup card until Cloud AI is enabled and connected,
+/// then presents a pinned mode/status header (`Image | Video | Cloud Edit`), three streamlined sections (`Source Media`
+/// in Cloud Edit, `Prompt` with nested `References`, `Model & Options` with nested `Options`, plus `Generated Outputs`
+/// when outputs exist), and a pinned bottom action bar (`Review Cloud Cost…`).
 struct GenerationPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
-    /// Opens Settings ▸ AI. WorkspaceView supplies it, because it owns the Settings section.
+    @ObservedObject private var settings = LuttySettings.shared
+    /// Opens Settings ▸ Cloud AI. WorkspaceView supplies it, because it owns the Settings section.
     var openModelSettings: (() -> Void)?
     @StateObject private var presentation = Presentation()
 
     @MainActor private final class Presentation: ObservableObject {
         @Published var sheet: SettingsSheet?
-        @Published var highlightAccount = false
     }
 
     private enum SettingsSheet: String, Identifiable {
@@ -25,61 +25,135 @@ struct GenerationPanel: View {
         var id: Self { self }
     }
 
+    private enum ComposerMode: Hashable {
+        case image, video, cloudEdit
+
+        var title: String {
+            switch self {
+            case .image: "Image"
+            case .video: "Video"
+            case .cloudEdit: "Cloud Edit"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .image: GenerationKind.image.symbol
+            case .video: GenerationKind.video.symbol
+            case .cloudEdit: "cloud"
+            }
+        }
+
+        var detail: String {
+            switch self {
+            case .image: "Generate an image with OpenRouter after reviewing the cost quote."
+            case .video: "Generate a video with OpenRouter after reviewing the cost quote."
+            case .cloudEdit: "Edit a photo, a video frame, or an MP4 clip with OpenRouter after reviewing the cost quote."
+            }
+        }
+    }
+
+    private var isCloudReady: Bool {
+        settings.cloudAIEnabled && model.hasCredential
+    }
+
     private var isOverBudget: Bool {
         guard model.hasCredential, let remaining = model.keyUsage?.remainingUSD else { return false }
         return remaining <= 0
     }
 
-    /// Account and budget summary in Task's header `detail:` (`UX-038`).
-    private var taskAccountDetail: String {
-        if !model.hasCredential { return "OpenRouter: not connected" }
+    private var currentComposerMode: ComposerMode {
+        if model.activeDraft.cleanup { return .cloudEdit }
+        return model.mode == .video ? .video : .image
+    }
+
+    private var liveStatusSummary: String {
+        var parts = ["OpenRouter"]
         if let remaining = model.keyUsage?.remainingUSD {
-            return remaining <= 0 ? "Budget exhausted" : "Budget \(generationMoney(remaining)) left"
+            parts.append(remaining <= 0 ? "Budget exhausted" : "\(generationMoney(remaining)) left")
+        } else if let cap = model.budget.perJobUSD {
+            parts.append("Cap \(generationMoney(cap))/job")
         }
-        if let period = model.budget.periodUSD { return "Budget cap \(generationMoney(period))" }
-        if let cap = model.budget.perJobUSD { return "Cap \(generationMoney(cap))/job" }
-        return "OpenRouter connected"
+        if let periodCap = model.budget.periodUSD {
+            parts.append("\(generationMoney(model.periodSpendUSD))/\(generationMoney(periodCap))")
+        } else if model.periodSpendUSD > 0 {
+            parts.append("\(generationMoney(model.periodSpendUSD)) spent")
+        }
+        return parts.joined(separator: " · ")
     }
 
-    private var accountDetail: String {
-        if !model.hasCredential { return "Not connected" }
+    private var liveStatusTooltip: String {
+        var lines = ["Connected to OpenRouter."]
         if let remaining = model.keyUsage?.remainingUSD {
-            return remaining <= 0 ? "Budget exhausted" : "\(generationMoney(remaining)) left"
+            lines.append("Remaining remote key balance: \(generationMoney(remaining)).")
         }
-        if let cap = model.budget.perJobUSD { return "\(generationMoney(cap))/job" }
-        return "Connected"
+        if let cap = model.budget.perJobUSD {
+            lines.append("Local per-job cap: \(generationMoney(cap)).")
+        }
+        let days = model.budget.periodDays
+        let dayWord = days == 1 ? "day" : "days"
+        if let periodCap = model.budget.periodUSD {
+            lines.append("Local spend: \(generationMoney(model.periodSpendUSD)) of \(generationMoney(periodCap)) in the last \(days) \(dayWord).")
+        } else {
+            lines.append("Local spend: \(generationMoney(model.periodSpendUSD)) in the last \(days) \(dayWord).")
+        }
+        return lines.joined(separator: " ")
     }
 
-    /// Exact real output destination note for `Review` (`UX-038`), matching `GenerationWorkspace.review` and `GenerationOutputs`.
-    private var outputDestinationNote: String {
-        if let folder = workspace.currentFolder {
-            return "Saves to \(folder.lastPathComponent)/generated; click Show in Media to import."
-        }
-        return "Saves to this job’s folder on this Mac; click Show in Media to import."
+    private func openCloudAISettings() {
+        workspace.requestedSettingsSection = .ai
+        workspace.page = .settings
     }
 
-    private func openAndHighlightAccount() {
-        LuttySectionRegistry.open("generation.account")
-        presentation.highlightAccount = true
+    private func connectWorkspaceCallbacks() {
+        model.onOpenCloudAIPage = { [weak workspace] in
+            guard let workspace else { return }
+            if workspace.playing { workspace.stopTransport() }
+            if workspace.multiPreviewEffective { workspace.setPreviewArrangement(.single) }
+            workspace.page = .generation
+            LuttySectionRegistry.open("generation.jobs")
+            workspace.showLayoutRegion(.inspector)
+        }
+        model.onShowFilesInMedia = { [weak workspace] media in
+            guard let workspace, !media.isEmpty else { return }
+            workspace.generation.clearJobPreview()
+            workspace.add(media) {
+                if let first = media.first { workspace.select(first) }
+            }
+            workspace.page = .media
+        }
     }
 
     var body: some View {
         Group {
-            LuttyDisclosure("Task", id: "generation.task", detail: taskAccountDetail) {
-                taskPicker
-                statusBanner
-            }
-            if model.activeDraft.cleanup {
-                cleanupControls
+            if !isCloudReady {
+                // section-inventory: header. Zero-network Cloud AI setup card shown when disabled or disconnected.
+                setupCard
+                if !model.jobs.isEmpty {
+                    jobControls
+                }
             } else {
-                composer(model.draft(model.mode))
+                // section-inventory: header. Compact 3-mode switcher and slim live OpenRouter status strip.
+                pinnedTopHeader
+                if model.activeDraft.cleanup {
+                    cleanupControls
+                } else {
+                    composerBody(model.draft(model.mode))
+                }
+                if !model.jobs.isEmpty {
+                    jobControls
+                }
+                // section-inventory: header. Persistent destination summary and Review Cloud Cost action bar.
+                GenerationReviewButton(workspace: workspace, model: model, draft: model.activeDraft)
             }
-            accountControls
-            jobControls
         }
         .foregroundStyle(LuttyTheme.primary)
-        .task { if !workspace.isCaptureSession { await model.open() } }
-        // Focus Prompt, a Clean Up preset or the shortcut opens the prompt's section, as a choice made for the
+        .onAppear { connectWorkspaceCallbacks() }
+        .task {
+            connectWorkspaceCallbacks()
+            if !workspace.isCaptureSession { await model.open() }
+        }
+        // Focus Prompt, a Cloud Edit preset or the shortcut opens the prompt's section, as a choice made for the
         // person; the field takes focus once it is mounted.
         .onChange(of: model.focusRequest) { LuttySectionRegistry.open("generation.prompt") }
         .onChange(of: model.message) { _, message in
@@ -94,8 +168,13 @@ struct GenerationPanel: View {
         }
         .sheet(isPresented: Binding(get: { model.quote != nil }, set: { if !$0 { model.quote = nil } })) {
             if let quote = model.quote {
-                GenerationReviewSheet(quote: quote, modelName: modelName(quote.request.modelID), budget: model.budget,
-                                      submit: model.submit)
+                GenerationReviewSheet(
+                    quote: quote,
+                    modelName: modelName(quote.request.modelID),
+                    budget: model.budget,
+                    periodSpendUSD: model.periodSpendUSD,
+                    submit: model.submit
+                )
             }
         }
     }
@@ -109,65 +188,161 @@ struct GenerationPanel: View {
         return nil
     }
 
-    // MARK: Task
+    // MARK: Zero-Network Setup Card
 
-    /// Video, Image or Clean Up. The visible mode is the active draft's, so Review Generation Cost, Focus Prompt
-    /// and the other shortcuts always act on what is on screen. Opening Clean Up from Media switches here by itself.
-    /// The prompt text follows a switch between Video and Image; Clean Up keeps its own.
-    private var taskPicker: some View {
-        HStack(spacing: 6) {
-            ForEach(GenerationWorkspace.modes) { kind in
-                taskButton(kind.title, symbol: kind.symbol, selected: !model.activeDraft.cleanup && model.mode == kind,
-                           identifier: "lutty.generation.mode.\(kind.rawValue)",
-                           hint: "Generate \(kind.noun) with the prompt below.") {
-                    model.selectMode(kind)
+    private var setupCard: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                HStack(spacing: 6) {
+                    Image(systemName: "cloud")
+                        .font(LuttyTheme.bodyFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.railAccent(for: .generation))
+                        .accessibilityHidden(true)
+                    Text("Cloud AI")
+                        .font(LuttyTheme.sectionFont)
+                        .foregroundStyle(LuttyTheme.primary)
+                    Spacer(minLength: 4)
+                    Text("OpenRouter · Paid")
+                        .font(LuttyTheme.microFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.railAccent(for: .generation))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background {
+                            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                                .fill(LuttyTheme.railAccent(for: .generation).opacity(0.14))
+                        }
+                }
+                Text("Cloud AI uses OpenRouter (paid third-party API). Nothing leaves this Mac until you enable it and approve a cost quote.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if model.hasCredential && !settings.cloudAIEnabled {
+                    Text("Your OpenRouter key is configured, but Cloud AI is currently turned off.")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    if model.hasCredential && !settings.cloudAIEnabled {
+                        LuttyIconButton(
+                            title: "Enable Cloud AI",
+                            systemImage: "cloud",
+                            detail: "Turn on Cloud AI so you can list OpenRouter models and review cost quotes.",
+                            prominent: true,
+                            showsTitle: true
+                        ) {
+                            settings.cloudAIEnabled = true
+                        }
+                        .accessibilityIdentifier("lutty.generation.enableCloudAI")
+                    } else {
+                        LuttyIconButton(
+                            title: "Connect OpenRouter…",
+                            systemImage: "key",
+                            detail: "Save an OpenRouter API key or connect through gopass, and enable Cloud AI.",
+                            prominent: true,
+                            showsTitle: true
+                        ) {
+                            presentation.sheet = .key
+                        }
+                        .accessibilityIdentifier("lutty.generation.connectOpenRouter")
+                    }
+                    LuttyIconButton(
+                        title: "Cloud AI Settings…",
+                        systemImage: "gearshape",
+                        detail: "Configure Cloud AI enablement, spending caps, reference privacy, and model shelves in Settings › Cloud AI.",
+                        showsTitle: true
+                    ) {
+                        openCloudAISettings()
+                    }
+                    .accessibilityIdentifier("lutty.generation.openSettings")
                 }
             }
-            taskButton("Clean Up", symbol: "sparkles", selected: model.activeDraft.cleanup,
-                       identifier: "lutty.generation.mode.cleanup",
-                       hint: "Edit a photo, a frame or an MP4 clip from Media.") {
-                model.activate(model.cleanupDraft)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.controlCornerRadius)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("lutty.generation.setupCard")
+
+            if let message = model.message {
+                LuttyBanner(
+                    severity: .info,
+                    message: message,
+                    dismissAction: { model.message = nil }
+                )
+                .accessibilityIdentifier("lutty.generation.notice")
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Generation mode")
     }
 
-    /// Three equal tiles fit the inspector at its narrowest (304 pt inside): icon over a short title.
-    private func taskButton(_ title: String, symbol: String, selected: Bool, identifier: String, hint: String,
-                            action: @escaping () -> Void) -> some View {
-        LargeIconButton(title: title, isSelected: selected, size: .compact, action: action) {
-            LargeIconButtonSystemIcon(
-                systemImage: symbol,
-                size: .compact,
-                tint: selected ? LuttyTheme.accent : LuttyTheme.primary
+    // MARK: Pinned Top Header
+
+    private var pinnedTopHeader: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            LuttySegments(
+                title: "Cloud AI Mode",
+                selection: Binding(
+                    get: { currentComposerMode },
+                    set: { next in
+                        switch next {
+                        case .image: model.selectMode(.image)
+                        case .video: model.selectMode(.video)
+                        case .cloudEdit: model.activate(model.cleanupDraft)
+                        }
+                    }
+                ),
+                choices: [
+                    .init(.image, ComposerMode.image.title),
+                    .init(.video, ComposerMode.video.title),
+                    .init(.cloudEdit, ComposerMode.cloudEdit.title),
+                ],
+                showsTitle: true,
+                symbol: { $0.symbol },
+                detail: { $0.detail }
             )
+            .accessibilityIdentifier("lutty.generation.modeSwitcher")
+
+            HStack(spacing: 6) {
+                Image(systemName: "cloud")
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .foregroundStyle(isOverBudget ? LuttyTheme.warning : LuttyTheme.railAccent(for: .generation))
+                    .accessibilityHidden(true)
+                Text(liveStatusSummary)
+                    .font(LuttyTheme.captionFont.monospacedDigit())
+                    .foregroundStyle(isOverBudget ? LuttyTheme.warning : LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .optionTooltip("OpenRouter Status", detail: liveStatusTooltip)
+                Spacer(minLength: 4)
+                if model.working {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .accessibilityLabel("Working")
+                }
+                Button("Settings…") {
+                    openCloudAISettings()
+                }
+                .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .accessibilityLabel("Cloud AI Settings")
+                .accessibilityIdentifier("lutty.generation.statusSettings")
+                .optionTooltip("Cloud AI Settings…", detail: "Manage your OpenRouter key, local spending caps, and model shelves in Settings › Cloud AI.")
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("lutty.generation.statusStrip")
+
+            statusBanner
         }
-        .accessibilityHint(hint)
-        .optionTooltip(title, detail: hint)
-        .accessibilityIdentifier(identifier)
     }
 
-    // MARK: Status
-
-    /// Disconnected or over budget: single blocking banner with one action; connected: transient notice only (`Plan 100 A2-06`).
     @ViewBuilder private var statusBanner: some View {
-        if !model.hasCredential {
-            LuttyBanner(
-                severity: .info,
-                message: model.message ?? "OpenRouter is not connected. Models list without a key; connect one to review costs.",
-                systemImage: model.message == nil ? "key" : "info.circle",
-                actionTitle: "Connect OpenRouter",
-                action: { presentation.sheet = .key },
-                dismissAction: model.message != nil ? { model.message = nil } : nil
-            )
-            .accessibilityIdentifier(model.message == nil ? "lutty.generation.connectBanner" : "lutty.generation.notice")
-        } else if isOverBudget {
+        if isOverBudget {
             LuttyBanner(
                 severity: .warning,
-                message: "OpenRouter budget is exhausted. Adjust your limit in Account before sending a job.",
-                actionTitle: "Open Account",
-                action: { openAndHighlightAccount() }
+                message: "OpenRouter budget is exhausted. Adjust your limit in Settings › Cloud AI before sending a job.",
+                actionTitle: "Cloud AI Settings…",
+                action: { openCloudAISettings() }
             )
             .accessibilityIdentifier("lutty.generation.budgetBanner")
         } else if let message = model.message {
@@ -182,16 +357,24 @@ struct GenerationPanel: View {
 
     // MARK: Composer
 
-    /// Video or Image: the prompt, the output's shown models, their options, its references and Review Cost, each
-    /// its own section. The prompt text follows a switch between Video and Image; each output keeps its own model,
-    /// options and references, so switching back restores them.
-    private func composer(_ draft: GenerationDraft) -> some View {
+    /// Unified Prompt + Model & Options composer shared by Image, Video, and Cloud Edit modes.
+    private func composerBody(_ draft: GenerationDraft) -> some View {
         VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
-            // Mutually exclusive with `cleanupEditor`'s `generation.prompt` (only one branch mounts per mode).
             LuttyDisclosure("Prompt", id: "generation.prompt",
                             detail: draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : "Ready") {
-                GenerationPromptField(workspace: workspace, model: model, draft: draft,
-                                      title: "Describe what to make", height: GenerationPromptField.promptHeight)
+                if draft.cleanup {
+                    cleanupPresetsMenu
+                }
+                GenerationPromptField(
+                    workspace: workspace,
+                    model: model,
+                    draft: draft,
+                    title: draft.cleanup ? "Cloud Edit instructions" : "Describe what to make",
+                    height: GenerationPromptField.promptHeight
+                )
+                if !draft.cleanup {
+                    GenerationReferences(workspace: workspace, model: model, draft: draft)
+                }
             }
             .resetAction(title: "Clear Prompt",
                          detail: "Clear the prompt text.",
@@ -200,80 +383,49 @@ struct GenerationPanel: View {
             }
             GenerationModelShelfGrid(workspace: workspace, model: model, draft: draft,
                                      chooseModels: chooseModels(for: draft))
-            GenerationModelOptions(draft: draft)
-                .id(ObjectIdentifier(draft))
-            GenerationReferences(workspace: workspace, model: model, draft: draft)
-            // Mutually exclusive with `cleanupEditor`'s `generation.review`.
-            LuttyDisclosure("Review", id: "generation.review",
-                            detail: workspace.currentFolder.map { "\($0.lastPathComponent)/generated" } ?? "Job folder") {
-                Text(outputDestinationNote)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("lutty.generation.destination")
-                GenerationReviewButton(workspace: workspace, model: model, draft: draft)
-            }
         }
         .generationDraftTasks(workspace: workspace, model: model, draft: draft)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Create \(draft.kind.title)")
+        .accessibilityLabel(draft.cleanup ? "Cloud Edit" : "Create \(draft.kind.title)")
         .accessibilityIdentifier("lutty.generation.actions")
     }
 
-    /// Choose Models opens Settings ▸ AI with the draft's model group open, as a choice made for the person.
+    /// Choose Models opens Settings ▸ Cloud AI with the draft's model group open, as a choice made for the person.
     private func chooseModels(for draft: GenerationDraft) -> (() -> Void)? {
-        guard let openModelSettings else { return nil }
         let group = "settings.ai.\(GenerationShelf.forDraft(draft).rawValue)"
         return {
             LuttySectionRegistry.open(group)
-            openModelSettings()
+            if let openModelSettings {
+                openModelSettings()
+            } else {
+                openCloudAISettings()
+            }
         }
     }
 
-    // MARK: Clean Up
+    // MARK: Cloud Edit Source Media
+
+    private var sourceMediaDetail: String? {
+        guard let source = model.cleanupSource else { return "Choose media" }
+        return source.file.lastPathComponent
+    }
 
     @ViewBuilder private var cleanupControls: some View {
-        LuttyDisclosure("Source", id: "generation.source") {
+        LuttyDisclosure(
+            "Source Media",
+            id: "generation.source",
+            detail: sourceMediaDetail,
+            revealed: model.cleanupSource == nil || model.cleanupDraft.references.isEmpty
+        ) {
             cleanupSourceControls
         }
         if model.cleanupSource != nil, !model.cleanupDraft.references.isEmpty {
-            cleanupEditor(model.cleanupDraft)
+            composerBody(model.cleanupDraft)
                 .id(model.cleanupTarget)
         }
     }
 
-    /// Clean Up follows the same sequence as Generate: Prompt → Model → Options → Review (`Plan 100 A2-18`).
-    /// `generation.prompt` and `generation.review` are shared IDs because Generate and Clean Up are mutually exclusive.
-    private func cleanupEditor(_ draft: GenerationDraft) -> some View {
-        VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
-            LuttyDisclosure("Changes to Make", id: "generation.prompt",
-                            detail: draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : "Ready") {
-                cleanupPresetsMenu
-                GenerationPromptField(workspace: workspace, model: model, draft: draft,
-                                      title: "Changes to Make", height: GenerationPromptField.promptHeight)
-            }
-            .resetAction(title: "Clear Prompt",
-                         detail: "Clear the prompt text.",
-                         disabled: draft.prompt.isEmpty) {
-                draft.prompt = ""
-            }
-            GenerationModelShelfGrid(workspace: workspace, model: model, draft: draft,
-                                     chooseModels: chooseModels(for: draft))
-            GenerationModelOptions(draft: draft)
-            LuttyDisclosure("Review", id: "generation.review",
-                            detail: workspace.currentFolder.map { "\($0.lastPathComponent)/generated" } ?? "Job folder") {
-                Text(outputDestinationNote)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("lutty.generation.cleanupDestination")
-                GenerationReviewButton(workspace: workspace, model: model, draft: draft)
-            }
-        }
-        .generationDraftTasks(workspace: workspace, model: model, draft: draft)
-    }
-
-    /// The photo, frame or clip to clean up, or what to do when there is none.
+    /// The photo, frame or clip for Cloud Edit, or what to do when there is none.
     @ViewBuilder private var cleanupSourceControls: some View {
         if let source = model.cleanupSource {
             let sourceTitle: String = if source.isVideo, let frame = source.frame {
@@ -296,7 +448,7 @@ struct GenerationPanel: View {
                 }
                 if source.isVideo {
                     LuttySegments(
-                        title: "Clean Up target",
+                        title: "Cloud Edit upload",
                         selection: Binding(
                             get: { model.cleanupTarget },
                             set: { target in
@@ -312,20 +464,13 @@ struct GenerationPanel: View {
                         symbol: { $0 == .frame ? "viewfinder" : "film" },
                         detail: { target in cleanupVideoNote(source, for: target) }
                     )
-                    if workspace.selection == source.file {
-                        Button {
-                            workspace.openAudioTools()
-                        } label: {
-                            Label("Local Audio Tools", systemImage: "waveform")
-                        }
-                        .buttonStyle(LuttyLinkButtonStyle())
-                        .optionTooltip("Local Audio Tools", detail: "Adjust noise, voice, equaliser and loudness on this Mac.")
-                    }
+                    LuttyRowNote(cleanupVideoNote(source, for: model.cleanupTarget), font: LuttyTheme.captionFont)
+                } else {
+                    LuttyRowNote("Uploads the selected photo to OpenRouter after cost review.", font: LuttyTheme.captionFont)
                 }
             }
         } else if workspace.media.isEmpty {
-            // Nothing is open, so the action that helps is opening media, not a disabled Use Selected Media.
-            LuttyEmptyState("Open photos or videos in Media, then choose one to clean up with an OpenRouter model.",
+            LuttyEmptyState("Open photos or videos in Media, then choose one for Cloud Edit with an OpenRouter model.",
                             systemImage: Page.media.icon) {
                 LuttyIconButton(title: "Go to Media", systemImage: Page.media.icon,
                                 detail: "Switch to the Media tab to open photos or videos.",
@@ -334,7 +479,7 @@ struct GenerationPanel: View {
                 }
             }
         } else {
-            LuttyEmptyState("Choose a photo or video in Media to clean up with an OpenRouter model.",
+            LuttyEmptyState("Choose a photo or video in Media for Cloud Edit with an OpenRouter model.",
                             systemImage: "photo.badge.plus") {
                 HStack(spacing: 6) {
                     useSelection
@@ -366,7 +511,7 @@ struct GenerationPanel: View {
         LuttyTitleMenu(
             "Presets",
             systemImage: "sparkles",
-            detail: "Fill the prompt with a Clean Up starting instruction."
+            detail: "Fill the prompt with a Cloud Edit starting instruction."
         ) {
             cleanupPresetItem("Denoise", symbol: "sparkles", mode: .denoise)
             cleanupPresetItem("Restore Colour", symbol: "circle.lefthalf.filled", mode: .color)
@@ -393,10 +538,10 @@ struct GenerationPanel: View {
             systemImage: "photo.badge.plus",
             detail: workspace.selection == nil
                 ? "Select a photo or video in Media first."
-                : "Open the current photo or video for Clean Up.",
+                : "Load the current photo or video for Cloud Edit.",
             showsTitle: true
         ) {
-            workspace.openCleanup()
+            workspace.openCloudEdit()
         }
         .disabled(workspace.selection == nil)
     }
@@ -407,94 +552,47 @@ struct GenerationPanel: View {
         case .image: return ""
         case .frame:
             return source.frame != nil
-                ? "Sends one frame with the source colour profile applied. For a full clip, use an MP4 up to 15 seconds and 50 MiB."
-                : "Move the playhead onto a frame in Media, then open Clean Up again."
+                ? "Uploads a single video frame with the source colour profile applied (not the full clip). For a full clip, use an MP4 up to 15 seconds and 50 MiB."
+                : "Move the playhead onto a frame in Media, then open Cloud Edit again."
         case .clip:
             return source.isMP4
-                ? "FLUX Video Edit accepts MP4 up to 15 seconds and 50 MiB. The original file includes its audio and embedded metadata. Use Local Audio Tools to clean the audio track separately."
-                : "Full-clip editing requires an MP4 clip up to 15 seconds and 50 MiB."
+                ? "Uploads the full MP4 file (up to 15 seconds and 50 MiB), including its audio track and embedded metadata."
+                : "Full-clip Cloud Edit requires an MP4 clip up to 15 seconds and 50 MiB."
         }
     }
 
-    // MARK: Account and jobs
+    // MARK: Generated Outputs
 
-    /// Connection and spending controls.
-    private var accountControls: some View {
-        LuttyDisclosure("Account", id: "generation.account", detail: accountDetail) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    LuttyIconButton(
-                        title: model.hasCredential ? "OpenRouter Key" : "Connect OpenRouter",
-                        systemImage: "key",
-                        detail: model.hasCredential
-                            ? "Change or disconnect the OpenRouter key."
-                            : "Connect an OpenRouter API key to review costs and run generation jobs.",
-                        prominent: !model.hasCredential,
-                        showsTitle: true
-                    ) {
-                        presentation.highlightAccount = false
-                        presentation.sheet = .key
-                    }
-                    LuttyIconButton(
-                        title: "Budget",
-                        systemImage: "gauge.medium",
-                        detail: "Set per-job spending limits and review OpenRouter usage.",
-                        showsTitle: true
-                    ) {
-                        presentation.highlightAccount = false
-                        presentation.sheet = .budget
-                    }
-                    if model.working { ProgressView().controlSize(.small) }
-                }
-                if let remaining = model.keyUsage?.remainingUSD {
-                    Text("Remaining key budget: \(generationMoney(remaining))")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(remaining <= 0 ? LuttyTheme.warning : LuttyTheme.secondary)
-                }
-                if let cap = model.budget.perJobUSD {
-                    Text("\(generationMoney(cap)) per job")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-            }
-            .padding(presentation.highlightAccount ? 6 : 0)
-            .background {
-                if presentation.highlightAccount {
-                    LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius)
-                }
-            }
-        }
-    }
-
-    /// Merged saved jobs and active/attention jobs (plan 57 E, UX-038): renamed `Generation Jobs` so it never
-    /// collides with the preview tray's `Jobs` popover while keeping `id: "generation.jobs"`.
+    /// Compact output gallery for saved Cloud AI results; links to the unified Activity centre filtered to Cloud AI.
     private var jobControls: some View {
-        LuttyDisclosure("Generation Jobs", id: "generation.jobs", detail: jobsDetail) {
+        LuttyDisclosure("Generated Outputs", id: "generation.jobs", detail: jobsDetail) {
             VStack(alignment: .leading, spacing: 10) {
-                if model.jobs.isEmpty {
-                    Text("Generated images, videos and resumable jobs appear here. Describe what to make above, choose a model and review its cost. Nothing is sent until you approve the cost.")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    if let selected = model.selectedJob {
-                        selectedJobSummary(selected)
-                    }
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(model.jobs) { job in
-                            GenerationJobRow(workspace: workspace, model: model, job: job,
-                                             selected: job.id == model.selectedJob?.id)
-                        }
-                    }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Generation jobs")
+                if let selected = model.selectedJob {
+                    selectedJobSummary(selected)
                 }
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(model.jobs) { job in
+                        GenerationJobRow(workspace: workspace, model: model, job: job,
+                                         selected: job.id == model.selectedJob?.id)
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Generated outputs")
             }
             .accessibilityIdentifier("lutty.generation.outputs")
         }
         .accessory {
-            LuttyIconButton(title: "Refresh Jobs", systemImage: "arrow.clockwise",
-                            detail: "Read saved generation jobs and their files again.") {
+            Button("Activity →") {
+                workspace.jobs.requestShowActivity(filter: .cloudAI)
+            }
+            .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+            .font(LuttyTheme.captionFont.weight(.medium))
+            .accessibilityLabel("Open Cloud AI Activity")
+            .accessibilityIdentifier("lutty.generation.openActivity")
+            .optionTooltip("Activity →", detail: "Open the unified Activity centre filtered to Cloud AI jobs.")
+
+            LuttyIconButton(title: "Refresh Outputs", systemImage: "arrow.clockwise",
+                            detail: "Read saved Cloud AI outputs and their files from disk again.") {
                 Task { await model.refreshJobs() }
             }
         }
@@ -541,15 +639,15 @@ struct GenerationPanel: View {
                 if workspace.showingGenerationJobPreview && workspace.selection != nil {
                     HStack(spacing: 6) {
                         LuttyIconButton(title: "Show Library Media", systemImage: "photo.on.rectangle",
-                                        detail: "Show the selected library file in the preview instead of this job.",
+                                        detail: "Show the selected library file in the preview instead of this output.",
                                         showsTitle: true) {
                             model.clearJobPreview()
                         }
                     }
                 } else if !workspace.showingGenerationJobPreview {
                     HStack(spacing: 6) {
-                        LuttyIconButton(title: "Preview Job", systemImage: "eye",
-                                        detail: "Show this generation job in the preview.",
+                        LuttyIconButton(title: "Preview Output", systemImage: "eye",
+                                        detail: "Show this generated output in the preview stage.",
                                         showsTitle: true) {
                             if workspace.playing { workspace.stopTransport() }
                             if workspace.multiPreviewEffective { workspace.setPreviewArrangement(.single) }
@@ -630,25 +728,26 @@ struct GenerationPanel: View {
         }
         if !existing.isEmpty {
             LuttyIconButton(title: "Reveal in Finder", systemImage: "folder",
-                            detail: "Show the generated files in Finder.", showsTitle: showsTitles) {
+                            detail: "Reveal the generated files in Finder.", showsTitle: showsTitles) {
                 NSWorkspace.shared.activateFileViewerSelecting(existing)
             }
         } else if let folder = job.resultFiles.first?.deletingLastPathComponent(),
                   FileManager.default.fileExists(atPath: folder.path) {
             LuttyIconButton(title: "Reveal in Finder", systemImage: "folder",
-                            detail: "Open the job’s folder.", showsTitle: showsTitles) {
+                            detail: "Reveal the job’s folder in Finder.", showsTitle: showsTitles) {
                 NSWorkspace.shared.activateFileViewerSelecting([folder])
             }
         }
     }
 }
 
-/// One job row in the inspector's Jobs list: poster thumbnail when local media exists (or status symbol fallback),
+/// One output row in Generated Outputs: poster thumbnail when local media exists (or status symbol fallback),
 /// short model name, state and date, and an inline quick action for waiting/downloadable jobs.
 @MainActor
 private struct GenerationJobRow: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
+    @ObservedObject private var settings = LuttySettings.shared
     let job: GenerationJob
     let selected: Bool
 
@@ -696,32 +795,35 @@ private struct GenerationJobRow: View {
             .buttonStyle(.plain)
             .accessibilityLabel("\(job.kind.title) from \(job.shortModel), \(job.state.title)")
             .accessibilityValue(job.createdAt.formatted(date: .abbreviated, time: .shortened))
-            .accessibilityHint("Show this job in the preview.")
+            .accessibilityHint("Show this output in the preview.")
             .accessibilityAddTraits(selected ? .isSelected : [])
             if waiting {
                 LuttyIconButton(title: "Stop Waiting", systemImage: "stop",
-                                detail: "Stop waiting on this Mac. Any remote job continues.") {
+                                detail: "Stop monitoring on this Mac. Any remote job continues.") {
                     model.stopWaiting(job.id)
                 }
             } else if job.state == .pending || job.state == .running {
                 LuttyIconButton(
-                    title: "Resume Waiting",
+                    title: "Resume Monitoring",
                     systemImage: "play",
-                    detail: model.hasCredential
+                    detail: (settings.cloudAIEnabled && model.hasCredential)
                         ? "Continue checking this job’s progress on OpenRouter."
-                        : "Connect an OpenRouter key to resume checking this job."
+                        : "Enable Cloud AI and connect an OpenRouter key to resume checking this job."
                 ) {
                     model.startWaiting(job.id)
                 }
-                .disabled(!model.hasCredential)
+                .disabled(!settings.cloudAIEnabled || !model.hasCredential)
             } else if job.state == .ready {
                 LuttyIconButton(
                     title: "Download",
                     systemImage: "arrow.down.to.line",
-                    detail: "Download the finished output files to this Mac."
+                    detail: settings.cloudAIEnabled
+                        ? "Download the finished output files to this Mac."
+                        : "Enable Cloud AI in Settings › Cloud AI to download finished files."
                 ) {
                     model.download(job.id)
                 }
+                .disabled(!settings.cloudAIEnabled)
             }
         }
         .padding(.horizontal, 8)

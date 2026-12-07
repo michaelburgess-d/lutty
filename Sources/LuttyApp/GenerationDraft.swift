@@ -20,7 +20,7 @@ final class GenerationDraft: ObservableObject {
     @Published var outputFormat = ""
     @Published var audio: Bool?
     @Published var references: [GenerationReference] = []
-    @Published var stripMetadata = true
+    @Published var stripMetadata: Bool
     @Published private(set) var selectedModelID: String?
     @Published private(set) var catalog: [GenerationModel] = []
     @Published private(set) var details: GenerationModel?
@@ -32,9 +32,11 @@ final class GenerationDraft: ObservableObject {
     /// Set by an explicit refresh that kept the selected model, so its details are read again from the service.
     private var detailsNeedRefresh = false
 
-    init(_ kind: GenerationKind, cleanup: Bool = false) {
+    init(_ kind: GenerationKind, cleanup: Bool = false,
+         stripMetadata: Bool = LuttySettings.shared.stripGenerationReferenceMetadata) {
         self.kind = kind
         self.cleanup = cleanup
+        self.stripMetadata = stripMetadata
     }
 
     func resetCatalog() {

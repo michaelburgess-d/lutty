@@ -6,7 +6,7 @@ import SwiftUI
 /// The inspector's header: the Lutty wordmark over the tab's title on the left and, when Tab Artwork is on, the
 /// tab's art on the right at the header's full height. Every tab uses this same layout at the same height, so the
 /// title never moves when switching tabs and the pane's content always starts at the same place. A grouped page's
-/// title is the group itself ("Media | Cull | AI"), whose words open its pages. The title keeps its full size; the art
+/// title is the group itself ("Media | Cull"), whose words open its pages. The title keeps its full size; the art
 /// gives way when the title needs the room.
 struct LuttyPaneMasthead: View {
     /// Compact masthead height so the first section starts higher while keeping wordmark + title balanced (`A1-09`).
@@ -64,15 +64,17 @@ struct LuttyPaneMasthead: View {
         .init(size: 17, width: .standard, gap: 6), .init(size: 17, width: .condensed, gap: 5),
     ]
 
-    private enum MediaMastheadSection: Hashable { case media, cull, ai }
+    private enum MediaMastheadSection: Hashable { case media, cull }
     private enum RecordMastheadSection: Hashable { case capture, stream }
 
     @ViewBuilder
     private var mastheadTitle: some View {
         let policy = workspace.activeTabPolicy
         switch page {
-        case .media, .generation:
+        case .media:
             mediaMastheadTitle(policy: policy)
+        case .generation:
+            cloudAIMastheadTitle
         case .looks, .touchUp, .picture:
             stylesMastheadTitle(policy: policy)
         case .unify:
@@ -106,9 +108,17 @@ struct LuttyPaneMasthead: View {
         _ text: String,
         accessibilityTitle: String? = nil,
         identifier: String? = nil,
-        hasLiveDot: Bool = false
+        hasLiveDot: Bool = false,
+        systemImage: String? = nil,
+        symbolTint: Color? = nil
     ) -> some View {
         HStack(spacing: 6) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(LuttyTheme.sectionFont)
+                    .foregroundStyle(symbolTint ?? LuttyTheme.accent)
+                    .accessibilityHidden(true)
+            }
             Text(text)
                 .font(LuttyTheme.titleFont)
                 .lineLimit(1)
@@ -126,6 +136,17 @@ struct LuttyPaneMasthead: View {
         .accessibilityIdentifier(identifier ?? "lutty.masthead.title")
     }
 
+    private var cloudAIMastheadTitle: some View {
+        singleMastheadTitle(
+            Page.generation.sectionTitle,
+            accessibilityTitle: Page.generation.accessibilityTitle,
+            identifier: "lutty.section.generation",
+            systemImage: Page.generation.icon,
+            symbolTint: LuttyTheme.railAccent(for: .generation)
+        )
+        .tutorialTarget(TutorialTarget.tab(.generation))
+    }
+
     private func fittedSwitcher<Content: View>(@ViewBuilder content: (LuttyWordFit) -> Content) -> some View {
         let fits = Self.titleFits
         return ViewThatFits(in: .horizontal) {
@@ -138,13 +159,7 @@ struct LuttyPaneMasthead: View {
 
     @ViewBuilder
     private func mediaMastheadTitle(policy: ProjectTabPolicy) -> some View {
-        let current: MediaMastheadSection = if page == .generation {
-            .ai
-        } else if workspace.cull.isCullMode {
-            .cull
-        } else {
-            .media
-        }
+        let current: MediaMastheadSection = workspace.cull.isCullMode ? .cull : .media
         let allWords: [(tab: ProjectTab, word: LuttyWord<MediaMastheadSection>)] = [
             (.media, LuttyWord(.media, title: "Media", accessibilityTitle: Page.media.accessibilityTitle,
                                detail: "Browse and filter photos and videos in the current folder.",
@@ -152,9 +167,6 @@ struct LuttyPaneMasthead: View {
             (.cull, LuttyWord(.cull, title: "Cull", accessibilityTitle: "Cull, review bursts and pick keepers",
                               detail: "Review bursts, pick keepers (P), and reject weak shots (X).",
                               shortcut: .toggleCullMode, identifier: "lutty.section.cull")),
-            (.generation, LuttyWord(.ai, title: "AI", accessibilityTitle: Page.generation.accessibilityTitle,
-                                    detail: Page.generation.detail,
-                                    shortcut: .generationTab, identifier: "lutty.section.generation")),
         ]
         let words = allWords.filter { policy.isVisible($0.tab) }.map(\.word)
         if words.count <= 1 {
@@ -164,7 +176,6 @@ struct LuttyPaneMasthead: View {
                 accessibilityTitle: only?.accessibilityTitle ?? Page.media.accessibilityTitle,
                 identifier: only?.identifier ?? "lutty.section.media"
             )
-            .tutorialTarget(TutorialTarget.tab(.generation))
         } else {
             fittedSwitcher { fit in
                 LuttyWordSwitcher(words: words, current: current, fit: fit, currentValue: "Current page") { chosen in
@@ -176,14 +187,9 @@ struct LuttyPaneMasthead: View {
                     case .cull:
                         if workspace.page != .media { workspace.page = .media }
                         workspace.setCullMode(true)
-                    case .ai:
-                        workspace.setCullMode(false)
-                        if workspace.page != .generation { workspace.page = .generation }
-                        workspace.tutorials.perform(.tab(.generation))
                     }
                 }
             }
-            .tutorialTarget(TutorialTarget.tab(.generation))
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Media sections")
             .accessibilityIdentifier("lutty.sections.media")

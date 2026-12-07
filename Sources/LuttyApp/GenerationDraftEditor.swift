@@ -14,12 +14,15 @@ private struct GenerationDraftTasks: ViewModifier {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
     @ObservedObject var draft: GenerationDraft
+    @ObservedObject private var settings = LuttySettings.shared
 
     func body(content: Content) -> some View {
         content
             .task(id: DraftModel(draft: ObjectIdentifier(draft), model: draft.selectedModelID,
-                                 catalog: draft.catalogRevision)) {
-                await model.loadDetails(for: draft)
+                                 catalog: draft.catalogRevision, enabled: settings.cloudAIEnabled)) {
+                if settings.cloudAIEnabled {
+                    await model.loadDetails(for: draft)
+                }
             }
             .onChange(of: draft.request(outputDirectory: workspace.currentFolder)) {
                 model.invalidateQuote(for: draft)
@@ -31,6 +34,7 @@ private struct GenerationDraftTasks: ViewModifier {
         let model: String?
         /// A refreshed catalog reloads the selected model's details, whose limits and options may have changed.
         let catalog: Int
+        let enabled: Bool
     }
 }
 
@@ -50,13 +54,14 @@ struct GenerationModelOptions: View {
     }
 
     var body: some View {
-        // Directly below the model grid, so opening it never needs a scroll to find it.
+        // Nested inside `Model & Options` (`generation.models`) using standard `LuttyDisclosure` settings storage.
         if let details = draft.details, Self.available(for: draft) {
             let changed = customOptionCount
-            LuttyDisclosure("Model Options", id: "generation.options", systemImage: "slider.horizontal.3",
+            LuttyDisclosure("Options", id: "generation.options", systemImage: "slider.horizontal.3",
                             detail: changed > 0 ? "\(changed) changed" : nil,
-                            expanded: $draft.optionsExpanded) {
+                            level: .group) {
                 options(details)
+                    .padding(.leading, LuttyTheme.groupIndent)
             }
             .resetAction(title: "Reset Model Options",
                          detail: "Return all model options to Automatic.",
@@ -139,7 +144,7 @@ struct GenerationPromptField: View {
                     .strokeBorder(focused ? LuttyTheme.accent : LuttyTheme.divider)
             }
             .focused($focused)
-            .accessibilityLabel(title ?? (draft.cleanup ? "Cleanup instructions" : "\(draft.kind.title) prompt"))
+            .accessibilityLabel(title ?? (draft.cleanup ? "Cloud Edit instructions" : "\(draft.kind.title) prompt"))
             .accessibilityHint(placeholder)
             .accessibilityIdentifier(draft.cleanup ? "lutty.generation.cleanupPrompt" : "lutty.generation.prompt")
             .onChange(of: model.focusRequest, initial: true) {
@@ -192,52 +197,56 @@ struct GenerationReferences: View {
             let useSelectedBlocker = EditorLabels.selectedReferenceBlocker(
                 selection: selected?.lastPathComponent, isStill: selected.map(GradeEngine.isStill) == true,
                 count: draft.references.count, limit: details.maximumReferences, output: draft.kind.title)
-            // Each output keeps its own references; the title says which output these belong to.
-            LuttyDisclosure(draft.cleanup ? "References" : "\(draft.kind.title) References", id: "generation.references",
+            // Nested collapsible References group inside `Prompt` (`generation.prompt`).
+            LuttyDisclosure("References", id: "generation.references",
                             detail: details.maximumReferences > 0
-                                ? "\(draft.references.count) of \(details.maximumReferences)" : nil) {
-                // The count already shows a full strip; a selected clip or no selection says why here.
-                if details.maximumReferences > 0, let useSelectedBlocker,
-                   draft.references.count < details.maximumReferences {
-                    Text(useSelectedBlocker)
-                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(2).truncationMode(.tail)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .optionTooltip("Current File", detail: useSelectedBlocker)
-                        .accessibilityHidden(true)
-                }
-                if draft.references.count > details.maximumReferences {
-                    Text("Remove references to meet this model’s limit of \(details.maximumReferences).")
-                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.warning)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if details.maximumReferences > 0, workspace.columnRegions.selectorCollapsed {
-                    LuttyIconButton(
-                        title: "Choose Media…",
-                        systemImage: "photo.on.rectangle",
-                        detail: "Open the shared media tray in place to choose a reference photo.",
-                        showsTitle: true
-                    ) {
-                        workspace.showLayoutRegion(.selector)
+                                ? "\(draft.references.count) of \(details.maximumReferences)" : nil,
+                            level: .group) {
+                VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                    // The count already shows a full strip; a selected clip or no selection says why here.
+                    if details.maximumReferences > 0, let useSelectedBlocker,
+                       draft.references.count < details.maximumReferences {
+                        Text(useSelectedBlocker)
+                            .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(2).truncationMode(.tail)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .optionTooltip("Current File", detail: useSelectedBlocker)
+                            .accessibilityHidden(true)
                     }
-                }
-                if !draft.references.isEmpty {
-                    LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
-                        ForEach(draft.references, id: \.file) { reference in
-                            chip(reference.file, details: details)
+                    if draft.references.count > details.maximumReferences {
+                        Text("Remove references to meet this model’s limit of \(details.maximumReferences).")
+                            .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if details.maximumReferences > 0, workspace.columnRegions.selectorCollapsed {
+                        LuttyIconButton(
+                            title: "Choose Media…",
+                            systemImage: "photo.on.rectangle",
+                            detail: "Open the shared media tray in place to choose a reference photo.",
+                            showsTitle: true
+                        ) {
+                            workspace.showLayoutRegion(.selector)
                         }
                     }
-                    .padding(.bottom, 2)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Reference files")
+                    if !draft.references.isEmpty {
+                        LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+                            ForEach(draft.references, id: \.file) { reference in
+                                chip(reference.file, details: details)
+                            }
+                        }
+                        .padding(.bottom, 2)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Reference files")
+                    }
+                    if !draft.references.isEmpty, details.maximumReferences > 0 {
+                        Toggle("Strip Metadata", isOn: $draft.stripMetadata)
+                            .font(LuttyTheme.secondaryFont)
+                            .fixedSize()
+                            .accessibilityLabel("Strip reference metadata before upload")
+                            .optionTooltip("Strip Metadata", detail: "Remove location, camera and other metadata from reference files before upload.")
+                    }
                 }
-                if !draft.references.isEmpty, details.maximumReferences > 0 {
-                    Toggle("Strip Metadata", isOn: $draft.stripMetadata)
-                        .font(LuttyTheme.secondaryFont)
-                        .fixedSize()
-                        .accessibilityLabel("Strip reference metadata before upload")
-                        .optionTooltip("Strip Metadata", detail: "Remove location, camera and other metadata from reference files before upload.")
-                }
+                .padding(.leading, LuttyTheme.groupIndent)
             }
             .accessory {
                 if details.maximumReferences > 0 {
@@ -299,28 +308,68 @@ struct GenerationReviewButton: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
     @ObservedObject var draft: GenerationDraft
+    @ObservedObject private var settings = LuttySettings.shared
+
+    private var destinationSummary: String {
+        if let folder = workspace.currentFolder {
+            return "Saves to: \(folder.lastPathComponent)/generated"
+        }
+        return "Saves to: job folder on this Mac"
+    }
 
     var body: some View {
         let enabled = model.canReview(draft)
         let reason = enabled ? nil : blocker.map(message)
-        HStack(spacing: 10) {
-            // A disabled button says what is missing, beside it and in its tooltip and VoiceOver hint.
-            if let reason {
-                Text(reason)
-                    .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            LuttyDivider()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(destinationSummary)
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .accessibilityIdentifier(draft.cleanup ? "lutty.generation.cleanupDestination" : "lutty.generation.destination")
+                if let reason {
+                    Text(reason)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityHidden(true)
+                } else if let estimate = model.quote?.estimatedUSD {
+                    Text("Est. ~\(generationMoney(estimate)) · nothing sent until approved")
+                        .font(LuttyTheme.captionFont.monospacedDigit())
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text("Quotes cost before upload · nothing leaves this Mac until approved")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            Spacer(minLength: 0)
-            LuttyIconButton(title: "Review Cost", systemImage: "checklist",
-                            detail: reason ?? "Inspect the model, price limit, and attached files before sending a paid job.",
-                            prominent: true, showsTitle: true) {
+            Button {
                 model.review(folder: workspace.currentFolder, draft: draft)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "cloud")
+                        .accessibilityHidden(true)
+                    Text("Review Cloud Cost…")
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
             }
+            .buttonStyle(LuttyButtonStyle(prominent: true))
             .disabled(!enabled)
-            .accessibilityHint(reason ?? "")
+            .accessibilityLabel("Review Cloud Cost")
+            .accessibilityHint(reason ?? "Inspect the model, price limit, and attached files before sending a paid job.")
             .accessibilityIdentifier(draft.cleanup ? "lutty.generation.cleanupReview" : "lutty.generation.review")
+            .optionTooltip(
+                "Review Cloud Cost…",
+                detail: reason ?? "Inspect the model, price limit, local period spend, and attached files before sending a paid job."
+            )
         }
     }
 
@@ -331,7 +380,7 @@ struct GenerationReviewButton: View {
     }
 
     private var blocker: GenerationReviewBlocker? {
-        GenerationReviewBlocker.first(hasCredential: model.hasCredential, working: model.working,
+        GenerationReviewBlocker.first(hasCredential: settings.cloudAIEnabled && model.hasCredential, working: model.working,
                                       hasModel: draft.details != nil, prompt: draft.prompt,
                                       referenceCount: draft.references.count,
                                       referenceLimit: draft.details?.maximumReferences, cleanup: draft.cleanup)

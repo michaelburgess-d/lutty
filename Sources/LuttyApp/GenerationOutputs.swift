@@ -34,7 +34,7 @@ struct GenerationStagePreview: View {
             placeholder(symbol: waiting ? nil : "pause.circle", title: inProgressTitle, detail: inProgressDetail)
         } else if job.state == .ready {
             placeholder(symbol: "arrow.down.circle", title: "Ready to download",
-                        detail: "Download from the job row to preview it here.")
+                        detail: "Download from Generated Outputs or Activity to preview it here.")
         } else if job.state != .completed {
             placeholder(symbol: job.statusSymbol(waiting: false), title: job.state.title,
                         detail: job.message ?? "This job produced no file.", tint: LuttyTheme.warning)
@@ -70,7 +70,7 @@ struct GenerationStagePreview: View {
 
     private var inProgressDetail: String {
         if waiting { return "Opens here when ready." }
-        return "Resume waiting on the job row to check status."
+        return "Resume monitoring from Generated Outputs or Activity to check status."
     }
 
     private func placeholder(symbol: String?, title: String, detail: String, tint: Color = LuttyTheme.secondary) -> some View {

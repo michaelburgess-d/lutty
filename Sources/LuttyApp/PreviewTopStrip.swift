@@ -289,8 +289,8 @@ struct ExternalDisplayTransportMenu: View {
 }
 
 /// Standard editing-stage top strip populated with **Add Media** on the leading side (file identity lives in
-/// `InfoTray`, avoiding duplicate filename chrome) and direct icon groups on the trailing side:
-/// - **Edit / Auto:** `Enhance`, `AI Clean Up`, `Reset Edits`
+/// `InfoTray`, avoiding duplicate filename chrome) and direct local-only icon groups on the trailing side:
+/// - **Edit / Auto:** `Enhance`, `Revert Edits`
 /// - **Video Analysis & Frame:** `Detect Shots`, `Find Moments`, `Save Frame`
 /// - **Display / View:** `Expand Preview`, `Full Screen Preview`, `External Display` (`Show Viewer On…`)
 @MainActor
@@ -313,13 +313,12 @@ struct StagePreviewTopStrip: View {
         let showsAddMedia = !isReferenceTab
         let showsVideoActions = workspace.isVideo && workspace.selection != nil
         let showsEnhance = !isStreamProject && Workspace.enhanceTabs.contains(workspace.page)
-        let showsCleanup = !isStreamProject && regions.showsRail && !isReferenceTab
         let showsResetEdits = !isStreamProject && !isReferenceTab
         let compactProjectPill = widthBox.value < 840
         let compactAddMedia = widthBox.value < 720
         let compactEnhance = widthBox.value < 640
         let compactSpacing = widthBox.value < 640
-        let hasGroupA = showsEnhance || showsCleanup || showsResetEdits
+        let hasGroupA = showsEnhance || showsResetEdits
         let showsExpand = regions.showsRail
         let showsFullscreen = WorkspaceSurface.stagePages.contains(workspace.page.automationName)
 
@@ -370,22 +369,6 @@ struct StagePreviewTopStrip: View {
                             modeLockReason: lockReason
                         ),
                         compact: compactEnhance
-                    )
-                }
-
-                if showsCleanup {
-                    PreviewTopStripButton(
-                        systemImage: "sparkles",
-                        accessibilityLabel: "AI Clean Up",
-                        action: workspace.openCleanup
-                    )
-                    .disabled(lockReason != nil || workspace.selection == nil)
-                    .accessibilityIdentifier("lutty.stage.topStrip.cleanup")
-                    .optionTooltip(
-                        "AI Clean Up",
-                        detail: lockReason ?? (workspace.selection == nil
-                            ? "Select a photo or video to clean up."
-                            : "Open AI Clean Up for the current file.")
                     )
                 }
 

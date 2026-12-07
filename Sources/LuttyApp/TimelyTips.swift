@@ -315,7 +315,11 @@ enum TimelyTipEngine {
             case .rememberTweaks:
                 workspace.beginPaletteJump(.personalAuto, page: .looks)
             case .findMoments:
-                workspace.beginPaletteJump(.mediaMoments, page: .media)
+                if workspace.isVideo {
+                    workspace.openInspectorSection("timeline")
+                } else {
+                    workspace.beginPaletteJump(.mediaFilter, page: .media)
+                }
             case .batchWorkflows:
                 workspace.page = .automation
                 workspace.showLayoutRegion(.inspector)

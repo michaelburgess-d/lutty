@@ -72,7 +72,7 @@ enum LuttyTheme {
         case .export: rgb(0xC19D78)     // TabExport.svg warm amber
         case .settings: rgb(0xA0B197)   // TabSettings.svg sage green
         case .help: rgb(0x8CA9DB)       // TabHelp.svg cornflower blue
-        case .generation: rgb(0x9DA8D1) // TabGeneration.svg indigo-periwinkle
+        case .generation: rgb(0x8CB6E3) // TabGeneration.svg cloud sky-periwinkle
         case .automation: rgb(0x90B6AC) // TabAutomation.svg mint sage
         case .updates: rgb(0x8CA9DB)    // TabHelp.svg cornflower blue
         }

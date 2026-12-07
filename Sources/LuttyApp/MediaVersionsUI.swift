@@ -131,7 +131,7 @@ struct MediaVersionsBar: View {
     }
 }
 
-/// Compact disclosure-header accessory for clip-version stacking and Reject Flagged inside the Media Folder section.
+/// Compact header accessory for clip-version stacking and Reject Flagged inside the MediaSelector Grid header.
 struct MediaVersionsAccessory: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var versions: MediaVersionsController

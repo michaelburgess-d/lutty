@@ -509,7 +509,7 @@ extension Workspace {
         case .toggleGroupStacks:
             context.canPerformCullShortcut(.toggleGroupStacks)
                 || (!context.cullActive && !versions.stacks.isEmpty
-                    && (page == .media || page == .batch || layout.selector == .grid))
+                    && (page == .media || page == .batch || columnRegions.selector == .grid))
         default: true
         }
     }
@@ -653,7 +653,8 @@ extension Workspace {
                 return
             }
             let target: SearchFocusRequest.Target = switch page {
-            case .media: .mediaInspector
+            case .media:
+                (columnRegions.showsSelector && columnRegions.selector == .grid) ? .selector : .mediaInspector
             case .looks: .stylesInspector
             default: .selector
             }
@@ -661,7 +662,7 @@ extension Workspace {
                 // The selector's search is in its grid header or its filter popover, so a hidden selector shows first.
                 showLayoutRegion(.selector)
             } else {
-                // Media and Styles search in their inspector, so a hidden inspector shows first.
+                // Media (outside Grid) and Styles search in their inspector, so a hidden inspector shows first.
                 showLayoutRegion(.inspector)
             }
             searchFocusRequest = SearchFocusRequest(target: target, serial: (searchFocusRequest?.serial ?? 0) + 1)
@@ -1035,7 +1036,7 @@ extension Workspace {
         case .toggleGroupStacks:
             cullActive ? nil
                 : (!versions.stacks.isEmpty
-                    ? ((page == .media || page == .batch || layout.selector == .grid)
+                    ? ((page == .media || page == .batch || columnRegions.selector == .grid)
                         ? nil
                         : "Open Media, Batch, or the Grid selector to toggle version stacks")
                     : "Only in Cull mode or when clip version stacks exist")
