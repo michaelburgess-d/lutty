@@ -597,10 +597,26 @@ struct StyleMaskQuickActionsMenu: View {
     /// Non-observing reference so smart-mask progress or playback ticks never rebuild the open menu (`IDEAS #4`).
     let workspace: Workspace
     let layer: StyleLayerDecision
+    /// When right-clicking a detected object box in `SmartMaskOverlay`, offers `New Layer for Object…`.
+    var detectedObject: DetectedObject? = nil
 
     var body: some View {
         let isCameraMatte = layer.mask == .smart && layer.smartMask?.kind.isCameraAuxiliary == true
+        let isObjectBound = layer.mask == .smart && layer.smartMask?.kind == .object
+            && !(layer.smartMask?.objectTrack?.keyframes.isEmpty ?? true)
+        let isTracking = workspace.smartMaskSession.trackingProgress[layer.id] != nil
+        let isDetecting = workspace.smartMaskSession.isDetectingObjects
         let maskRequiredReason = "Choose a Subject, Person, Object, Depth, or Brush mask first."
+        let objectRequiredReason = isTracking
+            ? "Wait for object tracking to finish."
+            : "Bind an object mask on this layer first."
+        if let detected = detectedObject {
+            Button("New Layer for Object…") {
+                workspace.newLayerForObject(detected)
+            }
+            .help("Create a new layer pre-bound to \(detected.label).")
+            Divider()
+        }
         Button {
             workspace.setStyleLayerMaskChoice(layer.id, to: .subject)
         } label: {
@@ -629,6 +645,17 @@ struct StyleMaskQuickActionsMenu: View {
             }
         }
         Button {
+            workspace.setStyleLayerMaskChoice(layer.id, to: .object)
+        } label: {
+            if !isCameraMatte && layer.maskChoice == .object {
+                Label("Find Objects", systemImage: "checkmark")
+            } else {
+                Text("Find Objects")
+            }
+        }
+        .disabled(workspace.selection == nil || isDetecting)
+        .help(isDetecting ? "Finding objects in this frame…" : "Find the objects in this frame so you can pick one.")
+        Button {
             workspace.setStyleLayerMaskChoice(layer.id, to: .depth)
         } label: {
             if !isCameraMatte && layer.maskChoice == .depth {
@@ -636,6 +663,23 @@ struct StyleMaskQuickActionsMenu: View {
             } else {
                 Label("Mask Depth", systemImage: "square.3.layers.3d")
             }
+        }
+        if workspace.isVideo {
+            Divider()
+            Button("Track Object") {
+                workspace.trackObjectMask(
+                    layerID: layer.id,
+                    scope: .segment,
+                    forceRetrack: workspace.isSmartMaskTracked(layer.id)
+                )
+            }
+            .disabled(!isObjectBound || isTracking)
+            .help(isObjectBound && !isTracking ? "Follow this object across frames until the next cut." : objectRequiredReason)
+            Button("Correct Track Here") {
+                workspace.correctObjectTrackHere(layer.id)
+            }
+            .disabled(!isObjectBound || isTracking)
+            .help(isObjectBound && !isTracking ? "Click the object on this frame to fix the track from here." : objectRequiredReason)
         }
         Divider()
         Button {
@@ -678,8 +722,15 @@ struct StyleViewerContextMenu {
     func nsMenu() -> NSMenu {
         let menu = LuttyNativeMenu.menu(title: "Style Mask")
         let isCameraMatte = layer.mask == .smart && layer.smartMask?.kind.isCameraAuxiliary == true
+        let isObjectBound = layer.mask == .smart && layer.smartMask?.kind == .object
+            && !(layer.smartMask?.objectTrack?.keyframes.isEmpty ?? true)
+        let isTracking = workspace.smartMaskSession.trackingProgress[layer.id] != nil
+        let isDetecting = workspace.smartMaskSession.isDetectingObjects
         let hasMask = layer.mask != .whole
         let maskRequiredReason = "Choose a Subject, Person, Object, Depth, or Brush mask first."
+        let objectRequiredReason = isTracking
+            ? "Wait for object tracking to finish."
+            : "Bind an object mask on this layer first."
 
         LuttyNativeMenu.addItem(to: menu, title: "Mask Subject", checked: !isCameraMatte && layer.maskChoice == .subject) { [workspace, id = layer.id] in
             workspace.setStyleLayerMaskChoice(id, to: .subject)
@@ -690,8 +741,41 @@ struct StyleViewerContextMenu {
         LuttyNativeMenu.addItem(to: menu, title: "Select Object…", checked: !isCameraMatte && layer.maskChoice == .click) { [workspace, id = layer.id] in
             workspace.setStyleLayerMaskChoice(id, to: .click)
         }
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: "Find Objects",
+            checked: !isCameraMatte && layer.maskChoice == .object,
+            enabled: workspace.selection != nil && !isDetecting,
+            toolTip: isDetecting ? "Finding objects in this frame…" : "Find the objects in this frame so you can pick one."
+        ) { [workspace, id = layer.id] in
+            workspace.setStyleLayerMaskChoice(id, to: .object)
+        }
         LuttyNativeMenu.addItem(to: menu, title: "Mask Depth", symbol: (!isCameraMatte && layer.maskChoice == .depth) ? nil : "square.3.layers.3d", checked: !isCameraMatte && layer.maskChoice == .depth) { [workspace, id = layer.id] in
             workspace.setStyleLayerMaskChoice(id, to: .depth)
+        }
+        if workspace.isVideo {
+            LuttyNativeMenu.addSeparator(to: menu)
+            let canTrackOrCorrect = isObjectBound && !isTracking
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Track Object",
+                enabled: canTrackOrCorrect,
+                toolTip: canTrackOrCorrect ? "Follow this object across frames until the next cut." : objectRequiredReason
+            ) { [workspace, id = layer.id] in
+                workspace.trackObjectMask(
+                    layerID: id,
+                    scope: .segment,
+                    forceRetrack: workspace.isSmartMaskTracked(id)
+                )
+            }
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Correct Track Here",
+                enabled: canTrackOrCorrect,
+                toolTip: canTrackOrCorrect ? "Click the object on this frame to fix the track from here." : objectRequiredReason
+            ) { [workspace, id = layer.id] in
+                workspace.correctObjectTrackHere(id)
+            }
         }
         LuttyNativeMenu.addSeparator(to: menu)
         LuttyNativeMenu.addItem(to: menu, title: "Invert Mask", checked: layer.maskInverted, enabled: hasMask,

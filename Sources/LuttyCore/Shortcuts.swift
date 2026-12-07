@@ -165,6 +165,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case toggleSafeZoneGuide
     /// Smart Masks (plan 10): toggle preview mask overlay and invert the selected layer's mask.
     case toggleMaskOverlay, invertMask
+    /// Object Tracking & Sticky Object Brush (plan 15): find objects, toggle sticky brush mode, and correct an object track.
+    case findObjects, toggleStickyBrush, correctObjectTrack
     /// Video stabilisation (plan 41): toggle on-device stabilisation on the current video.
     case toggleStabilisation
     /// Instagram Reel Cover & Profile Grid (plan 86) and Phone Handoff & Post Notes (plan 88).
@@ -217,7 +219,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .toggleStabilisation, .pickFocusPoint, .toggleDepthOverlay:
             .picture
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .matchToReference,
-             .toggleMatchReference, .toggleMaskOverlay, .invertMask:
+             .toggleMatchReference, .toggleMaskOverlay, .invertMask,
+             .findObjects, .toggleStickyBrush, .correctObjectTrack:
             .styles
         case .addTitle, .addText, .addWatermark, .deleteOverlay:
             .text
@@ -387,6 +390,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .toggleSafeZoneGuide: "Cycle Safe-Zone Guide"
         case .toggleMaskOverlay: "Toggle Mask Overlay"
         case .invertMask: "Invert Mask"
+        case .findObjects: "Find Objects"
+        case .toggleStickyBrush: "Toggle Sticky Object Brush"
+        case .correctObjectTrack: "Correct Object Track"
         case .toggleStabilisation: "Toggle Video Stabilisation"
         case .setReelCover: "Set as Reel Cover"
         case .toggleProfileGrid: "Toggle Profile Grid"
@@ -426,7 +432,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown, .nudgeLeft,
              .nudgeRight, .nudgeUp, .nudgeDown:
             .crop
-        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .toggleMaskOverlay, .invertMask: .styles
+        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .toggleMaskOverlay, .invertMask,
+             .findObjects, .toggleStickyBrush, .correctObjectTrack: .styles
         case .addTitle, .addText, .addWatermark: .text
         case .deleteOverlay: .overlaySelection
         case .exportBatch: .batch
@@ -611,6 +618,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .quickLookOriginal: [.init("y", .command)]
         case .toggleMaskOverlay: [.init("m", [.option, .shift])]
         case .invertMask: [.init("i", .shift)]
+        case .findObjects: [.init("o", [.option, .shift])]
         case .pickFocusPoint: [.init("f")]
         case .toggleDepthOverlay: [.init("d")]
         default: []
@@ -703,6 +711,7 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .previousInGroup, .nextInGroup,
                        .matchToReference, .toggleMatchReference, .quickLookOriginal,
                        .toggleMaskOverlay, .invertMask,
+                       .findObjects, .toggleStickyBrush, .correctObjectTrack,
                        .pickFocusPoint, .toggleDepthOverlay,
                        .generationTab, .automationTab, .helpTab, .updatesTab,
                        .resetEdits, .grabFrame, .copyFrame, .showHistory,

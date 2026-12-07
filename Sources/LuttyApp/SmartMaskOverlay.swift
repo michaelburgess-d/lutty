@@ -298,7 +298,11 @@ struct SmartMaskOverlay: View {
                                     }
                             )
                             .contextMenu {
-                                StyleMaskQuickActionsMenu(workspace: workspace, layer: layer)
+                                StyleMaskQuickActionsMenu(
+                                    workspace: workspace,
+                                    layer: layer,
+                                    detectedObject: hoveredObject
+                                )
                             }
                             .help(helpText)
                             .accessibilityLabel("Object mask selection overlay")

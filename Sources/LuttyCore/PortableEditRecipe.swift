@@ -190,6 +190,10 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         styleLayers?.contains(where: { $0.mask == .smart && $0.smartMask?.kind == .click }) == true
     }
 
+    public var hasObjectSmartMasks: Bool {
+        styleLayers?.contains(where: { $0.mask == .smart && $0.smartMask?.kind == .object }) == true
+    }
+
     private struct CreativeSlot: Codable, Sendable {
         let name: String
         var styleKey: String

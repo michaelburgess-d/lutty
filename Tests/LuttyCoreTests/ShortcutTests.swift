@@ -693,3 +693,39 @@ import Testing
     #expect(context.canPerformHeadlessShortcut(.openModels) == true)
     #expect(context.headlessPaletteUnavailableReason(for: .openModels) == nil)
 }
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func objectTrackingShortcutsScopeDefaultsAndLegacyDecode() throws {
+    let profile = ShortcutProfile()
+    #expect(profile.validationProblems().isEmpty)
+
+    let objectActions: [ShortcutAction] = [.findObjects, .toggleStickyBrush, .correctObjectTrack]
+    #expect(objectActions.allSatisfy { $0.group == .styles && $0.scope == .styles && !$0.worksWhileTyping })
+
+    let findChord = ShortcutChord("o", [.option, .shift])
+    #expect(ShortcutAction.findObjects.defaults == [findChord])
+    #expect(ShortcutAction.toggleStickyBrush.defaults.isEmpty)
+    #expect(ShortcutAction.correctObjectTrack.defaults.isEmpty)
+    #expect(findChord.isValid && !findChord.isReserved)
+    #expect(profile.conflicts(for: findChord, assigning: .findObjects).isEmpty)
+    #expect(profile.matching(findChord, in: [.styles, .asset, .video]) == .findObjects)
+    #expect(profile.matching(findChord, in: [.picture, .asset]) == nil)
+
+    // Older profile JSON without the new action keys decodes cleanly with zero validation problems.
+    let legacyJSON = Data(#"{"version":1,"schemeVersion":2,"overrides":{"invertMask":{"chord":{"key":"i","modifiers":8}}}}"#.utf8)
+    let decodedLegacy = try JSONDecoder().decode(ShortcutProfile.self, from: legacyJSON)
+    #expect(decodedLegacy.validationProblems().isEmpty)
+    #expect(decodedLegacy.bindings(for: .findObjects) == [findChord])
+    #expect(decodedLegacy.bindings(for: .toggleStickyBrush).isEmpty)
+    #expect(decodedLegacy.bindings(for: .correctObjectTrack).isEmpty)
+
+    // Saved custom ⇧⌥O binding in an overlapping scope wins on migration; findObjects yields cleanly.
+    var custom = ShortcutProfile()
+    custom.set(findChord, for: .disableStyle)
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(custom))
+    #expect(migrated.validationProblems().isEmpty)
+    #expect(migrated.bindings(for: .disableStyle) == [findChord])
+    #expect(migrated.bindings(for: .findObjects).isEmpty)
+
+    let stylesContext = ShortcutContext(page: "looks", hasSelection: true, isVideo: true)
+    #expect(objectActions.allSatisfy { stylesContext.canPerformAppShortcut($0) == nil })
+}

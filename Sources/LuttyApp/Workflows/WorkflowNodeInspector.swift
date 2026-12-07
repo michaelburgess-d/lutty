@@ -275,6 +275,7 @@ struct WorkflowNodeInspectorView: View {
             let sourceNotes: [(tag: String, detail: String)] = [
                 step.requiresVideo ? ("video", "Requires video — stills will fail unless routed around this node.") : nil,
                 step.usesClickSmartMasks ? ("click mask", "Click mask is specific to source framing; review prompts on target media.") : nil,
+                step.usesObjectSmartMasks ? ("object mask", "Object mask is specific to source framing; review seeds or map to Subject on target media.") : nil,
                 step.usesPointFocusDepth ? ("focus point", "Depth focus point is specific to source framing; consider Auto Foreground.") : nil,
             ].compactMap { $0 }
             if !sourceNotes.isEmpty {

@@ -386,6 +386,12 @@ extension Workspace {
         case .addMoment: canAddMoment
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .toggleMaskOverlay, .invertMask:
             grade.styleLayers.contains { $0.id == selectedStyleLayer }
+        case .findObjects:
+            selection != nil && selectedStyleLayerDecision != nil
+        case .toggleStickyBrush:
+            canToggleStickyBrush
+        case .correctObjectTrack:
+            canCorrectSelectedObjectTrack
         // On Unify, Undo and Redo apply to the reel; in Record › Composite they apply to the Composite project;
         // in Record › Capture (while idle) they apply to the Capture Layout Studio.
         case .undo:
@@ -648,6 +654,16 @@ extension Workspace {
             toggleSmartMaskOverlay()
         case .invertMask:
             toggleSmartMaskInvert()
+        case .findObjects:
+            if let id = selectedStyleLayer, displayedStyleLayer(withID: id) != nil {
+                setStyleLayerMaskChoice(id, to: .object)
+            }
+        case .toggleStickyBrush:
+            toggleStickyObjectBrush()
+        case .correctObjectTrack:
+            if let id = selectedStyleLayer {
+                correctObjectTrackHere(id)
+            }
         case .toggleStabilisation:
             toggleStabilisation()
         case .setReelCover: setReelCoverToPlayhead()
@@ -752,6 +768,12 @@ extension Workspace {
         case .keepOnlyMoments: "Needs a video with moments to keep"
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .toggleMaskOverlay, .invertMask:
             "Needs a selected style layer"
+        case .findObjects:
+            selection == nil ? "Needs selected media" : "Needs a selected style layer"
+        case .toggleStickyBrush:
+            "Needs a brushable style layer"
+        case .correctObjectTrack:
+            !isVideo ? "Needs a video" : "Needs a selected layer bound to an object"
         case .undo: "Nothing to undo"
         case .redo: "Nothing to redo"
         case .revealOutput: "No finished export yet"
@@ -853,6 +875,49 @@ extension Workspace {
             updateStabilisationCropPreview()
         }
         cropRegion.noteEdit(blocked: moved == start, holding: false)
+    }
+
+    private var canToggleStickyBrush: Bool {
+        guard selection != nil,
+              let layer = selectedStyleLayerDecision,
+              layer.enabled,
+              layer.hasActiveContent else { return false }
+        return layer.mask.usesBrush || layer.mask == .smart
+    }
+
+    private var canCorrectSelectedObjectTrack: Bool {
+        guard isVideo,
+              selection != nil,
+              let layer = selectedStyleLayerDecision,
+              layer.mask == .smart,
+              let config = layer.smartMask,
+              config.kind == .object else { return false }
+        return config.objectTrack != nil
+    }
+
+    private func toggleStickyObjectBrush() {
+        guard canToggleStickyBrush else { return }
+        if styleBrush.stickyObject {
+            cancelPendingStickyStrokes(resetToPaint: true)
+            return
+        }
+        clearClickHoverPreview()
+        if depthSession.depthMaskPickLayerID != nil {
+            endPickingDepthMask()
+        }
+        if smartMaskSession.objectPickLayerID != nil {
+            smartMaskSession.objectPickLayerID = nil
+            smartMaskSession.hoveredObjectIndex = nil
+        }
+        if smartMaskSession.objectCorrectionLayerID != nil {
+            smartMaskSession.objectCorrectionLayerID = nil
+        }
+        if !styleBrush.enabled {
+            beginBrushing(fresh: false)
+        }
+        styleBrush.erases = false
+        styleBrush.stickyObject = true
+        viewerRedraw.send()
     }
 
     private func changeSelectedLayer(_ modify: (inout StyleLayerDecision) -> Void) {

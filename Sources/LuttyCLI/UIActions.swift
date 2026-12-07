@@ -1328,6 +1328,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             maskOverlay = (maskOverlay ?? .off) == .off ? .ruby : .off
         case .invertMask:
             try edits.invertMask(layer: nil, in: state)
+        case .findObjects, .toggleStickyBrush, .correctObjectTrack:
+            break
         case .pickFocusPoint:
             pickingFocusPoint.toggle()
         case .toggleDepthOverlay:

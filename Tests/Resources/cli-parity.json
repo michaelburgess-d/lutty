@@ -1974,6 +1974,47 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "findObjects",
+      "where": "Sources/LuttyCore/Shortcuts.swift:169",
+      "cli": [
+        "mask objects",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleStickyBrush",
+      "where": "Sources/LuttyCore/Shortcuts.swift:169",
+      "cli": [
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "correctObjectTrack",
+      "where": "Sources/LuttyCore/Shortcuts.swift:169",
+      "cli": [
+        "mask correct",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "toggleStabilisation",
       "where": "Sources/LuttyCore/Shortcuts.swift:163",
       "cli": [

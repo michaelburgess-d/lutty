@@ -731,6 +731,14 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                                 }
                             }
                         )
+                        .contextMenu {
+                            Button("Mask \(object.label) on This Layer") {
+                                context.bindObject(layer.id, object)
+                            }
+                            Button("New Layer for Object…") {
+                                context.newLayerForObject(object)
+                            }
+                        }
                     }
                 }
                 .disabled(busy || dimmed)

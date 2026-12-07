@@ -604,7 +604,8 @@ struct BatchPanel: View {
             if let recipe = workspace.workflow.batchRecipe {
                 let hasDepthWarning = recipe.hasPointFocusDepth && workspace.workflow.batchRecipeGroups.contains(.picture)
                 let hasMaskWarning = recipe.hasClickSmartMasks && workspace.workflow.batchRecipeGroups.contains(.styles)
-                let warningCount = (hasDepthWarning ? 1 : 0) + (hasMaskWarning ? 1 : 0)
+                let hasObjectWarning = recipe.hasObjectSmartMasks && workspace.workflow.batchRecipeGroups.contains(.styles)
+                let warningCount = (hasDepthWarning ? 1 : 0) + (hasMaskWarning ? 1 : 0) + (hasObjectWarning ? 1 : 0)
                 if warningCount > 0 {
                     LuttyDisclosure(
                         "Details",
@@ -622,6 +623,22 @@ struct BatchPanel: View {
                         }
                         if hasMaskWarning {
                             LuttyRowNote("Click mask is specific to source framing; review prompts on target media.")
+                        }
+                        if hasObjectWarning {
+                            LuttyRowNote("Object mask is specific to source framing; tracks are never copied between files.")
+                            LuttyPicker(
+                                "Object Masks",
+                                selection: Binding(
+                                    get: { workspace.workflow.batchObjectMaskHandling },
+                                    set: { workspace.workflow.batchObjectMaskHandling = $0 }
+                                ),
+                                choices: BatchObjectMaskHandling.allCases.map { .init($0, $0.title) },
+                                showsTitle: true
+                            )
+                            if !targets.isEmpty {
+                                let noun = targets.count == 1 ? "file" : "files"
+                                LuttyRowNote("\(targets.count) \(noun): object mask layers will be \(workspace.workflow.batchObjectMaskHandling.consequenceSummary).")
+                            }
                         }
                     }
                 }
@@ -816,7 +833,12 @@ struct BatchPanel: View {
                                 detail: "Check which selected files the workflow can run on. Nothing is changed.",
                                 showsTitle: true) {
                     session.recordBatchWorkflowRunStarted(workflowID: workflow.id, workflowName: workflow.name)
-                    workspace.runAutomation(workflow, on: targets, purpose: .preview)
+                    workspace.runAutomation(
+                        workflow,
+                        on: targets,
+                        purpose: .preview,
+                        objectMaskHandling: workflow.hasObjectSmartMasks ? workspace.workflow.batchObjectMaskHandling : nil
+                    )
                 }
                 .disabled(count == 0 || automation.running || !automation.canEdit)
 
@@ -875,6 +897,21 @@ struct BatchPanel: View {
         )
         ForEach(maskWarnings, id: \.self) { warning in
             LuttyRowNote(warning)
+        }
+        if workflow.hasObjectSmartMasks {
+            LuttyPicker(
+                "Object Masks",
+                selection: Binding(
+                    get: { workspace.workflow.batchObjectMaskHandling },
+                    set: { workspace.workflow.batchObjectMaskHandling = $0 }
+                ),
+                choices: BatchObjectMaskHandling.allCases.map { .init($0, $0.title) },
+                showsTitle: true
+            )
+            if !targets.isEmpty {
+                let noun = targets.count == 1 ? "file" : "files"
+                LuttyRowNote("\(targets.count) \(noun): object mask layers will be \(workspace.workflow.batchObjectMaskHandling.consequenceSummary).")
+            }
         }
         HStack(spacing: LuttyTheme.rowSpacing) {
             LuttyIconButton(title: automation.dryRunRunning ? "Flow…" : "Preview Flow",

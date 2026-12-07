@@ -307,6 +307,8 @@ struct SmartMaskRowContext {
     let cancelObjectDetection: () -> Void
     /// Plan 15 Stage 1: binds `layerID` to a detected object instance.
     let bindObject: (UUID, DetectedObject) -> Void
+    /// Plan 15 Stage 4: creates a new style layer duplicating the active layer's content, pre-bound to `detected`.
+    let newLayerForObject: (DetectedObject) -> Void
     /// Plan 15 Stage 1: detaches `layerID` from its object back to Whole Frame.
     let clearObject: (UUID) -> Void
     /// Plan 15 Stage 1: highlights a detected object box in the viewer on chip hover.
@@ -864,6 +866,7 @@ extension Workspace {
             findObjects: { [weak self] id in self?.findObjects(for: id) },
             cancelObjectDetection: { [weak self] in self?.cancelObjectDetection() },
             bindObject: { [weak self] id, detected in self?.bindObject(layerID: id, detected: detected) },
+            newLayerForObject: { [weak self] detected in self?.newLayerForObject(detected) },
             clearObject: { [weak self] id in self?.clearObject(layerID: id) },
             setHoveredObjectIndex: { [weak self] index in
                 guard let self, self.smartMaskSession.hoveredObjectIndex != index else { return }
@@ -1486,6 +1489,11 @@ extension Workspace {
     }
 
     // MARK: - Object Video Tracking & Correction (Plan 15 Stage 3)
+
+    /// True when `id` currently has a resolved tracked video matte handle in `grade.smartMattes`.
+    func isSmartMaskTracked(_ id: UUID) -> Bool {
+        smartMaskTrackHandle(for: id) != nil
+    }
 
     /// Tracks a video `.object` smart mask across `scope` (`.segment` or `.clip`) via `SmartMaskResolver.trackObject`,
     /// reusing the existing status-row progress, `BackgroundJobs`, `AnalysisScheduler` pause/resume, and cancel flows.
@@ -2480,6 +2488,145 @@ extension Workspace {
         )
     }
 
+    /// Creates a new style layer duplicating the selected layer's style/adjustment content, pre-bound to `detected`
+    /// with a fresh `ObjectTrackRef`. Resolves the matte off-main first and commits ONE undoable history entry.
+    func newLayerForObject(_ detected: DetectedObject) {
+        guard let asset = selection,
+              detected.isValid,
+              let sourceLayer = selectedStyleLayerDecision ?? displayedStyleLayers.wrappedValue.last else { return }
+
+        clearClickHoverPreview()
+        cancelPendingStickyStrokes(resetToPaint: true)
+        smartMaskSession.clickDownloadPromptLayerID = nil
+        smartMaskSession.depthDownloadPromptLayerID = nil
+        if depthSession.depthMaskPickLayerID != nil {
+            endPickingDepthMask()
+        }
+
+        let resolvedSourceTime: Double? = isVideo ? (detected.sourceTime ?? smartMaskSourceTime()) : nil
+        let keyframeTime = max(0, resolvedSourceTime ?? 0)
+        let box = detected.bounds
+        let boxPrompt = SmartMaskPrompt(
+            kind: .box(x: box.x, y: box.y, width: box.width, height: box.height),
+            sourceTime: resolvedSourceTime,
+            segmentID: currentTimelineSegmentID()
+        )
+        let keyframe = ObjectKeyframe(
+            sourceTime: keyframeTime,
+            seed: .detectedBox,
+            prompts: [boxPrompt],
+            bounds: box
+        )
+        let track = ObjectTrackRef(
+            trackID: UUID(),
+            name: detected.label,
+            label: detected.label,
+            keyframes: [keyframe],
+            scope: .segment
+        )
+        let config = SmartMaskConfig(
+            kind: .object,
+            instances: nil,
+            sourceTime: resolvedSourceTime,
+            refinement: SmartMaskRefinement(),
+            prompts: [],
+            trackedSegments: [],
+            objectTrack: track
+        )
+
+        let anchorID = sourceLayer.id
+        let tag = SmartMaskSession.LayerTag(layer: sourceLayer)
+        smartMaskSession.cancelRequest()
+        smartMaskSession.isStickyRequestPending = false
+        smartMaskSession.pending[anchorID] = .init(choice: .object, kind: .object, tag: tag)
+        smartMaskSession.status[anchorID] = .analysing(kind: .object, tag: tag)
+
+        let gradeSnapshot = grade
+        smartMaskSession.task = Task { [weak self] in
+            let work = Task.detached(priority: .userInitiated) {
+                try await SmartMaskResolver.live.matte(for: config, source: asset, grade: gradeSnapshot)
+            }
+            let outcome: Result<SmartMatte, Error>
+            do {
+                outcome = .success(try await withTaskCancellationHandler(
+                    operation: { try await work.value },
+                    onCancel: { work.cancel() }
+                ))
+            } catch {
+                outcome = .failure(error)
+            }
+
+            guard let self, !Task.isCancelled else { return }
+            self.smartMaskSession.task = nil
+            self.smartMaskSession.pending[anchorID] = nil
+
+            guard self.selection == asset,
+                  self.displayedStyleLayer(withID: anchorID) == sourceLayer else {
+                if case .analysing = self.smartMaskSession.status[anchorID] {
+                    self.smartMaskSession.status[anchorID] = nil
+                }
+                return
+            }
+
+            switch outcome {
+            case .failure(let error):
+                if error is CancellationError {
+                    self.smartMaskSession.status[anchorID] = nil
+                    return
+                }
+                let reason = error.localizedDescription
+                self.smartMaskSession.status[anchorID] = .failed(reason: reason, tag: tag, config: config)
+                self.status = reason
+                self.announceSmartMaskStatus(reason)
+
+            case .success(let matte):
+                // Attach runtime matte before committing so the new layer renders immediately with no empty frame.
+                self.grade.smartMattes.insert(matte, for: config.identity)
+                var settings = self.grade
+                let wasLegacy = anchorID == self.originalStyleID && self.styleToken(settings.look) != nil
+                self.promoteLegacyStyle(in: &settings)
+                let resolvedAnchorID = wasLegacy ? settings.styleLayers.first?.id : anchorID
+                guard let resolvedAnchorID,
+                      let index = settings.styleLayers.firstIndex(where: { $0.id == resolvedAnchorID }) else {
+                    if case .analysing = self.smartMaskSession.status[anchorID] {
+                        self.smartMaskSession.status[anchorID] = nil
+                    }
+                    return
+                }
+                var copy = settings.styleLayers[index]
+                copy.id = UUID()
+                copy.enabled = true
+                copy.strokes = []
+                let baseName = "\(copy.name) · \(detected.label)"
+                let used = Set(settings.styleLayers.map(\.name))
+                if !used.contains(baseName) {
+                    copy.name = baseName
+                } else {
+                    var n = 2
+                    while used.contains("\(baseName) \(n)") { n += 1 }
+                    copy.name = "\(baseName) \(n)"
+                }
+                SmartMaskEditing.apply(config, to: &copy)
+                settings.styleLayers.insert(copy, at: index + 1)
+
+                self.edit("New Layer for \(detected.label)", scope: .styles, grade: settings)
+                self.selectedStyleLayer = copy.id
+                self.smartMaskSession.status[anchorID] = nil
+                self.smartMaskSession.objectPickLayerID = nil
+                self.smartMaskSession.objectCorrectionLayerID = nil
+                self.smartMaskSession.hoveredObjectIndex = nil
+                let wasBrushing = self.styleBrush.enabled
+                self.styleBrush.stickyObject = false
+                self.styleBrush.enabled = false
+                if wasBrushing {
+                    self.endBrushOverlayDefault()
+                }
+                self.viewerRedraw.send()
+                self.announceSmartMaskStatus("New layer created for \(detected.label).")
+            }
+        }
+    }
+
     /// Detaches `layerID` from its bound object mask back to Whole Frame (undoable).
     func clearObject(layerID: UUID) {
         guard let current = displayedStyleLayer(withID: layerID) else { return }
@@ -2914,7 +3061,7 @@ extension Workspace {
         value.isFinite ? max(range.lowerBound, min(range.upperBound, value)) : 0
     }
 
-    private func displayedStyleLayer(withID id: UUID) -> StyleLayerDecision? {
+    func displayedStyleLayer(withID id: UUID) -> StyleLayerDecision? {
         if let layer = grade.styleLayers.first(where: { $0.id == id }) { return layer }
         if id == originalStyleID, let legacy = legacyStyleLayer { return legacy }
         return nil

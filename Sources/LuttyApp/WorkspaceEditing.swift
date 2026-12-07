@@ -386,9 +386,16 @@ extension Workspace {
 
     func reportWorkflowStatus(_ message: String) { status = message }
 
-    func runAutomation(_ workflow: AutomationWorkflow, on urls: [URL], purpose: AutomationRunPurpose) {
+    func runAutomation(
+        _ workflow: AutomationWorkflow,
+        on urls: [URL],
+        purpose: AutomationRunPurpose,
+        objectMaskHandling: BatchObjectMaskHandling? = nil
+    ) {
         guard !urls.isEmpty, !automation.running, automation.canEdit else { return }
-        guard whenCameraTagsKnown(urls, { [weak self] in self?.runAutomation(workflow, on: urls, purpose: purpose) })
+        guard whenCameraTagsKnown(urls, { [weak self] in
+            self?.runAutomation(workflow, on: urls, purpose: purpose, objectMaskHandling: objectMaskHandling)
+        })
         else { return }
         if saveEnabled {
             let unloadedRefs = workflow.shotMatchReferencePaths
@@ -402,18 +409,23 @@ extension Workspace {
                         self.loadedLibraryFiles.contains(LibraryPathKey.normalizedFilePath($0.path))
                     }
                     if loadedAny {
-                        self.runAutomation(workflow, on: urls, purpose: purpose)
+                        self.runAutomation(workflow, on: urls, purpose: purpose, objectMaskHandling: objectMaskHandling)
                     } else {
-                        self.runAutomationPrepared(workflow, on: urls, purpose: purpose)
+                        self.runAutomationPrepared(workflow, on: urls, purpose: purpose, objectMaskHandling: objectMaskHandling)
                     }
                 }
                 return
             }
         }
-        runAutomationPrepared(workflow, on: urls, purpose: purpose)
+        runAutomationPrepared(workflow, on: urls, purpose: purpose, objectMaskHandling: objectMaskHandling)
     }
 
-    private func runAutomationPrepared(_ workflow: AutomationWorkflow, on urls: [URL], purpose: AutomationRunPurpose) {
+    private func runAutomationPrepared(
+        _ workflow: AutomationWorkflow,
+        on urls: [URL],
+        purpose: AutomationRunPurpose,
+        objectMaskHandling: BatchObjectMaskHandling? = nil
+    ) {
         guard !urls.isEmpty, !automation.running, automation.canEdit else { return }
         let usesMoments = workflow.hasMomentSteps
         let usesEnhance = workflow.allSteps.contains { $0.enhance != nil }
@@ -516,7 +528,15 @@ extension Workspace {
                             filteredOutURLs.insert(url)
                             assessments.append(.init(id: url, error: nil, filteredOut: true, routeSummary: "Filtered out"))
                         } else {
-                            grades[url] = result.grade
+                            var nextGrade = result.grade
+                            if let objectMaskHandling {
+                                Workspace.applyBatchObjectMaskHandling(
+                                    objectMaskHandling,
+                                    to: &nextGrade.styleLayers,
+                                    originalLayers: grade.styleLayers
+                                )
+                            }
+                            grades[url] = nextGrade
                             moments[url] = result.moments
                             skippedMoments += result.skippedMomentOperations
                             if result.trace.ranEnabledAudioMatch {
@@ -535,7 +555,12 @@ extension Workspace {
                                     return nil
                                 }
                             }
-                            let routeSummary = branchNotes.isEmpty ? "Completed" : branchNotes.joined(separator: " → ")
+                            let baseRouteSummary = branchNotes.isEmpty ? "Completed" : branchNotes.joined(separator: " → ")
+                            var routeSummary = baseRouteSummary
+                            if purpose == .preview && workflow.hasObjectSmartMasks {
+                                let objectNote = objectMaskHandling?.previewNote ?? "Object mask is specific to source framing"
+                                routeSummary = branchNotes.isEmpty ? objectNote : "\(baseRouteSummary) · \(objectNote)"
+                            }
                             let scheduledExports = result.scheduledExports.map(\.target.presetID)
                             assessments.append(.init(
                                 id: url,
@@ -550,16 +575,38 @@ extension Workspace {
                         let result = try await prepared.apply(to: grade, moments: originalMoments, source: url,
                                                               sourceDuration: duration, enhanceDeclined: declines,
                                                               referenceGrade: refGradeLookup)
-                        grades[url] = result.grade
+                        var nextGrade = result.grade
+                        if let objectMaskHandling {
+                            Workspace.applyBatchObjectMaskHandling(
+                                objectMaskHandling,
+                                to: &nextGrade.styleLayers,
+                                originalLayers: grade.styleLayers
+                            )
+                        }
+                        grades[url] = nextGrade
                         moments[url] = result.moments
                         skippedMoments += result.skippedMomentOperations
-                        assessments.append(.init(id: url, error: nil))
+                        let previewNote: String? = (purpose == .preview && workflow.hasObjectSmartMasks)
+                            ? (objectMaskHandling?.previewNote ?? "Object mask is specific to source framing")
+                            : nil
+                        assessments.append(.init(id: url, error: nil, routeSummary: previewNote))
                     } else {
                         let duration = workflow.requiresSourceDuration && video ? try await GradeEngine.videoInfo(url).duration : nil
-                        grades[url] = try await prepared.apply(to: grade, source: url, sourceDuration: duration,
-                                                               enhanceDeclined: declines,
-                                                               referenceGrade: refGradeLookup)
-                        assessments.append(.init(id: url, error: nil))
+                        var nextGrade = try await prepared.apply(to: grade, source: url, sourceDuration: duration,
+                                                                 enhanceDeclined: declines,
+                                                                 referenceGrade: refGradeLookup)
+                        if let objectMaskHandling {
+                            Workspace.applyBatchObjectMaskHandling(
+                                objectMaskHandling,
+                                to: &nextGrade.styleLayers,
+                                originalLayers: grade.styleLayers
+                            )
+                        }
+                        grades[url] = nextGrade
+                        let previewNote: String? = (purpose == .preview && workflow.hasObjectSmartMasks)
+                            ? (objectMaskHandling?.previewNote ?? "Object mask is specific to source framing")
+                            : nil
+                        assessments.append(.init(id: url, error: nil, routeSummary: previewNote))
                     }
                 } catch is CancellationError {
                     throw CancellationError()

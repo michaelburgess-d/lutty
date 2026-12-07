@@ -353,12 +353,16 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public var gradeStepCount: Int { allSteps.count(where: \.hasGradeOperations) }
 
     public var hasClickSmartMasks: Bool { allSteps.contains(where: \.usesClickSmartMasks) }
+    public var hasObjectSmartMasks: Bool { allSteps.contains(where: \.usesObjectSmartMasks) }
     public var hasPointFocusDepth: Bool { allSteps.contains(where: \.usesPointFocusDepth) }
 
     public func smartMaskWarnings() -> [String] {
         var warnings: [String] = []
         if hasClickSmartMasks {
             warnings.append("Click mask is specific to source framing; review prompts on target media.")
+        }
+        if hasObjectSmartMasks {
+            warnings.append("Object mask is specific to source framing; review seeds or map to Subject on target media.")
         }
         if hasPointFocusDepth {
             warnings.append("Depth focus point is specific to source framing; consider Auto Foreground for batch replay.")
@@ -1086,6 +1090,12 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
     package var appliesClickSmartMasks: Bool {
         styles?.upserts.contains(where: { $0.enabled && $0.mask == .smart && $0.smartMask?.kind == .click }) == true
+    }
+    public var usesObjectSmartMasks: Bool {
+        styles?.upserts.contains(where: { $0.mask == .smart && $0.smartMask?.kind == .object }) == true
+    }
+    package var appliesObjectSmartMasks: Bool {
+        styles?.upserts.contains(where: { $0.enabled && $0.mask == .smart && $0.smartMask?.kind == .object }) == true
     }
     fileprivate var changesStabilisation: Bool { stabilisation != nil }
     fileprivate var usesDepth: Bool {

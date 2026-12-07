@@ -558,6 +558,9 @@ package extension ShortcutAction {
         case .toggleMatchReference: ["compare reference", "match split", "reference preview"]
         case .toggleMaskOverlay: ["show mask", "mask preview", "matte overlay", "rubylith"]
         case .invertMask: ["flip mask", "reverse mask", "outside mask"]
+        case .findObjects: ["detect objects", "object mask", "track object", "find objects"]
+        case .toggleStickyBrush: ["sticky object", "object brush", "smart brush", "magnet brush"]
+        case .correctObjectTrack: ["fix track", "correct track", "object correction", "re-anchor object"]
 
         // Text
         case .addTitle: ["title card", "heading", "opening title"]

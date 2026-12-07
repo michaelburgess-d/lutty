@@ -400,12 +400,18 @@ extension Workspace {
                 recipe,
                 groups: workflow.batchRecipeGroups,
                 targets: summary.eligible,
-                autoFocusDepthForeground: workflow.batchAutoFocusDepth
+                autoFocusDepthForeground: workflow.batchAutoFocusDepth,
+                objectMaskHandling: workflow.batchObjectMaskHandling
             )
         case .workflow:
             guard let wf = automation.batchWorkflow else { return }
             BatchApplySessionStore.shared.recordBatchWorkflowRunStarted(workflowID: wf.id, workflowName: wf.name)
-            runAutomation(wf, on: summary.eligible, purpose: .apply)
+            runAutomation(
+                wf,
+                on: summary.eligible,
+                purpose: .apply,
+                objectMaskHandling: wf.hasObjectSmartMasks ? workflow.batchObjectMaskHandling : nil
+            )
         }
     }
 
@@ -444,11 +450,54 @@ extension Workspace {
         }
     }
 
+    /// Resolves source-specific `.object` smart mask layers during Batch Recipe or Workflow apply so
+    /// object tracks are never copied between files (Plan 15 Stage 4).
+    /// When `originalLayers` is provided (Workflow replay), only object layers introduced or changed
+    /// by the workflow are transformed, leaving any pre-existing target object layers untouched.
+    nonisolated static func applyBatchObjectMaskHandling(
+        _ handling: BatchObjectMaskHandling,
+        to layers: inout [StyleLayerDecision],
+        originalLayers: [StyleLayerDecision]? = nil
+    ) {
+        let originalsByID: [UUID: StyleLayerDecision]? = originalLayers.map {
+            Dictionary($0.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+        var updated: [StyleLayerDecision] = []
+        updated.reserveCapacity(layers.count)
+        for var layer in layers {
+            let isObjectLayer = layer.mask == .smart && layer.smartMask?.kind == .object
+            guard isObjectLayer else {
+                updated.append(layer)
+                continue
+            }
+            if let originalsByID, let prior = originalsByID[layer.id],
+               prior.mask == .smart && prior.smartMask == layer.smartMask {
+                updated.append(layer)
+                continue
+            }
+            switch handling {
+            case .skipLayer:
+                if let prior = originalsByID?[layer.id],
+                   !(prior.mask == .smart && prior.smartMask?.kind == .object) {
+                    layer.mask = prior.mask
+                    layer.smartMask = prior.smartMask
+                    updated.append(layer)
+                }
+            case .mapToSubject:
+                let refinement = layer.smartMask?.refinement ?? SmartMaskRefinement()
+                SmartMaskEditing.apply(SmartMaskConfig(kind: .subject, refinement: refinement), to: &layer)
+                updated.append(layer)
+            }
+        }
+        layers = updated
+    }
+
     private func runCancellableBatchRecipe(
         _ recipe: PortableEditRecipe,
         groups: Set<RecipeGroup>,
         targets: [URL],
-        autoFocusDepthForeground: Bool
+        autoFocusDepthForeground: Bool,
+        objectMaskHandling: BatchObjectMaskHandling = .skipLayer
     ) {
         let session = BatchApplySessionStore.shared
         guard !session.running else { return }
@@ -470,6 +519,9 @@ extension Workspace {
                     if autoFocusDepthForeground, next.picture.depth?.blur.focusMode == .point {
                         next.picture.depth?.blur.focusMode = .autoForeground
                         next.picture.depth?.blur.focusPoint = nil
+                    }
+                    if recipe.hasObjectSmartMasks && groups.contains(.styles) {
+                        Self.applyBatchObjectMaskHandling(objectMaskHandling, to: &next.styleLayers)
                     }
                     if prepared.runsAutoFrame {
                         next = try await GradeEngine().autoFramed(next, source: url)
