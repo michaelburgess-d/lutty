@@ -34,7 +34,7 @@ package enum ClickROIVideoTracker {
 
     /// Number of consecutive occluded frames to coast smoothly before emitting empty masks
     /// while continuing local re-acquisition search on every subsequent frame.
-    private static let coastOcclusionFrames: Int = 5
+    private static let coastOcclusionFrames: Int = 3
 
     // MARK: - Appearance Model
 
@@ -731,6 +731,13 @@ package enum ClickROIVideoTracker {
                 }
             }
 
+            // If Vision's box failed appearance verification and local re-acquisition also
+            // found no matching candidate, treat the target as occluded/out-of-frame rather
+            // than warping a stale silhouette onto empty background.
+            if !reacquired, trackedBox != nil, visionAppScore < 0.24 {
+                trackedBox = nil
+            }
+
             // If we're occluded and appearance search didn't find the object yet, keep coasting/searching.
             guard let activeBox = trackedBox else {
                 occlusionFrames += 1
@@ -802,8 +809,11 @@ package enum ClickROIVideoTracker {
                     }
                 }
 
-                // SAM rejected (e.g., object dipped behind a stalk). Keep lastGoodPixels intact!
+                // SAM rejected (e.g., object dipped behind a stalk or left the frame).
+                // Keep stepsSinceSAM saturated so the next frame cannot silently reset
+                // occlusionFrames and coast a stale mask indefinitely.
                 occlusionFrames += 1
+                stepsSinceSAM = ClickROIVideoTracker.samKeyframeInterval
                 if occlusionFrames <= ClickROIVideoTracker.coastOcclusionFrames {
                     let warped = ClickROIVideoTracker.warpMaskByBox(
                         lastGoodPixels, width: width, height: height, from: lastGoodBox, to: activeBox
@@ -812,6 +822,7 @@ package enum ClickROIVideoTracker {
                     return warped
                 }
                 isOccluded = true
+                visionObs = nil
                 vx *= 0.5
                 vy *= 0.5
                 return emptyPixels

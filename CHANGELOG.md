@@ -2,6 +2,10 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## v1.1.3 — 2026-12-07
+
+- **Clean Out-of-Frame Object Tracking Exit** — Clear tracked Click masks cleanly when a moving subject flies out of frame instead of coasting a stale silhouette onto empty background, while continuing to watch for re-entry.
+
 ## v1.1.2 — 2026-12-07
 
 - **One-Click Object Style & Automatic Full-Clip Video Tracking** — Click Select Object in Style Library, click any moving object (such as the bee in the lavender example clip) to isolate and automatically track it across the entire video, then hover and click any style tile (like Mono) to style just that tracked object without wiping your layers. <!-- whats-new try:page:looks -->

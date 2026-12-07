@@ -1503,7 +1503,7 @@ struct SmartMaskTrackingMediaTests {
         // 2. ClickROIVideoTracker.AppearanceModel locates a dark fuzzy "bee" moved across green/lavender clutter.
         let w = 256
         let h = 144
-        func makeFrame(beeX: Int, beeY: Int) -> [UInt8] {
+        func makeFrame(beeX: Int?, beeY: Int?) -> [UInt8] {
             var rgba = [UInt8](repeating: 0, count: w * h * 4)
             for y in 0..<h {
                 for x in 0..<w {
@@ -1516,14 +1516,16 @@ struct SmartMaskTrackingMediaTests {
                     rgba[off + 3] = 255
                 }
             }
-            for y in max(0, beeY - 10)..<min(h, beeY + 10) {
-                for x in max(0, beeX - 8)..<min(w, beeX + 8) {
-                    let off = (y * w + x) * 4
-                    let stripe = ((y - beeY) & 3) == 0
-                    rgba[off]     = stripe ? 140 : 18
-                    rgba[off + 1] = stripe ? 100 : 15
-                    rgba[off + 2] = stripe ? 20 : 12
-                    rgba[off + 3] = 255
+            if let beeX, let beeY {
+                for y in max(0, beeY - 10)..<min(h, beeY + 10) {
+                    for x in max(0, beeX - 8)..<min(w, beeX + 8) {
+                        let off = (y * w + x) * 4
+                        let stripe = ((y - beeY) & 3) == 0
+                        rgba[off]     = stripe ? 140 : 18
+                        rgba[off + 1] = stripe ? 100 : 15
+                        rgba[off + 2] = stripe ? 20 : 12
+                        rgba[off + 3] = 255
+                    }
                 }
             }
             return rgba
@@ -1555,5 +1557,20 @@ struct SmartMaskTrackingMediaTests {
         let warpedBounds = try #require(ClickROIVideoTracker.tightBoundsAndArea(of: warped, width: w, height: h))
         #expect(abs(warpedBounds.box.midX - found.box.midX) < 0.02)
         #expect(abs(warpedBounds.box.midY - found.box.midY) < 0.02)
+
+        // 4. When the target leaves the frame, background scores well below the occlusion gate
+        //    so DirectionalPass drops the stale Vision box and emits an empty mask (no ghost blob).
+        let emptyBgFrame = makeFrame(beeX: nil, beeY: nil)
+        let bgScore = appearance.scoreBox(appearance.anchorBox, in: emptyBgFrame, width: w, height: h)
+        #expect(bgScore < 0.24)
+        let bgSearch = appearance.searchLocal(
+            in: emptyBgFrame,
+            width: w,
+            height: h,
+            predictedCenter: CGPoint(x: 120.0 / Double(w), y: 90.0 / Double(h)),
+            referenceBox: appearance.anchorBox,
+            searchRadiusNorm: 0.25
+        )
+        #expect(bgSearch == nil || bgSearch!.score < 0.32)
     }
 }
