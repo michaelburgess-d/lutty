@@ -75,7 +75,7 @@ struct LuttyApp: App {
 }
 
 /// Root window container that observes only `WorkspaceStartupStore.loadedExamples` via `@Observable`,
-/// mounting `WorkspaceView` and isolated background task watchers once startup completes.
+/// mounting `WorkspaceView`, window title bridge, and isolated background task watchers once startup completes.
 private struct LuttyWindowRoot: View {
     let workspace: Workspace
     let appDelegate: ExportAppDelegate
@@ -89,6 +89,7 @@ private struct LuttyWindowRoot: View {
                 Color.clear
             }
         }
+        .background(ProjectWindowTitleBridge(projectSession: workspace.projectSession))
         .task {
             LuttyProfiler.active?.monitorMainThread()
             if CommandLine.arguments.contains("--capture-receipt") {
@@ -110,7 +111,89 @@ private struct LuttyWindowRoot: View {
                 workspace.changeLayout { $0 = $0.appNormalized() }
             }
             appDelegate.workspace = workspace
+            appDelegate.drainPendingOpenURLs()
             await workspace.automation.load()
+        }
+    }
+}
+
+/// Synchronises the host `NSWindow`'s title, subtitle, Finder proxy icon (`representedURL`),
+/// and unsaved-changes dot (`isDocumentEdited`) from `ProjectSessionStore` (Plan 101.3).
+private struct ProjectWindowTitleBridge: View {
+    let projectSession: ProjectSessionStore
+
+    var body: some View {
+        ProjectWindowTitleRepresentable(
+            title: projectSession.windowTitle,
+            subtitle: projectSession.windowSubtitle,
+            representedURL: projectSession.representedURL,
+            isDocumentEdited: projectSession.hasUnsavedScratchProject
+        )
+        .frame(width: 0, height: 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct ProjectWindowTitleRepresentable: NSViewRepresentable {
+    let title: String
+    let subtitle: String
+    let representedURL: URL?
+    let isDocumentEdited: Bool
+
+    func makeNSView(context: Context) -> TitleBridgeNSView {
+        let view = TitleBridgeNSView()
+        view.apply(
+            title: title,
+            subtitle: subtitle,
+            representedURL: representedURL,
+            isDocumentEdited: isDocumentEdited
+        )
+        return view
+    }
+
+    func updateNSView(_ nsView: TitleBridgeNSView, context: Context) {
+        nsView.apply(
+            title: title,
+            subtitle: subtitle,
+            representedURL: representedURL,
+            isDocumentEdited: isDocumentEdited
+        )
+    }
+
+    final class TitleBridgeNSView: NSView {
+        private var pendingTitle = ""
+        private var pendingSubtitle = ""
+        private var pendingRepresentedURL: URL?
+        private var pendingIsDocumentEdited = false
+
+        func apply(title: String, subtitle: String, representedURL: URL?, isDocumentEdited: Bool) {
+            pendingTitle = title
+            pendingSubtitle = subtitle
+            pendingRepresentedURL = representedURL
+            pendingIsDocumentEdited = isDocumentEdited
+            syncToWindow()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            syncToWindow()
+        }
+
+        private func syncToWindow() {
+            guard let window else { return }
+            if window.representedURL != pendingRepresentedURL {
+                window.representedURL = pendingRepresentedURL
+            }
+            if window.title != pendingTitle {
+                window.title = pendingTitle
+            }
+            if window.subtitle != pendingSubtitle {
+                window.subtitle = pendingSubtitle
+            }
+            if window.isDocumentEdited != pendingIsDocumentEdited {
+                window.isDocumentEdited = pendingIsDocumentEdited
+            }
         }
     }
 }
@@ -318,70 +401,169 @@ private struct AppSettingsMenuCommands: View {
     }
 }
 
-/// File menu (`UX-023`, `O-19`): open/import media and styles, payload-named Quick Export,
-/// Record Start/Stop Recording (`⌘↩`), and Workflows Record Steps.
+/// File menu (`UX-023`, `O-19`, Plan 101.3): project lifecycle commands, open/import media and styles,
+/// payload-named Quick Export, Record Start/Stop Recording (`⌘↩`), and Workflows Record Steps.
 private struct FileMenuCommands: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var automation: AutomationWorkspace
     @ObservedObject private var settings = LuttySettings.shared
 
     var body: some View {
+        let session = workspace.projectSession
+        let hasActiveProject = session.hasActiveProject
+        let isScratch = session.activeProject?.isScratch == true
+        let recentProjects = session.recentProjects
+
         let loaded = ActionAvailability.when(workspace.loadedExamples, disabledReason: "Library is still loading.")
-        Button("Open Folder…", action: workspace.openFolder)
-            .menuShortcut(.openFolder, in: settings.shortcuts)
+        let projectOpen = ActionAvailability.when(hasActiveProject, disabledReason: "Open or create a project first.")
+        let projectReady = ActionAvailability.firstBlocker([loaded, projectOpen])
+        let savedProjectReady = ActionAvailability.firstBlocker([
+            loaded,
+            projectOpen,
+            .when(!isScratch, disabledReason: "Save this project first."),
+        ])
+
+        Group {
+            Button("New Project…") { workspace.presentNewProjectHub() }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(loaded.isDisabled)
+                .help(loaded.tooltip(whenEnabled: "Create a new Lutty project or open the Project Hub."))
+
+            Button("Open Project…") { workspace.openProjectPanel() }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .disabled(loaded.isDisabled)
+                .help(loaded.tooltip(whenEnabled: "Open an existing .luttyproj project or legacy Composite file."))
+
+            Menu("Open Recent") {
+                if recentProjects.isEmpty {
+                    Text("No Recent Projects")
+                } else {
+                    ForEach(recentProjects) { resolved in
+                        let entry = resolved.entry
+                        let label = "\(entry.name)  (\(entry.kind.displayName))"
+                        Button(label) {
+                            let targetURL = resolved.resolvedURL ?? URL(fileURLWithPath: entry.packagePath)
+                            Task { await workspace.openProject(at: targetURL) }
+                        }
+                        .disabled(loaded.isDisabled || !resolved.isAvailable)
+                        .help(resolved.isAvailable
+                              ? entry.packagePath
+                              : (resolved.isUnmountedVolume
+                                 ? "The volume containing this project is not mounted."
+                                 : "This project could not be found at its last known location."))
+                    }
+                }
+                Divider()
+                Button("Clear Menu") { workspace.clearRecentProjects() }
+                    .disabled(recentProjects.isEmpty)
+                    .help(recentProjects.isEmpty
+                          ? "No recent projects to clear."
+                          : "Remove all entries from the Recent Projects list. Project files on disk are untouched.")
+            }
             .disabled(loaded.isDisabled)
-            .help(loaded.tooltip(whenEnabled: "Open a folder of photos and videos."))
-        Button("Add Media Files…", action: workspace.importMedia)
-            .menuShortcut(.importMedia, in: settings.shortcuts)
-            .disabled(loaded.isDisabled)
-            .help(loaded.tooltip(whenEnabled: "Add photos or videos from disk to the current view."))
-        Button("Import Styles…", action: workspace.importLooks)
-            .menuShortcut(.importStyles, in: settings.shortcuts)
-            .disabled(loaded.isDisabled)
-            .help(loaded.tooltip(whenEnabled: "Import .cube LUT style files into your style library."))
+
+            Button("Open Folder as Project…") { workspace.openFolderAsProject() }
+                .menuShortcut(.openFolder, in: settings.shortcuts)
+                .disabled(loaded.isDisabled)
+                .help(loaded.tooltip(whenEnabled: "Open a folder of photos and videos as a Lutty project."))
+
+            Button("Add Media Files…", action: workspace.importMedia)
+                .menuShortcut(.importMedia, in: settings.shortcuts)
+                .disabled(loaded.isDisabled)
+                .help(loaded.tooltip(whenEnabled: "Add photos or videos from disk to the current project."))
+
+            Button("Import Styles…", action: workspace.importLooks)
+                .menuShortcut(.importStyles, in: settings.shortcuts)
+                .disabled(loaded.isDisabled)
+                .help(loaded.tooltip(whenEnabled: "Import .cube LUT style files into your style library."))
+        }
 
         Divider()
 
-        let quickExportPresetName: String = if let last = workspace.workflow.lastExport {
-            last.isExportSet ? last.displayTitle : workspace.exportPresetTitle(for: last.preset)
-        } else {
-            workspace.exportPresetTitle(for: workspace.activeExportPresetID)
-        }
-        let quickExportAvailability = ActionAvailability.firstBlocker([
-            loaded,
-            .when(workspace.selection != nil, item: "Quick Export", requirement: "select media first"),
-        ])
-        let quickExportEnabledDetail: String = if workspace.workflow.lastExport != nil {
-            "Export using \(quickExportPresetName) · \(workspace.quickExportDestinationLabel)."
-        } else {
-            "Open Export to confirm \(quickExportPresetName) and destination before exporting."
-        }
-        Button("Quick Export: \(quickExportPresetName)", action: workspace.quickExport)
-            .menuShortcut(.quickExport, in: settings.shortcuts)
-            .disabled(quickExportAvailability.isDisabled)
-            .help(quickExportAvailability.tooltip(whenEnabled: quickExportEnabledDetail))
-
-        Divider()
-
-        RecordingMenuCommand(workspace: workspace, settings: settings)
-
-        let recordStepsTitle: String = switch workspace.workflowRecordingCommand {
-        case .pause: "Pause Recording Steps"
-        case .recordCurrentFile: "Record Steps"
-        case .recordUnify: "Record Unify Steps"
-        case .recordComposite: "Record Composite Steps"
-        }
-        let recordStepsAvailability = ActionAvailability.firstBlocker([
-            loaded,
-            .from(disabledReason: workspace.workflowRecordingUnavailableReason),
-        ])
-        Button(recordStepsTitle, action: workspace.performWorkflowRecordingCommand)
-            .disabled(recordStepsAvailability.isDisabled)
-            .help(recordStepsAvailability.tooltip(
-                whenEnabled: workspace.workflowRecordingCommand == .pause
-                    ? "Pause recording workflow steps."
-                    : "Record edits as reusable workflow steps."
+        Group {
+            Button("Save Project") {
+                Task { await workspace.saveProject() }
+            }
+            .keyboardShortcut("s", modifiers: .command)
+            .disabled(projectReady.isDisabled)
+            .help(projectReady.tooltip(
+                whenEnabled: isScratch
+                    ? "Save this unsaved project to a .luttyproj package."
+                    : "Flush pending edits and checkpoint the project database."
             ))
+
+            Button("Save Project As…") { workspace.saveProjectAsPanel() }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(projectReady.isDisabled)
+                .help(projectReady.tooltip(whenEnabled: "Save a copy of the current project to a new .luttyproj location and switch to it."))
+
+            Button("Duplicate Project…") { workspace.duplicateProjectPanel() }
+                .disabled(savedProjectReady.isDisabled)
+                .help(savedProjectReady.tooltip(whenEnabled: "Create an independent copy of this project on disk."))
+
+            Button("Consolidate Media into Project…") { workspace.consolidateProjectMediaPanel() }
+                .disabled(savedProjectReady.isDisabled)
+                .help(savedProjectReady.tooltip(whenEnabled: "Copy external media into this .luttyproj package so it stays self-contained."))
+
+            Button("Project Settings…") { workspace.presentProjectSettings() }
+                .keyboardShortcut(",", modifiers: [.command, .option])
+                .disabled(projectReady.isDisabled)
+                .help(projectReady.tooltip(whenEnabled: "Rename the project, change its type, configure optional tabs, and inspect storage."))
+
+            Button("Close Project") {
+                Task { _ = await workspace.closeCurrentProject(confirmUnsaved: true) }
+            }
+            .keyboardShortcut("w", modifiers: .command)
+            .disabled(projectReady.isDisabled)
+            .help(projectReady.tooltip(whenEnabled: "Save pending changes, close the current project, and return to the Project Hub."))
+        }
+
+        Divider()
+
+        Group {
+            let quickExportPresetName: String = if let last = workspace.workflow.lastExport {
+                last.isExportSet ? last.displayTitle : workspace.exportPresetTitle(for: last.preset)
+            } else {
+                workspace.exportPresetTitle(for: workspace.activeExportPresetID)
+            }
+            let quickExportAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                projectOpen,
+                .when(workspace.selection != nil, item: "Quick Export", requirement: "select media first"),
+            ])
+            let quickExportEnabledDetail: String = if workspace.workflow.lastExport != nil {
+                "Export using \(quickExportPresetName) · \(workspace.quickExportDestinationLabel)."
+            } else {
+                "Open Export to confirm \(quickExportPresetName) and destination before exporting."
+            }
+            Button("Quick Export: \(quickExportPresetName)", action: workspace.quickExport)
+                .menuShortcut(.quickExport, in: settings.shortcuts)
+                .disabled(quickExportAvailability.isDisabled)
+                .help(quickExportAvailability.tooltip(whenEnabled: quickExportEnabledDetail))
+
+            Divider()
+
+            RecordingMenuCommand(workspace: workspace, settings: settings, hasActiveProject: hasActiveProject)
+
+            let recordStepsTitle: String = switch workspace.workflowRecordingCommand {
+            case .pause: "Pause Recording Steps"
+            case .recordCurrentFile: "Record Steps"
+            case .recordUnify: "Record Unify Steps"
+            case .recordComposite: "Record Composite Steps"
+            }
+            let recordStepsAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                projectOpen,
+                .from(disabledReason: workspace.workflowRecordingUnavailableReason),
+            ])
+            Button(recordStepsTitle, action: workspace.performWorkflowRecordingCommand)
+                .disabled(recordStepsAvailability.isDisabled)
+                .help(recordStepsAvailability.tooltip(
+                    whenEnabled: workspace.workflowRecordingCommand == .pause
+                        ? "Pause recording workflow steps."
+                        : "Record edits as reusable workflow steps."
+                ))
+        }
     }
 }
 
@@ -389,19 +571,27 @@ private struct FileMenuCommands: View {
 private struct RecordingMenuCommand: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var settings: LuttySettings
+    let hasActiveProject: Bool
 
     var body: some View {
         let onRecordPage = workspace.page == .record
         if let record = workspace.loadedRecord {
-            LoadedRecordingMenuCommand(record: record, settings: settings, onRecordPage: onRecordPage)
-        } else {
-            let reason = ActionAvailability.reason(
-                item: "Start Recording",
-                requirement: "open Record and enable a camera, microphone, or screen source first"
+            LoadedRecordingMenuCommand(
+                record: record,
+                settings: settings,
+                onRecordPage: onRecordPage,
+                hasActiveProject: hasActiveProject
             )
+        } else {
+            let reason = hasActiveProject
+                ? ActionAvailability.reason(
+                    item: "Start Recording",
+                    requirement: "open Record and enable a camera, microphone, or screen source first"
+                )
+                : "Open or create a project first."
             Button("Start Recording") { workspace.page = .record }
                 .disabled(true)
-                .menuShortcut(onRecordPage ? .startRecording : nil, in: settings.shortcuts)
+                .menuShortcut((hasActiveProject && onRecordPage) ? .startRecording : nil, in: settings.shortcuts)
                 .help(reason)
         }
     }
@@ -411,12 +601,14 @@ private struct LoadedRecordingMenuCommand: View {
     @ObservedObject var record: RecordWorkspace
     @ObservedObject var settings: LuttySettings
     let onRecordPage: Bool
+    let hasActiveProject: Bool
 
     var body: some View {
         let isActive = record.isRecording || record.phase.kind == .countdown
-        let inRecordScope = isActive || onRecordPage
+        let inRecordScope = isActive || (hasActiveProject && onRecordPage)
         let title = isActive ? "Stop Recording" : "Start Recording"
         let availability = ActionAvailability.firstBlocker([
+            .when(isActive || hasActiveProject, disabledReason: "Open or create a project first."),
             .when(inRecordScope, item: title, requirement: "open Record first"),
             .when(
                 record.canToggleRecording,

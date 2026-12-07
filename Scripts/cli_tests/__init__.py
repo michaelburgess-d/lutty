@@ -90,6 +90,7 @@ from .test_media import (
     media_preview_layout,
     media_versions,
 )
+from .test_project import project_lifecycle
 from .test_record_composite import (
     composite_cli,
     composite_regions_cli,
@@ -108,6 +109,9 @@ from .test_timeline_audio import (
     transport,
 )
 
+NO_SAMPLES_SCENARIOS.add("project_lifecycle")
+NO_FFMPEG_TOOLS_SCENARIOS.add("project_lifecycle")
+
 PROTOTYPE = [
     contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
     generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
@@ -115,7 +119,7 @@ PROTOTYPE = [
     command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,
     personal_auto_camera_tags, automation_enhance, automation_workflow_graph, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets, photo_export_presets,
     cull, record_cli, record_tray_integration, composite_cli, composite_regions_cli, record_layout_studio_cli, stream_cli, models_store, text_tokens, smart_masks, depth_effects, settings, instagram_workflow,
-    instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli, media_missing, stabilization, retouch_brushes, nle_timeline,
+    instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli, media_missing, stabilization, retouch_brushes, nle_timeline, project_lifecycle,
 ]
 
 __all__ = [

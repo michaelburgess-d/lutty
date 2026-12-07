@@ -81,6 +81,26 @@ struct SearchFocusRequest: Equatable {
 @MainActor
 final class Workspace: ObservableObject {
     let jobs = BackgroundJobs()
+    /// Per-project session state (Plan 101.2): the active `.luttyproj`, its project-scoped library store
+    /// and lock, Project Hub lists, and transient save/error banners. Isolated as an `@Observable` store so
+    /// project bookkeeping never re-renders unrelated workspace views.
+    let projectSession = ProjectSessionStore()
+
+    var activeProject: ActiveProject? { projectSession.activeProject }
+    var hasActiveProject: Bool { projectSession.hasActiveProject }
+    var activeTabPolicy: ProjectTabPolicy { projectSession.activeTabPolicy }
+    /// The `LibraryStore` every library read/write in this window goes through: the active project's
+    /// `edits.sqlite`, or the app-global store while on the Project Hub.
+    var activeLibraryStore: LibraryStore { projectSession.activeLibraryStore ?? LibraryStore.shared }
+    var hasUnsavedScratchProject: Bool { projectSession.hasUnsavedScratchProject }
+    var activeProjectWindowTitle: String { projectSession.windowTitle }
+    var activeProjectWindowSubtitle: String { projectSession.windowSubtitle }
+    var activeProjectRepresentedURL: URL? { projectSession.representedURL }
+    /// Debounced (400 ms) manifest + `export.json` + kind-sidecar writer (see
+    /// `scheduleProjectSidecarSave()` in `WorkspaceProject.swift`).
+    var projectSidecarSaveTask: Task<Void, Never>? {
+        didSet { teardownBag.track("projectSidecarSaveTask", task: projectSidecarSaveTask) }
+    }
     private let generationPreview = GenerationPreviewState()
     /// Set once `generation` exists, so media selection and capture checks never instantiate it early.
     private(set) var generationLoaded = false
@@ -129,6 +149,7 @@ final class Workspace: ObservableObject {
             if self?.lastCommandNotice != nil { self?.lastCommandNotice = nil }
             self?.automation.captureUnify(before: before, after: after, title: label, mergeKey: coalesces ? label : nil)
         }
+        model.onStateChanged = { [weak self] in self?.scheduleProjectSidecarSave() }
         return model
     }()
     /// Set once `unify` exists, so quitting can ask about its work without creating it.

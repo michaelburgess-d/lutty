@@ -1,0 +1,1075 @@
+import CoreGraphics
+import Foundation
+import LuttyCore
+
+/// Bridges `.luttyproj` directory packages with `LuttyCLI`'s `WorkspaceState` and `WorkspaceOperation`
+/// under cross-process `.project.lock` locking, enforcing `ProjectKind` guardrails and persisting
+/// mutations back to `edits.sqlite`, `project.json`, and sidecars.
+enum ProjectWorkspaceBridge {
+
+    // MARK: - Error Mapping & Kind Guardrails
+
+    static func mapProjectError(_ error: Error) -> CLIError {
+        if let cli = error as? CLIError {
+            return cli
+        }
+        if let projectError = error as? ProjectError {
+            switch projectError {
+            case .projectLocked:
+                return .failed("E_PROJECT_LOCKED", projectError.localizedDescription)
+            case .kindMismatch:
+                return .failed("E_PROJECT_KIND_MISMATCH", projectError.localizedDescription)
+            case .invalidPackage, .corruptFile:
+                return .failed("E_PROJECT", projectError.localizedDescription)
+            case .unsupportedSchemaVersion, .unsupportedCapabilities:
+                return .failed("E_PROJECT_UNSUPPORTED", projectError.localizedDescription)
+            case .symlinkRejected:
+                return .failed("E_PROJECT_SECURITY", projectError.localizedDescription)
+            case .ioFailed:
+                return .failed("E_IO", projectError.localizedDescription)
+            }
+        }
+        if let libraryError = error as? LibraryStoreError {
+            return .failed("E_PROJECT", libraryError.localizedDescription)
+        }
+        if let compositeError = error as? CompositeProjectError {
+            switch compositeError {
+            case .ioFailed:
+                return .failed("E_IO", compositeError.localizedDescription)
+            case .unsupportedVersion, .validationFailed:
+                return .failed("E_INVALID", compositeError.localizedDescription)
+            }
+        }
+        return .failed("E_OPERATION", error.localizedDescription)
+    }
+
+    static func packageURL(for path: String) -> URL {
+        URL(fileURLWithPath: WorkspaceState.path(path))
+    }
+
+    private static let catalogOnlyCommands: Set<String> = [
+        "unify styles",
+        "composite layouts",
+        "composite layout style list",
+        "stream sizes",
+        "stream help",
+        "record devices",
+        "export formats",
+        "export presets",
+        "export preset",
+        "export presets save",
+        "export presets rename",
+        "export presets remove",
+        "export sets list",
+        "export sets show",
+        "export sets save",
+        "export sets remove",
+    ]
+
+    /// Enforces per-kind project guardrails identically to the app, throwing `E_PROJECT_KIND_MISMATCH`
+    /// when a command targets a deliverable domain that does not belong to `manifest.kind`.
+    static func validateCommandKind(_ commandID: String, for manifest: ProjectManifest) throws {
+        if catalogOnlyCommands.contains(commandID) {
+            return
+        }
+        if commandID.hasPrefix("unify ") {
+            guard manifest.kind == .reel else {
+                throw CLIError.failed(
+                    "E_PROJECT_KIND_MISMATCH",
+                    "Project '\(manifest.name)' is a \(manifest.kind.displayName) project. "
+                        + "Convert it with `project kind set reel` or create a new Reel project."
+                )
+            }
+            return
+        }
+        if commandID.hasPrefix("composite ") {
+            guard manifest.kind == .composite else {
+                throw CLIError.failed(
+                    "E_PROJECT_KIND_MISMATCH",
+                    "Project '\(manifest.name)' is a \(manifest.kind.displayName) project. "
+                        + "Convert it with `project kind set composite` or create a new Talk & Composite project."
+                )
+            }
+            return
+        }
+        if commandID.hasPrefix("stream ") {
+            guard manifest.kind == .stream else {
+                throw CLIError.failed(
+                    "E_PROJECT_KIND_MISMATCH",
+                    "Project '\(manifest.name)' is a \(manifest.kind.displayName) project. "
+                        + "Convert it with `project kind set stream` or create a new Live Stream project."
+                )
+            }
+            return
+        }
+        if commandID.hasPrefix("export ") {
+            guard manifest.kind.supportsExportTab else {
+                throw CLIError.failed(
+                    "E_PROJECT_KIND_MISMATCH",
+                    "Project '\(manifest.name)' is a Live Stream project and outputs On Air rather than file export. "
+                        + "Convert it with `project kind set edit` or spawn a Talk & Composite project from recorded takes."
+                )
+            }
+            return
+        }
+    }
+
+    // MARK: - Locked Package Session
+
+    /// Acquires `.project.lock` (shared for read-only, exclusive for mutating), opens the package,
+    /// executes `body`, and deterministically closes (or checkpoints and closes) `edits.sqlite`
+    /// before releasing the lock.
+    static func withLockedProject<T>(
+        at path: String,
+        exclusive: Bool,
+        timeout: Duration? = .seconds(2),
+        _ body: (inout OpenedProjectPackage) async throws -> T
+    ) async throws -> T {
+        let url = packageURL(for: path)
+        let lock: ProjectPackageLockHandle
+        do {
+            lock = try ProjectPackageStore.acquireLock(for: url, exclusive: exclusive, timeout: timeout)
+        } catch {
+            throw mapProjectError(error)
+        }
+        defer { lock.release() }
+
+        var opened: OpenedProjectPackage
+        do {
+            opened = try await ProjectPackageStore.open(at: url, readOnly: !exclusive)
+        } catch {
+            throw mapProjectError(error)
+        }
+
+        do {
+            let result = try await body(&opened)
+            if exclusive {
+                await opened.libraryStore.checkpointAndClose()
+            } else {
+                await opened.libraryStore.close()
+            }
+            return result
+        } catch {
+            if exclusive {
+                await opened.libraryStore.checkpointAndClose()
+            } else {
+                await opened.libraryStore.close()
+            }
+            throw mapProjectError(error)
+        }
+    }
+
+    // MARK: - Hydration (OpenedProjectPackage -> WorkspaceState)
+
+    static func hydrateWorkspaceState(
+        from opened: OpenedProjectPackage
+    ) async throws -> (state: WorkspaceState, snapshot: LibrarySnapshot) {
+        let snapshot: LibrarySnapshot
+        do {
+            snapshot = try await opened.libraryStore.loadSnapshot()
+        } catch {
+            throw mapProjectError(error)
+        }
+
+        var state = WorkspaceState()
+
+        if let folderURL = opened.resolvedLinkedFolder {
+            state.folder = LibraryPathKey.normalizedFolderPath(folderURL.path)
+        } else if let linked = opened.manifest.linkedFolder {
+            state.folder = LibraryPathKey.normalizedFolderPath(linked.absolutePath)
+        }
+
+        var files: [String] = []
+        var seenFiles: Set<String> = []
+        var idToPath: [UUID: String] = [:]
+        files.reserveCapacity(opened.resolvedMedia.count)
+
+        for item in opened.resolvedMedia {
+            let rawPath = item.resolvedURL?.path ?? item.updatedRef.absolutePath
+            let normalized = LibraryPathKey.normalizedFilePath(rawPath)
+            guard !normalized.isEmpty else { continue }
+            idToPath[item.ref.id] = normalized
+            if seenFiles.insert(normalized).inserted {
+                files.append(normalized)
+            }
+        }
+        state.files = files
+
+        var selected: [String] = []
+        if let selectedIDs = opened.batchState?.selectedMediaIDs, !selectedIDs.isEmpty {
+            var seenSelected: Set<String> = []
+            for id in selectedIDs {
+                if let path = idToPath[id], seenFiles.contains(path), seenSelected.insert(path).inserted {
+                    selected.append(path)
+                }
+            }
+        }
+
+        if let selectedID = opened.manifest.viewState.selectedMediaID,
+           let currentPath = idToPath[selectedID],
+           seenFiles.contains(currentPath) {
+            state.current = currentPath
+        } else {
+            state.current = selected.first ?? files.first
+        }
+
+        if selected.isEmpty, let current = state.current {
+            selected = [current]
+        }
+        state.selected = selected
+
+        for (rawPath, edit) in snapshot.edits {
+            let key = LibraryPathKey.normalizedFilePath(rawPath)
+            state.decisions[key] = decision(from: edit)
+        }
+
+        if let momentsByFile = snapshot.momentsByFile, !momentsByFile.isEmpty {
+            var hydratedMoments: [String: ClipMoments] = [:]
+            for (rawPath, record) in momentsByFile where !record.moments.moments.isEmpty {
+                hydratedMoments[LibraryPathKey.normalizedFilePath(rawPath)] = record.moments
+            }
+            if !hydratedMoments.isEmpty {
+                state.momentsByFile = hydratedMoments
+            }
+        }
+
+        if let marks = snapshot.marks, !marks.isEmpty {
+            var hydratedMarks: [String: MediaMark] = [:]
+            for (rawPath, mark) in marks where mark != .unmarked {
+                hydratedMarks[LibraryPathKey.normalizedFilePath(rawPath)] = mark
+            }
+            if !hydratedMarks.isEmpty {
+                state.marks = hydratedMarks
+            }
+        }
+
+        if let enhanceByFile = snapshot.enhanceByFile, !enhanceByFile.isEmpty {
+            var hydratedEnhance: [String: EnhanceRecord] = [:]
+            for (rawPath, record) in enhanceByFile where !record.isEmpty {
+                hydratedEnhance[LibraryPathKey.normalizedFilePath(rawPath)] = record
+            }
+            if !hydratedEnhance.isEmpty {
+                state.enhanceByFile = hydratedEnhance
+            }
+        }
+
+        if let postNotes = snapshot.postNotes, !postNotes.isEmpty {
+            var hydratedNotes: [String: PostNotes] = [:]
+            for (rawPath, notes) in postNotes where !(notes.caption.isEmpty && notes.altText.isEmpty) {
+                hydratedNotes[LibraryPathKey.normalizedFilePath(rawPath)] = notes
+            }
+            if !hydratedNotes.isEmpty {
+                state.postNotes = hydratedNotes
+            }
+        }
+
+        if !snapshot.defaults.isEmpty {
+            var hydratedDefaults: [String: AdditionalCommands.Defaults] = [:]
+            for (folderPath, settings) in snapshot.defaults {
+                hydratedDefaults[LibraryPathKey.normalizedFolderPath(folderPath)] = defaults(from: settings)
+            }
+            state.folderDefaults = hydratedDefaults
+        }
+
+        if let inherited = snapshot.inheritedDefaults, !inherited.isEmpty {
+            var hydratedInherited: [String: AdditionalCommands.Defaults] = [:]
+            for (filePath, settings) in inherited {
+                hydratedInherited[LibraryPathKey.normalizedFilePath(filePath)] = defaults(from: settings)
+            }
+            state.inheritedDefaults = hydratedInherited
+        }
+
+        if !snapshot.recentFolders.isEmpty {
+            state.recentFolders = snapshot.recentFolders
+        }
+        state.placeNames = snapshot.placeNames
+        state.customStyles = snapshot.customStyles
+        state.profileGridOrder = snapshot.profileGridOrder
+
+        if !snapshot.styles.isEmpty {
+            let manager = FileManager.default
+            for rawStylePath in snapshot.styles {
+                let normalized = LibraryPathKey.normalizedFilePath(rawStylePath)
+                if manager.fileExists(atPath: normalized) {
+                    _ = try? state.importLooks([normalized])
+                } else {
+                    let title = URL(fileURLWithPath: normalized).deletingPathExtension().lastPathComponent
+                    state.looks.append(Look(
+                        path: normalized,
+                        title: title,
+                        status: "unsupported",
+                        reason: "Style file is missing on disk."
+                    ))
+                }
+            }
+        }
+
+        state.compositeProject = opened.compositeProject
+
+        if let lastPage = opened.manifest.viewState.lastPage {
+            state.view.page = WorkspaceState.ViewState.page(named: lastPage)
+        } else {
+            state.view.page = opened.manifest.kind.startingPageName
+        }
+        state.view.recordSection = opened.manifest.viewState.recordSection
+            ?? opened.manifest.kind.defaultRecordSection?.rawValue
+
+        if let sort = opened.manifest.viewState.mediaSort, !sort.isEmpty {
+            state.filter.sort = sort
+        }
+        if let kind = opened.manifest.viewState.mediaKind, !kind.isEmpty {
+            state.filter.kind = kind
+        }
+        if let search = opened.manifest.viewState.mediaSearch {
+            state.filter.search = search
+        }
+
+        if let record = opened.recordState {
+            if opened.manifest.kind == .stream || record.streamDisplayPreset != nil || record.streamRecordToo {
+                var streamState = WorkspaceState.StreamState()
+                if let preset = record.streamDisplayPreset, !preset.isEmpty {
+                    streamState.preset = preset
+                }
+                streamState.recordToo = record.streamRecordToo
+                state.stream = streamState
+            }
+            if !record.attachments.isEmpty {
+                var attachments = WorkspaceState.RecordAttachmentsState()
+                for (slotKey, ref) in record.attachments {
+                    let resolved = ProjectPathResolver.resolve(
+                        mediaRef: ref,
+                        packageURL: opened.packageURL,
+                        checkSymlinkEscape: true
+                    )
+                    let path = resolved.resolvedURL?.path ?? ref.absolutePath
+                    switch slotKey {
+                    case "background": attachments.background = path
+                    case "content1": attachments.content1 = path
+                    case "content2": attachments.content2 = path
+                    default:
+                        if slotKey.hasPrefix("overlay:") {
+                            attachments.overlays.append(path)
+                        }
+                    }
+                }
+                state.recordAttachments = attachments
+            }
+        }
+
+        return (state, snapshot)
+    }
+
+    // MARK: - Persistence (WorkspaceState -> OpenedProjectPackage)
+
+    static func persistWorkspaceState(
+        _ updated: WorkspaceState,
+        previous: WorkspaceState,
+        previousSnapshot: LibrarySnapshot,
+        into opened: inout OpenedProjectPackage
+    ) async throws {
+        // 1. Diff and persist edits.sqlite mutations atomically.
+        var batch = LibraryMutationBatch()
+
+        var normalizedPreviousEdits: [String: LibrarySnapshot.Edit] = [:]
+        for (rawPath, edit) in previousSnapshot.edits {
+            normalizedPreviousEdits[LibraryPathKey.normalizedFilePath(rawPath)] = edit
+        }
+        var nextEdits: [String: LibrarySnapshot.Edit] = [:]
+        for (rawPath, decision) in updated.decisions {
+            let key = LibraryPathKey.normalizedFilePath(rawPath)
+            nextEdits[key] = libraryEdit(from: decision, preserving: normalizedPreviousEdits[key])
+        }
+        for (key, edit) in nextEdits {
+            if normalizedPreviousEdits[key] != edit {
+                batch.setEdit(edit, forFilePath: key)
+            }
+        }
+        for key in normalizedPreviousEdits.keys where nextEdits[key] == nil {
+            batch.removeEdit(forFilePath: key)
+        }
+
+        var normalizedPreviousMoments: [String: LibrarySnapshot.MomentRecord] = [:]
+        for (rawPath, record) in previousSnapshot.momentsByFile ?? [:] {
+            normalizedPreviousMoments[LibraryPathKey.normalizedFilePath(rawPath)] = record
+        }
+        var nextMoments: [String: LibrarySnapshot.MomentRecord] = [:]
+        for (rawPath, moments) in updated.momentsByFile ?? [:] where !moments.moments.isEmpty {
+            let key = LibraryPathKey.normalizedFilePath(rawPath)
+            nextMoments[key] = LibrarySnapshot.MomentRecord(
+                moments: moments,
+                bookmark: normalizedPreviousMoments[key]?.bookmark
+            )
+        }
+        for (key, record) in nextMoments {
+            if normalizedPreviousMoments[key] != record {
+                batch.setMoments(record, forFilePath: key)
+            }
+        }
+        for key in normalizedPreviousMoments.keys where nextMoments[key] == nil {
+            batch.removeMoments(forFilePath: key)
+        }
+
+        var normalizedPreviousMarks: [String: MediaMark] = [:]
+        for (rawPath, mark) in previousSnapshot.marks ?? [:] where mark != .unmarked {
+            normalizedPreviousMarks[LibraryPathKey.normalizedFilePath(rawPath)] = mark
+        }
+        var nextMarks: [String: MediaMark] = [:]
+        for (rawPath, mark) in updated.marks ?? [:] where mark != .unmarked {
+            nextMarks[LibraryPathKey.normalizedFilePath(rawPath)] = mark
+        }
+        for (key, mark) in nextMarks {
+            if normalizedPreviousMarks[key] != mark {
+                batch.setMark(mark, forFilePath: key)
+            }
+        }
+        for key in normalizedPreviousMarks.keys where nextMarks[key] == nil {
+            batch.setMark(.unmarked, forFilePath: key)
+        }
+
+        var normalizedPreviousEnhance: [String: EnhanceRecord] = [:]
+        for (rawPath, record) in previousSnapshot.enhanceByFile ?? [:] where !record.isEmpty {
+            normalizedPreviousEnhance[LibraryPathKey.normalizedFilePath(rawPath)] = record
+        }
+        var nextEnhance: [String: EnhanceRecord] = [:]
+        for (rawPath, record) in updated.enhanceByFile ?? [:] where !record.isEmpty {
+            nextEnhance[LibraryPathKey.normalizedFilePath(rawPath)] = record
+        }
+        for (key, record) in nextEnhance {
+            if normalizedPreviousEnhance[key] != record {
+                batch.setEnhance(record, forFilePath: key)
+            }
+        }
+        for key in normalizedPreviousEnhance.keys where nextEnhance[key] == nil {
+            batch.setEnhance(EnhanceRecord(), forFilePath: key)
+        }
+
+        var normalizedPreviousNotes: [String: PostNotes] = [:]
+        for (rawPath, notes) in previousSnapshot.postNotes ?? [:] where !(notes.caption.isEmpty && notes.altText.isEmpty) {
+            normalizedPreviousNotes[LibraryPathKey.normalizedFilePath(rawPath)] = notes
+        }
+        var nextNotes: [String: PostNotes] = [:]
+        for (rawPath, notes) in updated.postNotes ?? [:] where !(notes.caption.isEmpty && notes.altText.isEmpty) {
+            nextNotes[LibraryPathKey.normalizedFilePath(rawPath)] = notes
+        }
+        for (key, notes) in nextNotes {
+            if normalizedPreviousNotes[key] != notes {
+                batch.setPostNotes(notes, forFilePath: key)
+            }
+        }
+        for key in normalizedPreviousNotes.keys where nextNotes[key] == nil {
+            batch.removePostNotes(forFilePath: key)
+        }
+
+        var normalizedPreviousDefaults: [String: LibrarySnapshot.FolderSettings] = [:]
+        for (rawFolder, settings) in previousSnapshot.defaults {
+            normalizedPreviousDefaults[LibraryPathKey.normalizedFolderPath(rawFolder)] = settings
+        }
+        var nextDefaults: [String: LibrarySnapshot.FolderSettings] = [:]
+        for (rawFolder, settings) in updated.folderDefaults ?? [:] {
+            let key = LibraryPathKey.normalizedFolderPath(rawFolder)
+            nextDefaults[key] = folderSettings(from: settings, preserving: normalizedPreviousDefaults[key])
+        }
+        for (key, settings) in nextDefaults {
+            if normalizedPreviousDefaults[key] != settings {
+                batch.setFolderDefaults(settings, forFolderPath: key)
+            }
+        }
+        for key in normalizedPreviousDefaults.keys where nextDefaults[key] == nil {
+            batch.removeFolderDefaults(forFolderPath: key)
+        }
+
+        var normalizedPreviousInherited: [String: LibrarySnapshot.FolderSettings] = [:]
+        for (rawFile, settings) in previousSnapshot.inheritedDefaults ?? [:] {
+            normalizedPreviousInherited[LibraryPathKey.normalizedFilePath(rawFile)] = settings
+        }
+        var nextInherited: [String: LibrarySnapshot.FolderSettings] = [:]
+        for (rawFile, settings) in updated.inheritedDefaults ?? [:] {
+            let key = LibraryPathKey.normalizedFilePath(rawFile)
+            nextInherited[key] = folderSettings(from: settings, preserving: normalizedPreviousInherited[key])
+        }
+        for (key, settings) in nextInherited {
+            if normalizedPreviousInherited[key] != settings {
+                batch.setInheritedDefaults(settings, forFilePath: key)
+            }
+        }
+        for key in normalizedPreviousInherited.keys where nextInherited[key] == nil {
+            batch.removeInheritedDefaults(forFilePath: key)
+        }
+
+        let nextStyles = updated.looks.map { LibraryPathKey.normalizedFilePath($0.path) }
+        if nextStyles != previousSnapshot.styles {
+            batch.styles = nextStyles
+        }
+        if updated.customStyles != previousSnapshot.customStyles {
+            batch.customStyles = .some(updated.customStyles)
+        }
+        if updated.placeNames != previousSnapshot.placeNames {
+            batch.replacePlaceNames = .some(updated.placeNames)
+        }
+        if updated.profileGridOrder != previousSnapshot.profileGridOrder {
+            batch.profileGridOrder = .some(updated.profileGridOrder)
+        }
+        if let recent = updated.recentFolders, recent != previousSnapshot.recentFolders {
+            batch.recentFolders = recent
+        }
+        if updated.view.page != previousSnapshot.page {
+            batch.page = .some(Optional(updated.view.page))
+        }
+
+        if !batch.isEmpty {
+            try await opened.libraryStore.saveMutations(batch)
+        }
+
+        // 2. Reconcile manifest mediaItems, linkedFolder, and viewState -> project.json.
+        var existingByPath: [String: ProjectMediaRef] = [:]
+        for resolved in opened.resolvedMedia {
+            let ref = resolved.updatedRef
+            let absKey = LibraryPathKey.normalizedFilePath(ref.absolutePath)
+            if !absKey.isEmpty { existingByPath[absKey] = ref }
+            if let resolvedURL = resolved.resolvedURL {
+                let resolvedKey = LibraryPathKey.normalizedFilePath(resolvedURL.path)
+                if !resolvedKey.isEmpty { existingByPath[resolvedKey] = ref }
+            }
+        }
+
+        var nextMediaItems: [ProjectMediaRef] = []
+        var pathToID: [String: UUID] = [:]
+        var seenPaths: Set<String> = []
+        nextMediaItems.reserveCapacity(updated.files.count)
+
+        for rawFile in updated.files {
+            let key = LibraryPathKey.normalizedFilePath(rawFile)
+            guard !key.isEmpty, seenPaths.insert(key).inserted else { continue }
+            let ref: ProjectMediaRef
+            if let existing = existingByPath[key] {
+                ref = existing
+            } else {
+                ref = ProjectPathResolver.makeMediaRef(
+                    for: URL(fileURLWithPath: key),
+                    packageURL: opened.packageURL
+                )
+            }
+            nextMediaItems.append(ref)
+            pathToID[key] = ref.id
+        }
+
+        var nextManifest = opened.manifest
+        nextManifest.mediaItems = nextMediaItems
+
+        if updated.folder != previous.folder {
+            if let folderPath = updated.folder {
+                nextManifest.linkedFolder = ProjectPathResolver.makeFolderRef(
+                    for: URL(fileURLWithPath: folderPath),
+                    packageURL: opened.packageURL,
+                    includeSubfolders: opened.manifest.linkedFolder?.includeSubfolders ?? false
+                )
+            } else {
+                nextManifest.linkedFolder = nil
+            }
+        }
+
+        nextManifest.viewState.lastPage = updated.view.page
+        nextManifest.viewState.recordSection = updated.view.recordSection
+        nextManifest.viewState.mediaSort = updated.filter.sort
+        nextManifest.viewState.mediaKind = updated.filter.kind
+        nextManifest.viewState.mediaSearch = updated.filter.search.isEmpty ? nil : updated.filter.search
+        nextManifest.viewState.selectedMediaID = updated.current.flatMap {
+            pathToID[LibraryPathKey.normalizedFilePath($0)]
+        }
+
+        if nextManifest != opened.manifest {
+            nextManifest.modifiedAt = Date()
+            try ProjectPackageStore.saveManifest(nextManifest, in: opened.packageURL)
+            opened.manifest = nextManifest
+            opened.resolvedMedia = nextManifest.mediaItems.map {
+                ProjectPathResolver.resolve(mediaRef: $0, packageURL: opened.packageURL, checkSymlinkEscape: true)
+            }
+        }
+
+        // 3. Persist batch.json (selection IDs).
+        let nextSelectedIDs: [UUID] = updated.selected.compactMap {
+            pathToID[LibraryPathKey.normalizedFilePath($0)]
+        }
+        let previousSelectedIDs = opened.batchState?.selectedMediaIDs ?? []
+        if nextSelectedIDs != previousSelectedIDs {
+            var nextBatch = opened.batchState ?? ProjectBatchState()
+            nextBatch.selectedMediaIDs = nextSelectedIDs
+            try ProjectPackageStore.saveBatchState(nextBatch, in: opened.packageURL)
+            opened.batchState = nextBatch
+        }
+
+        // 4. Persist composite.json when updated.
+        if updated.compositeProject != opened.compositeProject, let composite = updated.compositeProject {
+            try ProjectPackageStore.saveCompositeProject(composite, in: opened.packageURL)
+            opened.compositeProject = composite
+        }
+
+        // 5. Persist export.json when lastExport changed.
+        if updated.lastExport != previous.lastExport, let lastExport = updated.lastExport {
+            var nextExport = opened.exportConfiguration
+            nextExport.mediaEdit.activePresetID = lastExport.preset
+            if let def = ExportPresetCatalog.definition(for: lastExport.preset) {
+                if def.supportedKinds.contains(.photo) {
+                    nextExport.mediaEdit.photoPresetID = lastExport.preset
+                }
+                if def.supportedKinds.contains(.video) {
+                    nextExport.mediaEdit.videoPresetID = lastExport.preset
+                }
+            }
+            if nextExport != opened.exportConfiguration {
+                try ProjectPackageStore.saveExportConfiguration(nextExport, in: opened.packageURL)
+                opened.exportConfiguration = nextExport
+            }
+        }
+
+        // 6. Persist record.json when stream or record attachments changed.
+        if updated.stream != previous.stream || updated.recordAttachments != previous.recordAttachments {
+            var nextRecord = opened.recordState ?? ProjectRecordState()
+            if let stream = updated.stream {
+                nextRecord.streamDisplayPreset = stream.preset
+                nextRecord.streamRecordToo = stream.recordToo
+            }
+            if let attachments = updated.recordAttachments {
+                var refs: [String: ProjectMediaRef] = [:]
+                if let bg = attachments.background {
+                    refs["background"] = ProjectPathResolver.makeMediaRef(
+                        for: URL(fileURLWithPath: bg),
+                        packageURL: opened.packageURL,
+                        roleHint: "background"
+                    )
+                }
+                if let c1 = attachments.content1 {
+                    refs["content1"] = ProjectPathResolver.makeMediaRef(
+                        for: URL(fileURLWithPath: c1),
+                        packageURL: opened.packageURL,
+                        roleHint: "content1"
+                    )
+                }
+                if let c2 = attachments.content2 {
+                    refs["content2"] = ProjectPathResolver.makeMediaRef(
+                        for: URL(fileURLWithPath: c2),
+                        packageURL: opened.packageURL,
+                        roleHint: "content2"
+                    )
+                }
+                for (index, overlay) in attachments.overlays.enumerated() {
+                    refs["overlay:\(index)"] = ProjectPathResolver.makeMediaRef(
+                        for: URL(fileURLWithPath: overlay),
+                        packageURL: opened.packageURL,
+                        roleHint: "overlay"
+                    )
+                }
+                nextRecord.attachments = refs
+            }
+            try ProjectPackageStore.saveRecordState(nextRecord, in: opened.packageURL)
+            opened.recordState = nextRecord
+        }
+    }
+
+    // MARK: - Executing Existing CLI Commands Against --project
+
+    /// Runs any non-`project` CLI command against a `.luttyproj` package, enforcing kind guardrails,
+    /// acquiring the appropriate `.project.lock`, hydrating `WorkspaceState`, and persisting mutations back.
+    static func run(_ command: Invocation, projectPath: String) async throws -> Any {
+        let id = command.command.id
+
+        if id == "workspace init" {
+            throw CLIError.usage("Use `project init` instead of `workspace init` for .luttyproj packages.")
+        }
+
+        // Domain subcommand routers that normally take a workspace file path.
+        if id.hasPrefix("unify ") {
+            if id == "unify styles" {
+                return try await UnifyCommands.run(command, workspace: nil)
+            }
+            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: false) { tempPath in
+                try await UnifyCommands.run(command, workspace: tempPath)
+            }
+        }
+        if id.hasPrefix("composite ") {
+            if id == "composite layouts" || id == "composite layout style list" {
+                return try await CompositeCommands.run(command, workspace: nil)
+            }
+            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: false) { tempPath in
+                try await CompositeCommands.run(command, workspace: tempPath)
+            }
+        }
+        if id.hasPrefix("stream ") {
+            if id == "stream sizes" || id == "stream help" {
+                return try StreamCommands.run(command, workspace: nil)
+            }
+            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: false) { tempPath in
+                try StreamCommands.run(command, workspace: tempPath)
+            }
+        }
+        if id.hasPrefix("record ") {
+            if id == "record attach" {
+                return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: true) { tempPath in
+                    try await RecordCommands.run(command, workspace: tempPath)
+                }
+            }
+            return try await RecordCommands.run(command, workspace: nil)
+        }
+        if id.hasPrefix("generate ") {
+            let mutating = id == "generate download" && command["import"] != nil
+            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: mutating) { tempPath in
+                try await GenerationCommands.run(command, workspace: tempPath)
+            }
+        }
+        if id == "palette search" {
+            return try await withLockedProject(at: projectPath, exclusive: false) { opened in
+                let (state, _) = try await hydrateWorkspaceState(from: opened)
+                return try AdditionalCommands.paletteSearch(command, state: state)
+            }
+        }
+        if id == "ui action" {
+            return try await withLockedProject(at: projectPath, exclusive: false) { opened in
+                let (state, _) = try await hydrateWorkspaceState(from: opened)
+                return try await AdditionalCommands.uiAction(command, state: state)
+            }
+        }
+
+        if id == "media places", command["resolve"] != nil, command["clear"] != nil {
+            throw CLIError.usage("Use either --resolve or --clear, not both.")
+        }
+        if id == "export wait" || id == "export cancel" || id == "export retry" || id == "export queue" {
+            throw CLIError.usage("Background export queue commands require --workspace FILE. Use `project export` with --project.")
+        }
+
+        // Read streamed manifests before acquiring `.project.lock`.
+        let file = id.hasPrefix("automation ") ? command["file"] : nil
+        let source = command["files-from"]
+        guard [source, file, command["scope"]].compactMap({ $0 }).count <= 1 else {
+            throw CLIError.usage("Choose one of --files-from, --file, or --scope.")
+        }
+        let manifest = try source.map(BatchInput.paths(from:)) ?? file.map { [WorkspaceState.path($0)] }
+
+        let batchExport = id == "export batch" || id == "automation run"
+        let isQueuedExport = (id == "export run" || id == "export quick" || id == "export split"
+            || id == "export carousel" || batchExport) && command["dry-run"] == nil
+        if isQueuedExport {
+            if command["enqueue"] != nil {
+                throw CLIError.usage("--enqueue is only supported with --workspace FILE; omit --enqueue or use `project export` with --project.")
+            }
+            return try await runSynchronousExportUnderProject(
+                command,
+                projectPath: projectPath,
+                manifestFiles: manifest
+            )
+        }
+
+        let isReadOnly = isReadOnlyForProject(command)
+        if isReadOnly {
+            return try await withLockedProject(at: projectPath, exclusive: false) { opened in
+                try validateCommandKind(id, for: opened.manifest)
+                let (state, _) = try await hydrateWorkspaceState(from: opened)
+                return try await WorkspaceOperation(
+                    command: command,
+                    state: state,
+                    manifestFiles: manifest
+                ).run().0
+            }
+        }
+
+        // Warm caches under a shared snapshot before acquiring the exclusive lock.
+        var shotMatchWarm: ShotMatchCacheWarmResult?
+        if id == "media cull auto-pick" || id == "media cull reject-flagged"
+            || (id == "media versions" && !MediaVersionsCommands.isReadOnly(command))
+            || (id == "media moments keep-only" && command["dry-run"] == nil)
+            || (id == "grade match apply" && command["dry-run"] == nil && command["no-cache"] == nil) {
+            let warmState = try await withLockedProject(at: projectPath, exclusive: false) { opened -> WorkspaceState in
+                try validateCommandKind(id, for: opened.manifest)
+                return try await hydrateWorkspaceState(from: opened).state
+            }
+            if id == "media cull auto-pick" || id == "media cull reject-flagged" {
+                try await CullCommands.warmCache(command, state: warmState)
+            } else if id == "media versions" {
+                try await MediaVersionsCommands.warmCache(command, state: warmState)
+            } else if id == "media moments keep-only" {
+                try await MomentCommands.warmCache(command, state: warmState)
+            } else if id == "grade match apply" {
+                shotMatchWarm = try await WorkspaceOperation(command: command, state: warmState).warmShotMatchCache()
+            }
+        }
+
+        var pendingAnalysis: (state: WorkspaceState, candidates: [String])?
+        let result: Any = try await withLockedProject(at: projectPath, exclusive: true) { opened in
+            try validateCommandKind(id, for: opened.manifest)
+            let (state, snapshot) = try await hydrateWorkspaceState(from: opened)
+            let operation = WorkspaceOperation(
+                command: command,
+                state: state,
+                manifestFiles: manifest,
+                shotMatchWarm: shotMatchWarm
+            )
+            let (output, update) = try await operation.run()
+            if var update {
+                if !id.hasPrefix("history "), command["dry-run"] == nil {
+                    try WorkspaceHistory.recording(command: command, output: output, before: state, after: &update)
+                }
+                try await persistWorkspaceState(update, previous: state, previousSnapshot: snapshot, into: &opened)
+                if ["media open", "media add", "media drop"].contains(id) {
+                    let candidates = WorkspaceOperation.folderAnalysisCandidates(
+                        command: command,
+                        before: state,
+                        after: update
+                    )
+                    if !candidates.isEmpty {
+                        pendingAnalysis = (update, candidates)
+                    }
+                }
+            }
+            return output
+        }
+
+        if let pendingAnalysis, var response = result as? [String: Any] {
+            let urls = pendingAnalysis.candidates.map { URL(fileURLWithPath: $0) }
+            let runner = FolderAnalysisRunner(cache: AnalysisCache.shared)
+            let report = await runner.run(
+                urls: urls,
+                inputProfileForURL: CullCommands.inputProfileResolver(for: urls, state: pendingAnalysis.state)
+            )
+            response["analysis"] = try json(report)
+            return response
+        }
+
+        return result
+    }
+
+    private static func isReadOnlyForProject(_ command: Invocation) -> Bool {
+        if LuttyCLI.isReadOnlySnapshot(command) { return true }
+        let id = command.command.id
+        let batchExport = id == "export batch" || id == "automation run"
+        if id == "automation dry-run" || (id == "export carousel" && command["dry-run"] != nil) {
+            return true
+        }
+        if id == "media info" || id == "export plan" || id == "automation preview"
+            || (id == "view layout" && command["inspector-width"] == nil) || id == "audio waveform"
+            || (batchExport && command["dry-run"] != nil) {
+            return true
+        }
+        if id == "workspace status" || id == "workspace recent" || id == "debug info"
+            || id == "media missing list" || id == "media poster"
+            || id == "look list" || id == "look inspect" || id == "look thumbnails"
+            || id == "look preview" || id == "look compare" || id == "view render"
+            || id == "grade show" || id == "grade analyze"
+            || id == "export frame" || id == "export preview"
+            || id == "cache stats" || id == "cache clear" || id == "cache benchmark"
+            || id == "view status" || id == "transport status"
+            || id == "audio show" || id == "timeline list" || id == "recipe save" {
+            return true
+        }
+        return false
+    }
+
+    /// Bridges commands that accept a `workspace: String?` file path (such as `unify *`, `composite *`,
+    /// `stream status`, `record attach`) by hydrating the project into an ephemeral temp workspace file.
+    private static func runWithTempWorkspace<T>(
+        projectPath: String,
+        commandID: String,
+        mutating: Bool,
+        _ body: (String) async throws -> T
+    ) async throws -> T {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-project-bridge-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempWorkspace = tempDir.appending(path: "workspace.json")
+
+        if !mutating {
+            let state: WorkspaceState = try await withLockedProject(at: projectPath, exclusive: false) { opened in
+                try validateCommandKind(commandID, for: opened.manifest)
+                return try await hydrateWorkspaceState(from: opened).state
+            }
+            try WorkspaceLock(tempWorkspace.path).save(state)
+            return try await body(tempWorkspace.path)
+        }
+
+        return try await withLockedProject(at: projectPath, exclusive: true) { opened in
+            try validateCommandKind(commandID, for: opened.manifest)
+            let (before, snapshot) = try await hydrateWorkspaceState(from: opened)
+            try WorkspaceLock(tempWorkspace.path).save(before)
+            let result = try await body(tempWorkspace.path)
+            let after = try WorkspaceLock.loadSnapshot(at: tempWorkspace)
+            try await persistWorkspaceState(after, previous: before, previousSnapshot: snapshot, into: &opened)
+            return result
+        }
+    }
+
+    /// Runs synchronous `export run|quick|split|carousel|batch` and `automation run` against a project
+    /// by staging jobs in an ephemeral temp workspace, waiting for `ExportQueue`, and persisting updates.
+    private static func runSynchronousExportUnderProject(
+        _ command: Invocation,
+        projectPath: String,
+        manifestFiles: [String]?
+    ) async throws -> Any {
+        let id = command.command.id
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-project-export-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempWorkspace = tempDir.appending(path: "workspace.json")
+
+        let (before, snapshot) = try await withLockedProject(at: projectPath, exclusive: false) { opened -> (WorkspaceState, LibrarySnapshot) in
+            try validateCommandKind(id, for: opened.manifest)
+            return try await hydrateWorkspaceState(from: opened)
+        }
+
+        let operation = WorkspaceOperation(
+            command: command,
+            state: before,
+            manifestFiles: manifestFiles
+        )
+        let (output, update) = try await operation.run()
+        let stateToQueue = update ?? before
+        try WorkspaceLock(tempWorkspace.path).save(stateToQueue)
+
+        var finalResult = output
+        if let response = output as? [String: Any],
+           let ids = (response["jobs"] as? [[String: Any]])?.compactMap({ $0["id"] as? String }),
+           !ids.isEmpty {
+            try ExportQueue.kick(tempWorkspace.path)
+            let jobs = try await ExportQueue.wait(tempWorkspace.path, ids: ids, seconds: nil)
+            var complete = response
+            complete["jobs"] = try json(jobs)
+            complete["failures"] = jobs.filter { $0.status == "failed" }.count
+            if var group = complete["group"] as? [String: Any] {
+                group["completed"] = jobs.filter { $0.status == "done" }.count
+                group["failed"] = jobs.filter { $0.status == "failed" }.count
+                group["cancelled"] = jobs.filter { $0.status == "cancelled" }.count
+                complete["group"] = group
+            }
+            try await LuttyCLI.finalizeExportHandoff(
+                command: command,
+                id: id,
+                workspacePath: tempWorkspace.path,
+                jobs: jobs,
+                complete: &complete
+            )
+            finalResult = complete
+        }
+
+        if let after = try? WorkspaceLock.loadSnapshot(at: tempWorkspace), update != nil {
+            try await withLockedProject(at: projectPath, exclusive: true) { opened in
+                try await persistWorkspaceState(after, previous: before, previousSnapshot: snapshot, into: &opened)
+            }
+        }
+        return finalResult
+    }
+
+    // MARK: - Model Conversions (LibrarySnapshot <-> WorkspaceState)
+
+    static func decision(from edit: LibrarySnapshot.Edit) -> Decision {
+        var decision = Decision(file: "")
+        decision.input = edit.input
+        decision.look = edit.look
+        decision.inputLut = edit.technical
+        decision.strength = edit.strength
+        decision.crop = edit.crop == FrameCrop.original.rawValue ? "original" : edit.crop
+        if let rect = edit.rectangle {
+            decision.rectangle = [Double(rect.origin.x), Double(rect.origin.y), Double(rect.size.width), Double(rect.size.height)]
+        }
+        decision.customCropRatio = edit.customCropRatio
+        if let variants = edit.cropVariants, !variants.isEmpty {
+            var converted: [String: [Double]] = [:]
+            converted.reserveCapacity(variants.count)
+            for (key, rect) in variants {
+                converted[key] = [Double(rect.origin.x), Double(rect.origin.y), Double(rect.size.width), Double(rect.size.height)]
+            }
+            decision.cropVariants = converted
+        }
+        decision.geometry = edit.geometry
+        decision.stabilisation = edit.stabilisation
+        decision.auto = edit.auto
+        decision.autoBias = edit.autoBias
+        decision.shotMatch = edit.shotMatch
+        decision.rendering = edit.rendering
+        decision.picture = edit.picture
+        decision.retouch = edit.retouch
+        decision.retouchOperations = edit.retouchOperations
+        decision.styleLayers = edit.styleLayers
+        decision.textOverlays = edit.textOverlays
+        decision.timeline = edit.timeline
+        decision.shotGrades = edit.shotGrades
+        decision.moments = edit.moments
+        decision.audio = edit.audio
+        decision.reelCover = edit.reelCover
+        return decision
+    }
+
+    static func libraryEdit(
+        from decision: Decision,
+        preserving existing: LibrarySnapshot.Edit?
+    ) -> LibrarySnapshot.Edit {
+        let rectangle: CGRect?
+        if let values = decision.rectangle, values.count == 4 {
+            rectangle = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
+        } else {
+            rectangle = nil
+        }
+
+        let cropVariants: [String: CGRect]?
+        if let rawVariants = decision.cropVariants, !rawVariants.isEmpty {
+            var converted: [String: CGRect] = [:]
+            converted.reserveCapacity(rawVariants.count)
+            for (key, values) in rawVariants where values.count == 4 {
+                converted[key] = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
+            }
+            cropVariants = converted.isEmpty ? nil : converted
+        } else {
+            cropVariants = nil
+        }
+
+        let storedCrop = decision.crop == "original" ? FrameCrop.original.rawValue : decision.crop
+        return LibrarySnapshot.Edit(
+            bookmark: existing?.bookmark,
+            input: decision.input,
+            look: decision.look,
+            technical: decision.inputLut,
+            strength: decision.strength,
+            crop: storedCrop,
+            rectangle: rectangle,
+            customCropRatio: decision.customCropRatio,
+            cropVariants: cropVariants,
+            geometry: decision.geometry,
+            auto: decision.auto,
+            autoBias: decision.autoBias,
+            shotMatch: decision.shotMatch,
+            picture: decision.picture,
+            retouch: decision.retouch,
+            retouchOperations: decision.retouchOperations,
+            styleLayers: decision.styleLayers,
+            textOverlays: decision.textOverlays,
+            timeline: decision.timeline,
+            shotGrades: decision.shotGrades,
+            moments: decision.moments,
+            audio: decision.audio,
+            rendering: decision.rendering,
+            stabilisation: decision.stabilisation,
+            reelCover: decision.reelCover,
+            unknownFields: existing?.unknownFields ?? [:]
+        )
+    }
+
+    private static func defaults(from settings: LibrarySnapshot.FolderSettings) -> AdditionalCommands.Defaults {
+        AdditionalCommands.Defaults(
+            input: settings.input,
+            auto: settings.auto,
+            enhance: settings.enhance,
+            analyzeOnOpen: settings.analyzeOnOpen
+        )
+    }
+
+    private static func folderSettings(
+        from defaults: AdditionalCommands.Defaults,
+        preserving existing: LibrarySnapshot.FolderSettings?
+    ) -> LibrarySnapshot.FolderSettings {
+        LibrarySnapshot.FolderSettings(
+            input: defaults.input,
+            auto: defaults.auto,
+            enhance: defaults.enhance,
+            analyzeOnOpen: defaults.analyzeOnOpen,
+            unknownFields: existing?.unknownFields ?? [:]
+        )
+    }
+}

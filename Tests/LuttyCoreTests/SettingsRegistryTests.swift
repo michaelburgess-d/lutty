@@ -25,7 +25,7 @@ struct SettingsRegistryTests {
 
     @Test func schemaAndLegacyCompletenessGuard() throws {
         let all = SettingsRegistry.all
-        #expect(all.count == 61)
+        #expect(all.count == 62)
 
         var seenKeys: Set<String> = []
         for descriptor in all {

@@ -37,9 +37,17 @@ extension Workspace {
     @discardableResult
     func loadLibrary(samplesDirectory: URL? = nil) async -> Bool {
         activeSamplesDirectory = samplesDirectory
+        // With a project mounted, its `edits.sqlite` slice state is owned by project mount/teardown
+        // (`WorkspaceProject.swift`); the app-global assets below were already loaded at startup.
+        if hasActiveProject {
+            saveEnabled = true
+            libraryMarksLoaded = true
+            return true
+        }
         let global: LibraryGlobalState
         do {
-            global = try await LibraryStore.shared.loadGlobalState()
+            // No project is mounted on the Project Hub, so `activeLibraryStore` is the app-global store.
+            global = try await activeLibraryStore.loadGlobalState()
         } catch {
             saveEnabled = false
             libraryMarksLoaded = true
@@ -63,13 +71,9 @@ extension Workspace {
 
         await migrateLegacyMarksIfNeeded(pendingRelinks: global.pendingMarkRelinks)
 
-        if let projects = global.compositeProjects, !projects.isEmpty {
-            let compositeURLs = compositeSourceURLs(from: projects)
-            if !compositeURLs.isEmpty {
-                await loadLibrarySlice(forFiles: compositeURLs)
-            }
-        }
-        restoreCompositeProjectsFromLibrary()
+        // Legacy Composite projects are surfaced on the Project Hub for one-click import instead of being
+        // restored into the live workspace, where they would bleed across projects (Plan 101.2).
+        projectSession.legacyCompositeProjects = await LegacyLibraryImporter.discoverLegacyCompositeProjects()
 
         let sampleOutcome = await reconcileSampleMissingFiles(samplesDirectory: samplesDirectory)
 
@@ -123,9 +127,9 @@ extension Workspace {
         let foundMediaPaths = Set(foundMedia.map { LibraryPathKey.normalizedFilePath($0.path) })
 
         do {
-            var slice = try await LibraryStore.shared.loadFolder(folderPath, recursive: recursive)
+            var slice = try await activeLibraryStore.loadFolder(folderPath, recursive: recursive)
             if !extraPaths.isEmpty {
-                let extraSlice = try await LibraryStore.shared.loadFiles(extraPaths)
+                let extraSlice = try await activeLibraryStore.loadFiles(extraPaths)
                 slice.merge(extraSlice)
             }
             guard folderScanRequest == revision else { return nil }
@@ -195,7 +199,7 @@ extension Workspace {
         let requestedSet = Set(pathsToLoad)
 
         do {
-            let loaded = try await LibraryStore.shared.loadFiles(pathsToLoad)
+            let loaded = try await activeLibraryStore.loadFiles(pathsToLoad)
             mergeSliceWithPendingOverlay(loaded, keys: requestedSet)
             loadedLibraryFiles.formUnion(requestedSet)
             workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
@@ -279,7 +283,7 @@ extension Workspace {
         let candidates: [LibraryTrackedFile]
         let plan: MissingReconciliationPlan
         do {
-            candidates = try await LibraryStore.shared.loadSampleCandidates()
+            candidates = try await activeLibraryStore.loadSampleCandidates()
             guard !candidates.isEmpty else {
                 sampleMissingFiles = []
                 missingFiles = []
@@ -288,7 +292,8 @@ extension Workspace {
             plan = try await Self.buildMissingReconciliationPlan(
                 candidates: candidates,
                 presentPaths: [],
-                samplesDirectory: samplesDirectory
+                samplesDirectory: samplesDirectory,
+                store: activeLibraryStore
             )
         } catch {
             // Abort without mutating missingFiles, sampleMissingFiles, librarySlice, or pendingLibraryMutations.
@@ -327,7 +332,7 @@ extension Workspace {
             let candidates: [LibraryTrackedFile]
             let plan: MissingReconciliationPlan
             do {
-                candidates = try await LibraryStore.shared.loadMissingCandidates(
+                candidates = try await activeLibraryStore.loadMissingCandidates(
                     in: folderPath,
                     recursive: recursive
                 )
@@ -335,7 +340,8 @@ extension Workspace {
                 plan = try await Self.buildMissingReconciliationPlan(
                     candidates: candidates,
                     presentPaths: presentPaths,
-                    samplesDirectory: samplesDirectory
+                    samplesDirectory: samplesDirectory,
+                    store: self.activeLibraryStore
                 )
             } catch {
                 // Abort without mutating missingFiles, sampleMissingFiles, librarySlice, or pendingLibraryMutations.
@@ -368,11 +374,12 @@ extension Workspace {
             let candidates: [LibraryTrackedFile]
             let plan: MissingReconciliationPlan
             do {
-                candidates = try await LibraryStore.shared.loadAllMissingCandidates()
+                candidates = try await activeLibraryStore.loadAllMissingCandidates()
                 plan = try await Self.buildMissingReconciliationPlan(
                     candidates: candidates,
                     presentPaths: [],
-                    samplesDirectory: samplesDirectory
+                    samplesDirectory: samplesDirectory,
+                    store: self.activeLibraryStore
                 )
             } catch {
                 self.status = "Could not check missing media: \(error.localizedDescription)"
@@ -421,7 +428,8 @@ extension Workspace {
     private nonisolated static func buildMissingReconciliationPlan(
         candidates: [LibraryTrackedFile],
         presentPaths: Set<String>,
-        samplesDirectory: URL?
+        samplesDirectory: URL?,
+        store: LibraryStore
     ) async throws -> MissingReconciliationPlan {
         let scan = await Task.detached(priority: .utility) { () -> (
             orderedPaths: [String],
@@ -510,7 +518,7 @@ extension Workspace {
         if pathsNeedingRecords.isEmpty {
             missingSlice = LibraryFolderSlice()
         } else {
-            missingSlice = try await LibraryStore.shared.loadFiles(pathsNeedingRecords)
+            missingSlice = try await store.loadFiles(pathsNeedingRecords)
         }
 
         var relinkTargets: [URL] = []
@@ -529,7 +537,7 @@ extension Workspace {
         for target in relinkTargets {
             try Task.checkCancellation()
             let key = LibraryPathKey.normalizedFilePath(target.path)
-            targetPresence[key] = try await LibraryStore.shared.hasRecords(for: key)
+            targetPresence[key] = try await store.hasRecords(for: key)
         }
 
         let targetBookmarks: [String: Data] = relinkTargets.isEmpty ? [:] : await Task.detached(priority: .utility) {
@@ -977,6 +985,10 @@ extension Workspace {
         // Every committed grade change, including undo and redo applied to an editor that is not on screen, comes
         // through here. A visible Unify tab plans again; unchanged fingerprints leave its storyboard alone.
         if unifyLoaded, page == .unify { unify.gradesChanged() }
+        if hasActiveProject && !isCaptureSession {
+            projectSession.markUserMutation()
+            scheduleProjectSidecarSave()
+        }
         guard saveEnabled else { return }
         libraryRevision += 1
         guard !flushingLibrary else { return }
@@ -1038,7 +1050,7 @@ extension Workspace {
         }
         inFlightLibraryMutations = batch
         do {
-            try await LibraryStore.shared.saveMutations(batch)
+            try await activeLibraryStore.saveMutations(batch)
             inFlightLibraryMutations = nil
             if revision > savedLibraryRevision {
                 savedLibraryRevision = revision
@@ -1102,8 +1114,8 @@ extension Workspace {
         let initialSourceSlice: LibraryFolderSlice
         let initialTargetPresence: LibraryFileRecordPresence
         do {
-            initialSourceSlice = try await LibraryStore.shared.loadFiles([missingKey])
-            initialTargetPresence = try await LibraryStore.shared.hasRecords(for: targetKey)
+            initialSourceSlice = try await activeLibraryStore.loadFiles([missingKey])
+            initialTargetPresence = try await activeLibraryStore.hasRecords(for: targetKey)
         } catch {
             status = error.localizedDescription
             return
@@ -1129,8 +1141,8 @@ extension Workspace {
         let freshSourceSlice: LibraryFolderSlice
         let freshTargetPresence: LibraryFileRecordPresence
         do {
-            freshSourceSlice = try await LibraryStore.shared.loadFiles([missingKey])
-            freshTargetPresence = try await LibraryStore.shared.hasRecords(for: targetKey)
+            freshSourceSlice = try await activeLibraryStore.loadFiles([missingKey])
+            freshTargetPresence = try await activeLibraryStore.hasRecords(for: targetKey)
         } catch {
             status = error.localizedDescription
             return

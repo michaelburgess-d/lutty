@@ -1,0 +1,268 @@
+"""Black-box CLI lifecycle tests for .luttyproj packages and --project commands."""
+
+from pathlib import Path
+import shutil
+
+from .fixtures import tiny_png
+
+
+def _pcall(cli, project_path, *args, expected=None, env_overrides=None):
+    return cli.call(
+        "--project",
+        project_path,
+        *args,
+        expected=expected,
+        without_workspace=True,
+        env_overrides=env_overrides,
+    )
+
+
+def project_lifecycle(cli, root):
+    media_dir = root / "media"
+    media_dir.mkdir()
+    photo_a = media_dir / "alpha.png"
+    photo_b = media_dir / "beta.png"
+    photo_c = media_dir / "gamma.png"
+    tiny_png(photo_a, rgb=(180, 90, 60))
+    tiny_png(photo_b, rgb=(60, 140, 190))
+    tiny_png(photo_c, rgb=(90, 175, 110))
+
+    # 1. project init across all 4 kinds
+    edit_proj = root / "Editorial.luttyproj"
+    reel_proj = root / "Highlights.luttyproj"
+    comp_proj = root / "DemoTalk.luttyproj"
+    stream_proj = root / "LiveDesk.luttyproj"
+
+    created_edit = cli.call(
+        "project", "init", edit_proj,
+        "--kind", "edit",
+        "--name", "Editorial Shoot",
+        "--folder", media_dir,
+        without_workspace=True,
+    )
+    assert created_edit["kind"] == "mediaEdit" and created_edit["cliKind"] == "edit", created_edit
+    assert created_edit["name"] == "Editorial Shoot" and created_edit["mediaCount"] == 3, created_edit
+    assert (edit_proj / "project.json").is_file() and (edit_proj / "edits.sqlite").is_file()
+
+    # Duplicate init fails without --force, succeeds with --force
+    cli.call("project", "init", edit_proj, "--kind", "edit", expected=("E_IO", 1), without_workspace=True)
+    recreated = cli.call(
+        "project", "init", edit_proj,
+        "--kind", "edit",
+        "--name", "Editorial Shoot",
+        without_workspace=True,
+        # Re-init empty so we test project media add explicitly below
+        *(["--force"]),
+    )
+    assert recreated["mediaCount"] == 0, recreated
+
+    created_reel = cli.call("project", "init", reel_proj, "--kind", "reel", "--folder", media_dir, without_workspace=True)
+    assert created_reel["kind"] == "reel" and created_reel["cliKind"] == "reel" and created_reel["mediaCount"] == 3
+
+    created_comp = cli.call("project", "init", comp_proj, "--kind", "composite", without_workspace=True)
+    assert created_comp["kind"] == "composite" and created_comp["cliKind"] == "composite"
+
+    created_stream = cli.call("project", "init", stream_proj, "--kind", "stream", without_workspace=True)
+    assert created_stream["kind"] == "stream" and created_stream["cliKind"] == "stream"
+
+    # Reject passing both --project and --workspace
+    cli.call("--project", edit_proj, "project", "info", expected=("E_USAGE", 2))
+
+    # 2. project info, project rename (manifest-only & --rename-package), project tabs list/set, project kind set
+    info = _pcall(cli, edit_proj, "project", "info")
+    assert info["name"] == "Editorial Shoot" and info["kind"] == "mediaEdit" and info["cliKind"] == "edit", info
+    assert info["schemaVersion"] == 1 and info["mediaStorageMode"] == "referenced", info
+    assert info["diskUsageBytes"] > 0 and "export" in info["visibleTabs"], info
+    assert "exportPlan" in info and "deliverable" in info, info
+
+    renamed = _pcall(cli, edit_proj, "project", "rename", "Editorial Renamed")
+    assert renamed["oldName"] == "Editorial Shoot" and renamed["name"] == "Editorial Renamed", renamed
+    assert renamed["renamedPackage"] is False and _pcall(cli, edit_proj, "project", "info")["name"] == "Editorial Renamed"
+
+    renamed_pkg = _pcall(cli, edit_proj, "project", "rename", "Editorial Final", "--rename-package")
+    assert renamed_pkg["renamedPackage"] is True, renamed_pkg
+    edit_proj = root / "Editorial Final.luttyproj"
+    assert edit_proj.is_dir() and Path(renamed_pkg["path"]).resolve() == edit_proj.resolve()
+
+    tabs_before = _pcall(cli, edit_proj, "project", "tabs", "list")
+    assert "audio" in tabs_before["visibleTabs"] and "audio" in tabs_before["toggleableTabs"], tabs_before
+
+    tabs_disabled = _pcall(cli, edit_proj, "project", "tabs", "set", "--disable", "audio", "--disable", "text")
+    assert "audio" not in tabs_disabled["visibleTabs"] and "text" not in tabs_disabled["visibleTabs"], tabs_disabled
+    assert set(tabs_disabled["disabledOverrides"]) == {"audio", "text"}, tabs_disabled
+
+    tabs_enabled = _pcall(cli, edit_proj, "project", "tabs", "set", "--enable", "audio")
+    assert "audio" in tabs_enabled["visibleTabs"] and "text" not in tabs_enabled["visibleTabs"], tabs_enabled
+
+    tabs_reset = _pcall(cli, edit_proj, "project", "tabs", "set", "--reset")
+    assert "audio" in tabs_reset["visibleTabs"] and "text" in tabs_reset["visibleTabs"], tabs_reset
+    assert tabs_reset["disabledOverrides"] == [] and tabs_reset["enabledOverrides"] == [], tabs_reset
+
+    # Converting kind in place updates tabs & deliverable non-destructively
+    converted = _pcall(cli, comp_proj, "project", "kind", "set", "reel")
+    assert converted["oldCliKind"] == "composite" and converted["cliKind"] == "reel", converted
+    assert "unify" in converted["visibleTabs"] and "composite" not in converted["visibleTabs"], converted
+    converted_back = _pcall(cli, comp_proj, "project", "kind", "set", "composite")
+    assert converted_back["cliKind"] == "composite" and "composite" in converted_back["visibleTabs"], converted_back
+
+    # 3. project media add / status / relink / remove
+    added = _pcall(cli, edit_proj, "project", "media", "add", photo_a, photo_b)
+    assert added["mediaCount"] == 2 and len(added["added"]) == 2, added
+
+    status = _pcall(cli, edit_proj, "project", "media", "status")
+    assert status["mediaCount"] == 2 and status["resolvedCount"] == 2 and status["missingCount"] == 0, status
+    assert all(not item["missing"] for item in status["items"]), status
+
+    # 4. Standard CLI edit commands persist in edits.sqlite and stay isolated between two projects
+    second_proj = root / "Isolated.luttyproj"
+    cli.call("project", "init", second_proj, "--kind", "edit", without_workspace=True)
+    _pcall(cli, second_proj, "project", "media", "add", photo_a)
+
+    _pcall(cli, edit_proj, "media", "select", photo_a)
+    _pcall(cli, edit_proj, "look", "select", "warm", "--strength", "0.75")
+    _pcall(cli, edit_proj, "picture", "set", '{"exposure":0.4}')
+    _pcall(cli, edit_proj, "media", "mark", "pick")
+
+    _pcall(cli, second_proj, "media", "select", photo_a)
+    _pcall(cli, second_proj, "look", "select", "cool", "--strength", "0.5")
+
+    grade_first = _pcall(cli, edit_proj, "grade", "show", "--file", photo_a)
+    grade_second = _pcall(cli, second_proj, "grade", "show", "--file", photo_a)
+    assert grade_first["look"] == "warm" and abs(grade_first["strength"] - 0.75) < 1e-6, grade_first
+    assert grade_second["look"] == "cool" and abs(grade_second["strength"] - 0.5) < 1e-6, grade_second
+
+    pic_first = _pcall(cli, edit_proj, "picture", "show", "--file", photo_a)
+    pic_second = _pcall(cli, second_proj, "picture", "show", "--file", photo_a)
+    assert abs(pic_first["picture"]["exposure"] - 0.4) < 1e-6, pic_first
+    assert abs(pic_second["picture"].get("exposure", 0.0)) < 1e-6, pic_second
+
+    # Relink photo_b -> photo_c and verify media status updates
+    relinked = _pcall(cli, edit_proj, "project", "media", "relink", photo_b, photo_c)
+    assert Path(relinked["new"]).resolve() == photo_c.resolve(), relinked
+    status_after_relink = _pcall(cli, edit_proj, "project", "media", "status")
+    resolved_paths = {Path(item["resolvedPath"]).resolve() for item in status_after_relink["items"]}
+    assert resolved_paths == {photo_a.resolve(), photo_c.resolve()}, status_after_relink
+
+    # Remove & re-add photo_c to exercise project media remove cleanly
+    removed = _pcall(cli, edit_proj, "project", "media", "remove", photo_c)
+    assert removed["mediaCount"] == 1 and len(removed["removed"]) == 1, removed
+    readded = _pcall(cli, edit_proj, "project", "media", "add", photo_c)
+    assert readded["mediaCount"] == 2 and len(readded["added"]) == 1, readded
+
+    # 5. project save-as & project spawn --kind reel
+    cloned_proj = root / "Editorial Cloned.luttyproj"
+    saved_as = _pcall(cli, edit_proj, "project", "save-as", cloned_proj, "--name", "Cloned Copy")
+    assert saved_as["name"] == "Cloned Copy" and saved_as["id"] != info["id"], saved_as
+    assert _pcall(cli, cloned_proj, "grade", "show", "--file", photo_a)["look"] == "warm"
+
+    spawned_reel = root / "Picked Reel.luttyproj"
+    spawned = _pcall(
+        cli, edit_proj, "project", "spawn", spawned_reel,
+        "--kind", "reel", "--name", "Picked Reel", "--scope", "picked",
+    )
+    assert spawned["kind"] == "reel" and spawned["mediaCount"] == 1 and spawned["scope"] == "picked", spawned
+    # Spawned reel inherits the saved edits from edits.sqlite
+    assert _pcall(cli, spawned_reel, "grade", "show", "--file", photo_a)["look"] == "warm"
+
+    # 6. project consolidate --dry-run & real consolidate + deleting external original + project validate
+    consolidate_dir = root / "external-media"
+    consolidate_dir.mkdir()
+    ephemeral_photo = consolidate_dir / "ephemeral.png"
+    tiny_png(ephemeral_photo, rgb=(210, 130, 80))
+
+    portable_proj = root / "Portable.luttyproj"
+    cli.call("project", "init", portable_proj, "--kind", "edit", "--folder", consolidate_dir, without_workspace=True)
+    _pcall(cli, portable_proj, "look", "select", "warm")
+
+    dry = _pcall(cli, portable_proj, "project", "consolidate", "--dry-run")
+    assert dry["dryRun"] is True and dry["copiedMediaCount"] == 1, dry
+    assert _pcall(cli, portable_proj, "project", "info")["mediaStorageMode"] == "referenced"
+
+    real_consolidate = _pcall(cli, portable_proj, "project", "consolidate")
+    assert real_consolidate["dryRun"] is False and real_consolidate["copiedMediaCount"] == 1, real_consolidate
+    assert real_consolidate["mediaStorageMode"] == "managed", real_consolidate
+
+    # Delete original external file; managed copy inside package must keep the project valid and graded!
+    ephemeral_photo.unlink()
+    portable_status = _pcall(cli, portable_proj, "project", "media", "status")
+    assert portable_status["missingCount"] == 0 and portable_status["resolvedCount"] == 1, portable_status
+    assert portable_status["items"][0]["tier"] == "packageRelative", portable_status
+    managed_path = portable_status["items"][0]["resolvedPath"]
+    assert _pcall(cli, portable_proj, "grade", "show", "--file", managed_path)["look"] == "warm"
+
+    validated = cli.call("project", "validate", portable_proj, without_workspace=True)
+    assert validated["isValid"] is True and validated["missingCount"] == 0 and validated["issues"] == [], validated
+
+    # 7. project export --plan across all 4 kinds + real mediaEdit export
+    plan_edit = _pcall(cli, edit_proj, "project", "export", "--plan")
+    assert plan_edit["kind"] == "mediaEdit" and plan_edit["isBlocked"] is False and plan_edit["targetCount"] >= 1, plan_edit
+
+    plan_reel = _pcall(cli, reel_proj, "project", "export", "--plan")
+    assert plan_reel["kind"] == "reel" and plan_reel["actionTitle"] == "Export Reel", plan_reel
+    assert plan_reel["isBlocked"] is False and plan_reel["targetCount"] >= 1, plan_reel
+
+    plan_comp = _pcall(cli, comp_proj, "project", "export", "--plan")
+    assert plan_comp["kind"] == "composite" and plan_comp["actionTitle"] == "Export Composite", plan_comp
+    assert plan_comp["isBlocked"] is True, plan_comp  # empty composite has no sources yet
+
+    plan_stream = _pcall(cli, stream_proj, "project", "export", "--plan")
+    assert plan_stream["kind"] == "stream" and plan_stream["actionTitle"] == "On Air", plan_stream
+
+    # Real export for .mediaEdit produces an actual output JPEG
+    export_dir = root / "exports"
+    exported = _pcall(cli, edit_proj, "project", "export", "--destination", export_dir)
+    assert exported["kind"] == "mediaEdit" and exported["outputCount"] == 1, exported
+    out_file = Path(exported["output"])
+    assert out_file.is_file() and out_file.stat().st_size > 100, exported
+    assert out_file.read_bytes()[:2] == b"\xff\xd8"
+
+    # Explicit output path respects --overwrite
+    explicit_out = root / "single-export.jpg"
+    _pcall(cli, edit_proj, "project", "export", explicit_out)
+    assert explicit_out.is_file() and explicit_out.read_bytes()[:2] == b"\xff\xd8"
+    _pcall(cli, edit_proj, "project", "export", explicit_out, expected=("E_EXISTS", 1))
+    _pcall(cli, edit_proj, "project", "export", explicit_out, "--overwrite")
+    assert explicit_out.is_file()
+
+    # 8. E_PROJECT_KIND_MISMATCH guardrails
+    _pcall(cli, comp_proj, "unify", "plan", photo_a, expected=("E_PROJECT_KIND_MISMATCH", 1))
+    _pcall(cli, stream_proj, "unify", "plan", photo_a, expected=("E_PROJECT_KIND_MISMATCH", 1))
+    _pcall(cli, reel_proj, "composite", "plan", root / "unused.composite.json", expected=("E_PROJECT_KIND_MISMATCH", 1))
+    _pcall(cli, edit_proj, "stream", "status", expected=("E_PROJECT_KIND_MISMATCH", 1))
+    _pcall(cli, stream_proj, "project", "export", expected=("E_PROJECT_KIND_MISMATCH", 1))
+
+    # 9. project import-legacy (temp legacy DB + temp .composite.json)
+    legacy_db = root / "legacy-library.sqlite"
+    shutil.copy2(edit_proj / "edits.sqlite", legacy_db)
+
+    migrated_folder_proj = root / "MigratedFolder.luttyproj"
+    imported_folder = cli.call(
+        "project", "import-legacy", migrated_folder_proj,
+        "--folder", media_dir,
+        "--kind", "edit",
+        "--legacy-db", legacy_db,
+        "--name", "Migrated Folder",
+        without_workspace=True,
+    )
+    assert imported_folder["kind"] == "mediaEdit" and imported_folder["importedFileCount"] >= 1, imported_folder
+    assert _pcall(cli, migrated_folder_proj, "grade", "show", "--file", photo_a)["look"] == "warm"
+
+    legacy_composite_json = root / "legacy-talk.composite.json"
+    cli.call(
+        "composite", "new", legacy_composite_json,
+        "--content", photo_a,
+        "--name", "Legacy Talk",
+        without_workspace=True,
+    )
+    migrated_comp_proj = root / "MigratedComp.luttyproj"
+    imported_comp = cli.call(
+        "project", "import-legacy", migrated_comp_proj,
+        "--composite-json", legacy_composite_json,
+        "--legacy-db", legacy_db,
+        without_workspace=True,
+    )
+    assert imported_comp["kind"] == "composite" and imported_comp["sourceCount"] == 1, imported_comp
+    assert imported_comp["importedEditCount"] >= 1, imported_comp
+    assert (migrated_comp_proj / "composite.json").is_file()
+    comp_plan_after = _pcall(cli, migrated_comp_proj, "project", "export", "--plan")
+    assert comp_plan_after["kind"] == "composite" and comp_plan_after["isBlocked"] is False, comp_plan_after

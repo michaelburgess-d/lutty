@@ -1262,6 +1262,11 @@ final class RecordWorkspace: ObservableObject {
     private var jobID: UUID?
     private var lastDiskCheckHostNS: Int64 = 0
     private var loadingSetup = true
+    /// In-package takes directory (`<Project>.luttyproj/takes/`) while a saved project is mounted
+    /// (Plan 101.2, Decision D-4); `nil` uses the app-global sessions folder.
+    private var projectTakesDirectoryOverride: URL?
+    /// App-global sessions folder captured when the project override engages, restored on close.
+    private var globalSessionsFolderBeforeProject: URL?
     private lazy var controls = RecordControlStrip(record: self)
 
     init(jobs: BackgroundJobs) {
@@ -2783,7 +2788,10 @@ final class RecordWorkspace: ObservableObject {
         prefs.recordPointerLog = recordPointerLog
         prefs.copyAttachments = copyAttachments
         prefs.layoutID = layoutID
-        prefs.sessionsFolder = sessionsFolder.path
+        // While a saved project owns the takes directory, keep the app-global preference untouched.
+        prefs.sessionsFolder = (projectTakesDirectoryOverride != nil
+            ? (globalSessionsFolderBeforeProject ?? sessionsFolder)
+            : sessionsFolder).path
         prefs.name = name
         LuttySettings.shared.record = prefs
     }
@@ -5030,5 +5038,230 @@ final class RecordWorkspace: ObservableObject {
         case 1: items[0]
         default: items.dropLast().joined(separator: ", ") + " and " + items[items.count - 1]
         }
+    }
+}
+
+
+/// Project takes directory, `record.json` snapshot/apply, and project-switch reset (Plan 101.2).
+/// In this file so the hooks can reuse `RecordWorkspace`'s private setup state without widening access.
+extension RecordWorkspace {
+    /// Points Capture/Stream takes at `url` (a saved project's `takes/` folder), or restores the
+    /// app-global sessions folder when `url` is `nil` (scratch project, Project Hub, or close).
+    /// Applied under `loadingSetup` so the project path never leaks into global Record preferences.
+    func setProjectTakesDirectory(_ url: URL?) {
+        if let standardized = url?.standardizedFileURL {
+            if projectTakesDirectoryOverride == nil, globalSessionsFolderBeforeProject == nil {
+                globalSessionsFolderBeforeProject = sessionsFolder
+            }
+            projectTakesDirectoryOverride = standardized
+            try? FileManager.default.createDirectory(at: standardized, withIntermediateDirectories: true)
+            applyProjectSessionsFolder(standardized)
+        } else {
+            projectTakesDirectoryOverride = nil
+            let restore = (globalSessionsFolderBeforeProject
+                ?? LuttySettings.shared.record.sessionsFolder.map { URL(fileURLWithPath: $0, isDirectory: true) }
+                ?? Self.defaultSessionsFolder).standardizedFileURL
+            globalSessionsFolderBeforeProject = nil
+            applyProjectSessionsFolder(restore)
+        }
+    }
+
+    private func applyProjectSessionsFolder(_ folder: URL) {
+        guard sessionsFolder != folder else {
+            scanUnfinishedTakes()
+            refreshSessionTakes()
+            return
+        }
+        let wasLoading = loadingSetup
+        loadingSetup = true
+        sessionsFolder = folder
+        loadingSetup = wasLoading
+        recoveryNotice = nil
+        scanUnfinishedTakes()
+        refreshSessionTakes()
+        if phase == .idle { refreshPlan() }
+    }
+
+    /// Current Capture layout, slot attachments, discovered takes, and Stream preferences as `record.json`.
+    func snapshotProjectRecordState() -> ProjectRecordState {
+        let packageURL = projectTakesDirectoryOverride?.deletingLastPathComponent()
+        func mediaRef(_ url: URL?, role: String) -> ProjectMediaRef? {
+            guard let url else { return nil }
+            return ProjectPathResolver.makeMediaRef(for: url, packageURL: packageURL, roleHint: role)
+        }
+        var attachments: [String: ProjectMediaRef] = [:]
+        if let ref = mediaRef(background, role: "background") { attachments["background"] = ref }
+        if let ref = mediaRef(content1, role: "content1") { attachments["content1"] = ref }
+        if let ref = mediaRef(content2, role: "content2") { attachments["content2"] = ref }
+
+        var seenDirectories: Set<String> = []
+        var takes: [ProjectTakeRef] = []
+        for directory in sessionTakeDirectoryByFilePath.values {
+            let standardized = directory.standardizedFileURL
+            guard seenDirectories.insert(standardized.path).inserted else { continue }
+            let relative = packageURL
+                .flatMap { ProjectPathResolver.relativePath(from: $0, to: standardized) }
+                .flatMap { ProjectPathResolver.isSafePackageRelativePath($0) ? $0 : nil }
+            let created = (try? standardized.resourceValues(forKeys: [.creationDateKey]).creationDate)
+                ?? (try? standardized.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                ?? Date()
+            let sessionName = standardized.deletingLastPathComponent().lastPathComponent
+            takes.append(ProjectTakeRef(
+                id: standardized.path,
+                name: sessionName.isEmpty
+                    ? standardized.lastPathComponent
+                    : "\(sessionName) \(standardized.lastPathComponent)",
+                packageRelativeDirectory: relative,
+                absoluteDirectory: standardized.path,
+                createdAt: created))
+        }
+        takes.sort { $0.createdAt > $1.createdAt }
+
+        let customLayoutJSON: String? = if hasCustomizedActiveLayout {
+            (try? JSONEncoder().encode(activeLayout)).flatMap { String(data: $0, encoding: .utf8) }
+        } else {
+            nil
+        }
+
+        return ProjectRecordState(
+            layoutID: layoutID,
+            customLayoutJSON: customLayoutJSON,
+            attachments: attachments,
+            takes: takes,
+            externalTakesDirectory: projectTakesDirectoryOverride == nil
+                ? ProjectPathResolver.makeFolderRef(for: sessionsFolder, packageURL: packageURL)
+                : nil,
+            streamDisplayPreset: stream.selectedPreset.rawValue,
+            streamRecordToo: stream.recordToo)
+    }
+
+    /// Applies a project's `record.json` (layout, attachments, takes folder, Stream preferences) without
+    /// disturbing an active recording. Discovered takes are re-scanned from the resulting sessions folder.
+    func applyProjectRecordState(_ state: ProjectRecordState) {
+        guard phase == .idle || phase == .review else { return }
+        if phase == .review { recordAnotherTake() }
+        let packageURL = projectTakesDirectoryOverride?.deletingLastPathComponent()
+        func resolvedAttachment(_ key: String) -> URL? {
+            guard let ref = state.attachments[key] else { return nil }
+            if let packageURL,
+               let url = ProjectPathResolver.resolve(mediaRef: ref, packageURL: packageURL).resolvedURL {
+                return url
+            }
+            let absolute = URL(fileURLWithPath: ref.absolutePath).standardizedFileURL
+            return FileManager.default.fileExists(atPath: absolute.path) ? absolute : nil
+        }
+        let wasLoading = loadingSetup
+        loadingSetup = true
+        defer {
+            loadingSetup = wasLoading
+            stream.syncFromRecordState()
+            if phase == .idle { refreshPlan() }
+            refreshMonitors()
+        }
+        if let external = state.externalTakesDirectory {
+            let resolvedExternal = packageURL
+                .flatMap { ProjectPathResolver.resolve(folderRef: external, packageURL: $0).url }
+                ?? URL(fileURLWithPath: external.absolutePath, isDirectory: true).standardizedFileURL
+            projectTakesDirectoryOverride = nil
+            if sessionsFolder != resolvedExternal { sessionsFolder = resolvedExternal }
+        }
+        if Self.layoutOptions.contains(where: { $0.id == state.layoutID })
+            || userLayouts.contains(where: { $0.id == state.layoutID })
+            || CompositeLayout.builtIn(id: state.layoutID) != nil {
+            layoutID = state.layoutID
+        }
+        if let json = state.customLayoutJSON, let data = json.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(CompositeLayout.self, from: data) {
+            activeLayout = decoded
+            composite.syncStudioLayoutFromCapture(decoded)
+        } else if let template = CompositeLayout.builtIn(id: layoutID) {
+            activeLayout = template
+        }
+        background = resolvedAttachment("background")
+        content1 = resolvedAttachment("content1")
+        content2 = resolvedAttachment("content2")
+        if let presetRaw = state.streamDisplayPreset,
+           let preset = StreamDisplayPreset(rawValue: presetRaw) ?? StreamDisplayPreset.parse(presetRaw) {
+            stream.selectedPreset = preset
+        }
+        stream.recordToo = state.streamRecordToo
+        recoveryNotice = nil
+        scanUnfinishedTakes()
+        refreshSessionTakes()
+    }
+
+    /// Project-switch teardown: goes Off Air (destroying the virtual display), stops Stream content and
+    /// Composite/review playback, cancels review, takes-scan, plan, and recovery work, clears Capture
+    /// Layout Studio history and the Composite project, restores the global takes folder, and stops live
+    /// previews. Never stops an active recording — project close blocks on that first.
+    func resetForProjectSwitch() {
+        stream.goOffAirSynchronously()
+        stream.stopContentPlayback()
+        stream.detachPreviewTaps()
+        composite.pause()
+        pauseReviewPlayback()
+        reviewPlayback.attach(nil)
+        reviewPlayer?.pause()
+        reviewPlayer = nil
+        globalHotKeys.stop()
+        reviewLoadGeneration &+= 1
+        reviewLoadTask?.cancel()
+        reviewLoadTask = nil
+        cleanupStorage.setTask(nil, forKey: "reviewLoad")
+        reviewWaveformGeneration &+= 1
+        reviewWaveformTask?.cancel()
+        reviewWaveformTask = nil
+        cleanupStorage.setTask(nil, forKey: "reviewWaveform")
+        sessionTakesScanGeneration &+= 1
+        sessionTakesScanTask?.cancel()
+        sessionTakesScanTask = nil
+        cleanupStorage.setTask(nil, forKey: "sessionTakesScan")
+        setupPlanGeneration &+= 1
+        setupPlanTask?.cancel()
+        setupPlanTask = nil
+        recoveryScanGeneration &+= 1
+        recoveryScanTask?.cancel()
+        recoveryScanTask = nil
+        nameDebounceTask?.cancel()
+        nameDebounceTask = nil
+        cleanupStorage.setTask(nil, forKey: "nameDebounce")
+        review = nil
+        reviewFile = nil
+        reviewError = nil
+        reviewAudioWaveform = nil
+        takeDirectory = nil
+        if phase == .review { phase = .idle }
+        elapsed = 0
+        layoutUndoStack = []
+        layoutRedoStack = []
+        dragBaselineLayout = nil
+        canUndoLayout = false
+        canRedoLayout = false
+        undoLayoutTitle = nil
+        redoLayoutTitle = nil
+        selectedStudioPartID = nil
+        armedAttachmentTarget = nil
+        highlightedDropSlotRole = nil
+        frozenCameraFrame = nil
+        frozenScreenFrame = nil
+        let initialScene = CompositeScene(
+            id: "scene-1",
+            startSeconds: 0,
+            layoutID: CompositeLayout.builtIn(id: layoutID) != nil ? layoutID : "presenter",
+            transitionIn: .cut)
+        composite.loadSavedProject(CompositeProject(
+            name: "Untitled Composite",
+            sources: [],
+            customLayouts: [],
+            scenes: [initialScene]))
+        setProjectTakesDirectory(nil)
+        stopMicMonitor()
+        let camera = cameraPreview
+        let screenCapture = screenPreview
+        Task { @MainActor in
+            await camera.stop()
+            await screenCapture.stop(reason: .stopped)
+        }
+        refreshMonitors()
     }
 }

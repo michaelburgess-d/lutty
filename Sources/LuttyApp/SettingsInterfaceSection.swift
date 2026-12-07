@@ -11,7 +11,13 @@ struct SettingsInterfaceSection: View {
     @EnvironmentObject private var workspace: Workspace
 
     private static let appearanceKeys = ["appearance.theme", "appearance.showArt", "appearance.notifications.longJobs"]
-    private static let generalKeys = ["general.startPage", "general.reopenLastFolder", "general.recentFolders.limit", "appearance.tips.enabled"]
+    private static let generalKeys = [
+        "general.startPage",
+        "interface.reopenLastProject",
+        "general.reopenLastFolder",
+        "general.recentFolders.limit",
+        "appearance.tips.enabled",
+    ]
     private static let tooltipKeys = ["appearance.tooltips.visibility", "appearance.tooltips.delay", "appearance.tooltips.duration"]
     private static let layoutKeys = [
         "appearance.layout.showLanes", "appearance.layout.selector", "appearance.layout.gridFraction",
@@ -26,6 +32,7 @@ struct SettingsInterfaceSection: View {
     private var extraInterfaceAdvancedDescriptors: [SettingDescriptor] {
         SettingsRegistry.all.filter { descriptor in
             !LuttySettingsPanel.explicitlyPlacedKeys.contains(descriptor.key)
+                && !Self.generalKeys.contains(descriptor.key)
                 && (descriptor.section == .appearance || descriptor.section == .general
                     || (descriptor.section == .advanced && descriptor.key.hasPrefix("appearance.")))
         }
@@ -61,7 +68,7 @@ struct SettingsInterfaceSection: View {
                 generalControls
             }
             .resetAction(title: "Reset General",
-                         detail: "Restore Media start page, Reopen Last Folder, Recent Folders limit, and Timely Tips.",
+                         detail: "Restore Media start page, Reopen Last Project, Reopen Last Folder, Recent Folders limit, and Timely Tips.",
                          disabled: generalOverrides == 0) {
                 onRequestSectionReset("General", generalOverrides) {
                     settings.resetGeneral()
@@ -133,6 +140,12 @@ struct SettingsInterfaceSection: View {
             )
             .accessibilityIdentifier("lutty.settings.general.startPage")
             LuttyRowNote("Record and Settings are never restored automatically on launch.")
+            LuttySettingToggleRow(
+                key: "interface.reopenLastProject",
+                isOn: $settings.reopenLastProject,
+                title: "Reopen last project on launch"
+            )
+            .accessibilityIdentifier("lutty.settings.interface.reopenLastProject")
             LuttySettingToggleRow(
                 key: "general.reopenLastFolder",
                 isOn: $settings.reopenLastFolder,
