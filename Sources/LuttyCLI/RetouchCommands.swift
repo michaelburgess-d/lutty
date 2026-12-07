@@ -34,11 +34,18 @@ enum RetouchCommands {
             }
 
         case "picture retouch add":
-            guard GradeEngine.isStill(source) else { throw CLIError.usage("Choose a still image to retouch.") }
             guard spots.count < RetouchSpot.maximumCount else {
                 throw CLIError.usage("This image has reached its limit of \(RetouchSpot.maximumCount) retouch spots.")
             }
-            let spot = try makeSpot(command, source: source, decision: decision, previous: nil, avoiding: spots)
+            let spot = try await makeSpot(
+                command,
+                source: source,
+                decision: decision,
+                state: state,
+                isVideo: isVideo,
+                previous: nil,
+                avoiding: spots
+            )
             spots.append(spot)
             result["spot"] = try json(spot)
             result["source"] = [spot.center.x + spot.sourceOffset.x, spot.center.y + spot.sourceOffset.y]
@@ -46,17 +53,18 @@ enum RetouchCommands {
         case "picture retouch set":
             let rawID = command.arguments[0]
             if let spotIndex = optionalIndex(of: rawID, in: spots) {
-                guard GradeEngine.isStill(source) else { throw CLIError.usage("Choose a still image to retouch.") }
                 try rejectInapplicableFlags(
-                    ["hardness", "flow", "visible", "strength", "start", "end"],
+                    ["hardness", "flow", "visible", "strength"],
                     in: command,
                     target: "retouch spots"
                 )
                 let previous = spots[spotIndex]
-                let spot = try makeSpot(
+                let spot = try await makeSpot(
                     command,
                     source: source,
                     decision: decision,
+                    state: state,
+                    isVideo: isVideo,
                     previous: previous,
                     avoiding: spots.filter { $0.id != previous.id }
                 )
@@ -445,7 +453,7 @@ enum RetouchCommands {
 
         case .spot(var spot):
             try rejectInapplicableFlags(
-                ["x", "y", "mode", "hardness", "flow", "strength", "start", "end"],
+                ["x", "y", "mode", "hardness", "flow", "strength"],
                 in: command,
                 target: "retouch spot operations"
             )
@@ -455,6 +463,12 @@ enum RetouchCommands {
             if let rawVisible = command["visible"] {
                 let vis = try parseCLIBool(rawVisible, option: "visible", command: command)
                 if !vis { spot.opacity = 0 } else if spot.opacity == 0 { spot.opacity = 1 }
+            }
+            if let rawStart = command["start"] {
+                spot.start = try command.number(rawStart, in: 0...86_400, label: "start")
+            }
+            if let rawEnd = command["end"] {
+                spot.end = try command.number(rawEnd, in: 0...86_400, label: "end")
             }
             if let rawRadius = command["radius"] {
                 spot.radius = try command.number(rawRadius, in: RetouchSpot.radiusRange, label: "radius")
@@ -525,8 +539,15 @@ enum RetouchCommands {
         return d.isFinite ? d : nil
     }
 
-    private static func makeSpot(_ command: Invocation, source: URL, decision: Decision, previous: RetouchSpot?,
-                                 avoiding: [RetouchSpot]) throws -> RetouchSpot {
+    private static func makeSpot(
+        _ command: Invocation,
+        source: URL,
+        decision: Decision,
+        state: WorkspaceState,
+        isVideo: Bool,
+        previous: RetouchSpot?,
+        avoiding: [RetouchSpot]
+    ) async throws -> RetouchSpot {
         let x = try number(command, "x", fallback: previous.map { Double($0.center.x) }, range: 0...1)
         let y = try number(command, "y", fallback: previous.map { Double($0.center.y) }, range: 0...1)
         let center = CGPoint(x: x, y: y)
@@ -540,15 +561,25 @@ enum RetouchCommands {
         guard (command["source-x"] == nil) == (command["source-y"] == nil) else {
             throw CLIError.usage("Give both --source-x and --source-y.")
         }
+        if !isVideo, command["start"] != nil || command["end"] != nil {
+            throw CLIError.usage("Retouch --start and --end time ranges require a video.")
+        }
+        let start = try command["start"].map { try command.number($0, in: 0...86_400, label: "start") } ?? previous?.start
+        let end = try command["end"].map { try command.number($0, in: 0...86_400, label: "end") } ?? previous?.end
+        do {
+            try RetouchOperation.validateTimeRange(start: start, end: end)
+        } catch {
+            throw CLIError.usage(error.localizedDescription)
+        }
         guard let revision = UnifyFileFingerprint.resolved(source) else {
             throw CLIError.failed("E_MEDIA", "Could not read the source image.")
         }
         let engine = GradeEngine()
-        let input = InputProfile(rawValue: decision.input)?.supported(for: source) ?? .display
-        let image = try engine.openStill(source, lensCorrection: decision.geometry?.rawLensCorrection ?? true, input: input)
+        let image = try await openSourceImage(source: source, decision: decision, state: state, engine: engine)
         func spot(at offset: CGPoint) throws -> RetouchSpot {
             let spot = try RetouchSpot(id: previous?.id ?? UUID(), mode: mode, center: center, radius: radius,
-                                       feather: feather, opacity: opacity, sourceOffset: offset)
+                                       feather: feather, opacity: opacity, sourceOffset: offset,
+                                       start: start, end: end)
             try engine.validateRetouchDonor(spot, in: image)
             return spot
         }
