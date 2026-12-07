@@ -2171,4 +2171,227 @@ struct FrameProcessingTests {
         #expect(SuperResolutionAsset.status() == "ready")
         #expect(recorder.snapshot().last == 1.0)
     }
+
+    // MARK: - Stage 3 Slice 2: Temporal Denoise & Super Resolution Export Wiring
+
+    @Test(.fastTest) func allowModelDownloadParsing() throws {
+        let videoURL = URL(fileURLWithPath: "/synthetic.mp4")
+
+        let defaultConfig = try ProductionExport.Configuration(
+            source: videoURL,
+            preset: "youtube-1080p",
+            settings: [:]
+        )
+        #expect(defaultConfig.allowModelDownload == false)
+
+        let allowedConfig = try ProductionExport.Configuration(
+            source: videoURL,
+            preset: "youtube-1080p",
+            settings: ["allowModelDownload": "true", "enhanceResolution": "true"]
+        )
+        #expect(allowedConfig.allowModelDownload == true)
+        let resolvedPlan = try allowedConfig.resolve(
+            bounds: CGRect(x: 0, y: 0, width: 320, height: 180),
+            grade: Grade(),
+            aspect: "keep",
+            ext: "mp4",
+            duration: 1.0,
+            fps: 25.0
+        )
+        #expect(resolvedPlan.width == 1920 && resolvedPlan.height == 1080)
+        #expect(resolvedPlan.frameProcessing?.enhanceResolution == true)
+
+        #expect(throws: LuttyError.self) {
+            _ = try ProductionExport.Configuration(
+                source: videoURL,
+                preset: "youtube-1080p",
+                settings: ["allowModelDownload": "maybe"]
+            )
+        }
+        #expect(throws: LuttyError.self) {
+            _ = try ProductionExport.Configuration(
+                source: videoURL,
+                preset: "prototype",
+                settings: ["allowModelDownload": "true"]
+            )
+        }
+    }
+
+    @Test(.tags(.media), .mediaTest) func temporalDenoiseExportReducesNoise() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "frame-fx-temporal-export-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let width = 320
+        let height = 180
+        let denom = max(1, width - 1)
+        let sourceURL = folder.appending(path: "noisy-gradient-25fps.mp4")
+        try await writeTestVideo(
+            to: sourceURL,
+            width: width,
+            height: height,
+            frameRate: .rate25,
+            frameCount: 25,
+            colorForPixel: { frameIndex, x, y in
+                let base = 48 + (x * 160) / denom
+                var h = UInt64(x &* 374_761_393 &+ y &* 668_265_263 &+ frameIndex &* 2_147_483_647)
+                h = (h ^ (h >> 13)) &* 1_274_126_177
+                h = h ^ (h >> 16)
+                let noise = Int(h % 51) - 25
+                let value = UInt8(max(0, min(255, base + noise)))
+                return (value, value, value)
+            }
+        )
+
+        let dryURL = folder.appending(path: "out-dry.mp4")
+        try await ProductionExport.run(
+            source: sourceURL,
+            grade: Grade(),
+            destination: dryURL,
+            preset: "custom",
+            aspect: "keep",
+            includeLocation: false,
+            settings: [:]
+        )
+
+        var spatialGrade = Grade()
+        spatialGrade.picture.noiseReduction = 0.5
+        spatialGrade.picture.temporalNoiseReduction = false
+        let spatialURL = folder.appending(path: "out-spatial.mp4")
+        try await ProductionExport.run(
+            source: sourceURL,
+            grade: spatialGrade,
+            destination: spatialURL,
+            preset: "custom",
+            aspect: "keep",
+            includeLocation: false,
+            settings: [:]
+        )
+
+        var temporalGrade = Grade()
+        temporalGrade.picture.noiseReduction = 0.5
+        temporalGrade.picture.temporalNoiseReduction = true
+        let temporalURL = folder.appending(path: "out-temporal.mp4")
+        try await ProductionExport.run(
+            source: sourceURL,
+            grade: temporalGrade,
+            destination: temporalURL,
+            preset: "custom",
+            aspect: "keep",
+            includeLocation: false,
+            settings: [:]
+        )
+
+        let dryResult = try await Self.readVideoFramesAndStats(from: AVURLAsset(url: dryURL), captureIndices: [10])
+        let spatialResult = try await Self.readVideoFramesAndStats(from: AVURLAsset(url: spatialURL), captureIndices: [10])
+        let temporalResult = try await Self.readVideoFramesAndStats(from: AVURLAsset(url: temporalURL), captureIndices: [10])
+
+        #expect(dryResult.timestamps.count == 25)
+        #expect(spatialResult.timestamps.count == 25)
+        #expect(temporalResult.timestamps.count == 25)
+
+        let dryMid = try #require(dryResult.captured[10])
+        let spatialMid = try #require(spatialResult.captured[10])
+        let temporalMid = try #require(temporalResult.captured[10])
+        #expect(dryMid.width == width && dryMid.height == height)
+        #expect(spatialMid.width == width && spatialMid.height == height)
+        #expect(temporalMid.width == width && temporalMid.height == height)
+
+        let caps = FrameProcessingCapabilities.probe()
+        guard caps.temporalDenoise.available else {
+            return
+        }
+
+        let xRange = 16..<(width - 16)
+        let yRange = 16..<(height - 16)
+        let dryVar = Self.columnDetrendedLumaVariance(dryMid.rgba, width: width, xRange: xRange, yRange: yRange)
+        let spatialVar = Self.columnDetrendedLumaVariance(spatialMid.rgba, width: width, xRange: xRange, yRange: yRange)
+        let temporalVar = Self.columnDetrendedLumaVariance(temporalMid.rgba, width: width, xRange: xRange, yRange: yRange)
+        // Observed on M4 Pro (macOS 26.6.2, H.264 320x180 25fps, noiseReduction 0.5, frame 10):
+        //   dryVar ~172.59, spatialVar ~270.28, temporalVar ~69.79 (-59.6% vs dry, 0.26x spatial).
+        #expect(dryVar > 0)
+        #expect(temporalVar <= dryVar * 0.65)
+        #expect(temporalVar <= spatialVar * 1.05)
+    }
+
+    @Test(.tags(.media), .mediaTest) func superResolutionExportUpscales() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "frame-fx-sr-export-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let sourceURL = folder.appending(path: "moving-bar-25fps.mp4")
+        try await Self.writeMovingBarClip(to: sourceURL)
+
+        // Place text in the bottom-right corner (x ~ 0.85, y ~ 0.15 in CI y-up coords),
+        // completely outside the bar sweep (x = 20..<232 of 320, i.e., x < 0.725 across all 25 frames).
+        var grade = Grade()
+        var overlay = TextOverlay(kind: .text)
+        overlay.content = "LUTTY"
+        overlay.position = CGPoint(x: 0.85, y: 0.15)
+        overlay.fontScale = 0.08
+        overlay.alignment = .center
+        grade.textOverlays = [overlay]
+
+        let dryURL = folder.appending(path: "out-dry-1080p.mp4")
+        try await ProductionExport.run(
+            source: sourceURL,
+            grade: grade,
+            destination: dryURL,
+            preset: "youtube-1080p",
+            aspect: "keep",
+            includeLocation: false,
+            settings: [:]
+        )
+        #expect(FileManager.default.fileExists(atPath: dryURL.path))
+
+        guard SuperResolutionAsset.status() == "ready" else {
+            return
+        }
+
+        let srURL = folder.appending(path: "out-sr-1080p.mp4")
+        try await ProductionExport.run(
+            source: sourceURL,
+            grade: grade,
+            destination: srURL,
+            preset: "youtube-1080p",
+            aspect: "keep",
+            includeLocation: false,
+            settings: ["enhanceResolution": "true"]
+        )
+        #expect(FileManager.default.fileExists(atPath: srURL.path))
+
+        let dryResult = try await Self.readVideoFramesAndStats(from: AVURLAsset(url: dryURL), captureIndices: [10])
+        let srResult = try await Self.readVideoFramesAndStats(from: AVURLAsset(url: srURL), captureIndices: [10])
+
+        #expect(dryResult.timestamps.count == 25)
+        #expect(srResult.timestamps.count == 25)
+
+        let dryMid = try #require(dryResult.captured[10])
+        let srMid = try #require(srResult.captured[10])
+        #expect(dryMid.width == 1920 && dryMid.height == 1080)
+        #expect(srMid.width == 1920 && srMid.height == 1080)
+
+        // Frame 10 bar spans source x=100..<120 -> 1920-wide x=600..<720.
+        // Inspect a band around the bar edges (x=570..<750, y=100..<980) for SR-vs-Lanczos divergence.
+        let barDiff = Self.meanAbsoluteByteDiff(
+            dryMid.rgba, srMid.rgba, width: 1920, xRange: 570..<750, yRange: 100..<980
+        )
+
+        // Convert overlay CI rect (y-up) to RGBA row indices (y-down) at 1920x1080 delivery size.
+        let textLayout = try #require(overlay.layout(in: CGRect(x: 0, y: 0, width: 1920, height: 1080)))
+        let textXRange = max(0, Int(floor(textLayout.rect.minX)))..<min(1920, Int(ceil(textLayout.rect.maxX)))
+        let textYRange = max(0, 1080 - Int(ceil(textLayout.rect.maxY)))..<min(1080, 1080 - Int(floor(textLayout.rect.minY)))
+        let textMeanLuma = Self.regionMeanLuma(dryMid.rgba, width: 1920, xRange: textXRange, yRange: textYRange)
+        let textDiff = Self.meanAbsoluteByteDiff(
+            dryMid.rgba, srMid.rgba, width: 1920, xRange: textXRange, yRange: textYRange
+        )
+        // Observed on M4 Pro (macOS 26.6.2, 320x180 -> youtube-1080p 1920x1080 HEVC 10-bit, frame 10):
+        //   barDiff ~4.20, textDiff ~0.33, textMeanLuma ~41.96 (textRect 1496..<1769 x 866..<969).
+        #expect(textMeanLuma > 5.0)
+        #expect(barDiff > 1.0)
+        #expect(textDiff < 2.0)
+        #expect(barDiff > textDiff)
+    }
 }

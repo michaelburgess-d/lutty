@@ -1264,7 +1264,9 @@ public enum ProductionExport {
                        opaque: Bool, time: Double? = nil, pictureUnavailable: Bool = false,
                        size: CGSize? = nil, sourceScale: CGFloat = 1,
                        pictureOwner: UUID? = nil, sourceTime: CMTime? = nil,
-                       sourceIsHDR: Bool = false) -> CIImage {
+                       sourceIsHDR: Bool = false,
+                       skipSpatialNoiseReduction: Bool = false,
+                       enhanceGraded: ((CIImage) -> CIImage)? = nil) -> CIImage {
         let outputSize = CGSize(width: plan.width, height: plan.height)
         let size = size ?? outputSize
         let bounds = CGRect(origin: .zero, size: size)
@@ -1277,8 +1279,9 @@ public enum ProductionExport {
             adjusted.cropRectangle = plan.normalizedCrop
             let rendered = engine.renderPicture(image, with: adjusted, at: time, sourceScale: sourceScale,
                                                 pictureOwner: pictureOwner, sourceTime: sourceTime,
-                                                sourceIsHDR: sourceIsHDR)
-            let graded = rendered.picture
+                                                sourceIsHDR: sourceIsHDR,
+                                                skipSpatialNoiseReduction: skipSpatialNoiseReduction)
+            let graded = enhanceGraded?(rendered.picture) ?? rendered.picture
             let background = opaque ? jpegBackground(plan.jpegBackground) : .clear
             // The cover rule is measured in output pixels, so a scaled preview makes the same choice.
             let coverTolerance = 2.0 * min(1, size.width / outputSize.width)
@@ -1306,8 +1309,15 @@ public enum ProductionExport {
                 let surround = surround(graded, size: size, plan: plan, opaque: opaque, picture: pictureRect)
                 canvas = picture.map { $0.composited(over: surround).cropped(to: bounds) } ?? surround
             }
-            if let grain = rendered.grain, let placedGrain = placement.place(grain, size: size) {
-                canvas = StyleTexture.applyGrain(to: canvas, amount: placedGrain, reference: pictureRect, at: time)
+            if let grain = rendered.grain {
+                let grainPlacement: Placement = if case .same = placement, grain.extent.size != size {
+                    .fit(bounds)
+                } else {
+                    placement
+                }
+                if let placedGrain = grainPlacement.place(grain, size: size) {
+                    canvas = StyleTexture.applyGrain(to: canvas, amount: placedGrain, reference: pictureRect, at: time)
+                }
             }
         }
         return engine.compositeText(over: canvas, overlays: grade.textOverlays, at: time,
@@ -1497,6 +1507,7 @@ extension ProductionExport {
         var carouselAlign = 0.0
         var autoTrackMasks = false
         var frameProcessing = ExportFrameProcessing()
+        var allowModelDownload = false
 
         init(source: URL, preset: String, settings: [String: String]) throws {
             self.source = source
@@ -1594,6 +1605,9 @@ extension ProductionExport {
                         throw LuttyError.message("Frame processing quality must be balanced or high.")
                     }
                     frameProcessing.quality = quality
+                }
+                if let rawAllowModelDownload = settings.removeValue(forKey: "allowModelDownload") {
+                    allowModelDownload = try Self.parseBoolFlag(rawAllowModelDownload, label: "allowModelDownload")
                 }
             }
             if let userSavedPreset, userSavedPreset.mediaKind != (isVideo ? .video : .photo) {
