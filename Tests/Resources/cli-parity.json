@@ -7298,9 +7298,29 @@
       "inCLIdoc": true
     },
     {
+      "id": "recipe list",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
       "id": "recipe save",
       "inCapabilities": true,
       "inCLIdoc": true
+    },
+    {
+      "id": "recipe show",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "recipe rename",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "recipe remove",
+      "inCapabilities": true,
+      "inCLIdoc": false
     },
     {
       "id": "automation list",

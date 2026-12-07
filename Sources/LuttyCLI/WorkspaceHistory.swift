@@ -1140,6 +1140,10 @@ struct WorkspaceHistory: Codable {
     }
 
     private static func editRecipeLabel(for command: Invocation) -> String {
+        if let saved = command["saved"]?.trimmingCharacters(in: .whitespacesAndNewlines), !saved.isEmpty {
+            let name = RecipeLibraryStore.shared.find(nameOrID: saved)?.name ?? saved
+            return "Apply \(name)"
+        }
         if let encoded = try? command.arguments.first ?? BatchInput.jsonOption(command, name: "recipe"),
            let object = try? JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any],
            object["version"] != nil,

@@ -725,7 +725,16 @@ extension WorkspaceOperation {
         }
 
         let rawScope = command["scope"] ?? (batch ? "selection" : "current")
-        let effectiveScope = (automationRun && rawScope == "selected") ? "selection" : rawScope
+        let effectiveScope: String
+        if automationRun {
+            switch rawScope {
+            case "selected": effectiveScope = "selection"
+            case "shown": effectiveScope = "filtered"
+            default: effectiveScope = rawScope
+            }
+        } else {
+            effectiveScope = rawScope
+        }
         let files = try manifestFiles ?? state.scope(effectiveScope)
         if let manifestFiles {
             // `run` refreshed the workspace's own tags. A manifest can name clips outside the workspace: read their

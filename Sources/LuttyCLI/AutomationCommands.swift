@@ -316,7 +316,11 @@ enum AutomationCommands {
     ) throws -> [String] {
         if let selectedFiles { return selectedFiles }
         let rawScope = command["scope"] ?? defaultScope
-        let mappedScope = rawScope == "selected" ? "selection" : rawScope
+        let mappedScope: String = switch rawScope {
+        case "selected": "selection"
+        case "shown": "filtered"
+        default: rawScope
+        }
         return try state.scope(mappedScope)
     }
 

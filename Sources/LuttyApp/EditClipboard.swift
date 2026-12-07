@@ -142,6 +142,7 @@ final class EditClipboard: ObservableObject {
         case .text: "Text"
         case .match: "Shot Match"
         case .retouch: "Retouch"
+        case .source: "Source Profile"
         }
     }
 
@@ -160,6 +161,7 @@ final class EditClipboard: ObservableObject {
         case .text: return "Replaces every text overlay and watermark on \(items)."
         case .match: return "Replaces the Shot Match layer on \(items)."
         case .retouch: return "Replaces the retouch spots and strokes on \(items)."
+        case .source: return "Replaces the Input Profile, Rendering and Technical Look LUT on \(items)."
         }
     }
 }

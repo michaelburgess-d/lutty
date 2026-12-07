@@ -948,7 +948,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                         throw LuttyError.message("Auto Frame requires source media.")
                     }
                     guard step.styleAutoRequest == nil else {
-                        throw LuttyError.message("Auto Style Controls requires source media.")
+                        throw LuttyError.message("Auto Adjust requires source media.")
                     }
                     try step.apply(to: &result.grade, styles: styles, isVideo: isVideo, sourceDuration: sourceDuration)
                     let skipped = try step.moments?.apply(to: &result.moments, timeline: result.grade.timeline,
@@ -1329,8 +1329,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         styleAuto.map { (method: $0.method, controls: Set($0.controls)) }
     }
 
-    /// A step that runs Auto Style Controls on each target with the given method and controls.
-    public static func autoStyleControlsStep(id: UUID = UUID(), title: String = "Auto Style Controls",
+    /// A step that runs Auto Adjust on each target with the given method and controls.
+    public static func autoStyleControlsStep(id: UUID = UUID(), title: String = "Auto Adjust",
                                              method: StyleAutoMethod = .standard,
                                              controls: Set<StyleAutoControl> = StyleAutoControl.all) throws -> Self {
         let request = StyleAutoRequest(method: method,
@@ -1867,7 +1867,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             throw LuttyError.message("The workflow contains an invalid crop.")
         }
         if let styleAuto, styleAuto.controls.isEmpty || Set(styleAuto.controls).count != styleAuto.controls.count {
-            throw LuttyError.message("The workflow contains an invalid Auto Style Controls step.")
+            throw LuttyError.message("The workflow contains an invalid Auto Adjust step.")
         }
         if let enhance, enhance.steps.isEmpty || Set(enhance.steps).count != enhance.steps.count {
             throw LuttyError.message("An Enhance step needs at least one distinct analysis.")
@@ -2094,7 +2094,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
 /// Shared by workflows and recipes. An omitted field keeps the target offset, null clears it,
 /// and a sparse slider object replaces it.
-struct AutoBiasChange: Encodable, Sendable {
+struct AutoBiasChange: Encodable, Equatable, Sendable {
     let value: AutoBias?
 
     init(value: AutoBias?) {

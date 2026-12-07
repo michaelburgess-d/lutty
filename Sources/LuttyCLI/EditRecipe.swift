@@ -26,9 +26,17 @@ struct EditRecipe {
         }
     }
 
+    init(portable recipe: PortableEditRecipe, groups: String?, state: WorkspaceState) throws {
+        let selected = try Self.groups(groups, fallback: recipe.groups)
+        portable = try Self.prepare(recipe, groups: selected, state: state)
+        self.fields = [:]
+    }
+
     init(copyingEditsFrom source: Decision, groups: Set<RecipeGroup>, state: WorkspaceState) throws {
         var original = source
-        original.inputLut = nil
+        if !groups.contains(.source) {
+            original.inputLut = nil
+        }
         if !groups.contains(.styles) {
             original.look = nil
             original.styleLayers = nil
@@ -42,8 +50,10 @@ struct EditRecipe {
     private static func prepare(_ recipe: PortableEditRecipe, groups: Set<RecipeGroup>,
                                 state: WorkspaceState) throws -> PortableEditRecipe.Prepared {
         let library = state.styleURLs
-        let creativePaths = state.looks.filter { $0.role != "input" && $0.status != "unsupported" }.map(\.path)
-        return try recipe.prepared(groups: groups, stylePaths: creativePaths) { path in
+        let candidatePaths = state.looks
+            .filter { $0.status != "unsupported" && ($0.role != "input" || groups.contains(.source)) }
+            .map(\.path)
+        return try recipe.prepared(groups: groups, stylePaths: candidatePaths) { path in
             try Cube(file: URL(fileURLWithPath: path), library: library)
         }
     }
@@ -52,12 +62,16 @@ struct EditRecipe {
         portable?.applicableGroups(isVideo: isVideo) ?? []
     }
 
+    func applicableGroups(isVideo: Bool, sourceURL: URL) -> Set<RecipeGroup> {
+        portable?.applicableGroups(isVideo: isVideo, sourceURL: sourceURL) ?? []
+    }
+
     static func groups(_ value: String?, fallback: Set<RecipeGroup>) throws -> Set<RecipeGroup> {
         guard let value else { return fallback }
         let names = value.split(separator: ",", omittingEmptySubsequences: false)
         return try Set(names.map { name in
             guard let group = RecipeGroup(rawValue: name.trimmingCharacters(in: .whitespaces)) else {
-                throw CLIError.usage("Recipe groups are styles, picture, crop, auto, audio, text, match, and retouch.")
+                throw CLIError.usage("Recipe groups are styles, picture, crop, auto, audio, text, match, retouch, and source.")
             }
             return group
         })
@@ -65,7 +79,8 @@ struct EditRecipe {
 
     func apply(to input: Decision, state: WorkspaceState, file: String, isVideo: Bool = true) async throws -> Decision {
         if let portable {
-            let groups = portable.applicableGroups(isVideo: isVideo)
+            let sourceURL = URL(fileURLWithPath: file)
+            let groups = portable.applicableGroups(isVideo: isVideo, sourceURL: sourceURL)
             // As the app does: the recipe applies to the target's own grade, which keeps everything outside the
             // recipe's groups, and saved per-aspect crops when the recipe's crop has none.
             var target = input
@@ -75,12 +90,17 @@ struct EditRecipe {
                 target.styleLayers = nil
             }
             if !portable.runsAutoFrame { target.inputLut = nil }
-            var grade = try portable.applying(to: target.grade(library: state.styleURLs), isVideo: isVideo)
+            var grade = try portable.applying(to: target.grade(library: state.styleURLs), sourceURL: sourceURL)
             if portable.runsAutoFrame {
-                grade = try await GradeEngine().autoFramed(grade, source: URL(fileURLWithPath: file))
+                grade = try await GradeEngine().autoFramed(grade, source: sourceURL)
             }
             let edited = try Decision(edited: grade, source: input)
             var decision = input
+            if groups.contains(.source) {
+                decision.input = edited.input
+                decision.rendering = edited.rendering
+                decision.inputLut = edited.inputLut
+            }
             if groups.contains(.styles) {
                 decision.look = edited.look
                 decision.styleLayers = edited.styleLayers
@@ -95,7 +115,10 @@ struct EditRecipe {
                     decision.geometry = edited.geometry
                 }
             }
-            if groups.contains(.auto) { decision.auto = edited.auto }
+            if groups.contains(.auto) {
+                decision.auto = edited.auto
+                decision.autoBias = edited.autoBias
+            }
             if groups.contains(.picture) {
                 decision.picture = edited.picture
                 if isVideo { decision.stabilisation = edited.stabilisation }
@@ -508,5 +531,70 @@ struct EditRecipe {
         if let unknown = Set(object.keys).subtracting(allowed).sorted().first {
             throw CLIError.usage("Unknown recipe setting: \(unknown).")
         }
+    }
+}
+
+enum RecipeLibraryCommands {
+    static func run(_ command: Invocation, store: RecipeLibraryStore = .shared) throws -> Any {
+        switch command.command.id {
+        case "recipe list":
+            let entries = store.list()
+            return [
+                "recipes": entries.map(describe),
+                "count": entries.count,
+            ]
+        case "recipe show":
+            let ref = command.arguments[0]
+            guard let entry = store.find(nameOrID: ref) else {
+                throw CLIError.failed("E_OPERATION", "No saved recipe matches “\(ref)”.")
+            }
+            return [
+                "saved": describe(entry),
+                "recipe": try json(entry.recipe),
+            ]
+        case "recipe rename":
+            let ref = command.arguments[0]
+            let newName = command.arguments[1]
+            guard let entry = store.find(nameOrID: ref) else {
+                throw CLIError.failed("E_OPERATION", "No saved recipe matches “\(ref)”.")
+            }
+            let updated: SavedEditRecipe
+            do {
+                updated = try store.rename(id: entry.id, to: newName)
+            } catch let error as LuttyError {
+                throw CLIError.failed("E_OPERATION", error.localizedDescription)
+            }
+            return [
+                "saved": describe(updated),
+                "recipe": try json(updated.recipe),
+            ]
+        case "recipe remove":
+            let ref = command.arguments[0]
+            guard let entry = store.find(nameOrID: ref) else {
+                throw CLIError.failed("E_OPERATION", "No saved recipe matches “\(ref)”.")
+            }
+            do {
+                try store.remove(id: entry.id)
+            } catch let error as LuttyError {
+                throw CLIError.failed("E_OPERATION", error.localizedDescription)
+            }
+            return [
+                "removed": describe(entry),
+            ]
+        default:
+            throw CLIError.usage("Choose recipe list, save, show, rename, or remove.")
+        }
+    }
+
+    static func describe(_ entry: SavedEditRecipe) -> [String: Any] {
+        let formatter = ISO8601DateFormatter()
+        return [
+            "id": entry.id.uuidString,
+            "name": entry.name,
+            "version": entry.recipe.version,
+            "groups": RecipeGroup.allCases.filter(entry.recipe.groups.contains).map(\.rawValue),
+            "createdAt": formatter.string(from: entry.createdAt),
+            "updatedAt": formatter.string(from: entry.updatedAt),
+        ]
     }
 }

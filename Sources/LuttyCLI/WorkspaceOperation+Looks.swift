@@ -43,7 +43,12 @@ extension WorkspaceOperation {
                 var target = original
                 target.look = source.look
                 target.strength = source.strength
-                target.styleLayers = source.styleLayers
+                if let layers = source.styleLayers {
+                    let sanitized = PortableEditRecipe.sanitizedStyleLayers(layers, copyingEdits: true)
+                    target.styleLayers = sanitized.isEmpty ? nil : sanitized
+                } else {
+                    target.styleLayers = nil
+                }
                 target.auto = source.auto
                 target.autoBias = source.autoBias
                 if changedInputs.contains(file) {

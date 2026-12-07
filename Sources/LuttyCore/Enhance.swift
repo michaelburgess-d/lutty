@@ -233,15 +233,18 @@ public enum Enhance {
         public var declined: Set<EnhanceStep>
         public var automaticLoudnessTarget: AudioEdits.LoudnessTarget
         public var styleAutoMethod: StyleAutoMethod
+        public var autoBias: AutoBias?
 
         public init(steps: [EnhanceStep] = EnhanceStep.allCases,
                     declined: Set<EnhanceStep> = [],
                     automaticLoudnessTarget: AudioEdits.LoudnessTarget = .podcast,
-                    styleAutoMethod: StyleAutoMethod = .standard) {
+                    styleAutoMethod: StyleAutoMethod = .standard,
+                    autoBias: AutoBias? = nil) {
             self.steps = steps
             self.declined = declined
             self.automaticLoudnessTarget = automaticLoudnessTarget
             self.styleAutoMethod = styleAutoMethod
+            self.autoBias = autoBias
         }
 
         fileprivate var orderedSteps: [EnhanceStep] {
@@ -420,15 +423,17 @@ public enum Enhance {
     }
 
     public static func run(_ grade: Grade, source: URL, options: Options = .init(),
-                           analyzers: Analyzers) async throws -> EnhanceResult {
+                           analyzers: Analyzers, autoBias: AutoBias? = nil) async throws -> EnhanceResult {
         try Task.checkCancellation()
-        let steps = options.orderedSteps
+        var effectiveOptions = options
+        if let autoBias { effectiveOptions.autoBias = autoBias }
+        let steps = effectiveOptions.orderedSteps
 
         var proposals: [EnhanceStep: Proposal] = [:]
         var pendingPictureSteps: [EnhanceStep] = []
         var pendingOtherSteps: [EnhanceStep] = []
         for step in steps {
-            if let outcome = knownOutcome(for: step, grade: grade, source: source, options: options) {
+            if let outcome = knownOutcome(for: step, grade: grade, source: source, options: effectiveOptions) {
                 proposals[step] = Proposal(grade: grade, outcome: outcome)
             } else if step.usesStyleAutoEstimate {
                 pendingPictureSteps.append(step)
@@ -438,18 +443,19 @@ public enum Enhance {
         }
 
         if !pendingPictureSteps.isEmpty || !pendingOtherSteps.isEmpty {
+            let runOptions = effectiveOptions
             let computed = try await withThrowingTaskGroup(of: [Proposal].self) { group in
                 if !pendingPictureSteps.isEmpty {
                     let pictureSteps = pendingPictureSteps
                     group.addTask {
                         try await proposePictureSteps(pictureSteps, grade: grade, source: source,
-                                                      options: options, analyzers: analyzers)
+                                                      options: runOptions, analyzers: analyzers)
                     }
                 }
                 for step in pendingOtherSteps {
                     group.addTask {
                         [try await proposeNonPictureStep(step, grade: grade, source: source,
-                                                         options: options, analyzers: analyzers)]
+                                                         options: runOptions, analyzers: analyzers)]
                     }
                 }
                 var results: [EnhanceStep: Proposal] = [:]
@@ -516,25 +522,26 @@ public enum Enhance {
             return steps.map { Proposal(grade: grade, outcome: .init($0, .unavailable, message)) }
         }
         try Task.checkCancellation()
+        let bias = options.autoBias
         return steps.map { step in
             switch step {
             case .tone:
                 var next = grade
-                next.picture = estimate.applying(to: grade.picture, controls: StyleAutoControl.tone)
+                next.picture = estimate.applying(to: grade.picture, controls: StyleAutoControl.tone, autoBias: bias)
                 if next.picture == grade.picture {
                     return Proposal(grade: grade, outcome: .init(.tone, .ok, "Tone and exposure already look balanced."))
                 }
                 return Proposal(grade: next, outcome: .init(.tone, .applied, "Balanced tone and exposure."))
             case .whiteBalance:
                 var next = grade
-                next.picture = estimate.applying(to: grade.picture, controls: StyleAutoControl.temperature)
+                next.picture = estimate.applying(to: grade.picture, controls: StyleAutoControl.temperature, autoBias: bias)
                 if next.picture == grade.picture {
                     return Proposal(grade: grade, outcome: .init(.whiteBalance, .ok, "White balance already looks neutral."))
                 }
                 return Proposal(grade: next, outcome: .init(.whiteBalance, .applied, "Neutralised colour cast."))
             case .vibrance:
                 var next = grade
-                next.picture = estimate.applying(to: grade.picture, controls: [.vibrance])
+                next.picture = estimate.applying(to: grade.picture, controls: [.vibrance], autoBias: bias)
                 if next.picture == grade.picture {
                     return Proposal(grade: grade, outcome: .init(.vibrance, .ok, "Colour vibrance already looks balanced."))
                 }

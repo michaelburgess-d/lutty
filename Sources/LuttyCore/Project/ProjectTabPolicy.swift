@@ -239,7 +239,7 @@ public struct ProjectTabPolicy: Equatable, Hashable, Sendable {
     /// Workflow run scopes offered in this project kind, in Automation naming.
     public var allowedWorkflowRunScopes: [String] {
         switch kind {
-        case .mediaEdit: ["current", "selected", "shown"]
+        case .mediaEdit: ["current", "selected", "picked", "shown"]
         case .reel: ["unifyReel", "current", "selected"]
         case .composite: ["compositeProject", "current", "selected"]
         case .stream: []

@@ -188,13 +188,21 @@ struct WorkspaceOperation {
         case "picture crop":
             return try await cropPicture()
         case "edit recipe":
-            guard args.isEmpty || command["recipe-file"] == nil else {
-                throw CLIError.usage("Use either an inline recipe or --recipe-file.")
+            let sourceCount = [!args.isEmpty, command["recipe-file"] != nil, command["saved"] != nil].filter { $0 }.count
+            guard sourceCount <= 1 else {
+                throw CLIError.usage("Use only one of an inline recipe, --recipe-file, or --saved.")
             }
-            guard let encoded = try args.first ?? BatchInput.jsonOption(command, name: "recipe") else {
-                throw CLIError.usage("Provide a JSON recipe or --recipe-file.")
+            let recipe: EditRecipe
+            if let savedRef = command["saved"] {
+                guard let entry = RecipeLibraryStore.shared.find(nameOrID: savedRef) else {
+                    throw CLIError.failed("E_OPERATION", "No saved recipe matches “\(savedRef)”.")
+                }
+                recipe = try EditRecipe(portable: entry.recipe, groups: command["groups"], state: state)
+            } else if let encoded = try args.first ?? BatchInput.jsonOption(command, name: "recipe") {
+                recipe = try EditRecipe(encoded, groups: command["groups"], state: state)
+            } else {
+                throw CLIError.usage("Provide a JSON recipe, --recipe-file, or --saved.")
             }
-            let recipe = try EditRecipe(encoded, groups: command["groups"], state: state)
             let files = try state.scope(command["scope"] ?? "current")
             var edits: [Decision] = []
             var warnings: [String] = []
@@ -251,10 +259,12 @@ struct WorkspaceOperation {
         case "notes get", "notes set", "notes clear":
             return try editNotes()
         case "recipe save":
-            let file = try state.item()
+            let file = try state.item(command["file"])
             let groups = try EditRecipe.groups(command["groups"], fallback: [.styles, .picture])
             var original = state.decision(file)
-            original.inputLut = nil
+            if !groups.contains(.source) {
+                original.inputLut = nil
+            }
             if !groups.contains(.styles) {
                 original.look = nil
                 original.styleLayers = nil
@@ -262,12 +272,30 @@ struct WorkspaceOperation {
             var grade = try original.grade(library: state.styleURLs)
             if let key = original.look, let style = grade.look, style.kind != .stock { grade.layerStyles[key] = style }
             let recipe = try PortableEditRecipe(name: args[0], grade: grade, groups: groups, autoFrame: command["auto-frame"] != nil)
-            let output = URL(fileURLWithPath: WorkspaceState.path(args[1]))
-            try Render.requireNewFile(output)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(recipe).write(to: output, options: .withoutOverwriting)
-            return (["output": output.path, "recipe": try json(recipe)], nil)
+            if args.count == 2 {
+                let output = URL(fileURLWithPath: WorkspaceState.path(args[1]))
+                try Render.requireNewFile(output)
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                try encoder.encode(recipe).write(to: output, options: .withoutOverwriting)
+                return (["output": output.path, "recipe": try json(recipe)], nil)
+            }
+            let now = Date()
+            let saved: SavedEditRecipe
+            do {
+                let existing = RecipeLibraryStore.shared.find(nameOrID: args[0])
+                let entry = SavedEditRecipe(
+                    id: existing?.id ?? recipe.id,
+                    name: args[0],
+                    recipe: recipe,
+                    createdAt: existing?.createdAt ?? now,
+                    updatedAt: now
+                )
+                saved = try RecipeLibraryStore.shared.save(entry)
+            } catch let error as LuttyError {
+                throw CLIError.failed("E_OPERATION", error.localizedDescription)
+            }
+            return (["saved": RecipeLibraryCommands.describe(saved), "recipe": try json(saved.recipe)], nil)
         case "timeline list", "timeline split", "timeline speed", "timeline ramp", "timeline conform", "timeline freeze",
              "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset":
             return try await editTimeline()

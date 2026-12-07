@@ -194,13 +194,19 @@ public struct StyleAutoEstimate: Codable, Equatable, Sendable {
         self.measurement = measurement
     }
 
-    /// The controls' current values with the requested ones replaced by this estimate. Controls the method did
-    /// not estimate, and every control outside `requested`, keep their current values.
+    /// The controls' current values with the requested ones replaced by this estimate, optionally shifted by
+    /// `autoBias` for those estimated controls only. Controls the method did not estimate, and every control
+    /// outside `requested`, keep their current values.
     public func applying(to current: PictureAdjustments,
-                         controls requested: Set<StyleAutoControl> = StyleAutoControl.all) -> PictureAdjustments {
+                         controls requested: Set<StyleAutoControl> = StyleAutoControl.all,
+                         autoBias: AutoBias? = nil) -> PictureAdjustments {
         var result = current
-        for control in StyleAutoControl.allCases where requested.contains(control) && controls.contains(control) {
+        let appliedControls = requested.intersection(controls)
+        for control in StyleAutoControl.allCases where appliedControls.contains(control) {
             result[keyPath: control.keyPath] = adjustments[keyPath: control.keyPath]
+        }
+        if let autoBias, !autoBias.isEmpty {
+            result = autoBias.applying(to: result, onlyControls: appliedControls)
         }
         return result
     }

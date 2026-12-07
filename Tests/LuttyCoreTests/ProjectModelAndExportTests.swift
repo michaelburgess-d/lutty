@@ -202,7 +202,7 @@ struct ProjectModelAndExportTests {
         #expect(mediaEdit.visibleSubtabs(forRailPage: "unify").isEmpty)
         #expect(mediaEdit.visibleTabsSummary == "Media · Styles · Audio · Text · Batch · Export")
         #expect(mediaEdit.composeRailLabel == "Compose")
-        #expect(mediaEdit.allowedWorkflowRunScopes == ["current", "selected", "shown"])
+        #expect(mediaEdit.allowedWorkflowRunScopes == ["current", "selected", "picked", "shown"])
         #expect(mediaEdit.isPageAllowed("looks"))
         #expect(mediaEdit.isPageAllowed("touchup"))
         #expect(mediaEdit.isPageAllowed("picture"))
@@ -551,7 +551,7 @@ struct ProjectModelAndExportTests {
             photoPresetTitle: "Web Crisp 2048", videoPresetTitle: "YouTube 1080p",
             activePresetTitle: "Web Crisp 2048")
         #expect(carousel.actionTitle == "Export Carousel (6 Slides)")
-        #expect(carousel.consequenceLine == "Feed 4:5 · Profile Grid order · → export-carousel/ beside source")
+        #expect(carousel.consequenceLine == "Feed 4:5 · Profile Grid order · → Exports/Product Shoot/Product Shoot-carousel/")
 
         let bundledExample = ProjectExportPlan.resolveMediaEdit(
             projectName: "Untitled Photo & Video", packageURL: nil, isScratch: true, config: config,

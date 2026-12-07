@@ -5,7 +5,8 @@ enum StyleLayerCommands {
     static func run(_ command: Invocation, state: WorkspaceState) throws -> (Any, WorkspaceState?) {
         switch command.command.id {
         case "style custom list":
-            return (["styles": try json(state.customStyles ?? [])], nil)
+            let styles = try loadedCustomStyles(state: state)
+            return (["styles": try json(styles)], nil)
         case "style custom save":
             return try saveCustomStyle(command, state: state)
         case "style custom apply":
@@ -222,7 +223,18 @@ enum StyleLayerCommands {
         return (result, next)
     }
 
-    private static func saveCustomStyle(_ command: Invocation, state: WorkspaceState) throws -> (Any, WorkspaceState?) {
+    private static func loadedCustomStyles(state: WorkspaceState, store: CustomStyleStore = .shared) throws -> [CustomAdjustmentStyle] {
+        if let legacy = state.customStyles, !legacy.isEmpty {
+            do {
+                return try store.mergeLegacyStyles(legacy)
+            } catch let error as LuttyError {
+                throw CLIError.failed("E_OPERATION", error.localizedDescription)
+            }
+        }
+        return store.load()
+    }
+
+    private static func saveCustomStyle(_ command: Invocation, state: WorkspaceState, store: CustomStyleStore = .shared) throws -> (Any, WorkspaceState?) {
         let name: String
         do { name = try CustomAdjustmentStyle.validatedName(command.arguments[0]) }
         catch { throw CLIError.usage(error.localizedDescription) }
@@ -230,40 +242,64 @@ enum StyleLayerCommands {
         let file = try state.item(command["file"])
         let decision = state.decision(file)
         let adjustments: PictureAdjustments
+        var styleKey: String? = nil
+        var texture: StyleTexture? = nil
         if let rawLayer = command["layer"] {
             let layers = decision.styleLayers ?? []
             let idx = try Self.index(of: rawLayer, in: layers)
-            guard let layerAdjustments = layers[idx].adjustments else {
-                throw CLIError.usage("The selected layer is not an adjustment layer.")
+            let layer = layers[idx]
+            let layerAdjustments = (layer.adjustments ?? PictureAdjustments()).withoutVignette
+            let layerTexture = layer.texture?.isActive == true ? layer.texture : nil
+            let layerKey = layer.styleKey?.isEmpty == true ? nil : layer.styleKey
+            guard layer.adjustments != nil || layerKey != nil || layerTexture != nil else {
+                throw CLIError.usage("The selected layer has no style, texture, or adjustments to save.")
             }
-            adjustments = layerAdjustments.withoutVignette
+            adjustments = layerAdjustments
+            styleKey = layerKey
+            texture = layerTexture
         } else {
             adjustments = (decision.picture ?? PictureAdjustments()).withoutVignette
         }
 
-        guard adjustments != PictureAdjustments() else {
+        guard adjustments != PictureAdjustments() || styleKey != nil || texture?.isActive == true else {
             throw CLIError.usage("Adjust at least one control before saving a custom style.")
         }
 
+        let existing = try loadedCustomStyles(state: state, store: store)
         let now = Date()
-        var styles = state.customStyles ?? []
         let style: CustomAdjustmentStyle
-        if let existingIndex = styles.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-            styles[existingIndex].name = name
-            styles[existingIndex].adjustments = adjustments
-            styles[existingIndex].updatedAt = now
-            style = styles[existingIndex]
+        if let match = existing.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            style = CustomAdjustmentStyle(
+                id: match.id,
+                name: name,
+                adjustments: adjustments,
+                createdAt: match.createdAt,
+                updatedAt: now,
+                styleKey: styleKey,
+                texture: texture
+            )
         } else {
-            style = CustomAdjustmentStyle(name: name, adjustments: adjustments, createdAt: now, updatedAt: now)
-            styles.append(style)
+            style = CustomAdjustmentStyle(
+                name: name,
+                adjustments: adjustments,
+                createdAt: now,
+                updatedAt: now,
+                styleKey: styleKey,
+                texture: texture
+            )
         }
-        var next = state
-        next.customStyles = styles
-        return (["style": try json(style), "styles": try json(styles)], next)
+        let styles: [CustomAdjustmentStyle]
+        do {
+            styles = try store.upsert(style)
+        } catch let error as LuttyError {
+            throw CLIError.failed("E_OPERATION", error.localizedDescription)
+        }
+        return (["style": try json(style), "styles": try json(styles)], nil)
     }
 
-    private static func applyCustomStyle(_ command: Invocation, state: WorkspaceState) throws -> (Any, WorkspaceState?) {
-        let style = try resolveCustomStyle(command.arguments[0], in: state.customStyles ?? [])
+    private static func applyCustomStyle(_ command: Invocation, state: WorkspaceState, store: CustomStyleStore = .shared) throws -> (Any, WorkspaceState?) {
+        let available = try loadedCustomStyles(state: state, store: store)
+        let style = try resolveCustomStyle(command.arguments[0], in: available)
         let mode = try command.choice(command["mode"] ?? "stack",
                                       from: ["only", "stack", "brush", "brush-out"], label: "mode")
         let file = try state.item(command["file"])
@@ -272,13 +308,20 @@ enum StyleLayerCommands {
         let layer: StyleLayerDecision
         switch mode {
         case "only":
-            layer = style.makeLayer(mask: .whole)
-            layers = [layer]
+            let localMasks = layers.filter { $0.mask != .whole }
+            let added = style.makeBaseLayers()
+            layer = added[0]
+            layers = added + localMasks
             decision.look = nil
             decision.strength = 1
         case "stack":
-            layer = style.makeLayer(mask: .whole)
-            layers.append(layer)
+            let added = style.makeBaseLayers()
+            layer = added[0]
+            if let firstLocalMask = layers.firstIndex(where: { $0.mask != .whole }) {
+                layers.insert(contentsOf: added, at: firstLocalMask)
+            } else {
+                layers.append(contentsOf: added)
+            }
         case "brush":
             layer = style.makeLayer(mask: .brush)
             layers.append(layer)
@@ -299,37 +342,33 @@ enum StyleLayerCommands {
         ], next)
     }
 
-    private static func renameCustomStyle(_ command: Invocation, state: WorkspaceState) throws -> (Any, WorkspaceState?) {
+    private static func renameCustomStyle(_ command: Invocation, state: WorkspaceState, store: CustomStyleStore = .shared) throws -> (Any, WorkspaceState?) {
         let newName: String
         do { newName = try CustomAdjustmentStyle.validatedName(command.arguments[1]) }
         catch { throw CLIError.usage(error.localizedDescription) }
 
-        var styles = state.customStyles ?? []
+        let styles = try loadedCustomStyles(state: state, store: store)
         let target = try resolveCustomStyle(command.arguments[0], in: styles)
-        guard let index = styles.firstIndex(where: { $0.id == target.id }) else {
-            throw CLIError.failed("E_LOOK", "Custom style \(command.arguments[0]) was not found.")
+        let updatedStyles: [CustomAdjustmentStyle]
+        do {
+            updatedStyles = try store.rename(id: target.id, to: newName)
+        } catch let error as LuttyError {
+            throw CLIError.failed("E_OPERATION", error.localizedDescription)
         }
-        if styles.contains(where: { $0.id != target.id && $0.name.caseInsensitiveCompare(newName) == .orderedSame }) {
-            throw CLIError.failed("E_OPERATION", "A custom style named \(newName) already exists.")
-        }
-        guard styles[index].name != newName else {
-            return (["style": try json(styles[index]), "styles": try json(styles)], nil)
-        }
-        styles[index].name = newName
-        styles[index].updatedAt = Date()
-        let updated = styles[index]
-        var next = state
-        next.customStyles = styles
-        return (["style": try json(updated), "styles": try json(styles)], next)
+        let updated = updatedStyles.first(where: { $0.id == target.id }) ?? target
+        return (["style": try json(updated), "styles": try json(updatedStyles)], nil)
     }
 
-    private static func deleteCustomStyle(_ command: Invocation, state: WorkspaceState) throws -> (Any, WorkspaceState?) {
-        var styles = state.customStyles ?? []
+    private static func deleteCustomStyle(_ command: Invocation, state: WorkspaceState, store: CustomStyleStore = .shared) throws -> (Any, WorkspaceState?) {
+        let styles = try loadedCustomStyles(state: state, store: store)
         let target = try resolveCustomStyle(command.arguments[0], in: styles)
-        styles.removeAll { $0.id == target.id }
-        var next = state
-        next.customStyles = styles.isEmpty ? nil : styles
-        return (["deleted": try json(target), "styles": try json(styles)], next)
+        let remaining: [CustomAdjustmentStyle]
+        do {
+            remaining = try store.remove(id: target.id)
+        } catch let error as LuttyError {
+            throw CLIError.failed("E_OPERATION", error.localizedDescription)
+        }
+        return (["deleted": try json(target), "styles": try json(remaining)], nil)
     }
 
     private static func resolveCustomStyle(_ raw: String, in styles: [CustomAdjustmentStyle]) throws -> CustomAdjustmentStyle {

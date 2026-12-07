@@ -22,7 +22,7 @@ extension WorkspaceOperation {
         for file in files {
             try Task.checkCancellation()
             let isVideo = GradeEngine.isVideo(URL(fileURLWithPath: file))
-            let applied = file == source ? [] : recipe?.applicableGroups(isVideo: isVideo) ?? []
+            let applied = file == source ? [] : recipe?.applicableGroups(isVideo: isVideo, sourceURL: URL(fileURLWithPath: file)) ?? []
             let skipped = groups.subtracting(applied)
             if applied.isEmpty { skippedCount += 1 }
             rows.append(["file": file, "applied": RecipeGroup.allCases.filter(applied.contains).map(\.rawValue),
