@@ -1,8 +1,8 @@
-# Plan 117 · Unified `Activity` Centre, Settings IA Overhaul & App-Wide Naming Collision Cleanup
+# Plan 121 · Unified `Activity` Centre, Settings IA Overhaul & App-Wide Naming Collision Cleanup
 
 > **Status:** Approved by owner (7 Dec 2026 — Decision **3A**) — Wave 3 (3A + 3B parallel worktrees + Coordinator final integration).
 > **Scope:** Unified `Activity` popover & Export slim-link plumbing (3A), Settings 2-row tab bar / consolidated Cloud AI & Privacy / Project Settings / Record & app-wide naming collisions (3B), and shell/registry/palette/test integration (Coordinator).
-> **Depends on:** Plans 114, 115, 116.
+> **Depends on:** Plans 118, 119, 120.
 
 ---
 

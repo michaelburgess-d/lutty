@@ -1,9 +1,9 @@
-# Plan 116 · Top-Level `Cloud AI` Tab, Zero-Egress Composer, Local-Only Stage Strip & `TouchUp` Handoff
+# Plan 120 · Top-Level `Cloud AI` Tab, Zero-Egress Composer, Local-Only Stage Strip & `TouchUp` Handoff
 
 > **Status:** Approved by owner (7 Dec 2026 — Decision **1B**) — Wave 2B parallel worktree.
 > **Scope:** `GenerationPanel`, `GenerationComposer`, `GenerationDraft`, `GenerationDraftEditor`, `GenerationModelShelf`, `GenerationOutputs`, `GenerationSheets`, `GenerationWorkspace`, `PreviewTopStrip`, `TouchUpPanel`, `RetouchControls`, `TabArtwork`, `LuttyTheme`.
-> **Depends on:** Plan 114 (Wave 1).
-> **Parallel with:** Plan 115 (Wave 2A — zero overlapping files).
+> **Depends on:** Plan 118 (Wave 1).
+> **Parallel with:** Plan 119 (Wave 2A — zero overlapping files).
 
 ---
 

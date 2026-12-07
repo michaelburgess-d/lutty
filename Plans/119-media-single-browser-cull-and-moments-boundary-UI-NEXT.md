@@ -1,9 +1,9 @@
-# Plan 115 · Single Browser Surface: `Media | Cull`, Full-Parity `MediaSelector` & `lutty-vid` Moments Boundary
+# Plan 119 · Single Browser Surface: `Media | Cull`, Full-Parity `MediaSelector` & `lutty-vid` Moments Boundary
 
 > **Status:** Approved by owner (7 Dec 2026 — Decision **2A**) — Wave 2A parallel worktree.
 > **Scope:** `MediaPanel`, `MediaSelector`, `MediaCatalogSection`, `MediaVersionsUI`, `CullInspectorControls`, `CullOverlayView`, `WorkspaceCull`, `WorkspaceTray`, `WorkspaceShortcuts`, `MomentsInspector`, `TimelyTips`, `EditSummaryAdapter`.
-> **Depends on:** Plan 114 (Wave 1).
-> **Parallel with:** Plan 116 (Wave 2B — zero overlapping files).
+> **Depends on:** Plan 118 (Wave 1).
+> **Parallel with:** Plan 120 (Wave 2B — zero overlapping files).
 
 ---
 
