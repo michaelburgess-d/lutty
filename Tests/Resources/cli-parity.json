@@ -1890,7 +1890,7 @@
       ],
       "status": "partial",
       "history": "n/a",
-      "missing": "Returns from an editing tab to Record › Composite via the transient round-trip return pill.",
+      "missing": "Returns from an editing tab to Record \u203a Composite via the transient round-trip return pill.",
       "decision": "exempt",
       "reason": "Transient GUI round-trip breadcrumb pill; CLI navigates directly via view page record --section composite."
     },
@@ -8350,72 +8350,72 @@
     {
       "id": "timeline transition set",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "timeline transition clear",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "timeline audio-split set",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "motion preset",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "motion keyframe set",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "motion keyframe clear",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "motion edge-clamp",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "motion clear",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "motion show",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "fx add",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "fx set",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "fx remove",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "fx list",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "fx clear",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     }
   ]
 }

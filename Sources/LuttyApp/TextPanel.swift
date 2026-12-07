@@ -168,7 +168,7 @@ struct TextPanel: View {
                 tokenInsertedSerial: presets.tokenInsertedSerial
             )
 
-            HStack(spacing: 6) {
+            LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                 LuttyTitleMenu(
                     "Insert Token",
                     systemImage: "curlybraces",
@@ -183,7 +183,19 @@ struct TextPanel: View {
                 }
                 .fixedSize()
 
-                Spacer(minLength: 4)
+                LuttyIconButton(
+                    title: workspace.isEditingTextOnCanvas ? "Done on Canvas" : "Edit on Canvas",
+                    systemImage: "hand.point.up.left",
+                    detail: workspace.isEditingTextOnCanvas
+                        ? "Finish direct on-canvas text dragging and resizing."
+                        : "Enable direct on-canvas dragging and corner resizing for this text layer.",
+                    prominent: workspace.isEditingTextOnCanvas,
+                    showsTitle: true
+                ) {
+                    workspace.selectedTextOverlay = overlay.id
+                    workspace.isEditingTextOnCanvas.toggle()
+                }
+                .accessibilityIdentifier("lutty.text.editOnCanvas")
 
                 LuttyIconButton(title: "Adjust Text…", systemImage: "slider.horizontal.3",
                                 detail: "Edit text colour, exact position, canvas scale, background and timing.",
@@ -230,56 +242,337 @@ struct TextPanel: View {
                 }
             )
 
+            LuttyDivider()
+
+            backingAndStyleGroup(overlay)
+
             if workspace.isVideo, workspace.duration > 0 {
-                compactTimingRow(overlay)
+                LuttyDivider()
+                videoTimingAndAnimationGroup(overlay)
             }
         }
         .padding(.bottom, 4)
     }
 
-    private func compactTimingRow(_ overlay: TextOverlay) -> some View {
-        let duration = workspace.duration
-        let hasRange = overlay.start != nil || overlay.end != nil
-        let start = max(0, min(duration, overlay.start ?? 0))
-        let end = max(start, min(duration, overlay.end ?? duration))
-        let summary = hasRange
-            ? "Shows \(Self.formatCompactTime(start))–\(Self.formatCompactTime(end))"
-            : "Shows throughout"
-        return HStack(spacing: 6) {
-            Text(summary)
-                .font(LuttyTheme.captionFont.monospacedDigit())
-                .foregroundStyle(LuttyTheme.secondary)
-            Spacer(minLength: 4)
-            if hasRange {
-                Button("Show throughout") {
-                    workspace.adjustTextOverlay(overlay.id, label: "Text Timing") {
-                        $0.start = nil
-                        $0.end = nil
-                    }
+    // MARK: - Backing & Style (`Plan 112`)
+
+    private func backingAndStyleGroup(_ overlay: TextOverlay) -> some View {
+        let current = workspace.grade.textOverlays.first { $0.id == overlay.id } ?? overlay
+        let backingStyleBinding = Binding<TextBackingStyle>(
+            get: { (workspace.grade.textOverlays.first { $0.id == overlay.id } ?? overlay).backingStyle },
+            set: { next in
+                workspace.adjustTextOverlay(overlay.id, label: "Change Text Backing") {
+                    $0.backingStyle = next
                 }
-                .buttonStyle(LuttyLinkButtonStyle())
-                .optionTooltip("Show Throughout", detail: "Keep this text visible across the whole clip. ⌘Z restores its range.")
-            } else {
-                Button("At playhead") {
-                    let playheadStart = min(workspace.playhead, max(0, duration - 0.05))
-                    let defaultSpan = LuttySettings.shared.titleDefaultDurationSeconds
-                    workspace.adjustTextOverlay(overlay.id, label: "Text Timing") {
-                        $0.start = playheadStart
-                        $0.end = min(duration, playheadStart + defaultSpan)
-                    }
+            }
+        )
+        let backingOpacityBinding = Binding<Double>(
+            get: { (workspace.grade.textOverlays.first { $0.id == overlay.id } ?? overlay).backingOpacity },
+            set: { next in
+                workspace.adjustTextOverlay(overlay.id, label: "Adjust Backing Opacity") {
+                    $0.backingOpacity = next
                 }
-                .buttonStyle(LuttyLinkButtonStyle())
-                .optionTooltip("Show at Playhead", detail: "Limit this text to a short window starting at the current playhead. ⌘Z restores it.")
+            }
+        )
+        let backingColorBinding = Binding<Color>(
+            get: {
+                let live = workspace.grade.textOverlays.first { $0.id == overlay.id } ?? overlay
+                let resolved = live.backingColor.flatMap(OverlayColor.init(hex:))
+                    ?? TextBackingRenderer.defaultBackingColor
+                return Color(cgColor: resolved.cgColorForApp)
+            },
+            set: { color in
+                let hex = Self.hexString(from: color)
+                workspace.adjustTextOverlay(overlay.id, label: "Change Backing Colour") {
+                    $0.backingColor = hex
+                }
+            }
+        )
+        let accentColorBinding = Binding<Color>(
+            get: {
+                let live = workspace.grade.textOverlays.first { $0.id == overlay.id } ?? overlay
+                let resolved = live.accentColor.flatMap(OverlayColor.init(hex:))
+                    ?? TextBackingRenderer.defaultAccentColor
+                return Color(cgColor: resolved.cgColorForApp)
+            },
+            set: { color in
+                let hex = Self.hexString(from: color)
+                workspace.adjustTextOverlay(overlay.id, label: "Change Accent Colour") {
+                    $0.accentColor = hex
+                }
+            }
+        )
+
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            LuttyGroupLabel("Backing & Style")
+
+            LuttyPicker(
+                "Backing",
+                selection: backingStyleBinding,
+                choices: TextBackingStyle.allCases.map { LuttyChoice($0, $0.displayName) },
+                accessibilityTitle: "Text backing style"
+            )
+            .accessibilityIdentifier("lutty.text.backingStyle")
+            .optionTooltip(
+                "Backing",
+                detail: "Add a rounded pill, lower-third bar with accent stripe, or frosted glass backing behind the text."
+            )
+
+            if current.backingStyle != .none {
+                LuttyInlineSliderRow(
+                    title: "Backing Opacity",
+                    value: backingOpacityBinding,
+                    range: 0...1,
+                    resetTo: 0.78,
+                    unit: .percent(),
+                    readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
+                    onEditingChanged: workspace.sliderEditing
+                )
+                .accessibilityIdentifier("lutty.text.backingOpacity")
+
+                ColorPicker("Backing colour", selection: backingColorBinding, supportsOpacity: false)
+                    .font(LuttyTheme.secondaryFont)
+                    .accessibilityLabel("Backing colour")
+                    .accessibilityIdentifier("lutty.text.backingColor")
+
+                if current.backingStyle == .lowerThirdBar {
+                    ColorPicker("Accent colour", selection: accentColorBinding, supportsOpacity: false)
+                        .font(LuttyTheme.secondaryFont)
+                        .accessibilityLabel("Accent stripe colour")
+                        .accessibilityIdentifier("lutty.text.accentColor")
+                }
             }
         }
     }
 
-    private static func formatCompactTime(_ seconds: Double) -> String {
-        let clamped = max(0, seconds)
-        let total = Int(clamped.rounded())
-        let mins = total / 60
-        let secs = total % 60
-        return String(format: "%d:%02d", mins, secs)
+    // MARK: - Video Timing & Animation (`Plan 112`)
+
+    private func videoTimingAndAnimationGroup(_ overlay: TextOverlay) -> some View {
+        let current = workspace.grade.textOverlays.first { $0.id == overlay.id } ?? overlay
+        let clipDuration = max(0.1, workspace.duration)
+        let hasRange = current.start != nil || current.end != nil
+        let effectiveStart = max(0, min(clipDuration, current.start ?? 0))
+        let effectiveEnd = max(effectiveStart, min(clipDuration, current.end ?? clipDuration))
+        let spanDuration = max(0, effectiveEnd - effectiveStart)
+        let defaultSpan = LuttySettings.shared.titleDefaultDurationSeconds
+
+        let enterAnimBinding = Binding<TextAnimationKind>(
+            get: { (workspace.grade.textOverlays.first { $0.id == overlay.id } ?? overlay).enterAnimation },
+            set: { next in
+                workspace.adjustTextOverlay(overlay.id, label: "Change Enter Animation") {
+                    $0.enterAnimation = next
+                }
+            }
+        )
+        let enterDurationBinding = Binding<Double>(
+            get: { (workspace.grade.textOverlays.first { $0.id == overlay.id } ?? overlay).enterDuration },
+            set: { next in
+                workspace.adjustTextOverlay(overlay.id, label: "Adjust Enter Duration") {
+                    $0.enterDuration = next
+                }
+            }
+        )
+        let exitAnimBinding = Binding<TextAnimationKind>(
+            get: { (workspace.grade.textOverlays.first { $0.id == overlay.id } ?? overlay).exitAnimation },
+            set: { next in
+                workspace.adjustTextOverlay(overlay.id, label: "Change Exit Animation") {
+                    $0.exitAnimation = next
+                }
+            }
+        )
+        let exitDurationBinding = Binding<Double>(
+            get: { (workspace.grade.textOverlays.first { $0.id == overlay.id } ?? overlay).exitDuration },
+            set: { next in
+                workspace.adjustTextOverlay(overlay.id, label: "Adjust Exit Duration") {
+                    $0.exitDuration = next
+                }
+            }
+        )
+
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            LuttyGroupLabel("Video Timing & Animation", detail: hasRange ? nil : "Whole clip")
+
+            HStack(spacing: 10) {
+                timingReadoutItem("In", value: Self.formatPreciseTime(effectiveStart))
+                timingReadoutItem("Out", value: Self.formatPreciseTime(effectiveEnd))
+                timingReadoutItem(
+                    "Duration",
+                    value: String(format: "%.1f s", locale: Locale(identifier: "en_US_POSIX"), spanDuration)
+                )
+                Spacer(minLength: 0)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(
+                "In \(Self.formatPreciseTime(effectiveStart)), Out \(Self.formatPreciseTime(effectiveEnd)), Duration \(String(format: "%.1f", spanDuration)) seconds"
+            )
+            .accessibilityIdentifier("lutty.text.timingReadout")
+
+            LuttyFlowLayout(spacing: 5, rowSpacing: 5) {
+                Button("In = Playhead") {
+                    let nextStart = max(0, min(clipDuration - 0.1, workspace.playhead))
+                    let nextEnd: Double
+                    if let existingEnd = current.end, existingEnd > nextStart + 0.05 {
+                        nextEnd = min(clipDuration, existingEnd)
+                    } else {
+                        nextEnd = min(clipDuration, nextStart + defaultSpan)
+                    }
+                    workspace.adjustTextOverlay(overlay.id, label: "Set Text In Point") {
+                        $0.start = nextStart
+                        $0.end = max(nextStart + 0.1, nextEnd)
+                    }
+                }
+                .buttonStyle(LuttyButtonStyle(compact: true))
+                .accessibilityLabel("Set In point to playhead")
+                .accessibilityIdentifier("lutty.text.inPlayhead")
+                .optionTooltip("In = Playhead", detail: "Start showing this text at the current playhead time.")
+
+                Button("Out = Playhead") {
+                    let nextEnd = max(0.1, min(clipDuration, workspace.playhead))
+                    let nextStart: Double
+                    if let existingStart = current.start, existingStart < nextEnd - 0.05 {
+                        nextStart = max(0, existingStart)
+                    } else {
+                        nextStart = max(0, nextEnd - defaultSpan)
+                    }
+                    workspace.adjustTextOverlay(overlay.id, label: "Set Text Out Point") {
+                        $0.start = min(nextStart, max(0, nextEnd - 0.1))
+                        $0.end = nextEnd
+                    }
+                }
+                .buttonStyle(LuttyButtonStyle(compact: true))
+                .accessibilityLabel("Set Out point to playhead")
+                .accessibilityIdentifier("lutty.text.outPlayhead")
+                .optionTooltip("Out = Playhead", detail: "Hide this text at the current playhead time.")
+
+                Button("Whole Clip") {
+                    workspace.adjustTextOverlay(overlay.id, label: "Show Text Whole Clip") {
+                        $0.start = nil
+                        $0.end = nil
+                    }
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: !hasRange, compact: true))
+                .disabled(!hasRange)
+                .accessibilityLabel("Show text across the whole clip")
+                .accessibilityIdentifier("lutty.text.wholeClip")
+                .optionTooltip("Whole Clip", detail: "Keep this text visible from the start to the end of the clip.")
+            }
+
+            if hasRange {
+                let maxIn = max(0.0, effectiveEnd - 0.1)
+                let minOut = min(clipDuration, effectiveStart + 0.1)
+                if maxIn > 0.01 {
+                    LuttySlider(
+                        title: "In",
+                        value: Binding(
+                            get: { min(maxIn, effectiveStart) },
+                            set: { nextStart in
+                                let clamped = max(0, min(maxIn, nextStart))
+                                workspace.adjustTextOverlay(overlay.id, label: "Adjust Text In Point") {
+                                    $0.start = clamped
+                                    if $0.end == nil { $0.end = clipDuration }
+                                }
+                            }
+                        ),
+                        range: 0...maxIn,
+                        step: 0.1,
+                        readout: Self.formatPreciseTime(effectiveStart),
+                        accessibilityTitle: "Text In time"
+                    )
+                    .accessibilityIdentifier("lutty.text.inSlider")
+                }
+
+                if clipDuration > minOut + 0.01 {
+                    LuttySlider(
+                        title: "Out",
+                        value: Binding(
+                            get: { max(minOut, effectiveEnd) },
+                            set: { nextEnd in
+                                let clamped = max(minOut, min(clipDuration, nextEnd))
+                                workspace.adjustTextOverlay(overlay.id, label: "Adjust Text Out Point") {
+                                    if $0.start == nil { $0.start = 0 }
+                                    $0.end = clamped
+                                }
+                            }
+                        ),
+                        range: minOut...clipDuration,
+                        step: 0.1,
+                        readout: Self.formatPreciseTime(effectiveEnd),
+                        accessibilityTitle: "Text Out time"
+                    )
+                    .accessibilityIdentifier("lutty.text.outSlider")
+                }
+            }
+
+            LuttyPicker(
+                "Enter Animation",
+                selection: enterAnimBinding,
+                choices: TextAnimationKind.allCases.map { LuttyChoice($0, $0.displayName) },
+                accessibilityTitle: "Enter animation"
+            )
+            .accessibilityIdentifier("lutty.text.enterAnimation")
+
+            if current.enterAnimation != .none {
+                LuttySlider(
+                    title: "Enter Duration",
+                    value: enterDurationBinding,
+                    range: 0.1...2.0,
+                    step: 0.05,
+                    readout: String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), current.enterDuration),
+                    resetTo: 0.35,
+                    accessibilityTitle: "Enter animation duration",
+                    defaultLabel: "0.35 s"
+                )
+                .accessibilityIdentifier("lutty.text.enterDuration")
+            }
+
+            LuttyPicker(
+                "Exit Animation",
+                selection: exitAnimBinding,
+                choices: TextAnimationKind.allCases.map { LuttyChoice($0, $0.displayName) },
+                accessibilityTitle: "Exit animation"
+            )
+            .accessibilityIdentifier("lutty.text.exitAnimation")
+
+            if current.exitAnimation != .none {
+                LuttySlider(
+                    title: "Exit Duration",
+                    value: exitDurationBinding,
+                    range: 0.1...2.0,
+                    step: 0.05,
+                    readout: String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), current.exitDuration),
+                    resetTo: 0.30,
+                    accessibilityTitle: "Exit animation duration",
+                    defaultLabel: "0.30 s"
+                )
+                .accessibilityIdentifier("lutty.text.exitDuration")
+            }
+        }
+    }
+
+    private func timingReadoutItem(_ label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label)
+                .font(LuttyTheme.microFont)
+                .foregroundStyle(LuttyTheme.secondary)
+            Text(value)
+                .font(LuttyTheme.captionFont.monospacedDigit().weight(.medium))
+                .foregroundStyle(LuttyTheme.primary)
+        }
+    }
+
+    private static func formatPreciseTime(_ seconds: Double) -> String {
+        let clamped = max(0, seconds.isFinite ? seconds : 0)
+        let mins = Int(clamped) / 60
+        let secs = clamped - Double(mins * 60)
+        return String(format: "%d:%04.1f", locale: Locale(identifier: "en_US_POSIX"), mins, secs)
+    }
+
+    private static func hexString(from color: Color) -> String {
+        let comp = TextOverlayEditor.components(color)
+        let r = Int((min(1, max(0, comp.red)) * 255).rounded())
+        let g = Int((min(1, max(0, comp.green)) * 255).rounded())
+        let b = Int((min(1, max(0, comp.blue)) * 255).rounded())
+        return String(format: "#%02X%02X%02X", locale: Locale(identifier: "en_US_POSIX"), r, g, b)
     }
 
     // MARK: - Safe-Zone Overlap Callout (UX-078)

@@ -114,6 +114,7 @@ struct NLETransitionJoinView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Cut at \(NLETimelineView.formatTimecode(join.joinTime))")
             .luttyContextMenu(isEnabled: canRemoveCut && onRemoveCut != nil) {
                 guard let onRemoveCut, canRemoveCut else { return nil }
                 let menu = LuttyNativeMenu.menu(title: "Cut")
@@ -160,6 +161,7 @@ struct NLETransitionJoinView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("\(join.kindTitle) transition")
         .overlay(alignment: .trailing) {
             if canEdit {
                 Color.clear

@@ -8,9 +8,22 @@ import SwiftUI
 @MainActor
 struct VideoEffectsPanel: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var depthSession: DepthSession
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _depthSession = ObservedObject(wrappedValue: workspace.depthSession)
+    }
 
     private var hasVideoSelection: Bool {
         workspace.isVideo && workspace.selection != nil
+    }
+
+    private var showsCinematicFocusLink: Bool {
+        depthSession.cinematicFocus.isCinematicClip
+            || depthSession.hasCameraAuxiliaryDepth
+            || workspace.grade.picture.hasDepthEffects
+            || workspace.grade.depthMap != nil
     }
 
     var body: some View {
@@ -44,40 +57,7 @@ struct VideoEffectsPanel: View {
             systemImage: "wand.and.stars",
             detail: detailText
         ) {
-            VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
-                LuttyTitleMenu(
-                    "Add Video FX…",
-                    systemImage: "plus",
-                    fillsWidth: true,
-                    detail: "Add a time-ranged creative video effect span at the current playhead."
-                ) {
-                    ForEach(VideoFXKind.allCases, id: \.self) { kind in
-                        Button(kind.displayName) {
-                            let start = max(0, workspace.playhead)
-                            let spanLength = min(3.0, max(0.5, workspace.duration - start))
-                            let end = workspace.duration > 0 ? min(workspace.duration, start + spanLength) : nil
-                            let span = VideoFXSpan(
-                                kind: kind,
-                                startTime: workspace.duration > 0 ? start : nil,
-                                endTime: end
-                            )
-                            workspace.addVideoFXSpan(span)
-                        }
-                    }
-                }
-                .accessibilityLabel("Add Video FX")
-                .accessibilityIdentifier("lutty.video.fx.addMenu")
-
-                if spans.isEmpty {
-                    LuttyRowNote("Add Camera Shake, Zoom Pulse, Light Leak, Prism Split, Blur, VHS Retro, Glitch, Glow Pulse, or Freeze Pop.")
-                } else {
-                    VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                        ForEach(spans) { span in
-                            videoFXSpanRow(span)
-                        }
-                    }
-                }
-            }
+            VideoFXControls(workspace: workspace)
         }
         .resetAction(
             title: "Clear Video FX",
@@ -93,91 +73,11 @@ struct VideoEffectsPanel: View {
         .accessibilityIdentifier("lutty.video.fx")
     }
 
-    private func videoFXSpanRow(_ span: VideoFXSpan) -> some View {
-        let isSelected = workspace.selectedVideoFXID == span.id
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Toggle(
-                    span.kind.displayName,
-                    isOn: Binding(
-                        get: { span.enabled },
-                        set: { nextEnabled in
-                            var updated = span
-                            updated.enabled = nextEnabled
-                            workspace.updateVideoFXSpan(updated)
-                        }
-                    )
-                )
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .accessibilityLabel("Enable \(span.kind.displayName)")
-
-                Spacer(minLength: 4)
-
-                Button("Remove", role: .destructive) {
-                    workspace.removeVideoFXSpan(id: span.id)
-                }
-                .buttonStyle(LuttyButtonStyle(compact: true))
-                .accessibilityLabel("Remove \(span.kind.displayName)")
-                .optionTooltip("Remove \(span.kind.displayName)", detail: "Remove this video FX span from the clip.")
-            }
-
-            LuttySlider(
-                title: "Intensity",
-                value: Binding(
-                    get: { span.intensity },
-                    set: { nextVal in
-                        var updated = span
-                        updated.intensity = nextVal
-                        workspace.updateVideoFXSpan(updated)
-                    }
-                ),
-                range: VideoFXSpan.intensityRange,
-                step: 0.02,
-                readout: span.intensity.formatted(.percent.precision(.fractionLength(0))),
-                resetTo: 0.6,
-                accessibilityTitle: "\(span.kind.displayName) intensity",
-                defaultLabel: "60%"
-            )
-
-            LuttySlider(
-                title: "Rate",
-                value: Binding(
-                    get: { span.rate },
-                    set: { nextRate in
-                        var updated = span
-                        updated.rate = nextRate
-                        workspace.updateVideoFXSpan(updated)
-                    }
-                ),
-                range: VideoFXSpan.rateRange,
-                step: 0.1,
-                readout: String(format: "%.1f×", locale: Locale(identifier: "en_US_POSIX"), span.rate),
-                resetTo: 1.0,
-                accessibilityTitle: "\(span.kind.displayName) rate",
-                defaultLabel: "1.0×"
-            )
-        }
-        .padding(8)
-        .background {
-            LuttyTheme.optionSurface(selected: isSelected, cornerRadius: LuttyTheme.controlCornerRadius)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            workspace.selectedVideoFXID = span.id
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(span.kind.displayName) video effect")
-        .accessibilityAction {
-            workspace.selectedVideoFXID = span.id
-        }
-    }
-
     // MARK: - Clip Motion (`video.motion`)
 
     private var clipMotionSection: some View {
         let motion = workspace.grade.clipMotion
         let detailText: String? = workspace.headerSummary(for: .videoMotion)
-        let keyframeCount = motion.allKeyframeTimes.count
 
         return LuttyDisclosure(
             "Clip Motion",
@@ -185,53 +85,7 @@ struct VideoEffectsPanel: View {
             systemImage: "move.3d",
             detail: detailText
         ) {
-            VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
-                let presetChoices = ClipMotionPreset.allCases
-                    .filter { $0 != .followSubject }
-                    .map { LuttyChoice($0, $0.displayName) }
-
-                LuttyPicker(
-                    "Preset",
-                    selection: Binding(
-                        get: { motion.preset == .followSubject ? .none : motion.preset },
-                        set: { nextPreset in
-                            workspace.applyClipMotionPreset(nextPreset)
-                        }
-                    ),
-                    choices: presetChoices,
-                    accessibilityTitle: "Clip motion preset"
-                )
-                .optionTooltip(
-                    "Clip Motion Preset",
-                    detail: "Apply an editable keyframed motion preset such as Ken Burns In, Drift, or Punch In."
-                )
-
-                Toggle(
-                    "Auto Edge Clamp",
-                    isOn: Binding(
-                        get: { motion.autoEdgeClamp },
-                        set: { nextClamp in
-                            var updated = motion
-                            updated.autoEdgeClamp = nextClamp
-                            workspace.setClipMotion(updated, label: nextClamp ? "Enable Auto Edge Clamp" : "Disable Auto Edge Clamp")
-                        }
-                    )
-                )
-                .font(LuttyTheme.secondaryFont)
-                .accessibilityLabel("Auto Edge Clamp")
-                .accessibilityIdentifier("lutty.video.motion.autoEdgeClamp")
-                .optionTooltip(
-                    "Auto Edge Clamp",
-                    detail: "Automatically scales the frame slightly when panning or shaking so black edges never appear."
-                )
-
-                if keyframeCount > 0 {
-                    LuttyValueRow("Keyframes", value: keyframeCount == 1 ? "1 keyframe" : "\(keyframeCount) keyframes")
-                        .accessibilityIdentifier("lutty.video.motion.keyframeCount")
-                } else {
-                    LuttyRowNote("Choose a preset to animate scale and pan smoothly over the clip in a single resampling pass.")
-                }
-            }
+            ClipMotionControls(workspace: workspace)
         }
         .resetAction(
             title: "Reset Clip Motion",
@@ -297,7 +151,19 @@ struct VideoEffectsPanel: View {
                     .buttonStyle(LuttyLinkButtonStyle(quiet: true))
                     .accessibilityLabel("Configure Frame Processing in Export Output Settings")
                     .accessibilityIdentifier("lutty.video.frameProcessing.openExport")
+
+                    if showsCinematicFocusLink {
+                        Button("Cinematic Focus in Styles › TouchUp →") {
+                            workspace.openInspectorSection("picture.depth")
+                        }
+                        .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                        .accessibilityLabel("Open Cinematic Focus in Styles TouchUp")
+                        .accessibilityIdentifier("lutty.video.frameProcessing.openCinematicFocus")
+                    }
                 }
+            }
+            .task(id: workspace.selection) {
+                await workspace.refreshCinematicFocusAvailability()
             }
         }
         .accessibilityIdentifier("lutty.video.frameProcessing")

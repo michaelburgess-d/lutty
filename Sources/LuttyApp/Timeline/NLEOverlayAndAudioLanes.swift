@@ -20,6 +20,7 @@ struct NLEOverlayLaneView: View {
     let onSelectItem: (String) -> Void
     var onMoveOverlay: ((String, Double) -> Void)? = nil
     var onTrimOverlay: ((String, NLETrimEdge, Double) -> Void)? = nil
+    var onMoveKeyframe: ((NLEOverlayItem, Double) -> Void)? = nil
     var itemNativeMenu: (@MainActor (NLEOverlayItem) -> NSMenu?)? = nil
 
     @Environment(\.displayScale) private var displayScale
@@ -34,7 +35,7 @@ struct NLEOverlayLaneView: View {
         @Published var previewDeltaSeconds: Double = 0
 
         enum Mode: Equatable {
-            case none, move, trimLeading, trimTrailing
+            case none, move, trimLeading, trimTrailing, moveKeyframe
         }
     }
 
@@ -52,10 +53,6 @@ struct NLEOverlayLaneView: View {
                 .fill(LuttyTheme.canvas.opacity(0.45))
                 .frame(width: contentWidth, height: height)
 
-            ForEach(keyframeItems) { item in
-                keyframeMarker(item: item, scale: scale)
-            }
-
             ForEach(rowLayout.placements) { placement in
                 overlaySpanBar(
                     placement: placement,
@@ -63,6 +60,11 @@ struct NLEOverlayLaneView: View {
                     scale: scale,
                     emphasise: emphasise
                 )
+            }
+
+            // Keyframe diamonds render above FX span bars so they remain visible and clickable.
+            ForEach(keyframeItems) { item in
+                keyframeMarker(item: item, scale: scale, emphasise: emphasise)
             }
 
             // Overflow cluster badge when more than 2 text overlays overlap at the same time (`UX-091`)
@@ -73,25 +75,89 @@ struct NLEOverlayLaneView: View {
         .frame(width: contentWidth, height: height, alignment: .topLeading)
     }
 
-    private func keyframeMarker(item: NLEOverlayItem, scale: Double) -> some View {
-        let t = item.anchorTime ?? item.timeRange.start
+    private func keyframeMarker(item: NLEOverlayItem, scale: Double, emphasise: Bool) -> some View {
+        let baseTime = item.anchorTime ?? item.timeRange.start
+        let isDraggingThis = drag.activeID == item.id && drag.mode == .moveKeyframe
+        let t = isDraggingThis ? min(max(0, baseTime + drag.previewDeltaSeconds), duration) : baseTime
         let cx = CGFloat(NLETimelineGeometry.x(forTime: t, pixelsPerSecond: pixelsPerSecond, displayScale: scale))
-        let size: CGFloat = compact ? 8 : 10
-        return Button {
-            onSelectItem(item.id)
-        } label: {
+        let diamondSize: CGFloat = compact ? 9 : 11
+        let hitSize: CGFloat = max(diamondSize + 6, 15)
+        let canDragKeyframe = item.category == .motionKeyframe && onMoveKeyframe != nil
+        let fillTint: Color = if item.id.hasPrefix("vfxkf:") {
+            LuttyTheme.warning
+        } else {
+            overlayTint(for: item.category)
+        }
+        let strokeColor: Color = (item.isSelected || isDraggingThis || emphasise)
+            ? LuttyTheme.primary
+            : LuttyTheme.canvas.opacity(0.85)
+        let helpText: String = {
+            let base = item.detail.map { "\(item.title) (\($0))" } ?? item.title
+            let timeText = LuttyTimeFormat.tenths(t)
+            return canDragKeyframe
+                ? "\(base) at \(timeText) — Click to seek, drag to retime, right-click for easing or delete."
+                : "\(base) at \(timeText)"
+        }()
+
+        return ZStack {
             NLEDiamondTransitionShape()
-                .fill(overlayTint(for: item.category))
+                .fill(fillTint)
                 .overlay {
                     NLEDiamondTransitionShape()
-                        .stroke(item.isSelected ? LuttyTheme.primary : LuttyTheme.canvas.opacity(0.75), lineWidth: 1)
+                        .stroke(strokeColor, lineWidth: (item.isSelected || isDraggingThis) ? 1.5 : 1)
                 }
-                .frame(width: size, height: size)
+                .frame(width: diamondSize, height: diamondSize)
         }
-        .buttonStyle(.plain)
-        .offset(x: min(max(0, contentWidth - size), max(0, cx - size * 0.5)), y: (height - size) * 0.5)
-        .accessibilityLabel(item.title)
-        .help(item.detail.map { "\(item.title) (\($0))" } ?? item.title)
+        .frame(width: hitSize, height: hitSize)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onSelectItem(item.id)
+        }
+        .gesture(keyframeMoveGesture(item: item, baseTime: baseTime, canDrag: canDragKeyframe))
+        .nleContextMenu(
+            native: itemNativeMenu.map { build in { @MainActor in build(item) } }
+        )
+        .offset(
+            x: min(max(0, contentWidth - hitSize), max(0, cx - hitSize * 0.5)),
+            y: (height - hitSize) * 0.5
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(item.title) keyframe at \(LuttyTimeFormat.tenths(t))")
+        .accessibilityAddTraits(item.isSelected ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityAction { onSelectItem(item.id) }
+        .help(helpText)
+    }
+
+    private func keyframeMoveGesture(item: NLEOverlayItem, baseTime: Double, canDrag: Bool) -> some Gesture {
+        DragGesture(minimumDistance: 3)
+            .onChanged { value in
+                guard canDrag, pixelsPerSecond > 0 else { return }
+                drag.activeID = item.id
+                drag.mode = .moveKeyframe
+                let raw = Double(value.translation.width) / pixelsPerSecond
+                drag.previewDeltaSeconds = snappedOverlayDelta(
+                    baseTime: baseTime,
+                    rawDelta: raw,
+                    updateGuide: true
+                )
+            }
+            .onEnded { value in
+                guard canDrag, pixelsPerSecond > 0 else { return }
+                let raw = Double(value.translation.width) / pixelsPerSecond
+                let delta = snappedOverlayDelta(
+                    baseTime: baseTime,
+                    rawDelta: raw,
+                    updateGuide: false
+                )
+                drag.activeID = nil
+                drag.mode = .none
+                drag.previewDeltaSeconds = 0
+                state?.activeSnapGuide = nil
+                if abs(delta) > 1e-4 {
+                    let target = min(max(0, baseTime + delta), duration)
+                    onMoveKeyframe?(item, target)
+                }
+            }
     }
 
     private func overlaySpanBar(
@@ -127,12 +193,19 @@ struct NLEOverlayLaneView: View {
                     )
                 )
             if itemW >= 26 {
-                Text(item.title)
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(item.isEnabled ? LuttyTheme.primary : LuttyTheme.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.horizontal, canTrim ? 7 : 4)
+                HStack(spacing: 3) {
+                    if item.category == .fxSpan && itemW >= 48 {
+                        Image(systemName: "wand.and.stars")
+                            .font(LuttyTheme.microFont.weight(.semibold))
+                            .foregroundStyle(item.isEnabled ? LuttyTheme.primary : LuttyTheme.secondary)
+                    }
+                    Text(item.title)
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(item.isEnabled ? LuttyTheme.primary : LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.horizontal, canTrim ? 7 : 4)
             }
 
             // Leading & trailing edge retime handles (`UX-091`)
@@ -256,7 +329,7 @@ struct NLEOverlayLaneView: View {
         guard drag.activeID == item.id else { return item.timeRange }
         let delta = drag.previewDeltaSeconds
         switch drag.mode {
-        case .none:
+        case .none, .moveKeyframe:
             return item.timeRange
         case .move:
             let span = max(0.2, item.timeRange.duration)
@@ -310,6 +383,7 @@ struct NLEAudioLaneView: View {
     var canToggleBypass: Bool = true
     var silentSpans: [NLETimeRange] = []
     var transitionJoins: [NLETransitionItem] = []
+    var onSelectAudioSplit: ((NLETransitionItem) -> Void)? = nil
     var showsSourceTag: Bool = true
     var laneNativeMenu: (@MainActor () -> NSMenu?)? = nil
     @ObservedObject var state: NLETimelineViewState
@@ -342,7 +416,13 @@ struct NLEAudioLaneView: View {
             )
             .offset(y: verticalInset)
 
-            // 2. Active-only audio effect badges strictly ABOVE scrub gesture
+            // 2. Clickable J/L audio split pills strictly ABOVE scrub gesture
+            audioSplitBadgesOverlay(
+                verticalInset: verticalInset,
+                scale: scale
+            )
+
+            // 3. Active-only audio effect badges strictly ABOVE scrub gesture
             audioEffectBadgesOverlay(
                 drawHeight: drawHeight,
                 verticalInset: verticalInset,
@@ -457,31 +537,75 @@ struct NLEAudioLaneView: View {
             height: Double(drawHeight),
             displayScale: scale
         )
-        let spanW = max(14, rect.width)
+        let spanW = max(2, rect.width)
         let tint: Color = isJCut ? LuttyTheme.accent : LuttyTheme.warning
-        let tag = isJCut ? "J-Cut" : "L-Cut"
-        return ZStack(alignment: .topLeading) {
-            Rectangle()
-                .fill(tint.opacity(0.22))
-                .overlay(alignment: isJCut ? .leading : .trailing) {
-                    Rectangle()
-                        .fill(tint)
-                        .frame(width: 1.5)
-                }
-            if spanW >= 24 {
-                Text(spanW >= 42 ? tag : (isJCut ? "J" : "L"))
-                    .font(LuttyTheme.microFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(tint.opacity(0.82), in: Capsule())
-                    .padding(2)
+        return Rectangle()
+            .fill(tint.opacity(0.22))
+            .overlay(alignment: isJCut ? .leading : .trailing) {
+                Rectangle()
+                    .fill(tint)
+                    .frame(width: 1.5)
             }
+            .frame(width: spanW, height: drawHeight)
+            .offset(x: rect.minX)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func audioSplitBadgesOverlay(
+        verticalInset: CGFloat,
+        scale: Double
+    ) -> some View {
+        let posix = Locale(identifier: "en_US_POSIX")
+        ForEach(transitionJoins.filter { abs($0.audioSplitOffset) > 0.001 }) { join in
+            let offset = join.audioSplitOffset
+            let isJCut = offset < 0
+            let formatted = String(format: "%+.1fs", locale: posix, offset)
+            let pillText = isJCut ? "J \(formatted)" : "L \(formatted)"
+            let tint: Color = isJCut ? LuttyTheme.accent : LuttyTheme.warning
+            let joinX = CGFloat(NLETimelineGeometry.x(
+                forTime: join.joinTime,
+                pixelsPerSecond: pixelsPerSecond,
+                displayScale: scale
+            ))
+            let estimatedPillWidth: CGFloat = 54
+            let preferredX = isJCut ? (joinX - estimatedPillWidth - 2) : (joinX + 2)
+            let clampedX = min(max(2, contentWidth - estimatedPillWidth - 2), max(2, preferredX))
+
+            Button {
+                if let onSelectAudioSplit {
+                    onSelectAudioSplit(join)
+                } else {
+                    interaction.selectTransition(id: join.id)
+                }
+            } label: {
+                Text(pillText)
+                    .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(tint.opacity(join.isSelected ? 0.94 : 0.78), in: Capsule())
+                    .overlay {
+                        Capsule()
+                            .strokeBorder(
+                                join.isSelected ? LuttyTheme.primary : tint,
+                                lineWidth: join.isSelected ? 1.25 : 0.75
+                            )
+                    }
+                    .fixedSize()
+            }
+            .buttonStyle(.plain)
+            .offset(x: clampedX, y: verticalInset + 2)
+            .accessibilityLabel(isJCut ? "J-Cut \(formatted)" : "L-Cut \(formatted)")
+            .accessibilityHint("Click to edit J/L audio split and crossfade.")
+            .help(
+                isJCut
+                    ? "J-Cut (\(formatted)) — Incoming audio leads picture cut. Click to adjust."
+                    : "L-Cut (\(formatted)) — Outgoing audio trails past picture cut. Click to adjust."
+            )
         }
-        .frame(width: spanW, height: drawHeight)
-        .offset(x: rect.minX)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     private var audioScrubGesture: some Gesture {

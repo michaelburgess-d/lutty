@@ -477,7 +477,7 @@ struct SegmentSpeedPopover: View {
 }
 
 /// Interactive monotone cubic speed-ramp curve editor (2–6 control points, log-rate vertical axis).
-private struct SpeedRampCurveEditor: View {
+struct SpeedRampCurveEditor: View {
     @Binding var points: [SpeedRampPoint]
     let onCommit: () -> Void
     @StateObject private var draggedIndex = ValueBox<Int?>(nil)

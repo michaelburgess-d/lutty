@@ -528,10 +528,32 @@ private struct WorkspaceTrayTimelineStack: View {
             return nil
         } ?? []
         let keyframesLane = snapshot.lane(for: .keyframes)
-        let keyframeItems: [NLEOverlayItem] = keyframesLane?.items.compactMap { item in
+        var keyframeItems: [NLEOverlayItem] = keyframesLane?.items.compactMap { item in
             if case .overlay(let overlay) = item { return overlay }
             return nil
         } ?? []
+        if workspace.isVideo && !workspace.grade.videoFX.isEmpty {
+            let totalDur = max(0, workspace.duration)
+            for span in workspace.grade.videoFX where !span.intensityTrack.isEmpty {
+                for kf in span.intensityTrack.keyframes {
+                    let t = min(totalDur, max(0, kf.time))
+                    let pct = Int((min(1, max(0, kf.value)) * 100).rounded())
+                    keyframeItems.append(
+                        NLEOverlayItem(
+                            id: "vfxkf:\(span.id.uuidString):\(Int((t * 1000).rounded()))",
+                            entityUUID: span.id,
+                            title: "\(span.kind.displayName) Intensity",
+                            detail: "\(pct)%",
+                            timeRange: NLETimeRange(start: t, end: t),
+                            anchorTime: t,
+                            category: .motionKeyframe,
+                            isSelected: workspace.selectedVideoFXID == span.id,
+                            isEnabled: span.enabled
+                        )
+                    )
+                }
+            }
+        }
         let keyframesLaneTitle = keyframesLane?.title ?? "FX / KF"
         let momentActions = MomentsLaneActions(
             select: workspace.selectMoment,
@@ -830,6 +852,13 @@ private struct WorkspaceTrayTimelineStack: View {
             },
             onTrimOverlay: { id, edge, delta in
                 ctx.interaction.trimOverlay(id: id, edge: edge, delta: delta)
+            },
+            onMoveKeyframe: { item, targetTime in
+                timelineFocused = true
+                workspace.moveTimelineKeyframe(item: item, to: targetTime)
+            },
+            itemNativeMenu: { item in
+                keyframeLaneNativeMenu(for: item)
             }
         )
         .accessibilityLabel("\(ctx.keyframesLaneTitle) lane")
@@ -1013,6 +1042,10 @@ private struct WorkspaceTrayTimelineStack: View {
             canToggleBypass: ctx.snapshot.capabilities.canToggleEffectBypass,
             silentSpans: ctx.freezeSilentSpans,
             transitionJoins: ctx.videoJoins,
+            onSelectAudioSplit: { join in
+                timelineFocused = true
+                workspace.handleNLESelectAudioSplit(join: join)
+            },
             showsSourceTag: true,
             laneNativeMenu: {
                 audioLaneNativeMenu()
@@ -1106,6 +1139,68 @@ private struct WorkspaceTrayTimelineStack: View {
             workspace.selectedTextOverlay = uuid
             workspace.page = .text
         }.nsMenu()
+    }
+
+    private func keyframeLaneNativeMenu(for item: NLEOverlayItem) -> NSMenu? {
+        if item.category == .fxSpan {
+            let raw = item.id.hasPrefix("vfx:") ? String(item.id.dropFirst("vfx:".count)) : item.id
+            guard let uuid = UUID(uuidString: raw),
+                  let span = workspace.grade.videoFX.first(where: { $0.id == uuid }) else { return nil }
+            let menu = LuttyNativeMenu.menu(title: span.kind.displayName)
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: span.enabled ? "Disable \(span.kind.displayName)" : "Enable \(span.kind.displayName)",
+                symbol: span.enabled ? "eye.slash" : "eye"
+            ) {
+                var updated = span
+                updated.enabled.toggle()
+                workspace.updateVideoFXSpan(
+                    updated,
+                    label: updated.enabled ? "Enable \(span.kind.displayName)" : "Disable \(span.kind.displayName)"
+                )
+            }
+            LuttyNativeMenu.addSeparator(to: menu)
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Remove FX",
+                symbol: "trash"
+            ) {
+                workspace.removeVideoFXSpan(id: uuid)
+            }
+            return menu
+        }
+
+        if item.category == .motionKeyframe {
+            let menu = LuttyNativeMenu.menu(title: item.title)
+            let currentEasing = workspace.timelineKeyframeEasing(for: item)
+            let menuEasings: [KeyframeEasing] = [.smooth, .easeInOut, .linear, .hold]
+            LuttyNativeMenu.addSubmenu(
+                to: menu,
+                title: "Easing",
+                symbol: "point.topleft.down.to.point.bottomright.curvepath"
+            ) { submenu in
+                for easing in menuEasings {
+                    LuttyNativeMenu.addItem(
+                        to: submenu,
+                        title: easing.displayName,
+                        checked: currentEasing == easing
+                    ) {
+                        workspace.setTimelineKeyframeEasing(item: item, easing: easing)
+                    }
+                }
+            }
+            LuttyNativeMenu.addSeparator(to: menu)
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Delete Keyframe",
+                symbol: "trash"
+            ) {
+                workspace.deleteTimelineKeyframe(item: item)
+            }
+            return menu
+        }
+
+        return nil
     }
 
     private func audioLaneNativeMenu() -> NSMenu {

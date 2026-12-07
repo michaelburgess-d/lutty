@@ -9,6 +9,7 @@ struct AudioPanel: View {
     @StateObject private var controls = Controls()
     @StateObject private var loudnessProbe = LoudnessProbe()
     @StateObject private var matchTo = AudioMatchToController()
+    @StateObject private var batchMatch = BatchAudioMatchController()
 
     @MainActor
     private final class Controls: ObservableObject {
@@ -129,6 +130,8 @@ struct AudioPanel: View {
     }
 
     var body: some View {
+        // section-inventory: header
+        AudioContextHeader(workspace: workspace)
         Group {
             if workspace.audioChannelCount > 0 {
                 if workspace.grade.audio.removed {
@@ -752,32 +755,74 @@ struct AudioPanel: View {
         .font(LuttyTheme.secondaryFont)
     }
 
-    // MARK: - Match to Another Clip (UX-070)
+    // MARK: - Match Audio (UX-070, Plan 113)
 
-    /// Match to…: sets this clip's level and tone against another clip in the library, which is not changed.
+    /// Unified Match Audio entry point: match this clip to one reference, or match multiple clips together.
     private var matchSection: some View {
-        LuttyDisclosure("Match to Another Clip", id: "audio.match") { matchControls }
-            .accessibilityHint("Match this clip's level and tone to another video in the library.")
+        LuttyDisclosure("Match Audio", id: "audio.match") { matchControls }
+            .accessibilityHint("Match this clip to a reference or match multiple video clips together.")
             .paletteTarget(.audioMatch)
             .sheet(isPresented: $matchTo.isPresented) {
                 AudioMatchToSheet(workspace: workspace, controller: matchTo)
+            }
+            .sheet(isPresented: $batchMatch.isPresented) {
+                BatchAudioMatchSheet(workspace: workspace, controller: batchMatch)
             }
     }
 
     @ViewBuilder private var matchControls: some View {
         let current = workspace.selection
-        let hasOtherVideo = workspace.media.contains { $0 != current && GradeEngine.isVideo($0) }
-        let reason: String? = current.map(GradeEngine.isVideo) != true ? "Show a video in the preview first."
+        let libraryVideos = workspace.media.filter(GradeEngine.isVideo)
+        let hasOtherVideo = libraryVideos.contains { $0 != current }
+        let singleReason: String? = current.map(GradeEngine.isVideo) != true
+            ? "Show a video in the preview first."
             : !hasOtherVideo ? "Add another video to the library to use as the reference." : nil
-        LuttyIconButton(title: "Match to…", systemImage: "waveform",
-                        detail: reason ?? "Choose a reference clip and preview the change before applying it.",
-                        showsTitle: true) {
-            matchTo.open(workspace: workspace)
-        }
-        .disabled(reason != nil)
-        .accessibilityIdentifier("lutty.audio.matchTo")
-        if let reason {
-            LuttyRowNote(reason, font: LuttyTheme.captionFont)
+
+        let selectedVideos = LibrarySelection.ordered(
+            workspace.batchSelection,
+            shown: workspace.visibleMedia,
+            library: workspace.media
+        ).filter(GradeEngine.isVideo)
+        let batchBusyReason: String? = workspace.batchEnhance.running
+            ? "Wait for Enhance to finish."
+            : workspace.automation.running ? "Wait for the running workflow to finish." : nil
+        let multiReason: String? = batchBusyReason
+            ?? (libraryVideos.count < 2 ? "Add at least two videos to the library to match multiple clips." : nil)
+        let multiCount = selectedVideos.count >= 2 ? selectedVideos.count : libraryVideos.count
+
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            LuttyIconButton(
+                title: "Match This Clip to Reference…",
+                systemImage: "waveform",
+                detail: singleReason ?? "Choose a reference clip and preview the level and tone match before applying it.",
+                showsTitle: true
+            ) {
+                matchTo.open(workspace: workspace)
+            }
+            .disabled(singleReason != nil)
+            .accessibilityIdentifier("lutty.audio.matchTo")
+
+            LuttyIconButton(
+                title: "Match Multiple Clips…",
+                systemImage: "waveform.badge.magnifyingglass",
+                detail: multiReason ?? "Measure \(multiCount) videos together and align loudness, rumble filter, denoise, and equaliser in one undoable step.",
+                showsTitle: true
+            ) {
+                if selectedVideos.count < 2 {
+                    workspace.batchSelection = Set(libraryVideos)
+                }
+                batchMatch.open(workspace: workspace)
+            }
+            .disabled(multiReason != nil)
+            .accessibilityIdentifier("lutty.audio.matchMultiple")
+
+            if let reason = singleReason ?? multiReason {
+                LuttyRowNote(reason, font: LuttyTheme.captionFont)
+            }
+            if let summary = batchMatch.lastSummary {
+                LuttyRowNote("Last match: " + summary, font: LuttyTheme.captionFont)
+                    .accessibilityIdentifier("lutty.audio.matchMultipleSummary")
+            }
         }
     }
 

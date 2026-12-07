@@ -661,9 +661,9 @@ struct RetouchBrushesTests {
         #expect(undone.grades[url]?.retouchOperations.isEmpty == true)
         #expect(undone.grades[url]?.picture.warmth == 0.2)
 
-        // PortableEditRecipe v9 & defaultCopyGroups exclusion
+        // PortableEditRecipe v9 retouch recipes (currentVersion >= 9, now v10) & defaultCopyGroups exclusion
         #expect(!PortableEditRecipe.defaultCopyGroups.contains(.retouch))
-        #expect(PortableEditRecipe.currentVersion == 9)
+        #expect(PortableEditRecipe.currentVersion == 10)
 
         let spot = try RetouchSpot(mode: .clone, center: CGPoint(x: 0.3, y: 0.5), radius: 0.04,
                                    sourceOffset: CGPoint(x: 0.2, y: 0))

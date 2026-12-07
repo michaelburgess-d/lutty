@@ -897,7 +897,7 @@ struct CompositePanel: View {
         }
     }
 
-    // MARK: - 5. Audio
+    // MARK: - 5. Audio (`Plan 113`)
 
     private var audioContent: some View {
         let audioSources = composite.project.sources.filter {
@@ -910,43 +910,47 @@ struct CompositePanel: View {
             + nonDuplicateVoiceCandidates.map { LuttyChoice($0.id, CompositeWorkspace.displayLabel(for: $0)) }
 
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            LuttyGroupLabel("Voice & Mix")
             LuttyPicker("Primary voice", selection: Binding(
                 get: { composite.project.audio.primaryVoiceSourceID ?? "" },
                 set: { composite.setPrimaryVoice(sourceID: $0.isEmpty ? nil : $0) }
             ), choices: primaryChoices)
+            .optionTooltip(
+                "Primary Voice",
+                detail: "Choose the main speaking source used to drive automatic music ducking."
+            )
 
-            LuttySlider(
-                title: "Music ducking",
-                value: Binding(
-                    get: { composite.project.audio.musicDuckDB },
-                    set: { composite.setMusicDuckDB($0) }
+            LuttyDivider()
+
+            AudioDuckingAndFadesGroup(
+                title: "Music Ducking & Fades",
+                ducking: .decibels(
+                    value: Binding(
+                        get: { composite.project.audio.musicDuckDB },
+                        set: { composite.setMusicDuckDB($0) }
+                    ),
+                    range: -30.0...0.0,
+                    resetTo: -12.0,
+                    tooltipDetail: "Automatically lower music sources by this amount while the primary voice is speaking."
                 ),
-                range: -30.0...0.0,
-                step: 1.0,
-                readout: "\(Int(composite.project.audio.musicDuckDB.rounded())) dB",
-                resetTo: -12.0
-            )
-            LuttySlider(
-                title: "Fade in",
-                value: Binding(
-                    get: { composite.project.audio.fadeInSeconds },
-                    set: { composite.setFadeInSeconds($0) }
+                fadeIn: .init(
+                    value: Binding(
+                        get: { composite.project.audio.fadeInSeconds },
+                        set: { composite.setFadeInSeconds($0) }
+                    ),
+                    range: 0.0...5.0,
+                    resetTo: 0.0,
+                    tooltipDetail: "Smoothly fade composite audio in at the start of the timeline (0–5 s)."
                 ),
-                range: 0.0...5.0,
-                step: 0.1,
-                readout: String(format: "%.1f s", composite.project.audio.fadeInSeconds),
-                resetTo: 0.0
-            )
-            LuttySlider(
-                title: "Fade out",
-                value: Binding(
-                    get: { composite.project.audio.fadeOutSeconds },
-                    set: { composite.setFadeOutSeconds($0) }
-                ),
-                range: 0.0...5.0,
-                step: 0.1,
-                readout: String(format: "%.1f s", composite.project.audio.fadeOutSeconds),
-                resetTo: 0.0
+                fadeOut: .init(
+                    value: Binding(
+                        get: { composite.project.audio.fadeOutSeconds },
+                        set: { composite.setFadeOutSeconds($0) }
+                    ),
+                    range: 0.0...5.0,
+                    resetTo: 0.0,
+                    tooltipDetail: "Smoothly fade composite audio out at the end of the timeline (0–5 s)."
+                )
             )
 
             LuttyDivider()
@@ -963,6 +967,7 @@ struct CompositePanel: View {
     }
 
     private func audioSourceRow(_ source: CompositeSource) -> some View {
+        let sourceName = CompositeWorkspace.displayLabel(for: source)
         let isDuplicate = source.audioDuplicateOfSourceID != nil
             && composite.project.source(forID: source.audioDuplicateOfSourceID!) != nil
         let isActiveVoice = composite.plan?.audioVoices.contains(where: { $0.sourceID == source.id }) == true
@@ -972,18 +977,32 @@ struct CompositePanel: View {
         return LuttyListRow(isSelected: isSelected, horizontalPadding: 8, verticalPadding: 6) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Toggle(CompositeWorkspace.displayLabel(for: source), isOn: Binding(
+                    Toggle(sourceName, isOn: Binding(
                         get: { isActiveVoice },
                         set: { composite.setSourceAudioEnabled(id: source.id, enabled: $0) }
                     ))
                     .disabled(isDuplicate)
-                    Spacer(minLength: 0)
+                    Spacer(minLength: 4)
                     if isDuplicate {
                         LuttyStatusPill("Duplicate", tint: LuttyTheme.secondary)
-                    } else if !isSelected && isActiveVoice {
-                        Text("\(Int((level * 100).rounded()))%")
-                            .font(LuttyTheme.captionFont.monospacedDigit())
-                            .foregroundStyle(LuttyTheme.secondary)
+                    } else {
+                        if !isSelected && isActiveVoice {
+                            Text("\(Int((level * 100).rounded()))%")
+                                .font(LuttyTheme.captionFont.monospacedDigit())
+                                .foregroundStyle(LuttyTheme.secondary)
+                        }
+                        if source.role != .music {
+                            Button("Clean Up") {
+                                composite.requestFixSourceInEditor(source: source, targetPage: .audio)
+                            }
+                            .buttonStyle(LuttyButtonStyle(compact: true))
+                            .accessibilityLabel("Clean up \(sourceName) in Video Audio")
+                            .accessibilityIdentifier("lutty.composite.audio.cleanUp.\(source.id)")
+                            .optionTooltip(
+                                "Clean Up in Video › Audio",
+                                detail: "Open \(sourceName) in Video › Audio for denoise, voice isolation, equaliser, and loudness, with a Back to Composite return pill."
+                            )
+                        }
                     }
                 }
                 if isSelected && isActiveVoice && !isDuplicate {
@@ -1004,8 +1023,9 @@ struct CompositePanel: View {
         .onTapGesture {
             composite.selectedSourceID = source.id
         }
+        .accessibilityLabel(sourceName)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction(named: Text("Select \(CompositeWorkspace.displayLabel(for: source))")) {
+        .accessibilityAction(named: Text("Select \(sourceName)")) {
             composite.selectedSourceID = source.id
         }
     }

@@ -748,11 +748,13 @@ struct UnifyPanel: View {
     @ViewBuilder
     private var audio: some View {
         let style = unify.options.style
-        LuttyPicker("File audio", selection: $unify.options.audio.clipAudio, choices: [
+
+        LuttyGroupLabel("Voice & Clip Audio")
+        LuttyPicker("Clip audio", selection: $unify.options.audio.clipAudio, choices: [
             .init(.style, "Template default (\(style.recipe.keepsClipAudio ? "keep" : "mute"))"),
             .init(.keep, "Keep"), .init(.mute, "Mute"),
         ])
-            .optionTooltip("File Audio", detail: "Keep or mute original audio from video files, or follow the active template’s default.")
+            .optionTooltip("Clip Audio", detail: "Keep or mute original audio from video files, or follow the active template’s default.")
         Toggle("Normalise loudness", isOn: $unify.options.audio.normalize)
             .optionTooltip("Normalise Loudness", detail: "Even out volume differences between video files so quiet and loud shots play at a consistent level.")
         LuttySlider(
@@ -764,8 +766,23 @@ struct UnifyPanel: View {
         )
         .optionTooltip("Noise Reduction", detail: "Reduce steady background noise in video file audio from 0% (off) to 100% (strong).")
 
+        if workspace.selection.map(GradeEngine.isVideo) == true {
+            Button("Clean Up Current Clip in Video › Audio →") {
+                workspace.page = .audio
+                LuttySectionRegistry.open("audio.cleanup")
+            }
+            .buttonStyle(LuttyLinkButtonStyle())
+            .accessibilityLabel("Clean up current clip in Video Audio")
+            .accessibilityIdentifier("lutty.unify.audio.cleanUpCurrentClip")
+            .optionTooltip(
+                "Clean Up Current Clip in Video › Audio",
+                detail: "Open the currently selected video clip in Video › Audio for denoise, voice isolation, equaliser, and per-clip loudness."
+            )
+        }
+
         LuttyDivider()
 
+        LuttyGroupLabel("Music & Ducking")
         soundtrackRow(showsIssue: true)
 
         overridable(
@@ -792,17 +809,20 @@ struct UnifyPanel: View {
                         readout: unify.options.audio.soundtrackVolume.formatted(.percent.precision(.fractionLength(0))),
                         resetTo: 0.8)
                 .optionTooltip("Music Volume", detail: "Set the soundtrack playback level from 0% (silent) to 100% (full volume).")
-            Toggle("Lower music under file sound", isOn: $unify.options.audio.duck)
-                .optionTooltip("Lower Music Under File Sound", detail: "Automatically duck the soundtrack while video files with audible sound are playing.")
-            LuttySlider(
-                title: "Music fade-out",
-                value: $unify.options.audio.fadeOutSeconds,
-                range: 0...10,
-                step: 0.1,
-                readout: UnifyFormat.seconds(unify.options.audio.fadeOutSeconds),
-                resetTo: 2
+
+            AudioDuckingAndFadesGroup(
+                title: nil,
+                ducking: .toggle(
+                    isOn: $unify.options.audio.duck,
+                    tooltipDetail: "Automatically duck the soundtrack while video clips with audible sound are playing."
+                ),
+                fadeOut: .init(
+                    value: $unify.options.audio.fadeOutSeconds,
+                    range: 0...10,
+                    resetTo: 2,
+                    tooltipDetail: "Fade the soundtrack smoothly out over the final seconds of the reel (0–10 s)."
+                )
             )
-            .optionTooltip("Music Fade-Out", detail: "Fade the soundtrack smoothly out over the final seconds of the reel (0–10 s).")
         }
     }
 
