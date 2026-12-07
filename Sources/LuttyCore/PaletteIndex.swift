@@ -547,6 +547,8 @@ package extension ShortcutAction {
         case .toggleStabilisation: ["stabilise", "stabilize", "shake", "smooth", "tripod", "rolling shutter"]
         case .pickFocusPoint: ["depth", "focus", "lens blur", "bokeh", "refocus"]
         case .toggleDepthOverlay: ["depth", "heatmap", "focus band", "depth map", "overlay"]
+        case .previewFrameEffects: ["frame fx", "preview 2s", "motion blur", "temporal denoise", "optical flow"]
+        case .toggleFrameEffectsPreview: ["live frame fx", "paused frame", "motion blur", "temporal denoise"]
 
         // Styles
         case .disableStyle: ["mute layer", "hide look", "toggle style"]

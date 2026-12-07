@@ -1,3 +1,5 @@
+import CoreImage
+import CoreMedia
 import LuttyCore
 import SwiftUI
 
@@ -200,13 +202,470 @@ extension Workspace {
     }
 }
 
+// MARK: - Frame FX Preview Mode & Session
+
+enum FrameFXPreviewMode: String, CaseIterable, Identifiable, Sendable {
+    case off
+    case pausedFrame
+    case liveLowLatency
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .pausedFrame: "Paused frame"
+        case .liveLowLatency: "Live (Low-Latency)"
+        }
+    }
+
+    static var availableCases: [FrameFXPreviewMode] {
+        let caps = FrameFXSupport.capabilities
+        if caps.lowLatencyFrameInterpolation.available || caps.lowLatencySuperResolution.available {
+            return [.off, .pausedFrame, .liveLowLatency]
+        }
+        return [.off, .pausedFrame]
+    }
+}
+
+struct ActiveFrameFXViewerFrame {
+    let image: CIImage
+    let temporalApplied: Bool
+    let revision: UInt64
+}
+
+@MainActor
+final class FrameFXPreviewSession: ObservableObject {
+    enum LoopState: Equatable {
+        case idle
+        case rendering(progress: Double)
+        case ready(duration: Double)
+        case stale
+        case failed(String)
+    }
+
+    @Published var mode: FrameFXPreviewMode = .pausedFrame
+    @Published private(set) var loopState: LoopState = .idle
+    @Published private(set) var isPlayingLoop = false
+    @Published private(set) var currentLoopFrameIndex = 0
+    @Published private(set) var viewerRevision: UInt64 = 0
+
+    private var loopFrames: [FrameFXPreviewFrame] = []
+    private var loopFrameRate: FrameRate = .rate30
+    private var loopSignature: String?
+    private var loopRenderTask: Task<Void, Never>?
+    private var loopPlaybackTask: Task<Void, Never>?
+    private var loopJobID: UUID?
+
+    private var pausedFrame: FrameFXPreviewFrame?
+    private var pausedSignature: String?
+    private var pausedDebounceTask: Task<Void, Never>?
+    private var pausedRenderTask: Task<Void, Never>?
+
+    var hasLoopOrProgress: Bool {
+        switch loopState {
+        case .rendering, .ready, .stale, .failed: true
+        case .idle: false
+        }
+    }
+
+    func reset(jobs: BackgroundJobs) {
+        cancelLoopRender(jobs: jobs)
+        stopLoopPlayback()
+        cancelPausedRender()
+        loopFrames = []
+        loopSignature = nil
+        loopState = .idle
+        pausedFrame = nil
+        pausedSignature = nil
+        viewerRevision &+= 1
+    }
+
+    func handleEditChanged(workspace: Workspace) {
+        let sig = editSignature(for: workspace)
+        if let loopSignature, loopSignature != sig {
+            if isPlayingLoop || !loopFrames.isEmpty {
+                stopLoopPlayback()
+                loopFrames = []
+                loopState = .stale
+                workspace.requestViewerRedraw()
+            } else if case .rendering = loopState {
+                cancelLoopRender(jobs: workspace.jobs)
+                loopState = .stale
+            }
+        }
+        if let pausedSignature, pausedSignature != sig {
+            pausedFrame = nil
+            self.pausedSignature = nil
+            cancelPausedRender()
+            viewerRevision &+= 1
+            workspace.requestViewerRedraw()
+        }
+        schedulePausedPreviewIfNeeded(workspace: workspace)
+    }
+
+    func cancelPausedRender() {
+        pausedDebounceTask?.cancel()
+        pausedDebounceTask = nil
+        pausedRenderTask?.cancel()
+        pausedRenderTask = nil
+    }
+
+    func schedulePausedPreviewIfNeeded(workspace: Workspace) {
+        cancelPausedRender()
+        guard mode != .off,
+              workspace.isVideo,
+              let source = workspace.selection,
+              !workspace.playing,
+              !workspace.scrubbing,
+              workspace.compareMode == nil,
+              !isPlayingLoop,
+              workspace.hasActivePictureFrameFX else {
+            if pausedFrame != nil {
+                pausedFrame = nil
+                pausedSignature = nil
+                viewerRevision &+= 1
+                workspace.requestViewerRedraw()
+            }
+            return
+        }
+
+        let targetSeconds = workspace.playhead.isFinite ? max(0, workspace.playhead) : 0
+        let sig = pausedFrameSignature(for: workspace, at: targetSeconds)
+        if pausedSignature == sig, pausedFrame != nil {
+            return
+        }
+
+        let gradeSnapshot = workspace.grade
+        let quality = workspace.exportFrameProcessing.quality
+        pausedDebounceTask = Task { [weak self, weak workspace] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled, let self, let workspace else { return }
+            guard self.mode != .off,
+                  workspace.isVideo,
+                  workspace.selection == source,
+                  !workspace.playing,
+                  !workspace.scrubbing,
+                  !self.isPlayingLoop else { return }
+
+            let cmTime = CMTime(seconds: targetSeconds, preferredTimescale: 60_000)
+            self.pausedRenderTask = Task.detached(priority: .userInitiated) { [weak self, weak workspace] in
+                do {
+                    let engine = GradeEngine(context: SharedCIContexts.working)
+                    let renderer = FrameFXPreviewRenderer()
+                    let frame = try await renderer.renderPausedFrame(
+                        source: source,
+                        grade: gradeSnapshot,
+                        atEditedTime: cmTime,
+                        quality: quality,
+                        engine: engine
+                    )
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        guard let self, let workspace else { return }
+                        guard workspace.selection == source,
+                              !workspace.playing,
+                              !workspace.scrubbing,
+                              !self.isPlayingLoop,
+                              self.pausedFrameSignature(for: workspace, at: workspace.playhead.isFinite ? max(0, workspace.playhead) : 0) == sig else {
+                            return
+                        }
+                        self.pausedFrame = frame
+                        self.pausedSignature = sig
+                        self.viewerRevision &+= 1
+                        workspace.requestViewerRedraw()
+                    }
+                } catch {}
+            }
+        }
+    }
+
+    func toggleLoop(workspace: Workspace) {
+        if case .rendering = loopState {
+            cancelLoopRender(jobs: workspace.jobs)
+            loopState = .idle
+            return
+        }
+        if isPlayingLoop {
+            exitLoop(workspace: workspace)
+            return
+        }
+        let sig = editSignature(for: workspace)
+        if case .ready = loopState, loopSignature == sig, !loopFrames.isEmpty {
+            startLoopPlayback(workspace: workspace)
+            return
+        }
+        startLoopRender(workspace: workspace)
+    }
+
+    func startLoopRender(workspace: Workspace) {
+        guard workspace.isVideo, let source = workspace.selection else { return }
+        cancelLoopRender(jobs: workspace.jobs)
+        stopLoopPlayback()
+        cancelPausedRender()
+
+        let centerSeconds = workspace.playhead.isFinite ? max(0, workspace.playhead) : 0
+        let centerTime = CMTime(seconds: centerSeconds, preferredTimescale: 60_000)
+        let gradeSnapshot = workspace.grade
+        let sig = editSignature(for: workspace)
+        let sourceRate = FrameRate.matching(workspace.videoFrameRate > 0 ? workspace.videoFrameRate : 30)
+        let targetRate: FrameRate = if workspace.page == .export {
+            workspace.exportPreviewPlan?.frameRate ?? workspace.exportFrameProcessing.targetFrameRate ?? sourceRate
+        } else {
+            sourceRate
+        }
+        let frcMode: FrameRateConversionMode = workspace.page == .export
+            ? workspace.exportFrameProcessing.frameRateMode
+            : .cadence
+        let quality = workspace.exportFrameProcessing.quality
+
+        loopState = .rendering(progress: 0)
+        let jobID = workspace.jobs.start(
+            "Frame FX Preview",
+            kind: .analysis,
+            detail: "Frame FX Preview · 0%",
+            sourceDestination: .picture(file: source, section: "Motion"),
+            deduplicationKey: "framefx.preview.\(source.standardizedFileURL.path)",
+            cancellation: { [weak self, weak workspace] in
+                Task { @MainActor in
+                    guard let self, let workspace else { return }
+                    self.cancelLoopRender(jobs: workspace.jobs)
+                    self.loopState = .idle
+                }
+            }
+        )
+        loopJobID = jobID
+
+        loopRenderTask = Task.detached(priority: .userInitiated) { [weak self, weak workspace] in
+            guard let self, let workspace else { return }
+            do {
+                let engine = GradeEngine(context: SharedCIContexts.working)
+                let renderer = FrameFXPreviewRenderer()
+                let frames = try await renderer.renderLoop(
+                    source: source,
+                    grade: gradeSnapshot,
+                    center: centerTime,
+                    duration: 2.0,
+                    frameRate: targetRate,
+                    frameRateMode: frcMode,
+                    quality: quality,
+                    engine: engine
+                ) { [weak self, weak workspace] fraction in
+                    Task { @MainActor [weak self, weak workspace] in
+                        guard let self, let workspace else { return }
+                        if case .rendering = self.loopState {
+                            self.loopState = .rendering(progress: fraction)
+                        }
+                        if let activeJobID = self.loopJobID {
+                            let pct = Int((fraction * 100).rounded())
+                            workspace.jobs.updateFraction(
+                                activeJobID,
+                                fraction: fraction,
+                                detail: "Frame FX Preview · \(pct)%"
+                            )
+                        }
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self.loopRenderTask = nil
+                    if let activeJobID = self.loopJobID {
+                        workspace.jobs.finish(activeJobID, state: .completed, detail: "Ready")
+                        self.loopJobID = nil
+                    }
+                    guard workspace.selection == source else {
+                        self.loopState = .idle
+                        return
+                    }
+                    self.loopFrames = frames
+                    self.loopFrameRate = targetRate
+                    self.loopSignature = sig
+                    let actualDuration = max(0.1, Double(frames.count) / max(1.0, targetRate.value))
+                    if self.editSignature(for: workspace) != sig {
+                        self.loopState = .stale
+                    } else {
+                        self.loopState = .ready(duration: actualDuration)
+                        self.startLoopPlayback(workspace: workspace)
+                    }
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self.loopRenderTask = nil
+                    if let activeJobID = self.loopJobID {
+                        workspace.jobs.finish(activeJobID, state: .cancelled)
+                        self.loopJobID = nil
+                    }
+                    if case .rendering = self.loopState {
+                        self.loopState = .idle
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.loopRenderTask = nil
+                    if let activeJobID = self.loopJobID {
+                        workspace.jobs.finish(activeJobID, state: .failed, detail: error.localizedDescription)
+                        self.loopJobID = nil
+                    }
+                    self.loopState = .failed(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func cancelLoopRender(jobs: BackgroundJobs) {
+        loopRenderTask?.cancel()
+        loopRenderTask = nil
+        if let activeJobID = loopJobID {
+            jobs.finish(activeJobID, state: .cancelled)
+            loopJobID = nil
+        }
+    }
+
+    func startLoopPlayback(workspace: Workspace) {
+        guard !loopFrames.isEmpty else { return }
+        if workspace.playing {
+            workspace.stopTransport()
+        }
+        stopLoopPlayback()
+        isPlayingLoop = true
+        currentLoopFrameIndex = 0
+        viewerRevision &+= 1
+        workspace.requestViewerRedraw()
+
+        let intervalNs = UInt64(max(8_000_000, (1_000_000_000.0 / max(1.0, loopFrameRate.value)).rounded()))
+        loopPlaybackTask = Task { [weak self, weak workspace] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: intervalNs)
+                guard !Task.isCancelled, let self, let workspace, self.isPlayingLoop else { break }
+                guard !self.loopFrames.isEmpty else { break }
+                self.currentLoopFrameIndex = (self.currentLoopFrameIndex + 1) % self.loopFrames.count
+                self.viewerRevision &+= 1
+                workspace.requestViewerRedraw()
+            }
+        }
+    }
+
+    func stopLoopPlayback() {
+        loopPlaybackTask?.cancel()
+        loopPlaybackTask = nil
+        if isPlayingLoop {
+            isPlayingLoop = false
+        }
+    }
+
+    func exitLoop(workspace: Workspace, redraw: Bool = true) {
+        let wasPlaying = isPlayingLoop
+        stopLoopPlayback()
+        if wasPlaying && redraw {
+            viewerRevision &+= 1
+            workspace.requestViewerRedraw()
+        }
+    }
+
+    func activeViewerFrame(for workspace: Workspace) -> ActiveFrameFXViewerFrame? {
+        guard workspace.isVideo, workspace.compareMode == nil else { return nil }
+        if isPlayingLoop, loopFrames.indices.contains(currentLoopFrameIndex) {
+            let frame = loopFrames[currentLoopFrameIndex]
+            return ActiveFrameFXViewerFrame(
+                image: frame.image,
+                temporalApplied: frame.temporalApplied,
+                revision: viewerRevision
+            )
+        }
+        if mode != .off, !workspace.playing, !workspace.scrubbing,
+           let pausedFrame,
+           pausedSignature == pausedFrameSignature(for: workspace, at: workspace.playhead.isFinite ? max(0, workspace.playhead) : 0) {
+            return ActiveFrameFXViewerFrame(
+                image: pausedFrame.image,
+                temporalApplied: pausedFrame.temporalApplied,
+                revision: viewerRevision
+            )
+        }
+        return nil
+    }
+
+    private func editSignature(for workspace: Workspace) -> String {
+        let p = workspace.grade.picture
+        let path = workspace.selection?.standardizedFileURL.path ?? ""
+        let timelineHash = (try? JSONEncoder().encode(workspace.grade.timeline)).map { $0.base64EncodedString() } ?? ""
+        let cropDesc = "\(workspace.grade.crop.rawValue)|\(workspace.grade.cropRectangle?.debugDescription ?? "")"
+        let exportFX = workspace.page == .export
+            ? "\(workspace.exportFrameProcessing.frameRateMode.rawValue)|\(workspace.exportFrameProcessing.targetFrameRate?.numerator ?? 0)|\(workspace.exportFrameProcessing.quality.rawValue)"
+            : ""
+        return "\(path)|\(p.noiseReduction)|\(p.temporalNoiseReduction)|\(p.motionBlur)|\(workspace.grade.input.rawValue)|\(timelineHash)|\(cropDesc)|\(exportFX)"
+    }
+
+    private func pausedFrameSignature(for workspace: Workspace, at seconds: Double) -> String {
+        let quantizedMs = Int((seconds * 1000.0).rounded())
+        return "\(editSignature(for: workspace))@\(quantizedMs)"
+    }
+}
+
+@MainActor
+extension Workspace {
+    var hasActivePictureFrameFX: Bool {
+        guard isVideo, selection != nil else { return false }
+        let blurActive = grade.picture.motionBlur > 0 && FrameFXSupport.capabilities.motionBlur.available
+        let denoiseActive = grade.picture.temporalNoiseReduction
+            && grade.picture.noiseReduction > 0
+            && FrameFXSupport.capabilities.temporalDenoise.available
+        return blurActive || denoiseActive
+    }
+
+    var hasActiveFrameFXForPreview: Bool {
+        guard isVideo, selection != nil else { return false }
+        if hasActivePictureFrameFX || frameFXPreview.hasLoopOrProgress {
+            return true
+        }
+        if page == .export, !exportFrameProcessing.isDefault {
+            return true
+        }
+        return false
+    }
+
+    func activeFrameFXViewerFrame() -> ActiveFrameFXViewerFrame? {
+        frameFXPreview.activeViewerFrame(for: self)
+    }
+
+    func toggleFrameFXPreviewLoop() {
+        guard isVideo, selection != nil else { return }
+        frameFXPreview.toggleLoop(workspace: self)
+    }
+
+    func cycleFrameFXPreviewMode() {
+        let modes = FrameFXPreviewMode.availableCases
+        guard let currentIndex = modes.firstIndex(of: frameFXPreview.mode) else {
+            frameFXPreview.mode = .pausedFrame
+            frameFXPreview.schedulePausedPreviewIfNeeded(workspace: self)
+            return
+        }
+        let next = modes[(currentIndex + 1) % modes.count]
+        frameFXPreview.mode = next
+        status = "Live Frame FX: \(next.title)"
+        frameFXPreview.schedulePausedPreviewIfNeeded(workspace: self)
+    }
+}
+
 // MARK: - Picture Motion Controls
 
 /// Video-only Motion section under Styles › Adjustments (`Plans/40-frame-processing-NEXT.md`).
 /// Callers gate insertion on `workspace.isVideo && FrameFXSupport.capabilities.motionBlur.available`.
 struct MotionFrameFXControls: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var preview: FrameFXPreviewSession
     @Binding var adjustments: PictureAdjustments
     var onEditingChanged: (Bool) -> Void = { _ in }
+
+    init(
+        workspace: Workspace,
+        adjustments: Binding<PictureAdjustments>,
+        onEditingChanged: @escaping (Bool) -> Void = { _ in }
+    ) {
+        self.workspace = workspace
+        self._preview = ObservedObject(wrappedValue: workspace.frameFXPreview)
+        self._adjustments = adjustments
+        self.onEditingChanged = onEditingChanged
+    }
 
     var body: some View {
         LuttyDisclosure(
@@ -232,6 +691,26 @@ struct MotionFrameFXControls: View {
             )
 
             LuttyRowNote(captionText)
+
+            HStack(spacing: 6) {
+                previewLoopButton
+                Spacer(minLength: 4)
+                liveModeMenu
+            }
+
+            if case let .failed(reason) = preview.loopState {
+                HStack(spacing: 6) {
+                    Label(reason, systemImage: "exclamationmark.triangle")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Retry") {
+                        preview.startLoopRender(workspace: workspace)
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle())
+                }
+            }
         }
         .resetAction(
             title: "Reset Motion",
@@ -245,6 +724,76 @@ struct MotionFrameFXControls: View {
         }
     }
 
+    @ViewBuilder
+    private var previewLoopButton: some View {
+        switch preview.loopState {
+        case let .rendering(progress):
+            HStack(spacing: 5) {
+                ProgressView(value: progress, total: 1.0)
+                    .progressViewStyle(.circular)
+                    .controlSize(.small)
+                LuttyIconButton(
+                    title: "Cancel",
+                    systemImage: "xmark.circle",
+                    detail: "Cancel rendering the 2-second frame effects preview.",
+                    showsTitle: true
+                ) {
+                    preview.cancelLoopRender(jobs: workspace.jobs)
+                }
+            }
+        case .stale:
+            LuttyIconButton(
+                title: "Refresh 2 s",
+                systemImage: "arrow.clockwise",
+                detail: "Render an updated 2-second loop around the playhead with active frame effects.",
+                shortcut: .previewFrameEffects,
+                showsTitle: true
+            ) {
+                preview.startLoopRender(workspace: workspace)
+            }
+            .accessibilityLabel("Preview two seconds of frame effects")
+        default:
+            LuttyIconButton(
+                title: preview.isPlayingLoop ? "Stop Preview" : "Preview 2 s",
+                systemImage: preview.isPlayingLoop ? "stop.fill" : "play.fill",
+                detail: "Render a 2-second loop around the playhead with active frame effects.",
+                shortcut: .previewFrameEffects,
+                showsTitle: true
+            ) {
+                workspace.toggleFrameFXPreviewLoop()
+            }
+            .accessibilityLabel("Preview two seconds of frame effects")
+        }
+    }
+
+    private var liveModeMenu: some View {
+        Menu {
+            ForEach(FrameFXPreviewMode.availableCases) { option in
+                Button {
+                    preview.mode = option
+                    preview.schedulePausedPreviewIfNeeded(workspace: workspace)
+                } label: {
+                    if preview.mode == option {
+                        Label(option.title, systemImage: "checkmark")
+                    } else {
+                        Text(option.title)
+                    }
+                }
+            }
+        } label: {
+            Text("Live FX: \(preview.mode.title)")
+                .font(LuttyTheme.captionFont)
+                .lineLimit(1)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .accessibilityLabel("Frame effects preview mode")
+        .optionTooltip(
+            "Live Frame FX",
+            detail: "Controls when frame effects render in the viewer. Paused frame updates after you stop scrubbing."
+        )
+    }
+
     private var captionText: String {
         if adjustments.motionBlur > 0 {
             return "Approx. \(Int((adjustments.motionBlur * 360).rounded()))° shutter · On-device"
@@ -254,6 +803,86 @@ struct MotionFrameFXControls: View {
 
     private func percentReadout(_ value: Double) -> String {
         value.formatted(.percent.precision(.fractionLength(0)))
+    }
+}
+
+// MARK: - Viewer Bottom-Right FX Preview Pill
+
+/// Floating bottom-right pill on the video canvas for launching, monitoring, or exiting the 2-second FX preview loop.
+struct ViewerFrameFXPreviewPill: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var preview: FrameFXPreviewSession
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        self._preview = ObservedObject(wrappedValue: workspace.frameFXPreview)
+    }
+
+    @ViewBuilder
+    var body: some View {
+        if workspace.hasActiveFrameFXForPreview {
+            HStack(spacing: 6) {
+                if preview.isPlayingLoop {
+                    let dur: String = {
+                        if case let .ready(seconds) = preview.loopState {
+                            return String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), seconds)
+                        }
+                        return "2.0"
+                    }()
+                    Label("FX Preview (\(dur) s)", systemImage: "sparkles")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(.white)
+                    Button("Exit (⎋)") {
+                        preview.exitLoop(workspace: workspace)
+                    }
+                    .buttonStyle(.plain)
+                    .font(LuttyTheme.captionFont.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                } else if case let .rendering(progress) = preview.loopState {
+                    ProgressView(value: progress, total: 1.0)
+                        .progressViewStyle(.circular)
+                        .controlSize(.small)
+                    Text("Preview \(Int((progress * 100).rounded()))%")
+                        .font(LuttyTheme.captionFont.monospacedDigit())
+                        .foregroundStyle(.white)
+                    Button("Cancel") {
+                        preview.cancelLoopRender(jobs: workspace.jobs)
+                    }
+                    .buttonStyle(.plain)
+                    .font(LuttyTheme.captionFont.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                } else if case .stale = preview.loopState {
+                    Button {
+                        preview.startLoopRender(workspace: workspace)
+                    } label: {
+                        Label("Refresh 2 s", systemImage: "arrow.clockwise")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Preview two seconds of frame effects")
+                } else {
+                    Button {
+                        workspace.toggleFrameFXPreviewLoop()
+                    } label: {
+                        Label("Preview 2 s", systemImage: "play.fill")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Preview two seconds of frame effects")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.black.opacity(0.72), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 1))
+            .accessibilityIdentifier("lutty.viewer.frameFXPreviewPill")
+            .optionTooltip(
+                "Preview 2 s",
+                detail: "Render a 2-second loop around the playhead with active frame effects. Hold Compare Styles to inspect unprocessed frames."
+            )
+        }
     }
 }
 

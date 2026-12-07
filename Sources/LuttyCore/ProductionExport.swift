@@ -1230,11 +1230,13 @@ public enum ProductionExport {
                                      time: Double? = nil, pictureUnavailable: Bool = false,
                                      size: CGSize? = nil, sourceScale: CGFloat = 1,
                                      pictureOwner: UUID? = nil, sourceTime: CMTime? = nil,
-                                     sourceIsHDR: Bool = false) -> CIImage {
+                                     sourceIsHDR: Bool = false,
+                                     skipSpatialNoiseReduction: Bool = false) -> CIImage {
         render(image, plan: plan, grade: grade, engine: engine, opaque: !plan.preservesAlpha,
                time: time, pictureUnavailable: pictureUnavailable,
                size: size, sourceScale: sourceScale, pictureOwner: pictureOwner,
-               sourceTime: sourceTime, sourceIsHDR: sourceIsHDR)
+               sourceTime: sourceTime, sourceIsHDR: sourceIsHDR,
+               skipSpatialNoiseReduction: skipSpatialNoiseReduction)
     }
 
     /// How the graded picture sits in the output frame. The picture and its grain map are placed the same way.

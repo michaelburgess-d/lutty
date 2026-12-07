@@ -401,12 +401,14 @@ public struct GradeEngine: Sendable {
                        pictureOwner: UUID? = nil, maskOverlay: StyleMaskOverlay? = nil,
                        sourceTime: CMTime? = nil,
                        depthOverlay: DepthOverlay? = nil, interactiveDepth: Bool = false,
-                       sourceIsHDR: Bool = false) -> CIImage {
+                       sourceIsHDR: Bool = false,
+                       skipSpatialNoiseReduction: Bool = false) -> CIImage {
         let rendered = renderPicture(image, with: grade, at: time, showFullCanvas: showFullCanvas,
                                      sourceScale: sourceScale, pictureOwner: pictureOwner,
                                      maskOverlay: maskOverlay, sourceTime: sourceTime,
                                      depthOverlay: depthOverlay, interactiveDepth: interactiveDepth,
-                                     sourceIsHDR: sourceIsHDR)
+                                     sourceIsHDR: sourceIsHDR,
+                                     skipSpatialNoiseReduction: skipSpatialNoiseReduction)
         let result = rendered.applyingGrain(at: time)
         guard includeText, !grade.textOverlays.isEmpty else { return result }
         if let frame = rendered.textFrame {

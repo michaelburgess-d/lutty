@@ -286,8 +286,12 @@ struct StylesPanel: View {
                         .disabled(workspace.selection == nil)
 
                     if workspace.isVideo && FrameFXSupport.capabilities.motionBlur.available {
-                        MotionFrameFXControls(adjustments: $workspace.grade.picture, onEditingChanged: workspace.sliderEditing)
-                            .disabled(workspace.selection == nil)
+                        MotionFrameFXControls(
+                            workspace: workspace,
+                            adjustments: $workspace.grade.picture,
+                            onEditingChanged: workspace.sliderEditing
+                        )
+                        .disabled(workspace.selection == nil)
                     }
 
                     if workspace.grade.picture.withoutVignette != PictureAdjustments() {

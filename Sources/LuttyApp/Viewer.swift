@@ -608,6 +608,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let backingScale: CGFloat
         /// Shot Match reference comparison (`ViewerReferenceOverlay.swift`); monitoring only, not part of the grade.
         let referenceCompare: ViewerReferenceCompare?
+        let frameFXRevision: UInt64
     }
 
     init(workspace: Workspace, cleanExternalOutput: Bool = false) {
@@ -777,7 +778,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         let hostTime = displayTarget
         displayTarget = nil
         guard bounds.width > 0, bounds.height > 0 else { return }
-        var source = workspace.frame(using: engine, at: hostTime)
+        let activeFrameFX = workspace.activeFrameFXViewerFrame()
+        var source = activeFrameFX?.image ?? workspace.frame(using: engine, at: hostTime)
+        let frameFXRevision = activeFrameFX?.revision ?? 0
+        let skipSpatialDenoise = activeFrameFX?.temporalApplied ?? false
         let usesLanczos = !workspace.viewerPlaysContinuously
         // Keep the surface's previous frame while the next asset is still decoding.
         guard source != nil || workspace.previewLoadFailed else { return }
@@ -838,6 +842,7 @@ final class Renderer: NSObject, MTKViewDelegate {
            lastRender.depthRevision == depthRevision,
            lastRender.depthOverlay == activeDepthOverlay,
            lastRender.interactiveDepth == interactiveDepthNow,
+           lastRender.frameFXRevision == frameFXRevision,
            (workspace.grade.textOverlays.isEmpty && !textHoverHost.hasActivePreview && !hasTrackedSmartMask && !hasTrackedDepthMap && !hasTimedRetouch) || lastOverlayTime == time { return }
         controlsChanged = true
         var grade = workspace.grade
@@ -865,10 +870,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             grade.stabilisation.enabled = false
             grade.stabilisationSolution = nil
+            grade.picture.motionBlur = 0
+            grade.picture.temporalNoiseReduction = false
         }
         if workspace.cropEditing {
             grade.stabilisation.enabled = false
             grade.stabilisationSolution = nil
+            grade.picture.motionBlur = 0
+            grade.picture.temporalNoiseReduction = false
         }
         grade.autoAdjustment = workspace.compareMode == "normalized" ? nil : workspace.currentAutoAdjustment
         let exportPreviewOn = workspace.page == .export || workspace.batchExportPreviewActive
@@ -1038,7 +1047,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                             fullResolution: fullResolution,
                             viewing: effectiveViewing, highDynamicRange: compositeIsHDR, headroom: headroom,
                             anchor: anchor, backingScale: backingScale,
-                            referenceCompare: activeReferenceCompare)
+                            referenceCompare: activeReferenceCompare,
+                            frameFXRevision: frameFXRevision)
         lastOverlayTime = time
         lastPan = pixelPan
         if requestedFrame != key {
@@ -1111,7 +1121,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                                       sourceTime: workspace.showingTimelineGap ? .invalid : sourceTime,
                                       depthOverlay: depthOverlay,
                                       interactiveDepth: interactiveDepth,
-                                      sourceIsHDR: workspace.showingTimelineGap ? false : sourceIsHDR)
+                                      sourceIsHDR: workspace.showingTimelineGap ? false : sourceIsHDR,
+                                      skipSpatialNoiseReduction: skipSpatialDenoise)
         let frameCompare = key.referenceCompare
         let version = renderVersion.withLock { $0 }
         let captureHandler: (@Sendable (CGImage?) -> Void)?
@@ -1204,7 +1215,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                         sourceTime: frame.sourceTime,
                         depthOverlay: frame.depthOverlay,
                         interactiveDepth: frame.interactiveDepth,
-                        sourceIsHDR: frame.sourceIsHDR
+                        sourceIsHDR: frame.sourceIsHDR,
+                        skipSpatialNoiseReduction: frame.skipSpatialNoiseReduction
                     )
                 } else {
                     effectiveFrame = frame

@@ -525,6 +525,7 @@ final class Workspace: ObservableObject {
                 quickLookOriginalSelectionChanged()
                 carouselSplitFocusSlide = nil
                 exportSelectionChanged()
+                frameFXPreview.reset(jobs: jobs)
             }
         }
     }
@@ -1274,6 +1275,7 @@ final class Workspace: ObservableObject {
         didSet { teardownBag.track("superResolutionDownloadTask", task: superResolutionDownloadTask) }
     }
     var superResolutionDownloadJobID: UUID? = nil
+    let frameFXPreview = FrameFXPreviewSession()
     /// The one multi-selection. Media, the tray on every tab but Unify, Batch, Copy and Paste Edits, recipes, styles
     /// and workflows all use it; the UI calls it "the selection". A plain click on a tile never changes it.
     @Published var batchSelection: Set<URL> = [] {
@@ -1516,7 +1518,16 @@ final class Workspace: ObservableObject {
         timelineSegments = snappedShotSegments ?? grade.timeline.segments(sourceDuration: sourceDuration)
     }
 
-    @Published var playing = false
+    @Published var playing = false {
+        didSet {
+            if playing {
+                frameFXPreview.exitLoop(workspace: self, redraw: false)
+                frameFXPreview.cancelPausedRender()
+            } else if oldValue != playing {
+                frameFXPreview.schedulePausedPreviewIfNeeded(workspace: self)
+            }
+        }
+    }
 
     private(set) var profileTabRequest: UInt64?
     var profilePreviewRequest: UInt64?
@@ -1624,6 +1635,7 @@ final class Workspace: ObservableObject {
                 shotPictureGradesChanged()
             }
             shotMatchGradeDidChange(from: oldValue, to: grade)
+            frameFXPreview.handleEditChanged(workspace: self)
             if oldValue.retouch != grade.retouch, let selectedRetouchSpot {
                 selectRetouchSpot(selectedRetouchSpot)
             }
@@ -1700,7 +1712,13 @@ final class Workspace: ObservableObject {
     private let playbackPosition = PlaybackPosition()
     var playhead: Double {
         get { playbackPosition.seconds }
-        set { playbackPosition.seconds = newValue }
+        set {
+            let changed = playbackPosition.seconds != newValue
+            playbackPosition.seconds = newValue
+            if changed {
+                frameFXPreview.schedulePausedPreviewIfNeeded(workspace: self)
+            }
+        }
     }
     @Published var sourceSize = CGSize.zero
     @Published var cropEditing = false {
@@ -1778,6 +1796,7 @@ final class Workspace: ObservableObject {
         set {
             if viewportStore.scrubbing != newValue {
                 viewportStore.scrubbing = newValue
+                frameFXPreview.schedulePausedPreviewIfNeeded(workspace: self)
             }
         }
     }
