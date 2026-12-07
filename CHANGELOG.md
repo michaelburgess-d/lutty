@@ -2,13 +2,14 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
-## v1.1.0-rc1 — 2026-12-07
+## v1.1.0 — 2026-12-07
 
 - **Object Tracking & Sticky Object Brush** — Detect individual objects on a frame, bind a style or adjustment layer with one click or a loose Sticky Object brush stroke, and track that object across video shots with correction keyframes and honest Lost spans. <!-- whats-new try:page:looks tutorial:objectTracking -->
 - **On-Device Video Frame Processing** — Add VideoToolbox temporal noise reduction, synthetic motion blur, 2-second loop previews, smooth optical-flow frame-rate conversion, super-resolution upscaling, and calibrated render-time estimates in Styles, Export, and Batch. <!-- whats-new try:page:export tutorial:frame-fx -->
 - **Find Similar Media** — Right-click any photo or clip (or press ⇧⌘F) to rank visually similar shots in your library on-device with Vision feature prints and jump straight to the closest match. <!-- whats-new try:page:media -->
 - **Timed Video Spot Removal & Cleaner Dust Detection** — Confine spot heals to chosen video time ranges that stay aligned through stabilisation, and let Find Dust automatically skip already-retouched specks. <!-- whats-new try:page:picture -->
 - **Shared Enhance Plan Lines & Audio Loudness Mirror** — Preview every step Enhance will apply consistently across the popover and CLI, with Audio Loudness reflecting when Enhance enabled it. <!-- whats-new try:page:audio -->
+- **Post-Merge UI/UX Unification, Theme & Accessibility Polish** — Replaced hidden horizontal scrolling, raw native pickers, and overflowing button rows with unified Lutty controls and wrapping layouts, eliminated all 72 hard theme-literal violations, added section resets and disabled-action explanations, and completed en-GB copy and VoiceOver/tooltip coverage across every tab.
 
 ## v1.0.0-rc3 — 2026-12-07
 
