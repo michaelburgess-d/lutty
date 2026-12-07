@@ -471,13 +471,13 @@ def updates_cli(cli, root):
 
     listing = cli.call("updates", "list", without_workspace=True)
     releases = listing["releases"]
-    assert releases and any(r["version"] == "v1.2.0" for r in releases) and any(r["version"] == "v1.1.0" for r in releases), releases
+    assert releases and any(r["version"] == "v1.3.0" for r in releases) and any(r["version"] == "v1.2.0" for r in releases) and any(r["version"] == "v1.1.0" for r in releases), releases
 
     latest = cli.call("updates", "show", "latest", without_workspace=True)
-    assert latest["version"] == "v1.2.0" and not latest["isUnreleased"], latest
-    assert len(latest["changes"]) == next(r["changeCount"] for r in releases if r["version"] == "v1.2.0")
+    assert latest["version"] == "v1.3.0" and not latest["isUnreleased"], latest
+    assert len(latest["changes"]) == next(r["changeCount"] for r in releases if r["version"] == "v1.3.0")
 
-    explicit = cli.call("updates", "show", "1.2.0", without_workspace=True)
+    explicit = cli.call("updates", "show", "1.3.0", without_workspace=True)
     assert explicit == latest
 
     cli.call("updates", "show", "v99.0.0", without_workspace=True, expected=("E_USAGE", 2))
