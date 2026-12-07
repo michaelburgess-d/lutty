@@ -169,6 +169,8 @@ enum WorkspaceInteraction {
     case maskClick(SmartMaskPrompt, Bool, LayerRef?)
     case maskObjects(time: Double?, minConfidence: Double)
     case maskObjectSelect(index: Int, time: Double?, layer: LayerRef?)
+    /// Plan 15 Stage 2: headless Sticky Object brush stroke (`points` and optional `erasePoints` in top-left normalized `[0, 1]^2`).
+    case maskSticky(points: [StyleMaskPoint], erasePoints: [StyleMaskPoint], time: Double?, layer: LayerRef?)
     case maskOverlay(MaskOverlayMode)
     case resetEdits
     /// Opens, closes, or toggles the Edit History status-bar tray (`ui action history`, matching `.showHistory`).
@@ -837,6 +839,16 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             nav.previewLook = nil
             try await edits.selectMaskObject(
                 index: index,
+                time: time,
+                layer: layer,
+                playhead: state.transport.time,
+                in: state
+            )
+        case .maskSticky(let points, let erasePoints, let time, let layer):
+            nav.previewLook = nil
+            try await edits.stickyMaskObject(
+                points: points,
+                erasePoints: erasePoints,
                 time: time,
                 layer: layer,
                 playhead: state.transport.time,
@@ -1910,6 +1922,44 @@ extension AdditionalCommands {
                 layerRef = nil
             }
             return .maskObjectSelect(index: index, time: time, layer: layerRef)
+        case "mask-sticky":
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rawPoints = object["points"] else {
+                throw CLIError.usage("Mask sticky needs {\"points\":[[x,y],...]} in top-left normalized 0...1 coordinates with optional \"erasePoints\", \"layer\", and \"time\".")
+            }
+            let points = try parseStickyPoints(rawPoints, field: "points", allowEmpty: false)
+            let erasePoints: [StyleMaskPoint]
+            if let rawErase = object["erasePoints"], !(rawErase is NSNull) {
+                erasePoints = try parseStickyPoints(rawErase, field: "erasePoints", allowEmpty: true)
+            } else {
+                erasePoints = []
+            }
+            guard points.count + erasePoints.count <= ObjectKeyframe.maximumStickyStrokePoints else {
+                throw CLIError.usage("Mask sticky accepts at most \(ObjectKeyframe.maximumStickyStrokePoints) total points across points and erasePoints.")
+            }
+            let time: Double?
+            if let rawTime = object["time"], !(rawTime is NSNull) {
+                guard let num = rawTime as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else {
+                    throw CLIError.usage("Mask sticky time must be a number in seconds.")
+                }
+                time = try command.number(String(num.doubleValue), in: 0...86_400, label: "time")
+            } else {
+                time = nil
+            }
+            let layerRef: WorkspaceInteraction.LayerRef?
+            if let rawLayer = object["layer"], !(rawLayer is NSNull) {
+                if let number = rawLayer as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                   let layerIndex = Int(exactly: number.doubleValue), layerIndex >= 0 {
+                    layerRef = .index(layerIndex)
+                } else if let text = rawLayer as? String, let uuid = UUID(uuidString: text) {
+                    layerRef = .id(uuid)
+                } else {
+                    throw CLIError.usage("Mask sticky layer must be a zero-based index or layer UUID.")
+                }
+            } else {
+                layerRef = nil
+            }
+            return .maskSticky(points: points, erasePoints: erasePoints, time: time, layer: layerRef)
         case "mask-overlay":
             let modeRaw: String?
             if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -2341,6 +2391,34 @@ extension AdditionalCommands {
         } catch {
             throw CLIError.usage(error.localizedDescription)
         }
+    }
+
+    private static func parseStickyPoints(_ raw: Any, field: String, allowEmpty: Bool) throws -> [StyleMaskPoint] {
+        guard let array = raw as? [Any] else {
+            throw CLIError.usage("Mask sticky \(field) must be a JSON array of [x, y] normalized 0...1 points.")
+        }
+        if !allowEmpty && array.isEmpty {
+            throw CLIError.usage("Mask sticky \(field) must contain at least one [x, y] point.")
+        }
+        guard array.count <= ObjectKeyframe.maximumStickyStrokePoints else {
+            throw CLIError.usage("Mask sticky \(field) exceeds the \(ObjectKeyframe.maximumStickyStrokePoints)-point limit.")
+        }
+        var result: [StyleMaskPoint] = []
+        result.reserveCapacity(array.count)
+        for item in array {
+            guard let pair = item as? [Any], pair.count == 2,
+                  let xNum = pair[0] as? NSNumber, CFGetTypeID(xNum) != CFBooleanGetTypeID(),
+                  let yNum = pair[1] as? NSNumber, CFGetTypeID(yNum) != CFBooleanGetTypeID() else {
+                throw CLIError.usage("Each entry in mask sticky \(field) must be a [x, y] numeric pair.")
+            }
+            let x = xNum.doubleValue
+            let y = yNum.doubleValue
+            guard x.isFinite, y.isFinite, (0.0...1.0).contains(x), (0.0...1.0).contains(y) else {
+                throw CLIError.usage("Mask sticky \(field) coordinates must be finite numbers in 0...1 (top-left origin).")
+            }
+            result.append(StyleMaskPoint(x: x, y: y))
+        }
+        return result
     }
 
     private static func parseSegmentRef(_ raw: Any?) throws -> WorkspaceInteraction.SegmentRef? {

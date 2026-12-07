@@ -15,6 +15,8 @@ struct StyleBrushSettings: Equatable {
     var hardness = StyleBrushDefaults.factory.hardness
     var feather = StyleBrushDefaults.factory.feather
     var erases = false
+    /// Plan 15 Stage 2: session-only Sticky Object mode (strokes prompt single-object segmentation instead of painting).
+    var stickyObject = false
 
     /// Unified brush Size unit (`diameter / shorter side`), matching Retouch brushes and `Settings › Editing › Brushes`.
     var diameter: Double {
@@ -32,21 +34,24 @@ struct StyleBrushSettings: Equatable {
         radius: Double = StyleBrushDefaults.factory.size / 2,
         hardness: Double = StyleBrushDefaults.factory.hardness,
         feather: Double = StyleBrushDefaults.factory.feather,
-        erases: Bool = false
+        erases: Bool = false,
+        stickyObject: Bool = false
     ) {
         self.enabled = enabled
         self.radius = radius
         self.hardness = hardness
         self.feather = feather
         self.erases = erases
+        self.stickyObject = stickyObject
     }
 
-    init(defaults: StyleBrushDefaults, enabled: Bool = false, erases: Bool = false) {
+    init(defaults: StyleBrushDefaults, enabled: Bool = false, erases: Bool = false, stickyObject: Bool = false) {
         self.enabled = enabled
         self.radius = defaults.size / 2
         self.hardness = defaults.hardness
         self.feather = defaults.feather
         self.erases = erases
+        self.stickyObject = stickyObject
     }
 
     mutating func apply(_ defaults: StyleBrushDefaults) {

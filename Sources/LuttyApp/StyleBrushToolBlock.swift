@@ -91,6 +91,7 @@ struct StyleBrushToolBlock: View {
     var onClearMask: ((UUID) -> Void)? = nil
     var onDuplicateInverted: ((UUID) -> Void)? = nil
     var onOpenBrushSettings: (() -> Void)? = nil
+    var onStickyModeChanged: ((Bool) -> Void)? = nil
 
     @ObservedObject private var settings = LuttySettings.shared
 
@@ -108,6 +109,42 @@ struct StyleBrushToolBlock: View {
                 }
             }
         }
+        .onChange(of: brush.stickyObject) { _, isSticky in
+            onStickyModeChanged?(isSticky)
+        }
+    }
+
+    // MARK: - Brush Mode Header (Paint | Sticky Object)
+
+    private var stickyModeBinding: Binding<Bool> {
+        Binding(
+            get: { brush.stickyObject },
+            set: { isSticky in
+                brush.stickyObject = isSticky
+                if isSticky, !brush.enabled, !paintAvailability.isDisabled {
+                    brush.erases = false
+                    brush.enabled = true
+                }
+            }
+        )
+    }
+
+    private var brushModeSegment: some View {
+        LuttySegments(
+            title: "Brush mode",
+            selection: stickyModeBinding,
+            choices: [.init(false, "Paint"), .init(true, "Sticky Object")],
+            showsTitle: true,
+            detail: { isSticky in
+                isSticky
+                    ? "Sticky Object treats your stroke as 'this object' and snaps the mask to its edges."
+                    : "Paint or erase mask strokes directly on the picture."
+            }
+        )
+        .optionTooltip(
+            "Brush Mode",
+            detail: "Sticky Object treats your stroke as 'this object' and snaps the mask to its edges."
+        )
     }
 
     // MARK: - Idle (.brushMask)
@@ -122,6 +159,9 @@ struct StyleBrushToolBlock: View {
 
     private var idleBrushControls: some View {
         VStack(alignment: .leading, spacing: 6) {
+            brushModeSegment
+                .disabled(paintAvailability.isDisabled)
+
             Button {
                 brush.erases = false
                 brush.enabled = true
@@ -164,11 +204,23 @@ struct StyleBrushToolBlock: View {
 
     private var paintingControls: some View {
         VStack(alignment: .leading, spacing: 7) {
+            brushModeSegment
+
             LuttySegments(
-                title: "Brush mode",
+                title: "Brush action",
                 selection: $brush.erases,
                 choices: [.init(false, "Paint"), .init(true, "Erase")],
-                showsTitle: true
+                showsTitle: true,
+                detail: { erases in
+                    if brush.stickyObject {
+                        return erases
+                            ? "Marks neighbouring objects or background to exclude from the sticky object."
+                            : "Scribble over an object to snap the mask to its edges."
+                    }
+                    return erases
+                        ? "Erases brush strokes from this layer's mask."
+                        : "Paints brush strokes onto this layer's mask."
+                }
             )
 
             LuttyInlineSliderRow(
@@ -215,7 +267,7 @@ struct StyleBrushToolBlock: View {
 
             HStack(spacing: 5) {
                 undoStrokeButton
-                if mode == .brushMask {
+                if mode == .brushMask && !brush.stickyObject {
                     fillButton
                 }
                 clearButton
@@ -223,7 +275,7 @@ struct StyleBrushToolBlock: View {
                 moreMenu
             }
 
-            LuttyRowNote("\(polarityNote) Done, B or Esc stops painting.")
+            LuttyRowNote(brush.stickyObject ? stickyModeNote : "\(polarityNote) Done, B or Esc stops painting.")
         }
     }
 
@@ -373,6 +425,13 @@ struct StyleBrushToolBlock: View {
 
     // MARK: - Helpers
 
+    private var stickyModeNote: String {
+        if brush.erases {
+            return "Erase marks areas to exclude from the object. Esc cancels."
+        }
+        return "Scribble over an object to snap the mask to its edges. Esc cancels."
+    }
+
     private var polarityNote: String {
         // Smart-mask brush strokes composite after `refinement.invert`, so only `.inverseBrush`
         // inverts painting/erasing polarity (StyleLayers.swift:174-247, StyleBrushCanvas.swift:135).
@@ -428,7 +487,10 @@ struct StyleMaskSection: View {
                         onFillMask: onFillMask,
                         onClearMask: onClearMask,
                         onDuplicateInverted: onDuplicateInverted,
-                        onOpenBrushSettings: onOpenBrushSettings
+                        onOpenBrushSettings: onOpenBrushSettings,
+                        onStickyModeChanged: { isSticky in
+                            if !isSticky { smartMasks.cancelPendingSticky() }
+                        }
                     )
                 }
             )
@@ -442,7 +504,10 @@ struct StyleMaskSection: View {
                     onFillMask: onFillMask,
                     onClearMask: onClearMask,
                     onDuplicateInverted: onDuplicateInverted,
-                    onOpenBrushSettings: onOpenBrushSettings
+                    onOpenBrushSettings: onOpenBrushSettings,
+                    onStickyModeChanged: { isSticky in
+                        if !isSticky { smartMasks.cancelPendingSticky() }
+                    }
                 )
             }
         }
@@ -476,7 +541,7 @@ struct StyleMaskSection: View {
             return nil
         case .brush, .inverseBrush:
             var parts = ["Brush"]
-            if brush.enabled { parts.append("painting") }
+            if brush.enabled { parts.append(brush.stickyObject ? "sticky object" : "painting") }
             if layer.mask == .inverseBrush && layer.strokes.isEmpty {
                 parts.append("filled")
             } else if layer.strokes.isEmpty {
@@ -492,7 +557,7 @@ struct StyleMaskSection: View {
             if smartMasks.isCrowdFallback(layer.id) {
                 var parts = ["Person", "all (crowd)"]
                 if config.refinement.invert { parts.append("inverted") }
-                if brush.enabled { parts.append("refining") }
+                if brush.enabled { parts.append(brush.stickyObject ? "sticky object" : "refining") }
                 return parts.joined(separator: " · ")
             }
             if config.kind == .depth {
@@ -501,7 +566,7 @@ struct StyleMaskSection: View {
                 let far = StyleStackEditing.percent(range.far)
                 var parts = ["Depth", "\(near)–\(far)"]
                 if config.refinement.invert { parts.append("inverted") }
-                if brush.enabled { parts.append("refining") }
+                if brush.enabled { parts.append(brush.stickyObject ? "sticky object" : "refining") }
                 return parts.joined(separator: " · ")
             }
             var parts = [config.kind.title]
@@ -509,7 +574,7 @@ struct StyleMaskSection: View {
                 parts.append("\(Int((coverage * 100).rounded()))% of frame")
             }
             if config.refinement.invert { parts.append("inverted") }
-            if brush.enabled { parts.append("refining") }
+            if brush.enabled { parts.append(brush.stickyObject ? "sticky object" : "refining") }
             return parts.joined(separator: " · ")
         }
     }

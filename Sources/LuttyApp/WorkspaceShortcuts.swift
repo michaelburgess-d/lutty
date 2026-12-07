@@ -148,6 +148,7 @@ extension Workspace {
                     return true
                 }
                 if page == .looks, styleBrush.enabled {
+                    if cancelStickyBrushIfActive() { return true }
                     endBrushing()
                     return true
                 }

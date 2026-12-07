@@ -897,10 +897,15 @@ final class Workspace: ObservableObject {
     }
 
     /// Adds the strokes of one brush gesture to the selected layer in a single grade change, so a drag split where
-    /// it leaves the picture is still one Undo and one Automation step.
+    /// it leaves the picture is still one Undo and one Automation step. When Sticky Object mode is active,
+    /// routes completed strokes into the pending sticky-object conversion path instead of appending paint strokes.
     func addStroke(_ strokes: [StyleBrushStroke]) {
-        guard !strokes.isEmpty, brushEditing,
-              let index = grade.styleLayers.firstIndex(where: { $0.id == selectedStyleLayer }) else { return }
+        guard !strokes.isEmpty, brushEditing else { return }
+        if styleBrush.stickyObject {
+            handleStickyBrushStrokes(strokes)
+            return
+        }
+        guard let index = grade.styleLayers.firstIndex(where: { $0.id == selectedStyleLayer }) else { return }
         var layers = grade.styleLayers
         layers[index].strokes.append(contentsOf: strokes)
         grade.styleLayers = layers

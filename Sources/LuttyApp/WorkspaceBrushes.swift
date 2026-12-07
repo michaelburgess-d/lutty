@@ -67,9 +67,10 @@ extension Workspace {
         pictureEditScope = .shot
     }
 
-    /// Stops brush painting cleanly, restoring the user's prior mask overlay mode (`UX-057`).
+    /// Stops brush painting cleanly, cancelling any pending sticky strokes and restoring the user's prior mask overlay mode (`UX-057`).
     func endBrushing() {
         StylesBrushConflictNotice.shared.clear()
+        cancelPendingStickyStrokes(resetToPaint: true)
         let wasBrushing = styleBrush.enabled
         if wasBrushing {
             styleBrush.enabled = false
@@ -78,6 +79,178 @@ extension Workspace {
         if wasBrushing {
             viewerRedraw.send()
         }
+    }
+
+    // MARK: - Sticky Object Brush (Plan 15 Stage 2)
+
+    private static let stickyCommitDebounceNanoseconds: UInt64 = 450_000_000
+
+    /// Pending canvas-space (bottom-left Y) sticky brush strokes for the currently selected layer.
+    var pendingStickyStrokesForActiveLayer: [StyleBrushStroke] {
+        guard styleBrush.stickyObject,
+              let layerID = selectedStyleLayer,
+              smartMaskSession.pendingStickyLayerID == layerID else { return [] }
+        return smartMaskSession.pendingStickyStrokes
+    }
+
+    /// Converts canvas brush strokes (normalized bottom-left Y, matching `BrushStrokeRasterizer`)
+    /// to top-left normalized strokes for `ObjectKeyframe.stickyStrokes`, clamping coordinates and
+    /// enforcing `ObjectKeyframe.maximumStickyStrokes` and `ObjectKeyframe.maximumStickyStrokePoints`.
+    nonisolated static func stickyKeyframeStrokes(fromCanvas strokes: [StyleBrushStroke]) -> [StyleBrushStroke] {
+        guard !strokes.isEmpty else { return [] }
+        var converted: [StyleBrushStroke] = []
+        converted.reserveCapacity(min(strokes.count, ObjectKeyframe.maximumStickyStrokes))
+        for stroke in strokes {
+            let finitePoints: [StyleMaskPoint] = stroke.points.compactMap { point in
+                guard point.x.isFinite, point.y.isFinite else { return nil }
+                let x = min(1.0, max(0.0, point.x))
+                let clampedY = min(1.0, max(0.0, point.y))
+                let flippedY = min(1.0, max(0.0, 1.0 - clampedY))
+                return StyleMaskPoint(x: x, y: flippedY)
+            }
+            guard !finitePoints.isEmpty else { continue }
+            let boundedPoints: [StyleMaskPoint]
+            if finitePoints.count <= ObjectKeyframe.maximumStickyStrokePoints {
+                boundedPoints = finitePoints
+            } else {
+                let limit = ObjectKeyframe.maximumStickyStrokePoints
+                var sampled: [StyleMaskPoint] = []
+                sampled.reserveCapacity(limit)
+                for i in 0..<limit {
+                    let idx = Int((Double(i) * Double(finitePoints.count - 1) / Double(limit - 1)).rounded())
+                    sampled.append(finitePoints[idx])
+                }
+                boundedPoints = sampled
+            }
+            let radius = (stroke.radius.isFinite && stroke.radius > 0) ? stroke.radius : 0.03
+            let hardness = stroke.hardness.isFinite ? min(1.0, max(0.0, stroke.hardness)) : 0.8
+            let feather: Double? = stroke.feather.flatMap { value in
+                value.isFinite ? min(1.0, max(0.0, value)) : nil
+            }
+            converted.append(StyleBrushStroke(
+                points: boundedPoints,
+                radius: radius,
+                hardness: hardness,
+                erases: stroke.erases,
+                feather: feather
+            ))
+        }
+        guard converted.count > ObjectKeyframe.maximumStickyStrokes else { return converted }
+        let positives = converted.filter { !$0.erases }
+        let erases = converted.filter(\.erases)
+        if positives.count >= ObjectKeyframe.maximumStickyStrokes {
+            return Array(positives.suffix(ObjectKeyframe.maximumStickyStrokes))
+        }
+        let remaining = ObjectKeyframe.maximumStickyStrokes - positives.count
+        return positives + Array(erases.suffix(remaining))
+    }
+
+    /// Accumulates completed Sticky Object strokes (paint = positive, erase = negative) without
+    /// appending them to `layer.strokes`, then schedules a debounced conversion to an Object smart mask.
+    func handleStickyBrushStrokes(_ strokes: [StyleBrushStroke]) {
+        guard !strokes.isEmpty,
+              brushEditing,
+              styleBrush.stickyObject,
+              let layerID = selectedStyleLayer else { return }
+        if smartMaskSession.pendingStickyLayerID != layerID {
+            smartMaskSession.pendingStickyStrokes.removeAll()
+            smartMaskSession.pendingStickyLayerID = layerID
+        }
+        if case .failed = smartMaskSession.status[layerID] {
+            smartMaskSession.status[layerID] = nil
+        }
+        smartMaskSession.pendingStickyStrokes.append(contentsOf: strokes)
+        if smartMaskSession.pendingStickyStrokes.count > ObjectKeyframe.maximumStickyStrokes {
+            let positives = smartMaskSession.pendingStickyStrokes.filter { !$0.erases }
+            let erases = smartMaskSession.pendingStickyStrokes.filter(\.erases)
+            if positives.count >= ObjectKeyframe.maximumStickyStrokes {
+                smartMaskSession.pendingStickyStrokes = Array(positives.suffix(ObjectKeyframe.maximumStickyStrokes))
+            } else {
+                let remaining = ObjectKeyframe.maximumStickyStrokes - positives.count
+                smartMaskSession.pendingStickyStrokes = positives + Array(erases.suffix(remaining))
+            }
+        }
+        smartMaskSession.stickyCommitTask?.cancel()
+        smartMaskSession.stickyCommitTask = nil
+        viewerRedraw.send()
+
+        guard smartMaskSession.pendingStickyStrokes.contains(where: { !$0.erases }) else {
+            status = "Brush over the object to include it — Erase strokes exclude neighbouring areas."
+            return
+        }
+
+        let targetAsset = selection
+        let targetLayerID = layerID
+        smartMaskSession.stickyCommitTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: Self.stickyCommitDebounceNanoseconds)
+            } catch {
+                return
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.selection == targetAsset,
+                  self.selectedStyleLayer == targetLayerID,
+                  self.styleBrush.enabled,
+                  self.styleBrush.stickyObject else { return }
+            self.commitPendingStickyStrokes()
+        }
+    }
+
+    /// Pauses the pending sticky commit debounce timer while the user starts another scribble stroke.
+    func pausePendingStickyCommit() {
+        smartMaskSession.stickyCommitTask?.cancel()
+        smartMaskSession.stickyCommitTask = nil
+    }
+
+    /// Commits accumulated pending sticky strokes into a single-object segmentation & undoable edit.
+    func commitPendingStickyStrokes() {
+        smartMaskSession.stickyCommitTask?.cancel()
+        smartMaskSession.stickyCommitTask = nil
+        guard let layerID = smartMaskSession.pendingStickyLayerID,
+              !smartMaskSession.pendingStickyStrokes.isEmpty else { return }
+        let strokes = smartMaskSession.pendingStickyStrokes
+        smartMaskSession.pendingStickyStrokes.removeAll()
+        smartMaskSession.pendingStickyLayerID = nil
+        viewerRedraw.send()
+        applyStickyBrushStrokes(strokes, to: layerID)
+    }
+
+    /// Discards any pending sticky strokes (and any in-flight sticky segmentation request) without modifying the edit.
+    func cancelPendingStickyStrokes(resetToPaint: Bool = true) {
+        smartMaskSession.stickyCommitTask?.cancel()
+        smartMaskSession.stickyCommitTask = nil
+        let hadPending = !smartMaskSession.pendingStickyStrokes.isEmpty || smartMaskSession.pendingStickyLayerID != nil
+        if !smartMaskSession.pendingStickyStrokes.isEmpty {
+            smartMaskSession.pendingStickyStrokes.removeAll()
+        }
+        if smartMaskSession.pendingStickyLayerID != nil {
+            smartMaskSession.pendingStickyLayerID = nil
+        }
+        if smartMaskSession.isStickyRequestPending {
+            smartMaskSession.cancelRequest()
+        }
+        let hadStickyMode = styleBrush.stickyObject
+        if resetToPaint && styleBrush.stickyObject {
+            styleBrush.stickyObject = false
+        }
+        if hadPending || (resetToPaint && hadStickyMode) {
+            viewerRedraw.send()
+        }
+    }
+
+    /// Cancels Sticky Object mode and pending sticky strokes back to Paint mode without modifying the edit.
+    /// Returns `true` when sticky state was active and cancelled.
+    @discardableResult
+    func cancelStickyBrushIfActive() -> Bool {
+        guard styleBrush.stickyObject
+            || !smartMaskSession.pendingStickyStrokes.isEmpty
+            || smartMaskSession.stickyCommitTask != nil
+            || smartMaskSession.isStickyRequestPending else {
+            return false
+        }
+        cancelPendingStickyStrokes(resetToPaint: true)
+        return true
     }
 
     /// Concise title for the pinned target bar at the top of the Styles inspector.
@@ -219,6 +392,7 @@ extension Workspace {
     /// resuming an existing layer keeps the live session brush.
     func beginBrushing(fresh: Bool, erases: Bool = false) {
         StylesBrushConflictNotice.shared.clear()
+        cancelPendingStickyStrokes(resetToPaint: fresh)
         if fresh {
             styleBrush.apply(LuttySettings.shared.brushDefaults)
         }

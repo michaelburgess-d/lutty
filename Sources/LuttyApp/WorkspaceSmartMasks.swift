@@ -110,6 +110,9 @@ final class SmartMaskSession: ObservableObject {
     @Published var hoveredObjectIndex: Int?
     /// Layer currently showing Object picking UI before a box/chip is bound (unbound `.object` configs are invalid).
     @Published var objectPickLayerID: UUID?
+    /// Plan 15 Stage 2: pending canvas-space (bottom-left Y) sticky brush strokes awaiting debounce commit.
+    @Published var pendingStickyStrokes: [StyleBrushStroke] = []
+    @Published var pendingStickyLayerID: UUID?
 
     var lastNonOffOverlay: MaskOverlayMode = .ruby
     var overlayExplicitlySet = false
@@ -126,6 +129,8 @@ final class SmartMaskSession: ObservableObject {
     var depthModelCheckTask: Task<Void, Never>?
     var objectDetectionTask: Task<Void, Never>?
     var objectDetectionRunID: UUID?
+    var stickyCommitTask: Task<Void, Never>?
+    var isStickyRequestPending = false
     var trackingRuns: [UUID: TrackingRun] = [:]
     var lastResolvedTaskKey: SmartMaskTaskKey.Signature?
     var lastAnnouncementTime: ContinuousClock.Instant?
@@ -134,6 +139,7 @@ final class SmartMaskSession: ObservableObject {
     func cancelRequest() {
         task?.cancel()
         task = nil
+        isStickyRequestPending = false
         for id in Array(status.keys) {
             if case .analysing = status[id] {
                 status[id] = nil
@@ -166,6 +172,9 @@ final class SmartMaskSession: ObservableObject {
         clickModelCheckTask = nil
         depthModelCheckTask?.cancel()
         depthModelCheckTask = nil
+        stickyCommitTask?.cancel()
+        stickyCommitTask = nil
+        isStickyRequestPending = false
         cancelAllTracking(finishingJobs: jobs)
         lastResolvedTaskKey = nil
         if !status.isEmpty { status.removeAll() }
@@ -178,6 +187,8 @@ final class SmartMaskSession: ObservableObject {
         if objectDetectionError != nil { objectDetectionError = nil }
         if hoveredObjectIndex != nil { hoveredObjectIndex = nil }
         if objectPickLayerID != nil { objectPickLayerID = nil }
+        if !pendingStickyStrokes.isEmpty { pendingStickyStrokes.removeAll() }
+        if pendingStickyLayerID != nil { pendingStickyLayerID = nil }
         if overlay != .off { overlay = .off }
         overlayExplicitlySet = false
         overlayBeforeBrush = nil
@@ -272,6 +283,8 @@ struct SmartMaskRowContext {
     let objectDetectionIsFresh: () -> Bool
     /// Index into `objects` matching the layer's currently bound `ObjectTrackRef`, if any.
     let boundObjectIndex: (UUID, [DetectedObject]) -> Int?
+    /// Plan 15 Stage 2: cancels pending sticky brush strokes when leaving Sticky Object mode.
+    let cancelPendingSticky: () -> Void
 }
 
 /// Key driving `.task(id:)` background matte resolution for the selected media.
@@ -753,7 +766,8 @@ extension Workspace {
                 self.smartMaskSession.hoveredObjectIndex = index
             },
             objectDetectionIsFresh: { [weak self] in self?.isObjectDetectionFresh ?? false },
-            boundObjectIndex: { [weak self] id, objects in self?.boundObjectIndex(for: id, in: objects) }
+            boundObjectIndex: { [weak self] id, objects in self?.boundObjectIndex(for: id, in: objects) },
+            cancelPendingSticky: { [weak self] in self?.cancelPendingStickyStrokes(resetToPaint: false) }
         )
     }
 
@@ -1494,13 +1508,18 @@ extension Workspace {
             return
         }
         smartMaskSession.status[id] = nil
+        let isStickyRetry = config.kind == .object
+            && config.objectTrack?.keyframes.contains(where: { $0.seed == .stickyStroke }) == true
+            && (current.mask != .smart || current.smartMask != config)
         runSmartMaskResolution(
             layerID: id,
             expectedLayer: current,
             choice: choice,
             config: config,
             asset: asset,
-            label: "Mask \(config.kind.title) on \(current.name)"
+            label: isStickyRetry ? "Stick Brush to Object" : "Mask \(config.kind.title) on \(current.name)",
+            rejectEmptyMatteReason: isStickyRetry ? Self.stickyEmptyMatteMessage : nil,
+            isStickyRequest: isStickyRetry
         )
     }
 
@@ -1600,6 +1619,7 @@ extension Workspace {
 
         switch choice {
         case .whole, .brush:
+            cancelPendingStickyStrokes(resetToPaint: true)
             if smartMaskSession.pending[id] != nil {
                 smartMaskSession.cancelRequest()
             }
@@ -1673,6 +1693,7 @@ extension Workspace {
         case .object:
             // Plan 15 Stage 1: unbound Object configs are invalid per `SmartMaskEditing.validate`, so
             // enter session picking mode and run detection without mutating the layer until a box/chip is clicked.
+            cancelPendingStickyStrokes(resetToPaint: true)
             cancelSmartMaskTracking(id)
             if smartMaskSession.pending[id] != nil {
                 smartMaskSession.cancelRequest()
@@ -1836,6 +1857,7 @@ extension Workspace {
     /// Detaches `layerID` from its bound object mask back to Whole Frame (undoable).
     func clearObject(layerID: UUID) {
         guard let current = displayedStyleLayer(withID: layerID) else { return }
+        cancelPendingStickyStrokes(resetToPaint: true)
         if smartMaskSession.pending[layerID] != nil {
             smartMaskSession.cancelRequest()
         }
@@ -1862,6 +1884,177 @@ extension Workspace {
             }
         }
         viewerRedraw.send()
+    }
+
+    // MARK: - Sticky Object Conversion (Plan 15 Stage 2)
+
+    static let stickyEmptyMatteMessage = "No object found under that stroke — try brushing more of the object or switch to Paint."
+
+    /// Converts canvas-space (bottom-left Y) sticky brush strokes into an Object smart mask through the
+    /// compute-then-commit undo path (`runSmartMaskResolution`). Preserves existing user paint strokes
+    /// on `layer.strokes` as brush-over-matte refinements and leaves the layer unchanged if segmentation is empty.
+    func applyStickyBrushStrokes(_ canvasStrokes: [StyleBrushStroke], to layerID: UUID) {
+        guard let asset = selection,
+              let current = displayedStyleLayer(withID: layerID),
+              current.enabled,
+              current.hasActiveContent else { return }
+
+        let flippedStrokes = Self.stickyKeyframeStrokes(fromCanvas: canvasStrokes)
+        let positiveStrokes = flippedStrokes.filter { !$0.erases }
+        let eraseStrokes = flippedStrokes.filter(\.erases)
+        guard !positiveStrokes.isEmpty,
+              let derived = ObjectDetectionEngine.stickyPrompts(
+                  strokes: positiveStrokes,
+                  eraseStrokes: eraseStrokes
+              ),
+              derived.box.isValid else {
+            let reason = Self.stickyEmptyMatteMessage
+            smartMaskSession.status[layerID] = .failed(reason: reason, tag: .init(layer: current), config: nil)
+            status = reason
+            announceSmartMaskStatus(reason)
+            return
+        }
+
+        clearClickHoverPreview()
+        cancelSmartMaskTracking(layerID)
+        smartMaskSession.objectDetectionError = nil
+        smartMaskSession.dismissedCutBanners[layerID] = nil
+        smartMaskSession.clickDownloadPromptLayerID = nil
+        smartMaskSession.depthDownloadPromptLayerID = nil
+        if depthSession.depthMaskPickLayerID == layerID {
+            endPickingDepthMask()
+        }
+
+        let resolvedSourceTime: Double? = isVideo ? smartMaskSourceTime() : nil
+        let keyframeTime = max(0, resolvedSourceTime ?? 0)
+        // Store top-left flipped strokes as the seed with empty prompts; `SmartMaskResolver.objectPrompts(for:)`
+        // derives SAM/Vision prompts authoritatively from `stickyStrokes`.
+        let keyframe = ObjectKeyframe(
+            sourceTime: keyframeTime,
+            seed: .stickyStroke,
+            prompts: [],
+            stickyStrokes: flippedStrokes,
+            bounds: derived.box
+        )
+
+        let track: ObjectTrackRef
+        if current.mask == .smart,
+           let existing = current.smartMask,
+           existing.kind == .object,
+           var existingTrack = existing.objectTrack {
+            existingTrack.keyframes = Self.upsertingStickyKeyframe(keyframe, into: existingTrack.keyframes)
+            track = existingTrack
+        } else {
+            let label: String
+            if isObjectDetectionFresh,
+               let center = Self.stickyStrokeCenter(in: positiveStrokes) {
+                label = Self.bestStickyObjectLabel(containing: center, in: smartMaskSession.detectedObjects)
+            } else {
+                label = "Object"
+            }
+            track = ObjectTrackRef(
+                trackID: UUID(),
+                name: label,
+                label: label,
+                keyframes: [keyframe],
+                scope: .segment
+            )
+        }
+
+        do {
+            try track.validate()
+        } catch {
+            let reason = error.localizedDescription
+            smartMaskSession.status[layerID] = .failed(reason: reason, tag: .init(layer: current), config: nil)
+            status = reason
+            announceSmartMaskStatus(reason)
+            return
+        }
+
+        let refinement: SmartMaskRefinement = if current.mask == .smart, let existing = current.smartMask {
+            existing.refinement
+        } else {
+            SmartMaskRefinement(invert: current.maskInverted)
+        }
+        let config = SmartMaskConfig(
+            kind: .object,
+            instances: nil,
+            sourceTime: resolvedSourceTime,
+            refinement: refinement,
+            prompts: [],
+            trackedSegments: [],
+            objectTrack: track
+        )
+        runSmartMaskResolution(
+            layerID: layerID,
+            expectedLayer: current,
+            choice: .object,
+            config: config,
+            asset: asset,
+            label: "Stick Brush to Object",
+            rejectEmptyMatteReason: Self.stickyEmptyMatteMessage,
+            isStickyRequest: true
+        )
+    }
+
+    /// Replaces any existing keyframe at the same source time (within spacing tolerance) or inserts `keyframe`
+    /// sorted ascending by `sourceTime`, enforcing `ObjectTrackRef.maximumKeyframes`.
+    nonisolated static func upsertingStickyKeyframe(
+        _ keyframe: ObjectKeyframe,
+        into existing: [ObjectKeyframe]
+    ) -> [ObjectKeyframe] {
+        let tolerance = max(0.005, ObjectTrackRef.minimumKeyframeTimeSpacing * 2)
+        var updated = existing.filter { abs($0.sourceTime - keyframe.sourceTime) > tolerance }
+        updated.append(keyframe)
+        updated.sort { $0.sourceTime < $1.sourceTime }
+        while updated.count > ObjectTrackRef.maximumKeyframes {
+            if let farthestIndex = updated.indices.max(by: {
+                abs(updated[$0].sourceTime - keyframe.sourceTime) < abs(updated[$1].sourceTime - keyframe.sourceTime)
+            }) {
+                updated.remove(at: farthestIndex)
+            } else {
+                break
+            }
+        }
+        return updated
+    }
+
+    /// Midpoint of the positive sticky strokes' bounding box in top-left normalized coordinates.
+    nonisolated static func stickyStrokeCenter(in topLeftPositiveStrokes: [StyleBrushStroke]) -> (x: Double, y: Double)? {
+        var minX = Double.infinity
+        var minY = Double.infinity
+        var maxX = -Double.infinity
+        var maxY = -Double.infinity
+        for stroke in topLeftPositiveStrokes where !stroke.erases {
+            for point in stroke.points where point.x.isFinite && point.y.isFinite {
+                if point.x < minX { minX = point.x }
+                if point.y < minY { minY = point.y }
+                if point.x > maxX { maxX = point.x }
+                if point.y > maxY { maxY = point.y }
+            }
+        }
+        guard minX.isFinite, minY.isFinite, maxX.isFinite, maxY.isFinite else { return nil }
+        return (x: (minX + maxX) * 0.5, y: (minY + maxY) * 0.5)
+    }
+
+    /// Picks the smallest containing detected object's label at `center` (top-left normalized), or `"Object"`.
+    nonisolated static func bestStickyObjectLabel(
+        containing center: (x: Double, y: Double),
+        in detections: [DetectedObject]
+    ) -> String {
+        let matching = detections.filter { object in
+            let box = object.bounds
+            return box.isValid
+                && center.x >= box.minX && center.x <= box.maxX
+                && center.y >= box.minY && center.y <= box.maxY
+        }
+        if let best = matching.min(by: { lhs, rhs in
+            if lhs.bounds.area != rhs.bounds.area { return lhs.bounds.area < rhs.bounds.area }
+            return lhs.confidence > rhs.confidence
+        }) {
+            return best.label
+        }
+        return "Object"
     }
 
     private func preflightSmartMaskModel(
@@ -2262,6 +2455,7 @@ extension Workspace {
                     styleBrush.erases = false
                     styleBrush.enabled = true
                 } else {
+                    cancelPendingStickyStrokes(resetToPaint: true)
                     styleBrush.enabled = false
                 }
                 viewerRedraw.send()
@@ -2298,10 +2492,13 @@ extension Workspace {
         choice: StyleMaskChoice,
         config: SmartMaskConfig,
         asset: URL,
-        label: String
+        label: String,
+        rejectEmptyMatteReason: String? = nil,
+        isStickyRequest: Bool = false
     ) {
         let tag = SmartMaskSession.LayerTag(layer: expectedLayer)
         smartMaskSession.cancelRequest()
+        smartMaskSession.isStickyRequestPending = isStickyRequest
         smartMaskSession.pending[layerID] = .init(choice: choice, kind: config.kind, tag: tag)
         smartMaskSession.status[layerID] = .analysing(kind: config.kind, tag: tag)
 
@@ -2323,6 +2520,7 @@ extension Workspace {
 
             guard let self, !Task.isCancelled else { return }
             self.smartMaskSession.task = nil
+            self.smartMaskSession.isStickyRequestPending = false
             self.smartMaskSession.pending[layerID] = nil
 
             guard self.selection == asset,
@@ -2345,6 +2543,13 @@ extension Workspace {
                 self.announceSmartMaskStatus(reason)
 
             case .success(let matte):
+                if matte.isEmpty, let emptyReason = rejectEmptyMatteReason {
+                    self.smartMaskSession.status[layerID] = .failed(reason: emptyReason, tag: tag, config: config)
+                    self.status = emptyReason
+                    self.announceSmartMaskStatus(emptyReason)
+                    self.viewerRedraw.send()
+                    return
+                }
                 // Runtime matte attaches before commit so the layer renders immediately without an empty frame.
                 self.grade.smartMattes.insert(matte, for: config.identity)
                 if self.grade.depthMap == nil, let map = matte.depthMap {
@@ -2375,7 +2580,12 @@ extension Workspace {
                     self.smartMaskSession.objectPickLayerID = nil
                 }
                 if self.selectedStyleLayer == target {
+                    let wasBrushing = self.styleBrush.enabled
+                    self.styleBrush.stickyObject = false
                     self.styleBrush.enabled = false
+                    if wasBrushing {
+                        self.endBrushOverlayDefault()
+                    }
                 }
                 let resolvedStatus = self.status(for: config, matte: matte, isVideo: video)
                 self.viewerRedraw.send()
