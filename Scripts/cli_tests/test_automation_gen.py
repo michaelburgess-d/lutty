@@ -907,11 +907,11 @@ def preview_and_tutorial(cli, root):
 
     assert [guide["id"] for guide in tutorial("list")["tutorials"]] == [
         "video", "photo", "batch", "workflows", "unify", "cull", "shot-match", "stabilise", "speed",
-        "smart-masks", "depth", "objectTracking"]
+        "smart-masks", "depth", "objectTracking", "frame-fx"]
     fix_part = tutorial("list", "--group", "fix-part")["tutorials"]
     assert [g["id"] for g in fix_part] == ["smart-masks", "depth", "objectTracking"]
     checked = tutorial("check")
-    assert checked["ok"] and checked["checked"] == 12 and checked["problems"] == []
+    assert checked["ok"] and checked["checked"] == 13 and checked["problems"] == []
     guide = tutorial("show", "video")
     assert guide["stepCount"] == 14
     assert [step["action"] for step in guide["steps"]] == [

@@ -2042,6 +2042,32 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "previewFrameEffects",
+      "where": "Sources/LuttyCore/Shortcuts.swift",
+      "cli": [
+        "export preview"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleFrameEffectsPreview",
+      "where": "Sources/LuttyCore/Shortcuts.swift",
+      "cli": [
+        "export frame"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "setReelCover",
       "where": "Sources/LuttyCore/Shortcuts.swift:166",
       "cli": [

@@ -2,6 +2,16 @@
 
 This file tracks the v0.3.0 backlog and its verification. The numbered sections preserve the original requests and acceptance criteria. The execution record identifies measured results and outstanding release checks.
 
+## ws4 NEXT Features Merged on `main` (Plans 90, 13, 50, 15 & 40)
+
+- **Plan 90 · One-Press Enhance (`226cb9f` / `e8166f4`):** Shipped 8 strictly disjoint steps (`tone`, `whiteBalance`, `vibrance`, `clarity`, `level`, `audio`, `audioClean`, `stabilise`) without compositional auto-framing, shared `Enhance.PlanLine` / `Enhance.planLines` across popover and CLI, and Audio Loudness `"Turned on by Enhance"` mirror.
+- **Plan 13 · Spot Removal Remaining Backlog (`a377353`):** Shipped timed video spot ranges aligned through stabilisation (`FrameTransformStack`) and Find Dust filtering that skips already-retouched specks.
+- **Plan 50 · Semantic Search & Style Suggestions (`c7ab754`):** Shipped Stage 1 **Find Similar Media** (`⇧⌘F`, Vision feature prints, Media/Batch/CLI `media similar|search|index`). Stage 2–4 OpenCLIP semantic text search and `SuggestedStylesRow` remain inert behind the owner model-release gate.
+- **Plan 15 · Object Tracking & Sticky Object Brush (`c06abbd`):** Shipped Stages 1–4 (`ObjectDetectionEngine`, `.object` smart mask, viewer detection boxes + Objects strip, `Paint | Sticky Object` brush, `ObjectTracker` `.lmask` + `objects.track` sidecar with cut stops, correction keyframes, Lost spans + timeline hatching/diamonds, `New Layer for Object…`, Automation/Batch `Skip/Map to Subject`, CLI `mask objects|correct|set --kind object`, and `objectTracking` tutorial).
+  - **Open live-GUI / footage checks:** real-footage crowd/traffic tracking quality & identity-switch evaluation; preview-vs-export PSNR on tracked video; Lost-badge / hatching / diamond legibility at 378 pt; VoiceOver on Objects strip & tutorial steps 5–7; Sticky Object debounce / Escape feel; optional SAM smallest-candidate (`>= 90%`) selection & hover matte preview follow-up.
+- **Plan 40 · Video Frame Processing (`e878b0a`):** Shipped Stages 1–5 (`FrameProcessing` capabilities/settings/calibrated estimator, `VTFrameProcessorPipeline` for FRC/Motion Blur/Optical Flow/macOS 26+ Super Resolution & Temporal Noise Filter + shared precomputed flow, `apple-videotoolbox` model catalogue entry, `FrameFXPreviewRenderer` 2 s loop + Live Frame FX + Compare Styles bypass, Styles/Export/Batch UI, CLI `export frame --include-frame-fx` & `export preview`, and `frame-fx` tutorial).
+  - **Open live-GUI / hardware matrix checks:** macOS 14/15 and Intel fallback UI paths (`Standard Scaling`, `Frame Blend`, disabled `Temporal` tooltip, hidden `Motion` section); clean macOS 26 download-required state for `apple-videotoolbox` SR asset; interactive 2-second loop playback & Compare Styles hold feel; optional per-stage High Quality multiplier split for motion blur vs FRC estimates.
+
 ## UI-NEXT Plan 98: Help, Tutorials, Onboarding & What’s New (branch `ui-next-main`)
 
 - **Delivered (verified headlessly; two parallel `xhigh` reviews completed & all 10 Blockers + 14 Majors resolved; visual audit next):**
