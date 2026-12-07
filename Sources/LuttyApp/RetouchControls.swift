@@ -868,22 +868,53 @@ struct RetouchControls: View {
     }
 
     private func timedVideoRangeControls(for operation: RetouchOperation) -> some View {
+        timedVideoRangeControls(
+            start: operation.start,
+            end: operation.end,
+            isTimed: operation.isTimed,
+            startAccessibilityTitle: "Retouch Start Time",
+            endAccessibilityTitle: "Retouch End Time"
+        ) { start, end, coalesce in
+            workspace.setRetouchOperationTimeRange(operation.id, start: start, end: end, coalesce: coalesce)
+        }
+    }
+
+    private func timedVideoRangeControls(for spot: RetouchSpot) -> some View {
+        timedVideoRangeControls(
+            start: spot.start,
+            end: spot.end,
+            isTimed: spot.isTimed,
+            startAccessibilityTitle: "Spot Start Time",
+            endAccessibilityTitle: "Spot End Time"
+        ) { start, end, coalesce in
+            workspace.setRetouchSpotTimeRange(spot.id, start: start, end: end, coalesce: coalesce)
+        }
+    }
+
+    private func timedVideoRangeControls(
+        start currentStart: Double?,
+        end currentEnd: Double?,
+        isTimed: Bool,
+        startAccessibilityTitle: String,
+        endAccessibilityTitle: String,
+        onSet: @escaping (Double?, Double?, Bool) -> Void
+    ) -> some View {
         let dur = max(0.1, workspace.duration)
-        let startVal = operation.start ?? 0
-        let endVal = operation.end ?? dur
+        let startVal = currentStart ?? 0
+        let endVal = currentEnd ?? dur
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 LuttyGroupLabel("Video Range")
-                if operation.isTimed {
+                if isTimed {
                     Button("Full Clip") {
-                        workspace.setRetouchOperationTimeRange(operation.id, start: nil, end: nil, coalesce: false)
+                        onSet(nil, nil, false)
                     }
                     .buttonStyle(LuttyLinkButtonStyle())
                 } else {
                     Button("Use Playhead") {
                         let start = min(max(0, workspace.playhead), max(0, dur - 0.1))
                         let end = min(dur, start + min(3.0, max(0.25, dur - start)))
-                        workspace.setRetouchOperationTimeRange(operation.id, start: start, end: end, coalesce: false)
+                        onSet(start, end, false)
                     }
                     .buttonStyle(LuttyLinkButtonStyle())
                 }
@@ -895,14 +926,14 @@ struct RetouchControls: View {
                     get: { min(startVal, max(0, endVal - 0.05)) },
                     set: { newStart in
                         let clampedEnd = max(newStart + 0.05, endVal)
-                        workspace.setRetouchOperationTimeRange(operation.id, start: newStart, end: operation.end == nil ? nil : clampedEnd)
+                        onSet(newStart, currentEnd == nil ? nil : clampedEnd, true)
                     }
                 ),
                 range: 0...max(0.05, dur - 0.05),
                 step: 0.05,
-                readout: operation.start.map { String(format: "%.2fs", $0) } ?? "0.00s (Start)",
+                readout: currentStart.map { String(format: "%.2fs", $0) } ?? "0.00s (Start)",
                 resetTo: 0,
-                accessibilityTitle: "Retouch Start Time",
+                accessibilityTitle: startAccessibilityTitle,
                 onEditingChanged: { editing in
                     workspace.sliderEditing(editing)
                 }
@@ -914,14 +945,14 @@ struct RetouchControls: View {
                     get: { max(endVal, startVal + 0.05) },
                     set: { newEnd in
                         let clampedStart = min(startVal, max(0, newEnd - 0.05))
-                        workspace.setRetouchOperationTimeRange(operation.id, start: operation.start == nil ? nil : clampedStart, end: newEnd)
+                        onSet(currentStart == nil ? nil : clampedStart, newEnd, true)
                     }
                 ),
                 range: min(dur, 0.05)...dur,
                 step: 0.05,
-                readout: operation.end.map { String(format: "%.2fs", $0) } ?? String(format: "%.2fs (End)", dur),
+                readout: currentEnd.map { String(format: "%.2fs", $0) } ?? String(format: "%.2fs (End)", dur),
                 resetTo: dur,
-                accessibilityTitle: "Retouch End Time",
+                accessibilityTitle: endAccessibilityTitle,
                 onEditingChanged: { editing in
                     workspace.sliderEditing(editing)
                 }
@@ -932,37 +963,58 @@ struct RetouchControls: View {
     private func spotRow(_ spot: RetouchSpot, number: Int, selected: Bool) -> some View {
         let displayed = RetouchBrush.displayedSize(fromStoredRadius: spot.radius, sourceSize: workspace.sourceSize)
             .formatted(.percent.precision(.fractionLength(0...1)))
-        let summary = "\(spot.mode == .heal ? "Heal" : "Clone") · \(displayed)"
-        return HStack(spacing: 6) {
-            Button {
-                let nextID = selected ? nil : spot.id
-                workspace.selectRetouchSpot(nextID)
-                if nextID != nil {
-                    workspace.focusRetouchEditOnCanvas(at: spot.center)
+        let baseSummary = "\(spot.mode == .heal ? "Heal" : "Clone") · \(displayed)"
+        let summary: String
+        if workspace.isVideo && spot.isTimed {
+            let startText = String(format: "%.2fs", spot.start ?? 0)
+            let endText = spot.end.map { String(format: "%.2fs", $0) }
+                ?? (workspace.duration > 0 ? String(format: "%.2fs", workspace.duration) : "End")
+            summary = "\(baseSummary) · \(startText)–\(endText)"
+        } else {
+            summary = baseSummary
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Button {
+                    let nextID = selected ? nil : spot.id
+                    workspace.selectRetouchSpot(nextID)
+                    if nextID != nil {
+                        workspace.focusRetouchEditOnCanvas(at: spot.center)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                            .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
+                        Text("\(number). Spot").font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
+                        Text(summary)
+                            .font(LuttyTheme.secondaryFont.monospacedDigit())
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: 26)
+                    .background { LuttyTheme.optionSurface(selected: selected) }
+                    .contentShape(Rectangle())
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                        .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
-                    Text("\(number). Spot").font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
-                    Text(summary).font(LuttyTheme.secondaryFont.monospacedDigit()).foregroundStyle(LuttyTheme.secondary)
-                    Spacer(minLength: 0)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Spot \(number), \(summary)")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                LuttyIconButton(
+                    title: "Delete Spot \(number)",
+                    systemImage: "trash",
+                    detail: "Removes this retouch spot. ⌘Z brings it back.",
+                    role: .destructive
+                ) {
+                    workspace.deleteRetouchSpot(spot.id)
                 }
-                .padding(.horizontal, 6)
-                .frame(minHeight: 26)
-                .background { LuttyTheme.optionSurface(selected: selected) }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Spot \(number), \(summary)")
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            LuttyIconButton(
-                title: "Delete Spot \(number)",
-                systemImage: "trash",
-                detail: "Removes this retouch spot. ⌘Z brings it back.",
-                role: .destructive
-            ) {
-                workspace.deleteRetouchSpot(spot.id)
+
+            if selected && workspace.isVideo && workspace.duration > 0 {
+                timedVideoRangeControls(for: spot)
+                    .padding(.leading, LuttyTheme.groupIndent)
+                    .padding(.vertical, 2)
             }
         }
     }
