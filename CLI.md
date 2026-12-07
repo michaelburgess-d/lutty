@@ -46,6 +46,7 @@ Success payloads are stable for tests. `media list` includes `items`, `count`, a
 
 | Area | Commands and behavior |
 |---|---|
+| Projects | `--project PATH.luttyproj` plus `project init`, `project info`, `project rename`, `project kind set`, `project tabs list`, `project tabs set`, `project media add`, `project media remove`, `project media relink`, `project media status`, `project consolidate`, `project save-as`, `project spawn`, `project export`, `project import-legacy`, and `project validate` create, inspect, mutate, consolidate, export, migrate, and verify portable `.luttyproj` project packages shared directly with LuttyApp. See [Projects (`.luttyproj`)](#projects-luttyproj). |
 | Workspace | `workspace init/status/defaults/recent/relink` manages independent automation sessions, remembered folders, defaults for newly discovered media, and relinking. |
 | Media | `media open/add/drop/list/filter/select/move/info/versions/poster/places/missing/search/similar/index` opens folders, handles mixed drops, scopes selection, writes embedded still previews or video posters, inspects or confirms version stacks, resolves place names, inspects, relinks, or dismisses missing media, and searches by filename or on-device visual similarity. |
 | Styles | `look import/list/inspect/remove/select/preview/compare/thumbnails/apply` supports built-in looks, 1D and 3D cubes, 3DL, Hald PNG, and the supported XMP, PP3, and darktable fields. Use `style` or the compatible `look` command group. |
@@ -508,6 +509,42 @@ In unbundled developer builds, downloadable entries report `status` (`notInstall
 The user store lives in `~/Library/Application Support/Lutty/Models`, shared with the app under file locks. Set `LUTTY_MODELS_DIR` to use another directory, or `LUTTY_OFFLINE=1` to refuse downloads. Model errors use `E_MODEL_NOT_FOUND`, `E_MODEL_MISSING`, `E_MODEL_CHECKSUM`, `E_MODEL_RUNTIME`, `E_MODEL_NOT_REMOVABLE`, `E_MODEL_IN_USE`, `E_MODEL_OFFLINE`, `E_MODEL_UNSUPPORTED`, `E_MODEL_UNTRUSTED_HOST`, `E_MODEL_UNSAFE_PATH` and `E_DISK_SPACE`.
 
 `analysis status [--feature FEATURE]` reports the shared cache’s row count, payload bytes and byte limit alongside scheduler state (`pauseReason`: `low-power-mode`|`thermal`|`memory-pressure`|`playing`|`user`|`none`, `pausedCount`, `activeCount`, and `pausedByReason`). `analysis resume [JOB_ID] [--all] [--reason low-power-mode|thermal|memory-pressure|playing|user]` and `analysis run-now [JOB_ID] [--all] [--reason low-power-mode|thermal|memory-pressure|playing|user]` override thermal, power, memory, playback or user holds to resume one paused analysis job or all matching paused jobs immediately. `analysis clear [--feature FEATURE]` removes cached records and returns the number removed. All four commands work without a workspace. Use `--feature media.metadata` for capture metadata. The default directory is `~/Library/Caches/Lutty/Analysis`. Set `LUTTY_ANALYSIS_CACHE_DIR` to another directory or to `off`. Storage errors in these commands use `E_ANALYSIS_CACHE`.
+
+## Projects (`.luttyproj`)
+
+Pass `--project PATH.luttyproj` as a global option (mutually exclusive with `--workspace`) to operate directly on a Lutty project package under its own package advisory lock (`POSIXFileLock`). All standard workspace commands (`media`, `look`/`style`, `grade`, `picture`, `audio`, `text`, `timeline`, `unify`, `composite`, `export`, `automation`, `history`) run against the project's isolated `library.sqlite` and sidecars (`unify.json`, `composite.json`, `stream.json`, `export-config.json`), persisting edits back into the package on completion.
+
+```sh
+dist/lutty-cli project init ~/Projects/Autumn.luttyproj --kind edit --name "Autumn" --folder ~/Pictures/Autumn
+dist/lutty-cli --project ~/Projects/Autumn.luttyproj project info
+dist/lutty-cli --project ~/Projects/Autumn.luttyproj project rename "Autumn Trip" --rename-package
+dist/lutty-cli --project ~/Projects/Autumn.luttyproj project kind set reel
+dist/lutty-cli --project ~/Projects/Autumn.luttyproj project tabs list
+dist/lutty-cli --project ~/Projects/Autumn.luttyproj project tabs set --enable workflows
+dist/lutty-cli --project ~/Projects/Autumn.luttyproj project media add ~/Pictures/clip1.mp4
+dist/lutty-cli --project ~/Projects/Autumn.luttyproj project media remove ~/Pictures/clip1.mp4
+dist/lutty-cli --project ~/Projects/Autumn.luttyproj project media relink /old/clip.mp4 /new/clip.mp4
+dist/lutty-cli --project ~/Projects/Autumn.luttyproj project media status
+dist/lutty-cli --project ~/Projects/Autumn.luttyproj project consolidate --include-styles --dry-run
+dist/lutty-cli --project ~/Projects/Autumn.luttyproj project save-as ~/Projects/Autumn-Copy.luttyproj --consolidate
+dist/lutty-cli --project ~/Projects/Autumn.luttyproj project spawn ~/Projects/Autumn-Reel.luttyproj --kind reel --scope picked
+dist/lutty-cli --project ~/Projects/Autumn.luttyproj project export --plan
+dist/lutty-cli project import-legacy ~/Projects/Legacy.luttyproj --folder ~/Pictures/OldShoot --kind edit
+dist/lutty-cli project validate ~/Projects/Autumn.luttyproj
+```
+
+- **Direct commands (no `--project` required):** `project init PATH --kind edit|reel|composite|stream [--name NAME] [--folder DIR] [--include-subfolders] [--media-mode referenced|managed] [--force]`, `project import-legacy DEST [--folder DIR] [--recursive] [--kind edit|reel] [--composite-json PATH] [--unify-folder DIR] [--name NAME] [--legacy-db PATH] [--force]`, and `project validate PATH`.
+- **Project-scoped commands (require `--project PATH.luttyproj`):**
+  - `project info` reports manifest metadata, kind, storage mode, linked folder, media counts, and active tab policy.
+  - `project rename NAME [--rename-package]` updates the display name (and optionally renames the `.luttyproj` directory safely without overwriting an existing package).
+  - `project kind set KIND` (`edit`, `reel`, `composite`, or `stream`) updates the project kind non-destructively while preserving all sidecars and edits.
+  - `project tabs list` and `project tabs set [--enable TAB] [--disable TAB] [--reset]` inspect and override optional helper tabs (respecting per-kind policy rules).
+  - `project media add PATH...`, `project media remove PATH...`, `project media relink OLD NEW`, and `project media status` manage referenced/managed media entries and detect missing paths.
+  - `project consolidate [--include-styles] [--dry-run]` copies referenced media (and optionally LUT/style files) into `<Project>.luttyproj/media/`, remapping paths across `library.sqlite` and sidecars.
+  - `project save-as DEST [--name NAME] [--consolidate] [--include-styles] [--force]` writes an independent project package copy.
+  - `project spawn DEST --kind edit|reel|composite|stream [--name NAME] [--scope selected|picked|all] [--force]` creates a focused child project (such as a Reel or Talk & Composite project) from the active project's scoped media.
+  - `project export [OUTPUT] [--plan] [--destination DIR] [--overwrite]` plans (`--plan`, lock-free) or exports the active project's canonical deliverable (`Photo & Video` files/carousels/sets, `Reel` movie, or `Talk & Composite` movie; returns `E_PROJECT` on `.stream` projects).
+- Project errors return exit `1` with `error.code = "E_PROJECT"`. Settings registry keys also include `interface.reopenLastProject` (default `false`, keeping launch on the opening Project Hub unless opted in).
 
 ## Guided tutorials, updates and generated reference docs
 

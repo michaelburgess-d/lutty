@@ -546,7 +546,7 @@ struct ProjectModelAndExportTests {
 
         let bundledExample = ProjectExportPlan.resolveMediaEdit(
             projectName: "Untitled Photo & Video", packageURL: nil, isScratch: true, config: config,
-            scopedFiles: [ScopedFile(isVideo: true)], currentFileName: "Lavender-Rec709.mp4",
+            scopedFiles: [ProjectExportScopedFile(name: "Lavender-Rec709.mp4", isVideo: true)], currentFileName: "Lavender-Rec709.mp4",
             exportSetName: nil, exportSetOutputCount: 0,
             photoPresetTitle: "Web Crisp 2048", videoPresetTitle: "Instagram Feed (4:5)",
             activePresetTitle: "Instagram Feed (4:5)", isBundledExample: true)

@@ -5,6 +5,7 @@ Screenshots of every Lutty tab, mode, section, popover and menu, taken in the ba
 ```sh
 Scripts/ui-capture/lutty_ui.py tour                       # full tour of /Volumes/Shared/lutty/Lutty.app
 Scripts/ui-capture/lutty_ui.py tour --app dist/Lutty.app --out /path/to/out
+Scripts/ui-capture/lutty_ui.py project-tour --app dist/Lutty.app --out /path/to/out
 ```
 
 The output defaults to `.build/ui-capture/capture/`:
@@ -36,6 +37,8 @@ The tour covers:
   Each edit step logs `ok` or `MISS`, so a UI change that breaks a step shows up straight away.
 
 Run part of the tour with `--passes`, for example `--passes complex`. `--append` adds to an existing `--out`, and `--photo-tabs media,looks` limits the photo pass.
+
+Use `project-tour` to capture the **Project Hub** in right- and left-bias layouts (`hub-right`, `hub-left`) plus all four project kinds and their Export tabs (`project-edit-media`, `project-edit-export`, `project-reel-compose`, `project-reel-export`, `project-composite-compose`, `project-composite-export`, `project-stream`). `launch` and `tour` also accept `--project PATH.luttyproj`, `--project-kind edit|reel|composite|stream`, `--capture-hub`, and `--examples`, and always pass `-ApplePersistenceIgnoreState YES` so repeated hidden launches never inherit stale window restoration state across ASLR addresses.
 
 ## Driving it by hand
 
