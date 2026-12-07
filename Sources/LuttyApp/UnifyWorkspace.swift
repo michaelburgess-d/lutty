@@ -307,6 +307,7 @@ final class UnifyWorkspace: ObservableObject {
     /// This app instance's private draft folder, created with the first draft. Other running instances keep
     /// their own folders, locked for as long as they run.
     private var draftStore: UnifyDraftStore?
+    private lazy var photosSaver = PhotosWorkspace()
     /// The Unify tab's model once it has been created, so quitting can describe its work without creating it.
     private(set) static weak var loaded: UnifyWorkspace?
 
@@ -1699,16 +1700,40 @@ final class UnifyWorkspace: ObservableObject {
                 switch UnifyInterruption.classify(error, cancelRequested: Task.isCancelled, destination: target) {
                 case .cancelled:
                     self.updateExport(id) { $0.state = .cancelled }
-                    self.jobs.finish(job, state: .cancelled)
+                    self.jobs.finish(
+                        job,
+                        state: .cancelled,
+                        attachment: ActivityAttachment(),
+                        actions: ActivityRowActions(onDismiss: { [weak self] in self?.dismissExport(id) })
+                    )
                 case let .failed(message):
                     self.updateExport(id) { $0.state = .failed(message) }
-                    self.jobs.finish(job, state: .failed, detail: message)
+                    self.jobs.finish(
+                        job,
+                        state: .failed,
+                        detail: message,
+                        attachment: ActivityAttachment(),
+                        actions: ActivityRowActions(onDismiss: { [weak self] in self?.dismissExport(id) })
+                    )
                 case let .needsAttention(message, url):
+                    let remainingURL = url.standardizedFileURL
                     self.updateExport(id) {
                         $0.state = .failed(message)
-                        $0.remaining = url.standardizedFileURL
+                        $0.remaining = remainingURL
                     }
-                    self.jobs.finish(job, state: .failed, detail: message, remaining: url)
+                    self.jobs.finish(
+                        job,
+                        state: .failed,
+                        detail: message,
+                        remaining: remainingURL,
+                        attachment: ActivityAttachment(remainingFileURL: remainingURL),
+                        actions: ActivityRowActions(
+                            onShowRemaining: {
+                                NSWorkspace.shared.activateFileViewerSelecting([remainingURL])
+                            },
+                            onDismiss: { [weak self] in self?.dismissExport(id) }
+                        )
+                    )
                 }
                 return
             }
@@ -1716,6 +1741,41 @@ final class UnifyWorkspace: ObservableObject {
             // A movie saved under another name is still a finished export: say where it went and why.
             let summary = Self.summary(outcome.result)
             let saved = outcome.result.url.standardizedFileURL
+            let byteSize: Int64? = outcome.result.fileSize > 0
+                ? outcome.result.fileSize
+                : (try? saved.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+            let canSave = PhotosWorkspace.canSave(saved)
+            let attachment = ActivityAttachment(
+                byteSize: byteSize,
+                resultCount: 1,
+                canSaveToPhotos: canSave
+            )
+            let actions = ActivityRowActions(
+                onReveal: {
+                    if FileManager.default.fileExists(atPath: saved.path) {
+                        NSWorkspace.shared.activateFileViewerSelecting([saved])
+                    }
+                },
+                onShare: {
+                    let shareable = ShareButton.shareableOutputs(finished: true, outputs: [saved])
+                    guard !shareable.isEmpty else { return }
+                    ShareButton.present(urls: shareable)
+                },
+                onSaveToPhotos: canSave ? { [weak self] in
+                    guard let self else { return }
+                    self.photosSaver.save(
+                        saved,
+                        exportID: id,
+                        albumName: LuttySettings.shared.photosDestinationAlbum,
+                        jobs: self.jobs
+                    )
+                } : nil,
+                onCopyPath: {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(saved.path, forType: .string)
+                },
+                onDismiss: { [weak self] in self?.dismissExport(id) }
+            )
             self.updateExport(id) {
                 $0.state = .completed
                 $0.fraction = 1
@@ -1725,11 +1785,14 @@ final class UnifyWorkspace: ObservableObject {
                     $0.notice = outcome.redirected ?? "Saved as \(saved.lastPathComponent)."
                 }
             }
-            if saved != target {
-                self.jobs.finish(job, detail: "Saved as \(saved.lastPathComponent) · \(summary)")
-            } else {
-                self.jobs.finish(job, detail: summary)
-            }
+            let detail = saved != target ? "Saved as \(saved.lastPathComponent) · \(summary)" : summary
+            self.jobs.finish(
+                job,
+                detail: detail,
+                outputURL: saved,
+                attachment: attachment,
+                actions: actions
+            )
         }
     }
 

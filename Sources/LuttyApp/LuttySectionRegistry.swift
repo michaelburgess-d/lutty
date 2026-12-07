@@ -158,11 +158,9 @@ enum LuttySectionRegistry {
         .group("media.library.settings", .page(.media)),
         .section("media.filter", .page(.media)),
         .group("media.search.moreFilters", .page(.media)),
-        .section("media.folder", .page(.media)),
         .section("media.selection", .page(.media)),
         .section("media.info", .page(.media)),
         .group("media.info.technical", .page(.media)),
-        .section("media.moments", .page(.media)),
         .section("media.examples", .page(.media)),
     ]
 
@@ -357,14 +355,11 @@ enum LuttySectionRegistry {
     ]
 
     private static let generation: [LuttySectionEntry] = [
-        .section("generation.task", .page(.generation)),
         .section("generation.source", .page(.generation)),
-        .section("generation.models", .page(.generation)),
-        .section("generation.options", .page(.generation), .drafts),
         .section("generation.prompt", .page(.generation)),
-        .section("generation.references", .page(.generation)),
-        .section("generation.review", .page(.generation)),
-        .section("generation.account", .page(.generation)),
+        .group("generation.references", .page(.generation)),
+        .section("generation.models", .page(.generation)),
+        .group("generation.options", .page(.generation)),
         .section("generation.jobs", .page(.generation)),
     ]
 
@@ -419,9 +414,7 @@ enum LuttySectionRegistry {
             .section("settings.editing.brushes", .settings(.editing)),
             .section("settings.editing.shotMatch", .settings(.editing)),
             .section("settings.editing.myAuto", .settings(.editing)),
-            .section("settings.editing.places", .settings(.editing)),
             .section("settings.editing.export", .settings(.editing)),
-            .section("settings.editing.mediaTools", .settings(.editing)),
             .section("settings.editing.advanced", .settings(.editing)),
             .section("settings.models.storage", .settings(.models)),
             .group("settings.models.storageDetails", .settings(.models)),
@@ -429,6 +422,8 @@ enum LuttySectionRegistry {
             .section("settings.models.downloaded", .settings(.models)),
             .section("settings.models.available", .settings(.models)),
             .section("settings.models.builtIn", .settings(.models)),
+            .section("settings.ai.account", .settings(.ai)),
+            .section("settings.ai.budget", .settings(.ai)),
             .section("settings.ai.search", .settings(.ai)),
             .section("settings.privacy.network", .settings(.privacy)),
             .section("settings.privacy.permissions", .settings(.privacy)),
@@ -487,7 +482,7 @@ enum LuttySectionRegistry {
         switch scope {
         case .page(.media):
             if state.mediaCullActive { return ["media.cull"] }
-            return [state.mediaHasUserFolder ? "media.folder" : "media.library"]
+            return [state.mediaHasUserFolder ? "media.filter" : "media.library"]
         case .page(.looks): return ["styles.library"]
         case .page(.touchUp): return ["picture.retouch"]
         case .page(.picture): return ["picture.crop"]
@@ -514,11 +509,12 @@ enum LuttySectionRegistry {
         case .page(.updates): return ["updates.whatsNew"]
         case .settings(.interface): return ["settings.ui.appearance"]
         case .settings(.models): return ["settings.models.storage"]
+        case .settings(.ai): return ["settings.ai.account"]
         case .settings(.privacy): return ["settings.privacy.network"]
         case .composite:
             return [state.compositeHasSources ? "record.composite.scene" : "record.composite.sources"]
         case .page(.settings),
-             .settings(.shortcuts), .settings(.editing), .settings(.ai):
+             .settings(.shortcuts), .settings(.editing):
             return []
         }
     }

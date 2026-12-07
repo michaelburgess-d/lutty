@@ -6,12 +6,12 @@ import LuttyRecord
 
 /// The Settings inspector's sections. Each holds collapsible subsections (`LuttyDisclosure`).
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case interface = "UI"
-    case editing = "Edit"
-    case models = "Plugins"
-    case ai = "AI"
+    case interface = "Interface"
+    case editing = "Editing"
+    case models = "Models"
+    case ai = "Cloud AI"
     case privacy = "Privacy"
-    case shortcuts = "Keys"
+    case shortcuts = "Shortcuts"
 
     var id: Self { self }
 
@@ -27,7 +27,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Concise single-row switcher label (`IDEAS #6`): `UI | Edit | Plugins | AI | Privacy | Keys`.
+    /// Full, non-clipped 2-row switcher label (`UX-120` / Plan 117):
+    /// `Interface | Editing | Models | Cloud AI | Privacy | Shortcuts`.
     var word: String { rawValue }
 
     /// Full glossary name read aloud by VoiceOver, matched by search/palette, and shown in scope tooltips (`UX-120`).
@@ -36,7 +37,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .interface: "Interface"
         case .editing: "Editing"
         case .models: "On-Device Models"
-        case .ai: "AI Generation"
+        case .ai: "Cloud AI"
         case .privacy: "Privacy"
         case .shortcuts: "Shortcuts"
         }
@@ -44,18 +45,18 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .interface: "Theme, startup, tooltips and layout."
-        case .editing: "Enhance, style previews, brush defaults, Shot Match, Remembered Tweaks, place names, export and media tools."
-        case .models: "On-device models and plugins: downloads, storage, performance and licences."
-        case .ai: "OpenRouter connection, default mode and the models AI Generation offers."
-        case .privacy: "Network services and macOS system permissions, read-only."
+        case .interface: "Theme, startup, tooltips and workspace layout."
+        case .editing: "Enhance, style previews, brush defaults, Shot Match, Remembered Tweaks, export and advanced tools."
+        case .models: "On-device models: downloads, storage, performance and licences."
+        case .ai: "Cloud AI toggle, OpenRouter credentials, spending limits, defaults and model shelves."
+        case .privacy: "Network services, Cloud AI toggle, place names and macOS system permissions."
         case .shortcuts: "Filter, record, import, export and print keyboard shortcuts."
         }
     }
 }
 
 /// Pinned Settings header hoisted above `inspectorScroll` in `WorkspacePane` so the search bar, `Changed only`
-/// toggle, backup/reset menu, and single-row section switcher stay fixed while scrolling long sections (`B-M3`).
+/// toggle, backup/reset menu, and wrapping 2-row section switcher stay fixed while scrolling long sections (`B-M3`).
 struct LuttySettingsPinnedHeader: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
@@ -145,11 +146,11 @@ struct LuttySettingsPinnedHeader: View {
                 )
             }
 
-            // The same words-as-title switcher as a grouped page title, kept on one single horizontal row (`IDEAS #6`).
+            // Full words-as-title switcher wrapping cleanly onto 2 rows without clipping or orphan separators (`UX-120`).
             LuttyWordSwitcher(words: SettingsSection.allCases.map { choice in
                 LuttyWord(choice, title: choice.word, accessibilityTitle: choice.title, detail: choice.detail,
                           identifier: "lutty.settings.section." + choice.identifierKey)
-            }, current: currentSection, fit: .pane, wraps: false, currentValue: "Current section") { next in
+            }, current: currentSection, fit: .pane, wraps: true, currentValue: "Current section") { next in
                 focusBus.clearSearchFilter()
                 workspace.requestedSettingsSection = next
             }
@@ -185,8 +186,8 @@ struct LuttySettingsPinnedHeader: View {
 }
 
 /// Settings, drawn in the inspector beside the shared preview. The pinned search bar, `Changed only` pill, and
-/// single-row section switcher (`UI | Edit | Plugins | AI | Privacy | Keys`) sit above the scroll view in
-/// `WorkspacePane` (`LuttySettingsPinnedHeader`), while this view renders the active section's disclosures.
+/// 2-row section switcher (`Interface | Editing | Models | Cloud AI | Privacy | Shortcuts`) sit above the scroll
+/// view in `WorkspacePane` (`LuttySettingsPinnedHeader`), while this view renders the active section's disclosures.
 struct LuttySettingsPanel: View {
     @Binding var section: SettingsSection
     /// Supplies the model catalogs and saved choices for AI Generation.
@@ -311,30 +312,31 @@ struct LuttySettingsPanel: View {
         // Editing › Shot Match
         "editing.shotMatch.defaultMode",
         "editing.shotMatch.skinAwareWhenFacesFound",
-        // Editing › Place Names
-        "media.placeNames.enabled",
         // Editing › Export & Photos
         "export.photosAlbum",
         "export.copyCaptionAfterExport",
-        // Editing › Media Tools
-        "tools.ffmpegPath",
-        "tools.ffprobePath",
-        // Editing › Advanced
+        // Editing › Advanced (including folded FFmpeg/FFprobe paths)
         "editing.timeline.rippleDelete",
         "editing.crop.guide",
         "timeline.freezeFrame.defaultSeconds",
         "text.title.defaultDurationSeconds",
         "editing.history.maxEntries",
         "editing.history.coalesceMs",
+        "tools.ffmpegPath",
+        "tools.ffprobePath",
         "tools.developerMode",
         // On-Device Models › Storage & Performance
         "cache.analysis.maxMB",
         "models.computeUnits",
         "models.pauseOnLowPowerMode",
         "models.removeOlderVersionsAfterUpdate",
-        // AI Generation
+        // Cloud AI
+        "ai.cloud.enabled",
         "ai.openRouter.credentialSource",
         "ai.generation.defaultMode",
+        "ai.generation.stripReferenceMetadata",
+        // Privacy › Network & Cloud Services
+        "media.placeNames.enabled",
     ]
 
     static func disclosureDetail(_ base: String?, overrides: Int) -> String? {
@@ -364,17 +366,32 @@ struct LuttySettingsPanel: View {
             } else {
                 switch section {
                 case .interface:
-                    SettingsInterfaceSection(layout: layout) { title, count, perform in
-                        requestSectionReset(sectionTitle: title, overriddenCount: count, perform: perform)
-                    }
+                    SettingsInterfaceSection(
+                        layout: layout,
+                        onOpenSection: { targetSection, disclosureID in
+                            section = targetSection
+                            if let disclosureID {
+                                LuttySectionRegistry.open(disclosureID)
+                            }
+                        },
+                        onRequestSectionReset: { title, count, perform in
+                            requestSectionReset(sectionTitle: title, overriddenCount: count, perform: perform)
+                        }
+                    )
                 case .editing:
-                    SettingsEditingSection(placeNames: placeNames) { title, count, perform in
+                    SettingsEditingSection { title, count, perform in
                         requestSectionReset(sectionTitle: title, overriddenCount: count, perform: perform)
                     }
                 case .models:
                     modelsSection
                 case .ai:
-                    SettingsAISection(generation: generation, loadsModels: loadsModels)
+                    SettingsAISection(
+                        generation: generation,
+                        loadsModels: loadsModels,
+                        onRequestSectionReset: { title, count, perform in
+                            requestSectionReset(sectionTitle: title, overriddenCount: count, perform: perform)
+                        }
+                    )
                 case .privacy:
                     privacySection
                 case .shortcuts:
@@ -514,7 +531,7 @@ struct LuttySettingsPanel: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             let count = settings.allOverriddenKeys.count
-            Text("Reset \(count) overridden setting\(count == 1 ? "" : "s") across Interface, Editing, On-Device Models, and AI Generation? "
+            Text("Reset \(count) overridden setting\(count == 1 ? "" : "s") across Interface, Editing, On-Device Models, Cloud AI, and Privacy? "
                  + "Shortcuts and edits to media are kept. This can’t be undone.")
         }
         .alert("Reset All Shortcuts?", isPresented: $model.confirmingResetAllShortcuts) {
@@ -642,7 +659,7 @@ struct LuttySettingsPanel: View {
 
     /// Settings › Privacy (PrivacySettingsView.swift).
     private var privacySection: some View {
-        PrivacySettingsView(generation: generation, models: models) { targetSection, disclosureID in
+        PrivacySettingsView(generation: generation, models: models, placeNames: placeNames) { targetSection, disclosureID in
             section = targetSection
             if let disclosureID {
                 LuttySectionRegistry.open(disclosureID)

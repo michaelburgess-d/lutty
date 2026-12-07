@@ -250,6 +250,7 @@ final class CompositeWorkspace: ObservableObject {
     }
     private var exportJobID: UUID?
     private var exportGeneration: UInt64 = 0
+    private lazy var photosSaver = PhotosWorkspace()
     private var regionDetectionTask: Task<Void, Never>? {
         didSet { teardownBag.track("regionDetection", task: regionDetectionTask) }
     }
@@ -2330,17 +2331,89 @@ final class CompositeWorkspace: ObservableObject {
 
             switch outcome {
             case .success(let result):
+                let outputURL = result.destination.standardizedFileURL
+                let byteSize = (try? outputURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+                let canSave = PhotosWorkspace.canSave(outputURL)
+                let attachment = ActivityAttachment(
+                    byteSize: byteSize,
+                    resultCount: 1,
+                    canSaveToPhotos: canSave
+                )
+                let actions = ActivityRowActions(
+                    onReveal: {
+                        if FileManager.default.fileExists(atPath: outputURL.path) {
+                            NSWorkspace.shared.activateFileViewerSelecting([outputURL])
+                        }
+                    },
+                    onShare: {
+                        let shareable = ShareButton.shareableOutputs(finished: true, outputs: [outputURL])
+                        guard !shareable.isEmpty else { return }
+                        ShareButton.present(urls: shareable)
+                    },
+                    onSaveToPhotos: canSave ? { [weak self] in
+                        guard let self else { return }
+                        self.photosSaver.save(
+                            outputURL,
+                            exportID: jobID,
+                            albumName: LuttySettings.shared.photosDestinationAlbum,
+                            jobs: self.jobs
+                        )
+                    } : nil,
+                    onCopyPath: {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(outputURL.path, forType: .string)
+                    },
+                    onDismiss: { [weak self] in
+                        guard let self else { return }
+                        if self.lastExportURL?.standardizedFileURL == outputURL {
+                            self.dismissLastExportStatus()
+                        }
+                    }
+                )
                 self.exportProgress = 1.0
-                self.lastExportURL = result.destination
-                self.notice = "Exported \(result.destination.lastPathComponent)."
-                self.jobs.finish(jobID, state: .completed, detail: result.destination.lastPathComponent)
+                self.lastExportURL = outputURL
+                self.notice = "Exported \(outputURL.lastPathComponent)."
+                self.jobs.finish(
+                    jobID,
+                    state: .completed,
+                    detail: outputURL.lastPathComponent,
+                    outputURL: outputURL,
+                    attachment: attachment,
+                    actions: actions
+                )
             case .failure(let error):
                 if error is CancellationError {
                     self.notice = "Composite export cancelled."
-                    self.jobs.finish(jobID, state: .cancelled, detail: "Cancelled")
+                    self.jobs.finish(
+                        jobID,
+                        state: .cancelled,
+                        detail: "Cancelled",
+                        attachment: ActivityAttachment(),
+                        actions: ActivityRowActions(onDismiss: { [weak self] in self?.dismissLastExportStatus() })
+                    )
                 } else {
                     self.exportError = error.localizedDescription
-                    self.jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
+                    let retryDestination = destination
+                    let retryPlan = planOverride
+                    let retryTitle = titleOverride
+                    let retryBase = baseDirectoryOverride
+                    self.jobs.finish(
+                        jobID,
+                        state: .failed,
+                        detail: error.localizedDescription,
+                        attachment: ActivityAttachment(canRetry: true),
+                        actions: ActivityRowActions(
+                            onRetry: { [weak self] in
+                                self?.exportVideo(
+                                    to: retryDestination,
+                                    planOverride: retryPlan,
+                                    titleOverride: retryTitle,
+                                    baseDirectoryOverride: retryBase
+                                )
+                            },
+                            onDismiss: { [weak self] in self?.dismissLastExportStatus() }
+                        )
+                    )
                 }
             }
         }

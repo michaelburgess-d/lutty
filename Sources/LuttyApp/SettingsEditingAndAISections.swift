@@ -2,9 +2,8 @@ import LuttyCore
 import SwiftUI
 
 /// Settings › Editing tab (`UX-121`, `UX-122`, `UX-125`, `UX-217`, `UX-255`):
-/// Enhance, Styles, Brushes, Shot Match, Remembered Tweaks, Place Names, Export & Photos, Media Tools, and Advanced.
+/// Enhance, Styles, Brushes, Shot Match, Remembered Tweaks, Export & Photos, and Advanced (with folded Media Tools).
 struct SettingsEditingSection: View {
-    @ObservedObject var placeNames: PlaceNameStore
     let onRequestSectionReset: (_ sectionTitle: String, _ overriddenCount: Int, _ perform: @escaping () -> Void) -> Void
 
     @ObservedObject private var settings = LuttySettings.shared
@@ -21,7 +20,6 @@ struct SettingsEditingSection: View {
     private static let stylesKeys = ["editing.stylePreviewDelay", "editing.styleAuto.method"]
     private static let shotMatchKeys = ["editing.shotMatch.defaultMode", "editing.shotMatch.skinAwareWhenFacesFound"]
     private static let exportKeys = ["export.photosAlbum", "export.copyCaptionAfterExport"]
-    private static let mediaToolsKeys = ["tools.ffmpegPath", "tools.ffprobePath"]
     private static let editingAdvancedKeys = [
         "editing.timeline.rippleDelete",
         "editing.crop.guide",
@@ -29,6 +27,8 @@ struct SettingsEditingSection: View {
         "text.title.defaultDurationSeconds",
         "editing.history.maxEntries",
         "editing.history.coalesceMs",
+        "tools.ffmpegPath",
+        "tools.ffprobePath",
         "tools.developerMode",
     ]
 
@@ -52,7 +52,6 @@ struct SettingsEditingSection: View {
         let brushOverrides = settings.overriddenCount(forKeys: LuttySettings.allBrushDefaultKeys)
         let shotMatchOverrides = settings.overriddenCount(forKeys: Self.shotMatchKeys)
         let exportOverrides = settings.overriddenCount(forKeys: Self.exportKeys)
-        let mediaToolsOverrides = settings.overriddenCount(forKeys: Self.mediaToolsKeys)
         let extraAdvanced = extraEditingAdvancedDescriptors
         let allEditingAdvancedKeys = Self.editingAdvancedKeys + extraAdvanced.map(\.key)
         let editingAdvancedOverrides = settings.overriddenCount(forKeys: allEditingAdvancedKeys)
@@ -63,9 +62,7 @@ struct SettingsEditingSection: View {
         case .levels: "Levels"
         }
         let shotMatchTitle = settings.shotMatchDefaultMode == .graded ? "Reference Grade" : "Source Only"
-        let placesBase = settings.lookUpPlaceNames ? "On" : "Off"
         let exportBase = settings.photosDestinationAlbum ?? "Recents"
-        let mediaToolsBase = (settings.ffmpegPath != nil || settings.ffprobePath != nil) ? "Custom" : "Automatic"
 
         VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
             LuttyDisclosure("Enhance", id: "settings.editing.enhance", systemImage: "wand.and.rays",
@@ -140,16 +137,6 @@ struct SettingsEditingSection: View {
                 PersonalAutoSettings(showsTitle: false)
             }
 
-            LuttyDisclosure("Place Names", id: "settings.editing.places", systemImage: "mappin.and.ellipse",
-                            detail: LuttySettingsPanel.disclosureDetail(placesBase, overrides: settings.isOverridden("media.placeNames.enabled") ? 1 : 0)) {
-                placeNamesSettings
-            }
-            .resetAction(title: "Reset Place Names Setting",
-                         detail: "Turn off place-name lookups without deleting saved place names.",
-                         disabled: !settings.lookUpPlaceNames) {
-                _ = try? settings.reset(key: "media.placeNames.enabled")
-            }
-
             LuttyDisclosure("Export & Photos", id: "settings.editing.export", systemImage: "square.and.arrow.up",
                             detail: LuttySettingsPanel.disclosureDetail(exportBase, overrides: exportOverrides)) {
                 exportAndPhotosSettings
@@ -165,26 +152,12 @@ struct SettingsEditingSection: View {
                 }
             }
 
-            LuttyDisclosure("Media Tools", id: "settings.editing.mediaTools", systemImage: "wrench.and.screwdriver",
-                            detail: LuttySettingsPanel.disclosureDetail(mediaToolsBase, overrides: mediaToolsOverrides)) {
-                VStack(alignment: .leading, spacing: 10) {
-                    FFmpegControls(settings: settings)
-                }
-            }
-            .resetAction(title: "Reset Media Tools",
-                         detail: "Clear custom FFmpeg and FFprobe paths to use Automatic.",
-                         disabled: settings.ffmpegPath == nil && settings.ffprobePath == nil) {
-                onRequestSectionReset("Media Tools", mediaToolsOverrides) {
-                    settings.configureMediaTools(ffmpeg: "", ffprobe: "")
-                }
-            }
-
             LuttyDisclosure("Advanced", id: "settings.editing.advanced", systemImage: "gearshape.2",
                             detail: LuttySettingsPanel.disclosureDetail(editingAdvancedOverrides == 0 ? "Default" : nil, overrides: editingAdvancedOverrides)) {
                 editingAdvancedControls(extraDescriptors: extraAdvanced)
             }
             .resetAction(title: "Reset Advanced Editing Settings",
-                         detail: "Restore default timeline, crop guide, freeze-frame, title duration, history, and developer settings.",
+                         detail: "Restore default timeline, crop guide, freeze-frame, title duration, history, FFmpeg/FFprobe, and developer settings.",
                          disabled: editingAdvancedOverrides == 0) {
                 onRequestSectionReset("Editing Advanced", editingAdvancedOverrides) {
                     _ = try? settings.reset(keys: allEditingAdvancedKeys)
@@ -264,6 +237,10 @@ struct SettingsEditingSection: View {
                 caption: "Labels each major part of the window with the name of the Swift type that draws it, in "
                     + "small faint text at its top-right corner. Labels ignore clicks and never appear in captures."
             )
+            LuttyDivider()
+            VStack(alignment: .leading, spacing: 10) {
+                FFmpegControls(settings: settings)
+            }
             ForEach(extraDescriptors) { descriptor in
                 LuttyRegistrySettingRow(descriptor: descriptor)
             }
@@ -393,44 +370,6 @@ struct SettingsEditingSection: View {
         }
     }
 
-    /// Opt-in reverse geocoding for Media's Place group, Day and Event headers, tile tooltips and search. Off by
-    /// default; nothing is sent while it is off or during a capture.
-    private var placeNamesSettings: some View {
-        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            LuttySettingToggleRow(key: "media.placeNames.enabled",
-                                  isOn: $settings.lookUpPlaceNames,
-                                  tooltipTitle: "Look Up Place Names",
-                                  detail: "Names places for Media’s Place group, Day and Event headers, tooltips and search.")
-                .accessibilityIdentifier("lutty.settings.places.toggle")
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                LuttyRowNote("Sends each file location, rounded to about 100 m, to Apple to get its name.")
-                Spacer(minLength: 4)
-                Button("Show Control") {
-                    workspace.beginPaletteJump(.mediaGroup, page: .media)
-                }
-                .buttonStyle(LuttyLinkButtonStyle())
-            }
-            LuttyRowNote(Self.savedPlaceNamesText(placeNames.savedCount))
-            if placeNames.isResolving {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("Looking up place names…").foregroundStyle(LuttyTheme.secondary)
-                }
-                .font(LuttyTheme.secondaryFont)
-                .accessibilityElement(children: .combine)
-            }
-            LuttyIconButton(title: "Clear Saved Place Names", systemImage: "trash",
-                            detail: placeNames.savedCount == 0 ? "No saved place names to clear."
-                                : "Remove saved place names from the library. Names are looked up again the next "
-                                + "time a folder opens.",
-                            role: .destructive, showsTitle: true) {
-                Task { await placeNames.clearSavedNames() }
-            }
-            .disabled(placeNames.savedCount == 0)
-            .accessibilityIdentifier("lutty.settings.places.clear")
-        }
-    }
-
     private enum PhotosAlbumPreset: String, CaseIterable, Identifiable {
         case none, luttyExports, custom
 
@@ -534,65 +473,296 @@ struct SettingsEditingSection: View {
         }
         return result
     }
-
-    private static func savedPlaceNamesText(_ count: Int) -> String {
-        switch count {
-        case 0: "No saved place names."
-        case 1: "1 saved place name."
-        default: "\(count) saved place names."
-        }
-    }
 }
 
-// MARK: - AI Generation (`UX-120`, `UX-121`)
+// MARK: - Cloud AI (`UX-120`, `UX-121`, Plan 117)
 
-/// Settings › AI Generation tab: OpenRouter connection, default mode, and remote model shelves.
+/// Settings › Cloud AI tab: single source of truth for Cloud AI opt-in, OpenRouter credentials,
+/// local spending limits & remote usage, defaults, and remote model shelves.
 struct SettingsAISection: View {
     @ObservedObject var generation: GenerationWorkspace
     var loadsModels: Bool = true
+    let onRequestSectionReset: (_ sectionTitle: String, _ overriddenCount: Int, _ perform: @escaping () -> Void) -> Void
 
     @ObservedObject private var settings = LuttySettings.shared
-    @EnvironmentObject private var workspace: Workspace
     @StateObject private var modelSearch = ValueBox("")
+    @StateObject private var uiState = UIState()
 
-    private var openRouterStatusSummary: (connected: Bool, sourceLabel: String) {
+    private enum ActiveSheet: String, Identifiable {
+        case key, budget
+        var id: Self { self }
+    }
+
+    @MainActor
+    private final class UIState: ObservableObject {
+        @Published var activeSheet: ActiveSheet?
+        @Published var checkingBalance = false
+        @Published var disconnecting = false
+    }
+
+    private static let defaultsKeys = [
+        "ai.generation.defaultMode",
+        "ai.generation.stripReferenceMetadata",
+    ]
+
+    private var openRouterStatus: (connected: Bool, badgeText: String) {
         switch generation.credentialSource {
-        case .keychain: (true, "Keychain")
-        case .gopass: (true, "gopass")
+        case .keychain:
+            return (true, "Connected · Keychain")
+        case .gopass:
+            return (true, "Connected · gopass")
         case .disconnected:
-            generation.hasCredential ? (true, "Keychain") : (false, "Disconnected")
+            return generation.hasCredential
+                ? (true, "Connected · Keychain")
+                : (false, "Disconnected")
         }
     }
 
+    private var accountSummaryDetail: String {
+        if !settings.cloudAIEnabled { return "Off" }
+        return openRouterStatus.badgeText
+    }
+
+    private var budgetSummaryDetail: String {
+        if let periodCap = generation.budget.periodUSD {
+            return "\(generationMoney(generation.periodSpendUSD)) / \(generationMoney(periodCap))"
+        }
+        if let perJob = generation.budget.perJobUSD {
+            return "Cap \(generationMoney(perJob))/job"
+        }
+        if generation.periodSpendUSD > 0 {
+            return "\(generationMoney(generation.periodSpendUSD)) spent"
+        }
+        return "No limits"
+    }
+
     var body: some View {
-        let status = openRouterStatusSummary
-        let aiOverrides = settings.overriddenCount(forKeys: ["ai.generation.defaultMode"])
+        let status = openRouterStatus
+        let accountOverrides = settings.overriddenCount(forKeys: ["ai.cloud.enabled"])
+        let defaultsOverrides = settings.overriddenCount(forKeys: Self.defaultsKeys)
 
         VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
-            LuttyDisclosure("Connection & Defaults", id: "settings.ai.search", systemImage: "slider.horizontal.3",
-                            detail: LuttySettingsPanel.disclosureDetail(modelSearch.value.isEmpty ? nil : modelSearch.value, overrides: aiOverrides)) {
-                VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
-                    LuttySettingLinkRow(
-                        key: "ai.openRouter.credentialSource",
-                        title: "OpenRouter API Key",
-                        valueText: status.connected ? "Connected (\(status.sourceLabel))" : "Disconnected",
-                        scope: "App",
-                        caption: "Manage your OpenRouter key or disconnect in AI Generation › Account.",
-                        allowReset: false,
-                        onShowControl: { workspace.openInspectorSection("generation.account") }
-                    )
-                    .accessibilityIdentifier("lutty.settings.ai.openRouterStatus")
-                    LuttySettingPickerRow(
-                        key: "ai.generation.defaultMode",
-                        selection: $settings.generationDefaultMode,
-                        choices: [.init(.image, "Image"), .init(.video, "Video")],
-                        title: "Default mode"
-                    )
-                    LuttyDivider()
-                    GenerationModelSettingsControls(generation: generation, search: $modelSearch.value)
+            LuttyDisclosure(
+                "Cloud Access & Account",
+                id: "settings.ai.account",
+                systemImage: "cloud",
+                detail: LuttySettingsPanel.disclosureDetail(accountSummaryDetail, overrides: accountOverrides)
+            ) {
+                cloudAccessAndAccountControls(status: status)
+            }
+
+            LuttyDisclosure(
+                "Spending Limits & Usage",
+                id: "settings.ai.budget",
+                systemImage: "chart.bar",
+                detail: budgetSummaryDetail
+            ) {
+                spendingLimitsAndUsageControls
+            }
+
+            LuttyDisclosure(
+                "Defaults & Model Search",
+                id: "settings.ai.search",
+                systemImage: "slider.horizontal.3",
+                detail: LuttySettingsPanel.disclosureDetail(modelSearch.value.isEmpty ? nil : modelSearch.value, overrides: defaultsOverrides)
+            ) {
+                defaultsAndSearchControls
+            }
+            .resetAction(
+                title: "Reset Cloud AI Defaults",
+                detail: "Restore Image as the default mode and turn on reference metadata stripping.",
+                disabled: defaultsOverrides == 0
+            ) {
+                onRequestSectionReset("Cloud AI Defaults", defaultsOverrides) {
+                    _ = try? settings.reset(keys: Self.defaultsKeys)
                 }
             }
-            GenerationModelSettingsGroups(generation: generation, search: modelSearch.value, loadsModels: loadsModels)
+
+            if settings.cloudAIEnabled {
+                GenerationModelSettingsGroups(generation: generation, search: modelSearch.value, loadsModels: loadsModels)
+            } else {
+                // section-inventory: header. Calm zero-network note shown while Cloud AI is turned off.
+                LuttyRowNote("Enable Cloud AI above to browse OpenRouter models.")
+                    .accessibilityIdentifier("lutty.settings.ai.modelsDisabledNote")
+            }
+        }
+        .task {
+            if loadsModels {
+                await generation.open()
+            }
+        }
+        .sheet(item: $uiState.activeSheet) { active in
+            switch active {
+            case .key: GenerationKeySheet(model: generation)
+            case .budget: GenerationBudgetSheet(model: generation)
+            }
+        }
+    }
+
+    private func cloudAccessAndAccountControls(status: (connected: Bool, badgeText: String)) -> some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            LuttySettingToggleRow(
+                key: "ai.cloud.enabled",
+                isOn: $settings.cloudAIEnabled,
+                title: "Enable Cloud AI (OpenRouter)",
+                caption: "Paid third-party API. While off, Lutty makes zero requests to openrouter.ai."
+            )
+            .accessibilityIdentifier("lutty.settings.ai.cloudEnabled")
+
+            LuttyDivider()
+
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text("OpenRouter credentials")
+                        .font(LuttyTheme.bodyFont)
+                        .foregroundStyle(LuttyTheme.primary)
+                    Spacer(minLength: 4)
+                    LuttyStatusPill(
+                        status.badgeText,
+                        tint: status.connected ? LuttyTheme.success : LuttyTheme.secondary,
+                        style: .badge
+                    )
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("OpenRouter credentials, \(status.badgeText)")
+                .accessibilityIdentifier("lutty.settings.ai.openRouterStatus")
+
+                LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+                    LuttyIconButton(
+                        title: status.connected ? "Change Key…" : "Connect Key…",
+                        systemImage: "key",
+                        detail: status.connected
+                            ? "Replace your saved OpenRouter API key or switch between Keychain and gopass."
+                            : "Save an OpenRouter API key in macOS Keychain or connect through gopass.",
+                        prominent: !status.connected,
+                        showsTitle: true
+                    ) {
+                        uiState.activeSheet = .key
+                    }
+                    .accessibilityIdentifier("lutty.settings.ai.manageKey")
+
+                    if status.connected {
+                        LuttyIconButton(
+                            title: uiState.checkingBalance ? "Checking…" : "Check Balance",
+                            systemImage: "gauge.medium",
+                            detail: settings.cloudAIEnabled
+                                ? "Fetch the current remote spending cap and remaining credit for this OpenRouter API key."
+                                : "Enable Cloud AI above to check your OpenRouter balance.",
+                            showsTitle: true
+                        ) {
+                            Task {
+                                uiState.checkingBalance = true
+                                await generation.refreshKeyUsage()
+                                uiState.checkingBalance = false
+                            }
+                        }
+                        .disabled(!settings.cloudAIEnabled || !generation.hasCredential || uiState.checkingBalance)
+                        .accessibilityIdentifier("lutty.settings.ai.checkBalance")
+
+                        LuttyIconButton(
+                            title: uiState.disconnecting ? "Disconnecting…" : "Disconnect",
+                            systemImage: "xmark.circle",
+                            detail: generation.credentialSource == .gopass
+                                ? "Stop using gopass for OpenRouter requests."
+                                : "Remove the saved OpenRouter API key from macOS Keychain.",
+                            role: .destructive,
+                            showsTitle: true
+                        ) {
+                            Task {
+                                uiState.disconnecting = true
+                                _ = await generation.updateKey(nil)
+                                uiState.disconnecting = false
+                            }
+                        }
+                        .disabled(uiState.disconnecting)
+                        .accessibilityIdentifier("lutty.settings.ai.disconnect")
+                    }
+                }
+            }
+            .paletteSettingTarget("ai.openRouter.credentialSource")
+
+            if let message = generation.message {
+                LuttyBanner(
+                    severity: .info,
+                    message: message,
+                    dismissAction: { generation.message = nil }
+                )
+                .accessibilityIdentifier("lutty.settings.ai.message")
+            }
+        }
+    }
+
+    private var spendingLimitsAndUsageControls: some View {
+        let days = generation.budget.periodDays
+        let dayWord = days == 1 ? "day" : "days"
+        let periodCap = generation.budget.periodUSD
+        let spentText: String = if let periodCap {
+            "\(generationMoney(generation.periodSpendUSD)) spent of \(generationMoney(periodCap)) in last \(days) \(dayWord)"
+        } else {
+            "\(generationMoney(generation.periodSpendUSD)) spent in last \(days) \(dayWord)"
+        }
+        let spendFraction: Double? = periodCap.flatMap { cap in
+            let capDouble = NSDecimalNumber(decimal: cap).doubleValue
+            guard capDouble > 0 else { return nil }
+            let spentDouble = NSDecimalNumber(decimal: generation.periodSpendUSD).doubleValue
+            return min(1.0, max(0.0, spentDouble / capDouble))
+        }
+
+        return VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(spentText)
+                    .font(LuttyTheme.secondaryFont.weight(.medium).monospacedDigit())
+                    .foregroundStyle(LuttyTheme.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("lutty.settings.ai.periodSpend")
+                if let spendFraction {
+                    ProgressView(value: spendFraction)
+                        .tint(spendFraction >= 0.9 ? LuttyTheme.warning : LuttyTheme.accent)
+                        .accessibilityLabel("Rolling-period Cloud AI spend")
+                        .accessibilityValue("\(Int((spendFraction * 100).rounded())) percent")
+                }
+            }
+
+            VStack(spacing: 0) {
+                LuttyValueRow("Per-job cap", value: generation.budget.perJobUSD.map(generationMoney) ?? "None set")
+                LuttyValueRow("Rolling period cap", value: periodCap.map { "\(generationMoney($0)) / \(days) \(dayWord)" } ?? "None set")
+                if let usage = generation.keyUsage {
+                    LuttyValueRow("OpenRouter key cap", value: usage.limitUSD.map(generationMoney) ?? "None set")
+                    if let remaining = usage.remainingUSD {
+                        LuttyValueRow("OpenRouter remaining", value: generationMoney(remaining))
+                    }
+                }
+            }
+
+            LuttyIconButton(
+                title: "Edit Limits…",
+                systemImage: "slider.horizontal.3",
+                detail: "Configure local per-job and rolling-period spending caps for Cloud AI on this Mac.",
+                showsTitle: true
+            ) {
+                uiState.activeSheet = .budget
+            }
+            .accessibilityIdentifier("lutty.settings.ai.editLimits")
+        }
+    }
+
+    private var defaultsAndSearchControls: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            LuttySettingPickerRow(
+                key: "ai.generation.defaultMode",
+                selection: $settings.generationDefaultMode,
+                choices: [.init(.image, "Image"), .init(.video, "Video")],
+                title: "Default Cloud AI mode"
+            )
+            LuttySettingToggleRow(
+                key: "ai.generation.stripReferenceMetadata",
+                isOn: $settings.stripGenerationReferenceMetadata,
+                title: "Strip metadata from uploaded references",
+                caption: "Removes EXIF, GPS, and camera metadata from reference images before uploading to OpenRouter."
+            )
+            .accessibilityIdentifier("lutty.settings.ai.stripReferenceMetadata")
+            LuttyDivider()
+            GenerationModelSettingsControls(generation: generation, search: $modelSearch.value)
         }
     }
 }

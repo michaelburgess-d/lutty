@@ -562,7 +562,7 @@ class Tour:
             (r"\|Segment Speed\|lutty\.tray", "tray-segment-speed", "timeline Segment Speed"),
             (r"\|Open Audio\|", "tray-audio-popover", "timeline Audio"),
             (r"\|lutty\.status\.history\|", "status-history", "status bar History"),
-            (r"\|lutty\.status\.jobs\|", "status-jobs", "status bar Background Jobs"),
+            (r"\|lutty\.status\.jobs\|", "status-jobs", "status bar Activity"),
         ]:
             self.popover(pat, name, note)
         # selector sizes

@@ -1101,7 +1101,7 @@ extension Workspace {
         case .modelsSettings:
             ("On-Device Models Settings", ["on-device models", "models settings", "models"])
         case .generationSettings:
-            ("AI Generation Settings", ["ai generation", "ai settings"])
+            ("Cloud AI Settings", ["cloud ai", "ai generation", "ai settings", "openrouter"])
         case .privacySettings:
             ("Privacy Settings", ["privacy", "permissions", "network", "camera", "microphone", "screen recording", "photos"])
         case .exposure:

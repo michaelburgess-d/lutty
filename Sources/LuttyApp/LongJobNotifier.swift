@@ -106,7 +106,7 @@ final class LongJobNotifier {
     private var notificationsUnavailable = false
     private var notificationDelegate: NotificationDelegate?
 
-    /// Optional callback invoked when the user clicks the notification or its `Show Jobs` action.
+    /// Optional callback invoked when the user clicks the notification or its `Show Activity` action.
     /// Defaults to posting `BackgroundJobs.showJobsRequestedNotification`.
     var onShowJobs: (@Sendable @MainActor () -> Void)?
 
@@ -228,12 +228,12 @@ final class LongJobNotifier {
         let center = UNUserNotificationCenter.current()
         let showInFinder = UNNotificationAction(
             identifier: Self.showInFinderActionID,
-            title: "Show in Finder",
+            title: "Reveal in Finder",
             options: [.foreground]
         )
         let showJobs = UNNotificationAction(
             identifier: Self.showJobsActionID,
-            title: "Show Jobs",
+            title: "Show Activity",
             options: [.foreground]
         )
         let withOutput = UNNotificationCategory(
@@ -364,6 +364,12 @@ final class LongJobNotifier {
                 return NotificationPayload(
                     title: "Analysis Finished",
                     body: "Finished \(completed.count) analysis jobs",
+                    outputURL: outputURL
+                )
+            case .generation:
+                return NotificationPayload(
+                    title: "Cloud AI Finished",
+                    body: "Finished \(completed.count) Cloud AI jobs",
                     outputURL: outputURL
                 )
             default:

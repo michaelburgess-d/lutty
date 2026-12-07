@@ -34,11 +34,11 @@ enum LuttySettingControlMap {
         case "text.title.defaultDurationSeconds":
             return ControlHome(tabName: "Text", destination: .textLayers, sectionID: nil, scope: "App")
         case "media.placeNames.enabled":
-            return ControlHome(tabName: "Media", destination: .mediaGroup, sectionID: nil, scope: "App")
-        case "ai.openRouter.credentialSource":
-            return ControlHome(tabName: "AI Generation", destination: nil, sectionID: "generation.account", scope: "App")
-        case "ai.generation.defaultMode":
-            return ControlHome(tabName: "AI Generation", destination: nil, sectionID: "generation.task", scope: "App")
+            return ControlHome(tabName: "Settings › Privacy", destination: nil, sectionID: "settings.privacy.network", scope: "App")
+        case "ai.cloud.enabled", "ai.openRouter.credentialSource":
+            return ControlHome(tabName: "Settings › Cloud AI", destination: nil, sectionID: "settings.ai.account", scope: "App")
+        case "ai.generation.defaultMode", "ai.generation.stripReferenceMetadata":
+            return ControlHome(tabName: "Settings › Cloud AI", destination: nil, sectionID: "settings.ai.search", scope: "App")
         case "appearance.viewer.sdrViewingTransform":
             return ControlHome(tabName: "View menu", destination: nil, sectionID: nil, scope: "App")
         case "appearance.layout.showInspector":
@@ -60,7 +60,19 @@ enum LuttySettingControlMap {
         if let destination = home.destination, let page = destination.page {
             workspace.beginPaletteJump(destination, page: page)
         } else if let sectionID = home.sectionID {
-            workspace.openInspectorSection(sectionID)
+            if sectionID.hasPrefix("settings.ai.") {
+                workspace.requestedSettingsSection = .ai
+                workspace.page = .settings
+                workspace.showLayoutRegion(.inspector)
+                LuttySectionRegistry.open(sectionID)
+            } else if sectionID.hasPrefix("settings.privacy.") {
+                workspace.requestedSettingsSection = .privacy
+                workspace.page = .settings
+                workspace.showLayoutRegion(.inspector)
+                LuttySectionRegistry.open(sectionID)
+            } else {
+                workspace.openInspectorSection(sectionID)
+            }
         }
     }
 }
@@ -631,7 +643,7 @@ struct LuttyRegistrySettingRow: View {
             let caption: String = switch key {
             case "editing.crop.guide": "Change directly in Picture › Crop & Framing."
             case "appearance.viewer.sdrViewingTransform": "Change from View › SDR Viewing."
-            case "ai.openRouter.credentialSource": "Manage OpenRouter credentials in AI Generation."
+            case "ai.openRouter.credentialSource": "Manage OpenRouter credentials in Settings › Cloud AI."
             default: descriptor.summary
             }
             LuttySettingLinkRow(

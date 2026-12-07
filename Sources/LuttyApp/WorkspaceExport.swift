@@ -1157,7 +1157,14 @@ extension Workspace {
                 if job.isExportSetGroup, let groupID = job.groupID {
                     syncExportGroupBackgroundJob(groupID, failureDetail: exportJobs[index].error)
                 } else {
-                    jobs.finish(job.id, state: .failed, detail: exportJobs[index].error)
+                    let failedJob = exportJobs[index]
+                    jobs.finish(
+                        job.id,
+                        state: .failed,
+                        detail: failedJob.error,
+                        attachment: exportActivityAttachment(for: failedJob),
+                        actions: exportActivityActions(for: failedJob)
+                    )
                 }
                 continue
             }
@@ -1347,7 +1354,13 @@ extension Workspace {
             if let exportSetGroupID {
                 syncExportGroupBackgroundJob(exportSetGroupID)
             } else {
-                jobs.finish(id, state: .cancelled)
+                let cancelledJob = exportJobs[index]
+                jobs.finish(
+                    id,
+                    state: .cancelled,
+                    attachment: exportActivityAttachment(for: cancelledJob),
+                    actions: exportActivityActions(for: cancelledJob)
+                )
             }
             trimExportHistory()
         } else if let task = exportTasks[id] {
@@ -1434,19 +1447,13 @@ extension Workspace {
         let retry = exportSpaceRetries.removeValue(forKey: id)
         // Warnings describe a published file, so only a success shows them.
         let warnings = outcome.state == .done ? reported : []
-        let result: AppExportJob.Status
-        let exportSetGroupID = exportJobs.first(where: { $0.id == id }).flatMap { $0.isExportSetGroup ? $0.groupID : nil }
-        switch outcome.state {
-        case .done:
-            result = .done
-            if exportSetGroupID == nil { jobs.finish(id, detail: warnings.isEmpty ? nil : warnings.joined(separator: " ")) }
-        case .failed:
-            result = .failed
-            if exportSetGroupID == nil { jobs.finish(id, state: .failed, detail: outcome.detail, remaining: outcome.remaining) }
-        case .cancelled:
-            result = .cancelled
-            if exportSetGroupID == nil { jobs.finish(id, state: .cancelled) }
+        let result: AppExportJob.Status = switch outcome.state {
+        case .done: .done
+        case .failed: .failed
+        case .cancelled: .cancelled
         }
+        let exportSetGroupID = exportJobs.first(where: { $0.id == id }).flatMap { $0.isExportSetGroup ? $0.groupID : nil }
+        var finishedJob: AppExportJob?
         if let index = exportJobs.firstIndex(where: { $0.id == id }) {
             exportJobs[index].status = result
             exportJobs[index].error = outcome.detail
@@ -1478,11 +1485,43 @@ extension Workspace {
             if let volume = outcome.diskFullVolume {
                 pausedExportVolumes.insert(volume)
             }
+            finishedJob = exportJobs[index]
             let displayName = (!exportJobs[index].carouselSplitOutputs.isEmpty ? exportJobs[index].groupTitle : nil)
                 ?? exportJobs[index].destination.lastPathComponent
             status = outcome.detail
                 ?? ([result.rawValue.capitalized, displayName] + warnings)
                     .joined(separator: " · ")
+        }
+        if exportSetGroupID == nil {
+            let attachment = finishedJob.map { exportActivityAttachment(for: $0) }
+            let actions = finishedJob.map { exportActivityActions(for: $0) }
+            switch outcome.state {
+            case .done:
+                let outputURL = finishedJob.map { exportActivityPrimaryURL(for: $0) }
+                jobs.finish(
+                    id,
+                    detail: warnings.isEmpty ? nil : warnings.joined(separator: " "),
+                    outputURL: outputURL,
+                    attachment: attachment,
+                    actions: actions
+                )
+            case .failed:
+                jobs.finish(
+                    id,
+                    state: .failed,
+                    detail: outcome.detail,
+                    remaining: outcome.remaining,
+                    attachment: attachment,
+                    actions: actions
+                )
+            case .cancelled:
+                jobs.finish(
+                    id,
+                    state: .cancelled,
+                    attachment: attachment,
+                    actions: actions
+                )
+            }
         }
         if let exportSetGroupID {
             if outcome.state == .failed, let remaining = outcome.remaining {
@@ -1492,6 +1531,100 @@ extension Workspace {
         }
         trimExportHistory()
         scheduleExports()
+    }
+
+    func exportActivityPrimaryURL(for job: AppExportJob) -> URL {
+        if !job.carouselSplitOutputs.isEmpty {
+            return job.groupDirectory ?? job.carouselSplitOutputs[0]
+        }
+        return job.destination
+    }
+
+    func exportActivityShareableOutputs(for job: AppExportJob) -> [URL] {
+        if !job.carouselSplitOutputs.isEmpty {
+            return job.carouselSplitOutputs
+        }
+        return [job.destination] + (job.coverOutput.map { [$0] } ?? [])
+    }
+
+    func exportActivityAttachment(for job: AppExportJob) -> ActivityAttachment {
+        let outputs = exportActivityShareableOutputs(for: job)
+        let primaryURL = exportActivityPrimaryURL(for: job)
+        let secondaryURLs = outputs.filter { $0 != primaryURL }
+        let canSave = job.status == .done && outputs.contains { PhotosWorkspace.canSave($0) }
+        let hasCaption = !postNotes(for: job.source).caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return ActivityAttachment(
+            byteSize: job.actualBytes,
+            warningCount: job.warnings.count,
+            resultCount: job.status == .done ? outputs.count : 0,
+            canRetry: (job.status == .failed || job.status == .cancelled) && job.grade != nil,
+            canSaveToPhotos: canSave,
+            hasCaption: hasCaption,
+            secondaryURLs: secondaryURLs,
+            remainingFileURL: job.remaining
+        )
+    }
+
+    func exportActivityActions(for job: AppExportJob) -> ActivityRowActions {
+        let jobID = job.id
+        let source = job.source
+        let outputs = exportActivityShareableOutputs(for: job)
+        let primaryURL = exportActivityPrimaryURL(for: job)
+        let isDone = job.status == .done
+        let canRetry = (job.status == .failed || job.status == .cancelled) && job.grade != nil
+        let remaining = job.remaining
+        let hasCaption = !postNotes(for: source).caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isSplit = !job.carouselSplitOutputs.isEmpty
+        let splitOutputs = job.carouselSplitOutputs
+        let groupID = job.groupID
+        let destination = job.destination
+        let canSave = isDone && outputs.contains { PhotosWorkspace.canSave($0) }
+
+        return ActivityRowActions(
+            onReveal: isDone ? {
+                if isSplit {
+                    let existing = splitOutputs.filter { FileManager.default.fileExists(atPath: $0.path) }
+                    if !existing.isEmpty {
+                        NSWorkspace.shared.activateFileViewerSelecting(existing)
+                    } else if FileManager.default.fileExists(atPath: primaryURL.path) {
+                        NSWorkspace.shared.activateFileViewerSelecting([primaryURL])
+                    }
+                } else if FileManager.default.fileExists(atPath: destination.path) {
+                    NSWorkspace.shared.activateFileViewerSelecting([destination])
+                }
+            } : nil,
+            onShare: isDone ? {
+                let shareable = ShareButton.shareableOutputs(finished: true, outputs: outputs)
+                guard !shareable.isEmpty else { return }
+                ShareButton.present(urls: shareable)
+            } : nil,
+            onSaveToPhotos: canSave ? { [weak self] in
+                guard let self else { return }
+                let album = LuttySettings.shared.photosDestinationAlbum
+                if isSplit {
+                    self.photos.saveBatch(splitOutputs, groupID: groupID ?? jobID, albumName: album, jobs: self.jobs)
+                } else {
+                    self.photos.save(destination, exportID: jobID, albumName: album, jobs: self.jobs)
+                }
+            } : nil,
+            onCopyPath: isDone ? { [weak self] in
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(primaryURL.path, forType: .string)
+                self?.status = "Copied path to clipboard."
+            } : nil,
+            onCopyCaption: (isDone && hasCaption) ? { [weak self] in
+                _ = self?.copyCaptionToPasteboard(for: source)
+            } : nil,
+            onRetry: canRetry ? { [weak self] in
+                self?.retryExport(jobID)
+            } : nil,
+            onShowRemaining: remaining.map { url in
+                { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            },
+            onDismiss: { [weak self] in
+                self?.exportJobs.removeAll { $0.id == jobID && $0.status != .waiting && $0.status != .rendering }
+            }
+        )
     }
 
     private func handleCompletedExportHandoff(at index: Int) {
@@ -1780,7 +1913,7 @@ extension Workspace {
             }
             let modelReport = exportModelPreflightReport
             if modelReport.isFullyBlocked, let summary = modelReport.headerSummary {
-                return (summary, "Download the required ML model in Settings › Plugins before exporting.", "settings.models.available")
+                return (summary, "Download the required on-device model in Settings › On-Device Models before exporting.", "settings.models.available")
             }
             return nil
         }
@@ -1800,7 +1933,7 @@ extension Workspace {
             }
             let modelReport = exportModelPreflightReport
             if modelReport.isFullyBlocked, let summary = modelReport.headerSummary {
-                return (summary, "Download the required ML model in Settings › Plugins before exporting.", "settings.models.available")
+                return (summary, "Download the required on-device model in Settings › On-Device Models before exporting.", "settings.models.available")
             }
             return nil
         }
@@ -1828,7 +1961,7 @@ extension Workspace {
         }
         let modelReport = exportModelPreflightReport
         if modelReport.isFullyBlocked, let summary = modelReport.headerSummary {
-            return (summary, "Download the required ML model in Settings › Plugins before exporting.", "settings.models.available")
+            return (summary, "Download the required on-device model in Settings › On-Device Models before exporting.", "settings.models.available")
         }
         if let srBlocker = exportSuperResolutionBlocker {
             return srBlocker

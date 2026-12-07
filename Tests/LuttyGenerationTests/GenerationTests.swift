@@ -736,3 +736,23 @@ func generationPublicationAuthenticatesConcurrentResultAndRecoversAfterRestart()
     #expect(properties[kCGImagePropertyPixelWidth] as? Int == 1600)
     #expect(properties[kCGImagePropertyGPSDictionary] == nil)
 }
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterBudgetSnapshotTracksRollingPeriodSpend() async throws {
+    let directory = try fixtureDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let router = RouterFixture(.signed)
+    let service = try GenerationService(apiKey: "mock-key", directory: directory, transport: router)
+    try await service.setBudget(GenerationBudget(perJobUSD: cost("1.00"), periodUSD: cost("5.00"), periodDays: 30))
+
+    let initial = try await service.budgetSnapshot()
+    #expect(initial.budget.periodUSD == cost("5.00"))
+    #expect(initial.periodSpendUSD == .zero)
+
+    let quote = try await service.plan(imageRequest)
+    let job = try await service.submit(quote, maxCostUSD: cost("0.02"))
+    let expectedCost = job.actualUSD ?? job.reservedUSD
+    #expect(expectedCost == cost("0.012"))
+
+    let after = try await service.budgetSnapshot()
+    #expect(after.periodSpendUSD == expectedCost)
+}

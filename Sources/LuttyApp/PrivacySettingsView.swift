@@ -136,6 +136,7 @@ private final class PrivacyPermissionsModel: ObservableObject {
 struct PrivacySettingsView: View {
     @ObservedObject var generation: GenerationWorkspace
     @ObservedObject var models: ModelStoreController
+    @ObservedObject var placeNames: PlaceNameStore
     let onOpenSection: (SettingsSection, String?) -> Void
 
     @ObservedObject private var settings = LuttySettings.shared
@@ -146,6 +147,7 @@ struct PrivacySettingsView: View {
     /// `.requiresPermission` descriptors in `SettingsRegistry.privacyDescriptors` are rendered automatically.
     private static let curatedPrivacyKeys: Set<String> = [
         "media.placeNames.enabled",
+        "ai.cloud.enabled",
         "ai.openRouter.credentialSource",
         "export.photosAlbum",
     ]
@@ -176,8 +178,24 @@ struct PrivacySettingsView: View {
     private var networkSummaryDetail: String {
         var active = 0
         if settings.lookUpPlaceNames { active += 1 }
-        if generation.hasCredential || generation.credentialSource != .disconnected { active += 1 }
+        if settings.cloudAIEnabled { active += 1 }
         return active == 0 ? "All off" : "\(active) active"
+    }
+
+    private var cloudAIStatus: (text: String, tint: Color) {
+        guard settings.cloudAIEnabled else {
+            return ("Off", LuttyTheme.secondary)
+        }
+        switch generation.credentialSource {
+        case .keychain:
+            return ("Connected · Keychain", LuttyTheme.success)
+        case .gopass:
+            return (generation.hasCredential ? "Connected · gopass" : "Enabled · gopass", generation.hasCredential ? LuttyTheme.success : LuttyTheme.accent)
+        case .disconnected:
+            return generation.hasCredential
+                ? ("Connected · Keychain", LuttyTheme.success)
+                : ("Enabled · Disconnected", LuttyTheme.accent)
+        }
     }
 
     private var networkServicesContent: some View {
@@ -187,41 +205,81 @@ struct PrivacySettingsView: View {
         let downloadedCount = models.models.filter {
             $0.downloadPackage != nil && models.isInstalled($0.id) && !models.isBundled($0.id)
         }.count
-        let openRouterStatus: String = switch generation.credentialSource {
-        case .disconnected:
-            generation.hasCredential ? "Connected" : "Disconnected"
-        case .keychain:
-            "Connected (Keychain)"
-        case .gopass:
-            "Connected (gopass)"
-        }
+        let aiStatus = cloudAIStatus
 
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            // 1. Place Names (live toggle synced with Settings › Editing › Place Names and Media)
-            HStack(alignment: .center, spacing: 6) {
+            // 1. Place Names (canonically owned by Settings › Privacy)
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                 LuttySettingToggleRow(
                     key: "media.placeNames.enabled",
                     isOn: $settings.lookUpPlaceNames,
                     title: "Place Names",
-                    detail: "Sends file coordinates rounded to about 100 m to Apple to look up place names."
+                    tooltipTitle: "Look Up Place Names",
+                    detail: "Names places for Media’s Place group, Day and Event headers, tooltips and search."
                 )
-                Button("Show") {
-                    onOpenSection(.editing, "settings.editing.places")
+                .accessibilityIdentifier("lutty.settings.places.toggle")
+
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    LuttyRowNote("Sends each file location, rounded to about 100 m, to Apple to get its name.")
+                    Spacer(minLength: 4)
+                    Button("Show Control") {
+                        workspace.beginPaletteJump(.mediaGroup, page: .media)
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle())
                 }
-                .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+
+                LuttyRowNote(Self.savedPlaceNamesText(placeNames.savedCount))
+                if placeNames.isResolving {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Looking up place names…").foregroundStyle(LuttyTheme.secondary)
+                    }
+                    .font(LuttyTheme.secondaryFont)
+                    .accessibilityElement(children: .combine)
+                }
+
+                LuttyIconButton(
+                    title: "Clear Saved Place Names",
+                    systemImage: "trash",
+                    detail: placeNames.savedCount == 0
+                        ? "No saved place names to clear."
+                        : "Remove saved place names from the library. Names are looked up again the next "
+                            + "time a folder opens.",
+                    role: .destructive,
+                    showsTitle: true
+                ) {
+                    Task { await placeNames.clearSavedNames() }
+                }
+                .disabled(placeNames.savedCount == 0)
+                .accessibilityIdentifier("lutty.settings.places.clear")
             }
 
             LuttyDivider()
 
-            // 2. AI Generation (OpenRouter)
-            privacyIndexRow(
-                title: "AI Generation (OpenRouter)",
-                status: openRouterStatus,
-                statusTint: generation.credentialSource == .disconnected && !generation.hasCredential
-                    ? LuttyTheme.secondary : LuttyTheme.success,
-                detail: "Sends prompts and selected reference media to OpenRouter only when you submit a generation job."
-            ) {
-                workspace.openInspectorSection("generation.account")
+            // 2. Cloud AI (OpenRouter) — live toggle synced with Settings › Cloud AI; Show stays inside Settings
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                LuttySettingToggleRow(
+                    key: "ai.cloud.enabled",
+                    isOn: $settings.cloudAIEnabled,
+                    title: "Enable Cloud AI (OpenRouter)",
+                    detail: "Paid third-party API. Sends prompts and selected reference media to OpenRouter only when enabled and after you approve a cost quote."
+                )
+                .accessibilityIdentifier("lutty.settings.privacy.cloudAI")
+
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Status: \(aiStatus.text)")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(aiStatus.tint)
+                    Spacer(minLength: 4)
+                    Button("Show") {
+                        onOpenSection(.ai, "settings.ai.account")
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                    .accessibilityLabel("Show Cloud AI settings")
+                    .accessibilityIdentifier("lutty.settings.privacy.showCloudAI")
+                }
+
+                LuttyRowNote("Sends prompts and selected reference media to OpenRouter only when Cloud AI is enabled and you approve a cost quote.")
             }
 
             LuttyDivider()
@@ -245,6 +303,14 @@ struct PrivacySettingsView: View {
                     LuttyRegistrySettingRow(descriptor: descriptor)
                 }
             }
+        }
+    }
+
+    private static func savedPlaceNamesText(_ count: Int) -> String {
+        switch count {
+        case 0: "No saved place names."
+        case 1: "1 saved place name."
+        default: "\(count) saved place names."
         }
     }
 
@@ -272,13 +338,29 @@ struct PrivacySettingsView: View {
                 settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
             )
             LuttyDivider()
-            permissionRow(
-                title: "Screen Recording",
-                symbol: "rectangle.dashed.badge.record",
-                status: snap.screenRecording,
-                detail: "Used by Record when capturing a display, window, or application.",
-                settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-            )
+            VStack(alignment: .leading, spacing: 6) {
+                permissionRow(
+                    title: "Screen Recording",
+                    symbol: "rectangle.dashed.badge.record",
+                    status: snap.screenRecording,
+                    detail: "Used by Record when capturing a persistent display, window, or application list.",
+                    settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+                )
+                LuttyRowNote(
+                    "macOS’s native Screen Picker shares a display, window, or app for the session without requiring persistent Screen Recording permission.",
+                    font: LuttyTheme.captionFont
+                )
+                if let record = workspace.loadedRecord, record.screenRecordingRequiresRestart {
+                    LuttyBanner(
+                        severity: .warning,
+                        message: "After enabling Lutty in System Settings › Privacy & Security › Screen & System Audio Recording, restart Lutty so macOS applies Screen Recording access.",
+                        systemImage: "arrow.clockwise.circle",
+                        actionTitle: record.canRelaunchAppBundle ? "Restart Lutty to Apply" : nil,
+                        action: record.canRelaunchAppBundle ? { record.relaunchAppForPermissions() } : nil
+                    )
+                    .accessibilityIdentifier("lutty.settings.privacy.screenRecordingRestart")
+                }
+            }
             LuttyDivider()
             VStack(alignment: .leading, spacing: 4) {
                 permissionRow(

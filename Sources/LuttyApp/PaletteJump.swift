@@ -59,7 +59,7 @@ extension PaletteDestination {
         case .textLayers: "text.layers"
         case .folderEnhance, .folderAnalyze: "media.library"
         case .mediaFilter, .mediaSort, .mediaGroup: "media.filter"
-        case .mediaMoments: "media.moments"
+        case .mediaMoments: "media.library"
         case .exportPresets: "export.presets"
         case .exportSets: "export.sets"
         case .exportSettings: "export.settings"
@@ -562,7 +562,8 @@ extension Workspace {
             AccessibilityNotification.Announcement("Export").post()
             return
         }
-        guard let target = LuttySectionRegistry.page(for: sectionID) else { return }
+        guard let target = LuttySectionRegistry.page(for: sectionID),
+              activeTabPolicy.isPageAllowed(target.automationName) else { return }
         let plan = WorkspaceNavigationReducer.paletteJumpPlan(
             currentPage: page.automationName,
             targetPage: target.automationName,
@@ -662,13 +663,13 @@ extension Workspace {
             return (.editing, "settings.editing.shotMatch")
         }
         if key.hasPrefix("media.placeNames.") {
-            return (.editing, "settings.editing.places")
+            return (.privacy, "settings.privacy.network")
         }
         if key.hasPrefix("export.") {
             return (.editing, "settings.editing.export")
         }
         if key == "tools.ffmpegPath" || key == "tools.ffprobePath" {
-            return (.editing, "settings.editing.mediaTools")
+            return (.editing, "settings.editing.advanced")
         }
         if key == "cache.preview.maxMB" || key == "cache.mkv.maxMB" {
             return (.interface, "settings.interface.advanced")
@@ -682,6 +683,9 @@ extension Workspace {
         }
         if key.hasPrefix("models.") {
             return (.models, "settings.models.performance")
+        }
+        if key == "ai.cloud.enabled" || key == "ai.openRouter.credentialSource" {
+            return (.ai, "settings.ai.account")
         }
         if key.hasPrefix("ai.") {
             return (.ai, "settings.ai.search")
@@ -703,13 +707,13 @@ extension Workspace {
         case .appearance:
             return (.interface, isAdvanced ? "settings.interface.advanced" : "settings.ui.appearance")
         case .media:
-            return (.editing, "settings.editing.places")
+            return (.privacy, "settings.privacy.network")
         case .editing, .audio, .record, .unify:
             return (.editing, isAdvanced ? "settings.editing.advanced" : "settings.editing.enhance")
         case .export:
             return (.editing, "settings.editing.export")
         case .tools:
-            return (.editing, isAdvanced ? "settings.editing.advanced" : "settings.editing.mediaTools")
+            return (.editing, "settings.editing.advanced")
         case .models:
             return (.models, "settings.models.performance")
         case .ai:

@@ -1,10 +1,11 @@
+import AppKit
 import Foundation
 import LuttyCore
 import SwiftUI
 
-/// Background Jobs status-bar item (plan 58 `UX-208`, `UX-285`): opens the Background Jobs tray popover
-/// anchored above the status bar with unified `name · scope · progress · actions` rows, plain-language
-/// pause reasons, grouped `Run All Now`, `Cancel All`, and typed `SourceDestination` routing.
+/// Unified Activity Centre status-bar item (Plan 117): opens the 400 pt Activity popover anchored above the
+/// status bar with category filters (`All · Active · Exports · Cloud AI · Analysis`), aggregate progress header,
+/// plain-language pause groups, contextual per-category row actions, and typed `SourceDestination` routing.
 struct JobsStatusItem: View {
     @ObservedObject var jobs: BackgroundJobs
     var compact = false
@@ -18,21 +19,37 @@ struct JobsStatusItem: View {
 
     @MainActor private final class Presentation: ObservableObject {
         @Published var visible = false
-        @Published var recentExpanded = false
+        @Published var selectedFilter: ActivityFilter = .all
+        @Published var recentExpandedOverrides: [ActivityFilter: Bool] = [:]
         @Published var expandedPausedReasons: Set<AnalysisScheduler.PauseReason> = []
+
+        func isRecentExpanded(for filter: ActivityFilter) -> Bool {
+            recentExpandedOverrides[filter] ?? (filter == .exports || filter == .cloudAI)
+        }
+
+        func toggleRecentExpanded(for filter: ActivityFilter) {
+            recentExpandedOverrides[filter] = !isRecentExpanded(for: filter)
+        }
     }
 
     static func badgeNote(
         activeCount: Int,
         pausedCount: Int,
         failedCount: Int,
+        readyCount: Int = 0,
         compact: Bool
     ) -> String {
+        if activeCount > 0 && readyCount > 0 {
+            return compact ? "\(activeCount)·\(readyCount)" : "\(activeCount) · \(readyCount) ready"
+        }
         if activeCount > 0 && pausedCount > 0 {
             return compact ? "\(activeCount)·\(pausedCount)" : "\(activeCount) · \(pausedCount) paused"
         }
         if activeCount > 0 {
             return "\(activeCount)"
+        }
+        if readyCount > 0 {
+            return compact ? "\(readyCount)r" : "\(readyCount) ready"
         }
         if pausedCount > 0 {
             return compact ? "\(pausedCount)p" : "\(pausedCount) paused"
@@ -45,15 +62,17 @@ struct JobsStatusItem: View {
 
     var body: some View {
         let activeCount = jobs.activeCount
-        let pausedCount = jobs.pausedCount
+        let readyCount = jobs.readyDownloadCount
+        let pausedCount = jobs.entries.count(where: { $0.state.isPaused && $0.attachment?.isReadyDownload != true })
         let failedCount = jobs.failedCount
         let note = Self.badgeNote(
             activeCount: activeCount,
             pausedCount: pausedCount,
             failedCount: failedCount,
+            readyCount: readyCount,
             compact: compact
         )
-        let symbolTint: Color? = if activeCount > 0 || presentation.visible {
+        let symbolTint: Color? = if activeCount > 0 || readyCount > 0 || presentation.visible {
             LuttyTheme.accent
         } else if failedCount > 0 {
             LuttyTheme.error
@@ -62,7 +81,7 @@ struct JobsStatusItem: View {
         } else {
             nil
         }
-        let noteTint: Color? = if activeCount > 0 {
+        let noteTint: Color? = if activeCount > 0 || readyCount > 0 {
             LuttyTheme.accent
         } else if failedCount > 0 {
             LuttyTheme.error
@@ -71,38 +90,46 @@ struct JobsStatusItem: View {
         } else {
             nil
         }
-        let detail: String = if activeCount > 0 && pausedCount > 0 {
-            "\(activeCount) active · \(pausedCount) paused · Click to view jobs."
+        let detail: String = if activeCount > 0 && readyCount > 0 {
+            "\(activeCount) active · \(readyCount) ready to download · Click to open Activity."
+        } else if activeCount > 0 && pausedCount > 0 {
+            "\(activeCount) active · \(pausedCount) paused · Click to open Activity."
         } else if activeCount > 0 {
-            "\(activeCount) active · Click to view jobs."
+            "\(activeCount) active · Click to open Activity."
+        } else if readyCount > 0 {
+            "\(readyCount) ready to download · Click to open Activity."
         } else if pausedCount > 0 {
-            "\(pausedCount) paused · Click to view jobs."
+            "\(pausedCount) paused · Click to open Activity."
         } else if failedCount > 0 {
-            "\(failedCount) recent job\(failedCount == 1 ? "" : "s") failed · Click to view jobs."
+            "\(failedCount) recent \(failedCount == 1 ? "item" : "items") failed · Click to open Activity."
         } else {
-            "View active and recent background jobs."
+            "View exports, Cloud AI jobs, and background activity."
         }
-        let accessibilityValue: String = if activeCount > 0 && pausedCount > 0 {
+        let accessibilityValue: String = if activeCount > 0 && readyCount > 0 {
+            "\(activeCount) active, \(readyCount) ready"
+        } else if activeCount > 0 && pausedCount > 0 {
             "\(activeCount) active, \(pausedCount) paused"
         } else if activeCount > 0 {
             "\(activeCount) active"
+        } else if readyCount > 0 {
+            "\(readyCount) ready"
         } else if pausedCount > 0 {
             "\(pausedCount) paused"
         } else if failedCount > 0 {
             "\(failedCount) failed"
         } else {
-            "No active jobs"
+            "No active items"
         }
         StatusItem(
             id: "jobs",
             symbol: "list.bullet.clipboard",
-            title: "Jobs",
+            title: "Activity",
             note: note,
             active: true,
             symbolTint: symbolTint,
             noteTint: noteTint,
-            accessibilityTitle: "Background Jobs",
-            tooltip: "Background Jobs",
+            accessibilityTitle: "Activity",
+            tooltip: "Activity",
             detail: detail,
             value: accessibilityValue
         ) {
@@ -115,8 +142,14 @@ struct JobsStatusItem: View {
                 jobs.acknowledgeFailures()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: BackgroundJobs.showJobsRequestedNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: BackgroundJobs.showJobsRequestedNotification)) { note in
             OptionTooltips.dismissAll()
+            if let raw = note.userInfo?[BackgroundJobs.filterUserInfoKey] as? String,
+               let requested = ActivityFilter(rawValue: raw) {
+                presentation.selectedFilter = requested
+            } else if !presentation.visible {
+                presentation.selectedFilter = .all
+            }
             presentation.visible = true
             jobs.acknowledgeFailures()
         }
@@ -135,64 +168,219 @@ struct JobsStatusItem: View {
         }
     }
 
+    private var aggregateActiveFraction: Double? {
+        let active = jobs.entries.filter { $0.state.isActive }
+        let fractions = active.compactMap { entry -> Double? in
+            guard let f = entry.fraction, f.isFinite else { return nil }
+            return min(1.0, max(0.0, f))
+        }
+        guard !fractions.isEmpty else { return nil }
+        return fractions.reduce(0, +) / Double(fractions.count)
+    }
+
+    private var aggregateStatusLine: String? {
+        let activeCount = jobs.activeCount
+        let readyCount = jobs.readyDownloadCount
+        let pausedCount = jobs.entries.count(where: { $0.state.isPaused && $0.attachment?.isReadyDownload != true })
+        var parts: [String] = []
+        if activeCount > 0 {
+            if let fraction = aggregateActiveFraction {
+                let percent = Int((fraction * 100.0).rounded())
+                parts.append("\(activeCount) active · \(percent)%")
+            } else {
+                parts.append("\(activeCount) active")
+            }
+        }
+        if readyCount > 0 {
+            parts.append("\(readyCount) ready to download")
+        }
+        if pausedCount > 0 {
+            parts.append("\(pausedCount) paused")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func hasClearableFinished(in filter: ActivityFilter) -> Bool {
+        jobs.entries.contains { job in
+            let protected = job.state.isInFlight
+                || (job.attachment?.isReadyDownload == true)
+                || (job.attachment?.isUnresolvedCharge == true)
+            return !protected && filter.matches(job)
+        }
+    }
+
+    private func filterBadgeCount(for filter: ActivityFilter) -> Int {
+        jobs.entries.count(where: { filter.matches($0) })
+    }
+
+    private func emptyStateText(for filter: ActivityFilter) -> String {
+        switch filter {
+        case .all: "No activity yet."
+        case .active: "Nothing running or waiting for attention."
+        case .exports: "No exports yet."
+        case .cloudAI: "No Cloud AI jobs yet."
+        case .analysis: "No analysis or background tasks yet."
+        }
+    }
+
     private var tray: some View {
-        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            HStack(alignment: .center, spacing: LuttyTheme.rowSpacing) {
-                Text("Background Jobs")
-                    .font(LuttyTheme.sectionFont)
-                    .foregroundStyle(LuttyTheme.primary)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: LuttyTheme.rowSpacing)
-                if jobs.cancellableInFlightCount >= 2 {
-                    Button {
-                        jobs.cancelAll()
-                    } label: {
-                        Text("Cancel All")
-                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                            .lineLimit(1)
+        let selectedFilter = presentation.selectedFilter
+        let filteredEntries = jobs.entries.filter { selectedFilter.matches($0) }
+        let canClearFinished = hasClearableFinished(in: selectedFilter)
+
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: LuttyTheme.rowSpacing) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Activity")
+                            .font(LuttyTheme.sectionFont)
+                            .foregroundStyle(LuttyTheme.primary)
+                            .accessibilityAddTraits(.isHeader)
+                        if let summary = aggregateStatusLine {
+                            Text(summary)
+                                .font(LuttyTheme.captionFont.monospacedDigit())
+                                .foregroundStyle(LuttyTheme.secondary)
+                                .lineLimit(1)
+                        }
                     }
-                    .buttonStyle(LuttyButtonStyle(prominent: false))
-                    .optionTooltip("Cancel All", detail: "Cancel all active and paused background jobs.")
-                    .accessibilityIdentifier("lutty.jobs.cancel-all")
+                    Spacer(minLength: LuttyTheme.rowSpacing)
+                    HStack(spacing: 6) {
+                        if jobs.cancellableInFlightCount >= 2 {
+                            Button {
+                                jobs.cancelAll()
+                            } label: {
+                                Text("Cancel All")
+                                    .font(LuttyTheme.captionFont.weight(.medium))
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                            .optionTooltip("Cancel All", detail: "Cancel all active and paused background tasks.")
+                            .accessibilityIdentifier("lutty.jobs.cancel-all")
+                        }
+                        if canClearFinished {
+                            Button {
+                                jobs.clearFinished(in: selectedFilter)
+                            } label: {
+                                Text("Clear Finished")
+                                    .font(LuttyTheme.captionFont.weight(.medium))
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                            .optionTooltip(
+                                "Clear Finished",
+                                detail: "Remove finished items from \(selectedFilter.title)."
+                            )
+                            .accessibilityIdentifier("lutty.activity.clear-finished")
+                        }
+                    }
                 }
+
+                if jobs.activeCount > 0, let fraction = aggregateActiveFraction {
+                    ProgressView(value: fraction)
+                        .tint(LuttyTheme.accent)
+                        .accessibilityLabel("Overall activity progress")
+                }
+
+                filterBar
             }
 
-            if jobs.entries.isEmpty {
-                Text("No background jobs yet.")
+            if filteredEntries.isEmpty {
+                Text(emptyStateText(for: selectedFilter))
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+                    .accessibilityIdentifier("lutty.activity.empty")
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                        let active = jobs.entries.filter { $0.state.isActive }
-                        let paused = jobs.entries.filter { $0.state.isPaused }
-                        let recent = jobs.entries.filter { !$0.state.isInFlight }
+                        let attention = filteredEntries.filter { Self.isActiveOrAttention($0) }
+                        let paused = filteredEntries.filter { Self.isRegularPaused($0) }
+                        let recent = filteredEntries.filter { Self.isRecent($0) }
 
-                        activeSection(active)
+                        activeAttentionSection(attention)
                         pausedSection(paused)
-                        recentSection(recent)
+                        recentSection(recent, filter: selectedFilter)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 380)
+                .frame(maxHeight: 420)
                 .scrollBounceBehavior(.basedOnSize)
             }
         }
         .padding(LuttyTheme.controlSpacing)
-        .frame(width: 380, alignment: .leading)
+        .frame(width: 400, alignment: .leading)
         .background(LuttyTheme.inspector)
     }
 
+    private var filterBar: some View {
+        HStack(spacing: 4) {
+            ForEach(ActivityFilter.allCases) { filter in
+                let isSelected = presentation.selectedFilter == filter
+                let count = filterBadgeCount(for: filter)
+                let slug = filter.rawValue.lowercased().replacingOccurrences(of: " ", with: "-")
+                Button {
+                    presentation.selectedFilter = filter
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(filter.title)
+                            .font(LuttyTheme.captionFont.weight(isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                        if count > 0 {
+                            Text("\(count)")
+                                .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(isSelected ? LuttyTheme.accent : LuttyTheme.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(isSelected ? LuttyTheme.accent : LuttyTheme.primary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .frame(minHeight: 24)
+                    .background {
+                        LuttyTheme.optionSurface(selected: isSelected, cornerRadius: LuttyTheme.fieldCornerRadius)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .optionTooltip(filter.title, detail: "Filter Activity by \(filter.title).")
+                .accessibilityLabel(count > 0 ? "\(filter.title), \(count)" : filter.title)
+                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                .accessibilityIdentifier("lutty.activity.filter.\(slug)")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private static func isActiveOrAttention(_ job: BackgroundJob) -> Bool {
+        job.state.isActive
+            || (job.attachment?.isReadyDownload == true)
+            || (job.attachment?.isUnresolvedCharge == true)
+    }
+
+    private static func isRegularPaused(_ job: BackgroundJob) -> Bool {
+        job.state.isPaused && !isActiveOrAttention(job)
+    }
+
+    private static func isRecent(_ job: BackgroundJob) -> Bool {
+        !job.state.isInFlight && !isActiveOrAttention(job)
+    }
+
     @ViewBuilder
-    private func activeSection(_ entries: [BackgroundJob]) -> some View {
+    private func activeAttentionSection(_ entries: [BackgroundJob]) -> some View {
         if !entries.isEmpty {
-            sectionHeader("Active")
+            let hasRunning = entries.contains { $0.state.isActive }
+            let hasAttention = entries.contains {
+                ($0.attachment?.isReadyDownload == true) || ($0.attachment?.isUnresolvedCharge == true)
+            }
+            let heading = (hasRunning && hasAttention) ? "Active & Attention"
+                : (hasAttention ? "Attention" : "Active")
+            sectionHeader(heading)
             ForEach(entries) { entry in
                 JobRow(
                     entry: entry,
                     jobs: jobs,
-                    onShow: { routeToSource(entry.resolvedSourceDestination) }
+                    onShow: { routeToSource(entry.resolvedSourceDestination) },
+                    onDismissPopover: { presentation.visible = false }
                 )
             }
         }
@@ -233,7 +421,8 @@ struct JobsStatusItem: View {
                                 JobRow(
                                     entry: entry,
                                     jobs: jobs,
-                                    onShow: { routeToSource(entry.resolvedSourceDestination) }
+                                    onShow: { routeToSource(entry.resolvedSourceDestination) },
+                                    onDismissPopover: { presentation.visible = false }
                                 )
                             }
                         }
@@ -246,7 +435,8 @@ struct JobsStatusItem: View {
                 JobRow(
                     entry: entry,
                     jobs: jobs,
-                    onShow: { routeToSource(entry.resolvedSourceDestination) }
+                    onShow: { routeToSource(entry.resolvedSourceDestination) },
+                    onDismissPopover: { presentation.visible = false }
                 )
             }
         }
@@ -267,11 +457,12 @@ struct JobsStatusItem: View {
     }
 
     @ViewBuilder
-    private func recentSection(_ entries: [BackgroundJob]) -> some View {
+    private func recentSection(_ entries: [BackgroundJob], filter: ActivityFilter) -> some View {
         if !entries.isEmpty {
+            let isExpanded = presentation.isRecentExpanded(for: filter)
             Button {
                 withAnimation(.easeInOut(duration: 0.16)) {
-                    presentation.recentExpanded.toggle()
+                    presentation.toggleRecentExpanded(for: filter)
                 }
             } label: {
                 HStack(spacing: 6) {
@@ -282,22 +473,23 @@ struct JobsStatusItem: View {
                     Image(systemName: "chevron.right")
                         .font(LuttyTheme.microFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.secondary)
-                        .rotationEffect(.degrees(presentation.recentExpanded ? 90 : 0))
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 }
                 .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Recent, \(entries.count)")
-            .accessibilityValue(presentation.recentExpanded ? "Expanded" : "Collapsed")
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
             .accessibilityAddTraits(.isHeader)
 
-            if presentation.recentExpanded {
+            if isExpanded {
                 ForEach(entries) { entry in
                     JobRow(
                         entry: entry,
                         jobs: jobs,
-                        onShow: { routeToSource(entry.resolvedSourceDestination) }
+                        onShow: { routeToSource(entry.resolvedSourceDestination) },
+                        onDismissPopover: { presentation.visible = false }
                     )
                 }
             }
@@ -340,27 +532,56 @@ private struct PausedGroupBanner: View {
     }
 }
 
-/// Unified scannable row across every job kind (`UX-208`, `UX-285`): `name · scope · progress · actions`.
+/// Unified scannable row across every job kind (`UX-208`, `UX-285`, Plan 117):
+/// renders category-aware metadata pills (byte size, warnings, Cloud AI cost/count) and contextual actions.
 private struct JobRow: View {
     let entry: BackgroundJob
     @ObservedObject var jobs: BackgroundJobs
     let onShow: () -> Void
+    let onDismissPopover: () -> Void
+
+    private var attachment: ActivityAttachment? { entry.attachment }
+    private var actions: ActivityRowActions? { jobs.actions(for: entry.id) }
+
+    private var isExportCategory: Bool {
+        switch entry.kind {
+        case .export, .unify, .composite, .photos: true
+        default: false
+        }
+    }
+
+    private var isCloudAICategory: Bool {
+        entry.kind == .generation
+    }
+
+    private var isReadyDownload: Bool {
+        attachment?.isReadyDownload == true
+    }
+
+    private var isUnresolvedCharge: Bool {
+        attachment?.isUnresolvedCharge == true
+    }
 
     private var iconTint: Color {
         if entry.state == .failed {
             return LuttyTheme.error
         }
-        if entry.state == .running {
+        if entry.state == .running || isReadyDownload {
             return LuttyTheme.accent
         }
-        if entry.state == .paused {
+        if entry.state == .paused || isUnresolvedCharge {
             return LuttyTheme.warning
         }
         return LuttyTheme.secondary
     }
 
     private var showsDeterminateProgressBar: Bool {
-        (entry.state == .running || entry.state == .paused) && entry.fraction != nil
+        (entry.state == .running || entry.state == .paused) && entry.fraction != nil && !isReadyDownload
+    }
+
+    private var formattedByteSize: String? {
+        guard let bytes = attachment?.byteSize, bytes > 0 else { return nil }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     private var headerMetadataLine: String {
@@ -369,21 +590,35 @@ private struct JobRow: View {
         if scope != entry.title {
             parts.append(scope)
         }
-        if !showsDeterminateProgressBar, let progress = entry.progressPercentText {
+        if isExportCategory, let size = formattedByteSize {
+            parts.append(size)
+        }
+        if isCloudAICategory, let count = attachment?.resultCount, count > 0 {
+            parts.append("\(count) \(count == 1 ? "file" : "files")")
+        }
+        if !showsDeterminateProgressBar, !isReadyDownload, let progress = entry.progressPercentText {
             parts.append(progress)
         }
         return parts.joined(separator: " · ")
     }
 
-    private var showsPausedActionBar: Bool {
-        entry.state == .paused
+    private var showsBottomActionBar: Bool {
+        if isReadyDownload { return true }
+        if entry.state == .paused { return true }
+        if isExportCategory && !entry.state.isActive { return true }
+        if isCloudAICategory && !entry.state.isActive { return true }
+        if isCloudAICategory && entry.state.isActive && jobs.canCancel(entry) { return true }
+        return false
     }
 
     private var isRowClickable: Bool {
-        entry.state == .completed || entry.state == .failed
+        (entry.state == .completed || entry.state == .failed) && !isReadyDownload
     }
 
     private var primaryResumeTitle: String {
+        if isCloudAICategory {
+            return "Resume Monitoring"
+        }
         if entry.pauseReason?.isSystemCondition == true {
             return "Run Now"
         }
@@ -394,10 +629,46 @@ private struct JobRow: View {
     }
 
     private var primaryResumeDetail: String {
+        if isCloudAICategory {
+            return "Resume checking OpenRouter for \(entry.title)."
+        }
         if let reason = entry.pauseReason, reason.isSystemCondition {
             return "Run \(entry.title) now, overriding \(reason.label)."
         }
         return "Resume \(entry.title)."
+    }
+
+    private var effectiveRevealAction: (() -> Void)? {
+        if let onReveal = actions?.onReveal {
+            return onReveal
+        }
+        if let url = entry.outputURL, FileManager.default.fileExists(atPath: url.path) {
+            return { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        }
+        return nil
+    }
+
+    private var effectiveCopyPathAction: (() -> Void)? {
+        if let onCopyPath = actions?.onCopyPath {
+            return onCopyPath
+        }
+        if let url = entry.outputURL {
+            return {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(url.path, forType: .string)
+            }
+        }
+        return nil
+    }
+
+    private var effectiveShowRemainingAction: (() -> Void)? {
+        if let onShowRemaining = actions?.onShowRemaining {
+            return onShowRemaining
+        }
+        if let remaining = attachment?.remainingFileURL {
+            return { NSWorkspace.shared.activateFileViewerSelecting([remaining]) }
+        }
+        return nil
     }
 
     var body: some View {
@@ -416,13 +687,13 @@ private struct JobRow: View {
                     rowInfoContent
                 }
 
-                if !showsPausedActionBar {
+                if !showsBottomActionBar {
                     compactTrailingActions
                 }
             }
 
-            if showsPausedActionBar {
-                pausedActionBar
+            if showsBottomActionBar {
+                bottomActionBar
             }
         }
         .padding(LuttyTheme.rowSpacing)
@@ -450,6 +721,8 @@ private struct JobRow: View {
                             .foregroundStyle(LuttyTheme.secondary)
                             .lineLimit(1)
                     }
+                    Spacer(minLength: 0)
+                    rowInlinePills
                 }
 
                 Text(entry.statusSummaryLine)
@@ -466,7 +739,7 @@ private struct JobRow: View {
                             .controlSize(.small)
                             .accessibilityLabel("In progress")
                     }
-                } else if entry.state == .paused, let fraction = entry.fraction {
+                } else if entry.state == .paused, !isReadyDownload, let fraction = entry.fraction {
                     ProgressView(value: fraction)
                         .tint(LuttyTheme.secondary)
                         .accessibilityLabel("Paused progress")
@@ -475,6 +748,28 @@ private struct JobRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var rowInlinePills: some View {
+        if isExportCategory, let warnings = attachment?.warningCount, warnings > 0 {
+            LuttyStatusPill(
+                warnings == 1 ? "1 warning" : "\(warnings) warnings",
+                icon: "exclamationmark.triangle",
+                tint: LuttyTheme.warning,
+                style: .badge
+            )
+        }
+        if isCloudAICategory {
+            if isReadyDownload {
+                LuttyStatusPill("Ready", tint: LuttyTheme.accent, style: .badge)
+            } else if isUnresolvedCharge {
+                LuttyStatusPill("Check charge", icon: "exclamationmark.triangle", tint: LuttyTheme.warning, style: .badge)
+            }
+            if let costLabel = attachment?.costLabel, !costLabel.isEmpty {
+                LuttyStatusPill(costLabel, tint: LuttyTheme.secondary, style: .badge)
+            }
+        }
     }
 
     @ViewBuilder
@@ -492,6 +787,200 @@ private struct JobRow: View {
             showButton
             if jobs.canCancel(entry) {
                 cancelButton
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var bottomActionBar: some View {
+        if isCloudAICategory {
+            cloudAIActionBar
+        } else if isExportCategory && !entry.state.isActive && !entry.state.isPaused {
+            exportFinishedActionBar
+        } else {
+            pausedActionBar
+        }
+    }
+
+    private var exportFinishedActionBar: some View {
+        HStack(spacing: 6) {
+            if entry.state == .completed {
+                if let reveal = effectiveRevealAction {
+                    Button(action: reveal) {
+                        Label("Reveal", systemImage: "folder")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                    .optionTooltip("Reveal in Finder", detail: "Reveal \(entry.title) in Finder.")
+                    .accessibilityLabel("Reveal in Finder")
+                }
+                if let share = actions?.onShare {
+                    Button(action: share) {
+                        Label("Share…", systemImage: "square.and.arrow.up")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                    .optionTooltip("Share…", detail: "Share the exported file.")
+                }
+            } else if attachment?.canRetry == true, let onRetry = actions?.onRetry {
+                Button(action: onRetry) {
+                    Label("Retry", systemImage: "arrow.clockwise")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .lineLimit(1)
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: true, compact: true))
+                .optionTooltip("Retry", detail: "Run \(entry.title) again.")
+            }
+
+            Spacer(minLength: 0)
+
+            LuttyIconMenu(
+                title: "More Export Actions",
+                systemImage: "ellipsis",
+                detail: "More actions for \(entry.title)."
+            ) {
+                if entry.state == .completed {
+                    if attachment?.canSaveToPhotos == true, let saveToPhotos = actions?.onSaveToPhotos {
+                        Button("Save to Photos", systemImage: "photo.badge.arrow.down", action: saveToPhotos)
+                    }
+                    if let copyPath = effectiveCopyPathAction {
+                        Button("Copy Path", systemImage: "doc.on.doc", action: copyPath)
+                    }
+                    if attachment?.hasCaption == true, let copyCaption = actions?.onCopyCaption {
+                        Button("Copy Caption", systemImage: "text.quote", action: copyCaption)
+                    }
+                } else if let showRemaining = effectiveShowRemainingAction {
+                    Button("Show Remaining File", systemImage: "folder", action: showRemaining)
+                }
+                Button("Show in Export", systemImage: "arrow.up.right", action: onShow)
+                Divider()
+                Button("Dismiss", systemImage: "xmark") {
+                    jobs.dismiss(entry.id)
+                }
+            }
+        }
+    }
+
+    private var cloudAIActionBar: some View {
+        HStack(spacing: 6) {
+            if isReadyDownload {
+                Button {
+                    if let download = actions?.onDownload {
+                        download()
+                    } else {
+                        jobs.resume(entry.id)
+                    }
+                } label: {
+                    Label("Download", systemImage: "arrow.down.circle")
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: true, compact: true))
+                .optionTooltip("Download", detail: "Download the finished Cloud AI result.")
+                Spacer(minLength: 0)
+                if let preview = actions?.onPreview {
+                    Button {
+                        onDismissPopover()
+                        preview()
+                    } label: {
+                        Text("Preview")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                    .optionTooltip("Preview", detail: "Open this job in Cloud AI.")
+                } else {
+                    showButton
+                }
+            } else if entry.state.isActive {
+                Spacer(minLength: 0)
+                showButton
+                if jobs.canCancel(entry) {
+                    Button {
+                        jobs.cancel(entry.id)
+                    } label: {
+                        Text(entry.cancellationLabel)
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                    .optionTooltip(entry.cancellationLabel, detail: entry.title)
+                }
+            } else if entry.state.isPaused {
+                if jobs.canResume(entry) {
+                    Button {
+                        jobs.resume(entry.id)
+                    } label: {
+                        Label(primaryResumeTitle, systemImage: "play.fill")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(LuttyButtonStyle(prominent: true, compact: true))
+                    .optionTooltip(primaryResumeTitle, detail: primaryResumeDetail)
+                }
+                Spacer(minLength: 0)
+                showButton
+                if jobs.canCancel(entry) {
+                    cancelButton
+                }
+            } else if entry.state == .completed {
+                if let preview = actions?.onPreview {
+                    Button {
+                        onDismissPopover()
+                        preview()
+                    } label: {
+                        Label("Preview", systemImage: "eye")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                    .optionTooltip("Preview", detail: "Preview this result in Cloud AI.")
+                }
+                if let showInMedia = actions?.onShowInMedia {
+                    Button {
+                        onDismissPopover()
+                        showInMedia()
+                    } label: {
+                        Text("Show in Media")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                    .optionTooltip("Show in Media", detail: "Open the generated files in Media.")
+                }
+                if let reveal = effectiveRevealAction {
+                    Button(action: reveal) {
+                        Label("Reveal", systemImage: "folder")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                    .optionTooltip("Reveal in Finder", detail: "Reveal the generated file in Finder.")
+                    .accessibilityLabel("Reveal in Finder")
+                }
+                Spacer(minLength: 0)
+                dismissButton
+            } else {
+                if let preview = actions?.onPreview {
+                    Button {
+                        onDismissPopover()
+                        preview()
+                    } label: {
+                        Text("Open Cloud AI")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                    .optionTooltip("Open Cloud AI", detail: "Inspect this job in Cloud AI.")
+                } else {
+                    showButton
+                }
+                Spacer(minLength: 0)
+                if !isUnresolvedCharge {
+                    dismissButton
+                }
             }
         }
     }
@@ -543,5 +1032,15 @@ private struct JobRow: View {
             jobs.cancel(entry.id)
         }
         .accessibilityHint(entry.title)
+    }
+
+    private var dismissButton: some View {
+        LuttyIconButton(
+            title: "Dismiss",
+            systemImage: "xmark",
+            detail: "Dismiss \(entry.title) from Activity."
+        ) {
+            jobs.dismiss(entry.id)
+        }
     }
 }

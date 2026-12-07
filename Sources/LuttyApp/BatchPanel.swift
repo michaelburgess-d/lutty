@@ -168,7 +168,7 @@ struct BatchPrimaryActionHeader: View {
             if applyModelReport.isFullyBlocked, let msg = applyModelReport.headerSummary {
                 return .init(
                     message: msg,
-                    detail: "Download the required ML model in Settings › Plugins before applying."
+                    detail: "Download the required on-device model in Settings › On-Device Models before applying."
                 ) {
                     workspace.openInspectorSection("settings.models.available")
                 }

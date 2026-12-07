@@ -327,7 +327,7 @@ struct ExportJobRowView: View {
             case .done:
                 PhotosExportActions(photos: workspace.photos, url: job.destination, exportID: job.id, jobs: workspace.jobs) {
                     LuttyIconButton(
-                        title: "Show in Finder",
+                        title: "Reveal in Finder",
                         systemImage: "folder",
                         detail: "Reveal the exported file in Finder.",
                         showsTitle: true
@@ -342,7 +342,7 @@ struct ExportJobRowView: View {
         .help(job.remaining?.path ?? job.destination.path)
         .contextMenu {
             if let remaining = job.remaining, job.status == .failed {
-                Button("Show Remaining File in Finder", systemImage: "folder") {
+                Button("Reveal Remaining File in Finder", systemImage: "folder") {
                     NSWorkspace.shared.activateFileViewerSelecting([remaining])
                 }
             }

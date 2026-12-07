@@ -401,6 +401,7 @@ extension Workspace {
             } else {
                 finalState = .completed
             }
+            let doneJobs = groupJobs.filter { $0.status == .done }
             let failedJobs = groupJobs.filter { $0.status == .failed }
             let effectiveFailureDetail = failureDetail ?? failedJobs.compactMap(\.error).first
             let effectiveRemaining = remaining ?? failedJobs.compactMap(\.remaining).first
@@ -412,9 +413,87 @@ extension Workspace {
                     )
                 }
             }
+            let allOutputs = doneJobs.flatMap { [$0.destination] + ($0.coverOutput.map { [$0] } ?? []) }
+            let primaryOutputURL = allOutputs.first
+            let totalBytes = doneJobs.compactMap(\.actualBytes).reduce(Int64(0), +)
+            let warningCount = doneJobs.reduce(0) { $0 + $1.warnings.count }
+            let canRetry = groupJobs.contains { ($0.status == .failed || $0.status == .cancelled) && $0.grade != nil }
+            let savableOutputs = allOutputs.filter { PhotosWorkspace.canSave($0) }
+            let canSaveToPhotos = !savableOutputs.isEmpty
+            let firstSource = doneJobs.first?.source ?? groupJobs.first?.source
+            let hasCaption = firstSource.map {
+                !postNotes(for: $0).caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            } ?? false
+
+            let attachment = ActivityAttachment(
+                byteSize: totalBytes > 0 ? totalBytes : nil,
+                warningCount: warningCount,
+                resultCount: allOutputs.count,
+                canRetry: canRetry,
+                canSaveToPhotos: canSaveToPhotos,
+                hasCaption: hasCaption,
+                secondaryURLs: Array(allOutputs.dropFirst()),
+                remainingFileURL: effectiveRemaining
+            )
+            let actions = ActivityRowActions(
+                onReveal: !allOutputs.isEmpty ? {
+                    let existing = allOutputs.filter { FileManager.default.fileExists(atPath: $0.path) }
+                    if !existing.isEmpty {
+                        NSWorkspace.shared.activateFileViewerSelecting(existing)
+                    }
+                } : nil,
+                onShare: !allOutputs.isEmpty ? {
+                    let shareable = ShareButton.shareableOutputs(finished: true, outputs: allOutputs)
+                    guard !shareable.isEmpty else { return }
+                    ShareButton.present(urls: shareable)
+                } : nil,
+                onSaveToPhotos: canSaveToPhotos ? { [weak self] in
+                    guard let self else { return }
+                    self.photos.saveBatch(
+                        savableOutputs,
+                        groupID: groupID,
+                        albumName: LuttySettings.shared.photosDestinationAlbum,
+                        jobs: self.jobs
+                    )
+                } : nil,
+                onCopyPath: primaryOutputURL.map { primary in
+                    { [weak self] in
+                        let pathToCopy = allOutputs.count == 1
+                            ? primary.path
+                            : primary.deletingLastPathComponent().path
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(pathToCopy, forType: .string)
+                        self?.status = "Copied path to clipboard."
+                    }
+                },
+                onCopyCaption: (hasCaption && firstSource != nil) ? { [weak self] in
+                    if let firstSource {
+                        _ = self?.copyCaptionToPasteboard(for: firstSource)
+                    }
+                } : nil,
+                onRetry: canRetry ? { [weak self] in
+                    self?.retryFailedInExportGroup(groupID)
+                } : nil,
+                onShowRemaining: effectiveRemaining.map { url in
+                    { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                },
+                onDismiss: { [weak self] in
+                    self?.exportJobs.removeAll {
+                        $0.groupID == groupID && $0.status != .waiting && $0.status != .rendering
+                    }
+                }
+            )
             let detail = (finalState == .failed ? effectiveFailureDetail : nil)
                 .map { "\(summary.statusText) · \($0)" } ?? summary.statusText
-            jobs.finish(groupID, state: finalState, detail: detail, remaining: effectiveRemaining)
+            jobs.finish(
+                groupID,
+                state: finalState,
+                detail: detail,
+                remaining: effectiveRemaining,
+                outputURL: finalState == .completed ? primaryOutputURL : nil,
+                attachment: attachment,
+                actions: actions
+            )
         } else if summary.renderingCount > 0 {
             let detail = activeDetail.map { "\(summary.statusText) · \($0)" } ?? summary.statusText
             if jobs.entries.first(where: { $0.id == groupID })?.state == .queued {

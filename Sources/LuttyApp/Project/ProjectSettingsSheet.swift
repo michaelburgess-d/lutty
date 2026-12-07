@@ -111,6 +111,11 @@ struct ProjectSettingsSheet: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
+                Text("Applies to this project only. App-wide preferences are in Lutty Settings (⌘,).")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("lutty.project.settings.scopeSubtitle")
             }
             Spacer(minLength: 8)
             if let project {
@@ -535,7 +540,7 @@ struct ProjectSettingsSheet: View {
         case .audio: "Show the Audio tab for stereo equaliser, loudness normalisation, and voice clean-up."
         case .text: "Show the Text tab for per-file titles, captions, and watermarks."
         case .cull: "Show the Cull subtab under Media for rating, burst grouping, and picking shots."
-        case .generation: "Show the AI subtab under Media for generative editing and clean-up."
+        case .generation: "Show Cloud AI for cloud image and video generation and Cloud Edit via OpenRouter."
         case .batch: "Show the Batch tab to apply edits and export multiple selected files together."
         case .workflows: "Show Workflows to record, edit, and run multi-step pipelines."
         default: "Show or hide \(tab.displayTitle) in this project’s navigation."
@@ -612,6 +617,83 @@ struct ProjectSettingsSheet: View {
 
             LuttyValueRow("Package disk usage", value: formattedUsage)
                 .accessibilityIdentifier("lutty.project.settings.diskUsage")
+
+            if let linkedFolder = workspace.currentFolder {
+                VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                    LuttyGroupLabel("Linked Folder")
+                    Text(linkedFolder.path)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.primary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .accessibilityIdentifier("lutty.project.settings.linkedFolderPath")
+                    Toggle("Include Subfolders", isOn: $workspace.includeSubfolders)
+                        .font(LuttyTheme.secondaryFont)
+                        .disabled(isBusy)
+                        .onChange(of: workspace.includeSubfolders) { _, _ in
+                            workspace.rescanFolder()
+                        }
+                        .accessibilityIdentifier("lutty.project.settings.includeSubfolders")
+                        .optionTooltip(
+                            "Include Subfolders",
+                            detail: "Scan subfolders inside the linked folder when loading media."
+                        )
+                    if project.kind != .stream {
+                        FolderEnhanceToggle(workspace: workspace)
+                            .font(LuttyTheme.secondaryFont)
+                            .disabled(isBusy)
+                            .accessibilityIdentifier("lutty.project.settings.enhanceOnOpen")
+                    }
+                    FolderAnalyzeToggle(workspace: workspace)
+                        .font(LuttyTheme.secondaryFont)
+                        .disabled(isBusy)
+                        .accessibilityIdentifier("lutty.project.settings.analyseOnOpen")
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("lutty.project.settings.linkedFolder")
+            }
+
+            if project.tabPolicy.isVisible(.export) {
+                let destinationLabel = ProjectExportPlan.resolveDestinationLabel(
+                    configuration: project.exportConfiguration,
+                    projectName: project.displayName,
+                    packageURL: project.packageURL,
+                    isScratch: project.isScratch,
+                    isBundledExample: workspace.isBundledExampleMedia(workspace.selection)
+                )
+                HStack(alignment: .firstTextBaseline, spacing: LuttyTheme.rowSpacing) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Default Export Destination")
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                        Text(destinationLabel)
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(LuttyTheme.primary)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Export →") {
+                        workspace.projectSession.showingProjectSettings = false
+                        workspace.page = .export
+                        workspace.showLayoutRegion(.inspector)
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle())
+                    .accessibilityLabel("Open Export settings")
+                    .accessibilityIdentifier("lutty.project.settings.openExport")
+                    .optionTooltip(
+                        "Open Export",
+                        detail: "Close Project Settings and open the Export tab to change this project’s default export destination."
+                    )
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("lutty.project.settings.defaultExportDestination")
+            }
 
             HStack(spacing: LuttyTheme.rowSpacing) {
                 Button("Consolidate Media into Project…") {

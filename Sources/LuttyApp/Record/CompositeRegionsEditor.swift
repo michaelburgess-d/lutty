@@ -818,7 +818,7 @@ struct CompositeRegionsSectionContent: View {
                 }
 
                 LuttyDisclosure(
-                    "Clean-up Presets",
+                    "Quick Layouts",
                     id: "record.composite.regions.presets",
                     level: .group
                 ) {

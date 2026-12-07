@@ -70,7 +70,7 @@ struct CompositePrimaryActionHeader: View {
                             LuttyIconButton(
                                 title: "Reveal",
                                 systemImage: "folder",
-                                detail: "Show the last exported video in Finder.",
+                                detail: "Reveal the last exported video in Finder.",
                                 showsTitle: true
                             ) {
                                 composite.revealLastExport()
@@ -153,7 +153,7 @@ struct CompositePanel: View {
                         detail: composite.selectedScene.map { $0.name ?? composite.project.layout(forID: $0.layoutID)?.name ?? $0.layoutID } ?? "None") {
             sceneContent
         }
-        LuttyDisclosure("Layouts", id: "record.composite.layouts", systemImage: "rectangle.3.group",
+        LuttyDisclosure("Layout", id: "record.composite.layouts", systemImage: "rectangle.3.group",
                         detail: composite.activeLayoutName) {
             layoutsContent
         }
@@ -202,7 +202,7 @@ struct CompositePanel: View {
             composite.resetStudioLayoutToTemplate()
         }
         let styleTargetID = composite.selectedStudioPartID
-        LuttyDisclosure("Styles", id: "record.composite.styles", systemImage: "paintbrush",
+        LuttyDisclosure("Part Styling", id: "record.composite.styles", systemImage: "paintbrush",
                         detail: selectedStudioStyleDetail) {
             RecordStylesContent(studio: record.compositeStudioAdapter())
         }

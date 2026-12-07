@@ -45,7 +45,7 @@ enum PreviewTrayWidthTier: Equatable, Sendable {
 ///   (`lutty.status.timeline`), and `Media` (`lutty.status.media`, no file-count note).
 /// - **Middle:** Compact `Undo` (`lutty.status.undo`) + `Redo` (`lutty.status.redo`), plus condensed folded
 ///   `Identity · Mode` / `Recovery` while the Inspector is hidden (`OA-2`, omitting `Version`).
-/// - **Right:** Fixed order `Reset UI · Jobs · History` (`lutty.status.reset-ui`, `lutty.status.jobs`,
+/// - **Right:** Fixed order `Reset UI · Activity · History` (`lutty.status.reset-ui`, `lutty.status.jobs`,
 ///   `lutty.status.history`).
 /// CLT-safe state holder for `PreviewTray`'s width tier (no `@State` SwiftUI macro).
 @MainActor
@@ -60,9 +60,9 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
     /// Exact width allocated by the parent shell, avoiding a first-frame overflow before `GeometryReader` fires.
     var availableWidth: CGFloat? = nil
     /// When true (on the opening Project Hub with no active project), hides Timeline, Media, Inspector,
-    /// Undo/Redo, Reset UI, and History, keeping only `Jobs` when `hasActiveJobs` is true (Plan 102 §2.2).
+    /// Undo/Redo, Reset UI, and History, keeping only `Activity` when `hasActiveJobs` is true (Plan 102 §2.2).
     var isProjectHub: Bool = false
-    /// Whether background jobs or downloads are active/paused/failed, keeping `Jobs` visible on the Project Hub.
+    /// Whether background jobs or downloads are active/paused/failed, keeping `Activity` visible on the Project Hub.
     var hasActiveJobs: Bool = false
     var onToggleTimeline: () -> Void = {}
     var onToggleMedia: () -> Void = {}

@@ -22,6 +22,24 @@ struct SettingsSearchView: View {
 
     static let nonRegistrySearchEntries: [NonRegistrySearchEntry] = [
         NonRegistrySearchEntry(
+            id: "group.interface",
+            title: "Interface & Workspace Layout",
+            breadcrumb: "Interface › Appearance & Workspace Layout",
+            summary: "Configure theme, start page, tooltips, workspace layout, and display caches.",
+            keywords: ["ui", "interface", "theme", "appearance", "layout", "workspace layout", "tooltips", "start page"],
+            targetSection: .interface,
+            disclosureID: "settings.ui.appearance"
+        ),
+        NonRegistrySearchEntry(
+            id: "group.editing",
+            title: "Editing & Media Tools",
+            breadcrumb: "Editing › Enhance, Brushes & Advanced",
+            summary: "Configure Enhance defaults, Styles, Brushes, Shot Match, Export & Photos, and FFmpeg/FFprobe tools.",
+            keywords: ["edit", "editing", "media tools", "ffmpeg", "ffprobe", "brushes", "enhance", "export"],
+            targetSection: .editing,
+            disclosureID: "settings.editing.advanced"
+        ),
+        NonRegistrySearchEntry(
             id: "group.models",
             title: "On-Device Models",
             breadcrumb: "On-Device Models › Storage & Downloads",
@@ -35,16 +53,25 @@ struct SettingsSearchView: View {
             title: "Remembered Tweaks",
             breadcrumb: "Editing › Remembered Tweaks",
             summary: "Manage per-camera Auto Adjust offsets saved with Remember My Tweaks.",
-            keywords: ["remembered tweaks", "my auto", "personal auto", "auto bias", "offsets", "camera"],
+            keywords: ["remembered tweaks", "my auto", "personal auto", "auto bias", "offsets", "camera", "edit"],
             targetSection: .editing,
             disclosureID: "settings.editing.myAuto"
         ),
         NonRegistrySearchEntry(
+            id: "group.aiAccount",
+            title: "Cloud AI Access & Spending Limits",
+            breadcrumb: "Cloud AI › Cloud Access & Account",
+            summary: "Enable Cloud AI, manage your OpenRouter API key, check remote credit balance, and set local spending limits.",
+            keywords: ["ai", "cloud ai", "ai generation", "generation", "openrouter", "account", "api key", "keychain", "gopass", "budget", "spending", "limits", "balance"],
+            targetSection: .ai,
+            disclosureID: "settings.ai.account"
+        ),
+        NonRegistrySearchEntry(
             id: "group.aiShelves",
-            title: "AI Model Shelves",
-            breadcrumb: "AI Generation › Video, Image & Clean Up",
-            summary: "Choose up to six OpenRouter models shown for Video, Image, and Clean Up.",
-            keywords: ["ai", "generation", "openrouter", "shelves", "video models", "image models", "clean up", "remote models"],
+            title: "Cloud AI Model Shelves",
+            breadcrumb: "Cloud AI › Video, Image & Cloud Edit",
+            summary: "Choose up to six OpenRouter models shown for Video, Image, and Cloud Edit.",
+            keywords: ["ai", "cloud ai", "ai generation", "generation", "openrouter", "shelves", "video models", "image models", "cloud edit", "clean up", "remote models"],
             targetSection: .ai,
             disclosureID: "settings.ai.search"
         ),
@@ -52,8 +79,8 @@ struct SettingsSearchView: View {
             id: "group.privacy",
             title: "Privacy & macOS Permissions",
             breadcrumb: "Privacy › Network & Permissions",
-            summary: "Inspect network services and read-only Camera, Microphone, Screen Recording, and Photos permissions.",
-            keywords: ["privacy", "permissions", "camera", "microphone", "screen recording", "photos", "tcc", "network"],
+            summary: "Toggle Cloud AI and Place Names, clear saved place names, and inspect read-only Camera, Microphone, Screen Recording, and Photos permissions.",
+            keywords: ["privacy", "permissions", "camera", "microphone", "screen recording", "photos", "tcc", "network", "place names", "cloud ai"],
             targetSection: .privacy,
             disclosureID: "settings.privacy.permissions"
         ),
@@ -222,7 +249,18 @@ struct SettingsSearchView: View {
 
     @MainActor
     static func location(for descriptor: SettingDescriptor) -> (section: SettingsSection, disclosureID: String?, breadcrumb: String) {
-        let target = Workspace.settingsDestination(for: descriptor.key, descriptor: descriptor)
+        let target: (section: SettingsSection, disclosureID: String?) = switch descriptor.key {
+        case "media.placeNames.enabled":
+            (.privacy, "settings.privacy.network")
+        case "tools.ffmpegPath", "tools.ffprobePath":
+            (.editing, "settings.editing.advanced")
+        case "ai.cloud.enabled", "ai.openRouter.credentialSource":
+            (.ai, "settings.ai.account")
+        case "ai.generation.defaultMode", "ai.generation.stripReferenceMetadata":
+            (.ai, "settings.ai.search")
+        default:
+            Workspace.settingsDestination(for: descriptor.key, descriptor: descriptor)
+        }
         let breadcrumb = Self.breadcrumb(for: target.section, disclosureID: target.disclosureID)
         return (target.section, target.disclosureID, breadcrumb)
     }
@@ -239,20 +277,20 @@ struct SettingsSearchView: View {
         case "settings.ui.appearance": "Appearance"
         case "settings.interface.general": "General"
         case "settings.ui.tooltips": "Tooltips"
-        case "settings.ui.layout": "Layout"
+        case "settings.ui.layout": "Workspace Layout"
         case "settings.interface.advanced": "Advanced"
         case "settings.editing.enhance": "Enhance"
         case "settings.editing.styles": "Styles"
         case "settings.editing.brushes": "Brushes"
         case "settings.editing.shotMatch": "Shot Match"
         case "settings.editing.myAuto": "Remembered Tweaks"
-        case "settings.editing.places": "Place Names"
         case "settings.editing.export": "Export & Photos"
-        case "settings.editing.mediaTools": "Media Tools"
         case "settings.editing.advanced": "Advanced"
         case "settings.models.storage": "Storage"
         case "settings.models.performance": "Performance"
-        case "settings.ai.search": "Connection & Defaults"
+        case "settings.ai.account": "Cloud Access & Account"
+        case "settings.ai.budget": "Spending Limits & Usage"
+        case "settings.ai.search": "Defaults & Model Search"
         case "settings.privacy.network": "Network & Cloud Services"
         case "settings.privacy.permissions": "macOS Permissions"
         case "settings.keys.search": "Filter & Profile"

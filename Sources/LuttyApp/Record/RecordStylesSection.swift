@@ -1276,7 +1276,7 @@ struct RecordStylesContent: View {
                     .disabled(!studio.isEditable)
 
                     if !studio.userStyles.isEmpty {
-                        LuttyGroupLabel("Saved Styles", detail: "\(studio.userStyles.count)")
+                        LuttyGroupLabel("Saved Part Styles", detail: "\(studio.userStyles.count)")
                         ForEach(studio.userStyles) { style in
                             userStyleRow(style, targetID: targetID)
                         }
@@ -1327,9 +1327,9 @@ struct RecordStylesContent: View {
                     shadowControls(for: targetID)
                 }
 
-                // 5. Alpha-Cutout Visual Frame
+                // 5. Alpha-Cutout Visual Border
                 LuttyDisclosure(
-                    "Frame",
+                    "Visual Border",
                     id: "record.styles.frame",
                     detail: studio.visualBorder(of: targetID) == nil ? "None" : "Active",
                     level: .group

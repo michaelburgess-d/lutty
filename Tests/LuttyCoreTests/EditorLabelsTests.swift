@@ -57,7 +57,8 @@ struct EditorLabelsTests {
         #expect(blocker(model: false, limit: nil) == .noModel)
 
         #expect(GenerationReviewBlocker.noModel.message(output: "SVG", cleanup: false) == "Choose a model in the SVG row.")
-        #expect(GenerationReviewBlocker.noModel.message(output: "Video", cleanup: true) == "Choose an editing model.")
+        #expect(GenerationReviewBlocker.noModel.message(output: "Video", cleanup: true) == "Choose a Cloud Edit model.")
+        #expect(GenerationReviewBlocker.needsOneSource.message(output: "Image", cleanup: true).contains("Cloud Edit"))
         #expect(GenerationReviewBlocker.disconnected.message(output: "Image", cleanup: false).contains("OpenRouter"))
     }
 

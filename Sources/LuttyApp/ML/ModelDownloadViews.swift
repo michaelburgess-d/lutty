@@ -179,8 +179,8 @@ struct InlineModelDownloadPrompt: View {
                     text: "Not enough free space. Need \(ModelFormat.bytes(required)), "
                         + "\(ModelFormat.bytes(available)) free.") {
                 if controller.openSettings != nil {
-                    LuttyIconButton(title: "Settings › Models…", systemImage: "cpu",
-                                    detail: "See what models use and remove ones you don’t need.", showsTitle: true) {
+                    LuttyIconButton(title: "Settings › On-Device Models…", systemImage: "cpu",
+                                    detail: "See what on-device models use and remove ones you don’t need.", showsTitle: true) {
                         controller.requestModelsSettings()
                     }
                 }

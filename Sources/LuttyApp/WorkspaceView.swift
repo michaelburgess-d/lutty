@@ -394,7 +394,11 @@ struct WorkspaceView: View {
         case .batchApply:
             workspace.openInspectorSection("batch.apply")
         case .mediaMoments:
-            workspace.openInspectorSection("media.moments")
+            if let selection = workspace.selection, GradeEngine.isVideo(selection) {
+                workspace.openInspectorSection("timeline")
+            } else {
+                workspace.openInspectorSection("media.library")
+            }
         case .mediaCull:
             workspace.setCullMode(true)
             workspace.openInspectorSection("media.cull")
@@ -632,7 +636,7 @@ private struct PreviewTrayHost: View {
     let openJobSource: (BackgroundJob.SourceDestination) -> Void
 
     var body: some View {
-        let hasActiveJobs = jobs.activeCount > 0 || jobs.pausedCount > 0 || jobs.failedCount > 0
+        let hasActiveJobs = jobs.activeCount > 0 || jobs.pausedCount > 0 || jobs.failedCount > 0 || jobs.readyDownloadCount > 0
         PreviewTray(
             model: model,
             foldedInfo: foldedInfo,
@@ -765,7 +769,7 @@ private struct InfoTrayHost: View {
             onTapMode: onTapMode,
             onTapRecording: onTapRecording,
             onTapProgress: {
-                NotificationCenter.default.post(name: BackgroundJobs.showJobsRequestedNotification, object: nil)
+                workspace.jobs.requestShowActivity()
             },
             onRecoveryAction: onRecoveryAction,
             onTapVersion: {
@@ -799,7 +803,7 @@ private struct HubFooterHost: View {
     let openJobSource: (BackgroundJob.SourceDestination) -> Void
 
     var body: some View {
-        let hasActiveJobs = jobs.activeCount > 0 || jobs.pausedCount > 0 || jobs.failedCount > 0
+        let hasActiveJobs = jobs.activeCount > 0 || jobs.pausedCount > 0 || jobs.failedCount > 0 || jobs.readyDownloadCount > 0
         let version = AppVersion.current
         HStack(alignment: .center, spacing: 0) {
             InfoTrayHost(
@@ -1031,8 +1035,8 @@ struct NavigationRail: View {
     @StateObject private var pointer = PointerState()
 
     private static let editTabs: [Page] = [.media, .looks, .audio, .text]
-    /// Record leads the Make group (plan 82): Record, Unify, Batch, Export.
-    private static let makeTabs: [Page] = [.record, .unify, .batch, .export]
+    /// Record leads the Make group (plan 82); Cloud AI sits beside Batch and Export (plan 114/116).
+    private static let makeTabs: [Page] = [.record, .unify, .batch, .generation, .export]
     private static let appTabs: [Page] = [.settings, .help]
     private static let tabSpacing: CGFloat = 5
     private static let groupGap: CGFloat = 14

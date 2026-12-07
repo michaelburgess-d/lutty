@@ -70,10 +70,12 @@ final class DockProgressReporter {
     /// Recomputes aggregate Dock progress and badge state from `BackgroundJobs.entries`.
     func sync(entries: [BackgroundJob]) {
         let activeIDs = entries.compactMap { $0.state.isActive ? $0.id : nil }
+        let pausedIDs = Set(entries.compactMap { $0.state.isPaused ? $0.id : nil })
         if activeIDs.isEmpty {
             batchJobIDs.removeAll()
         } else {
             batchJobIDs.formUnion(activeIDs)
+            batchJobIDs.subtract(pausedIDs)
         }
         apply(entries: entries)
     }
@@ -94,7 +96,7 @@ final class DockProgressReporter {
         sync(entries: entries)
     }
 
-    /// Clears any unacknowledged `"!"` failure badge (called automatically when Lutty becomes active or when Jobs opens).
+    /// Clears any unacknowledged `"!"` failure badge (called automatically when Lutty becomes active or when Activity opens).
     func acknowledgeFailures(entries: [BackgroundJob]? = nil) {
         guard hasUnacknowledgedFailure else { return }
         hasUnacknowledgedFailure = false
@@ -157,8 +159,10 @@ final class DockProgressReporter {
                 } else {
                     totalWeight += 1
                 }
-            case .queued, .paused:
+            case .queued:
                 totalWeight += 1
+            case .paused:
+                continue
             }
         }
 

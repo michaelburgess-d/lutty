@@ -157,13 +157,13 @@ struct StylesPanel: View {
 
     private func sourceProblemBanner(_ problem: SourceInputProblem) -> some View {
         LuttyErrorBanner(problem.bannerMessage) {
-            Button("Fix in Source") {
+            Button("Fix in Input Profile") {
                 LuttySectionRegistry.open("styles.source")
                 DispatchQueue.main.async { inputProfileFocused = true }
             }
             .font(LuttyTheme.secondaryFont.weight(.semibold))
             .buttonStyle(LuttyButtonStyle(prominent: true))
-            .optionTooltip("Fix in Source", detail: "Opens Source and focuses Input Profile so you can pick the matching log or HDR profile.")
+            .optionTooltip("Fix in Input Profile", detail: "Opens Input Profile so you can pick the matching log or HDR profile.")
         }
         .accessibilityIdentifier("lutty.styles.sourceProblemBanner")
     }
@@ -293,7 +293,7 @@ struct StylesPanel: View {
             }
 
             LuttyDisclosure(
-                "Display",
+                "Thumbnail View",
                 id: "styles.library.display",
                 detail: libraryDisplayDetail,
                 level: .group
@@ -464,11 +464,11 @@ struct StylesPanel: View {
         }
     }
 
-    // MARK: - 4. Source
+    // MARK: - 4. Input Profile
 
     private var sourceSection: some View {
         LuttyDisclosure(
-            "Source",
+            "Input Profile",
             id: "styles.source",
             systemImage: "gearshape.2",
             detail: sourceDetail
@@ -564,7 +564,7 @@ struct StylesPanel: View {
             }
         }
         .resetAction(
-            title: "Reset Source Settings",
+            title: "Reset Input Profile Settings",
             detail: "Restores the default Input Profile, Base Contrast and Normalise Source. Does not touch Recipes. ⌘Z restores them.",
             target: "defaults",
             disabled: !workspace.canResetSourceSettings
@@ -885,11 +885,11 @@ struct StylesPanel: View {
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.secondary)
                         .lineLimit(1)
-                    Button("change in Source") {
+                    Button("change in Input Profile") {
                         LuttySectionRegistry.open("styles.source")
                     }
                     .buttonStyle(LuttyLinkButtonStyle())
-                    .optionTooltip("Normalise Source", detail: "Opens Source to change or turn off Normalise Source.")
+                    .optionTooltip("Normalise Source", detail: "Opens Input Profile to change or turn off Normalise Source.")
                 }
             } else if !starterTipDismissed && workspace.grade.picture.withoutDepth == PictureAdjustments() && currentReport == nil {
                 adjustmentsStarterTip

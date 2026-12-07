@@ -2,7 +2,7 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-/// Settings › Models: what each on-device model is for, whether it is installed, what it uses on disk, and its
+/// Settings › On-Device Models: what each on-device model is for, whether it is installed, what it uses on disk, and its
 /// licence. Downloads run through `ModelStoreController`, so they also show in the Jobs tray and in any inline
 /// prompt for the same model.
 struct ModelsSettingsView: View {
@@ -220,7 +220,7 @@ struct ModelsSettingsView: View {
                                 systemImage: "arrow.down.circle",
                                 detail: candidates == 0 ? "Every model this Mac supports is downloaded or downloading."
                                     : "Downloads \(candidates) model\(candidates == 1 ? "" : "s") one at a time, for "
-                                    + "offline work. Each shows in Background Jobs.",
+                                    + "offline work. Each shows in Activity.",
                                 prominent: candidates > 0, showsTitle: true) {
                     controller.downloadAll()
                 }
@@ -380,7 +380,7 @@ extension ModelStoreController {
     }
 }
 
-/// One model in Settings › Models: name and licence, features, version and size, status, then its action.
+/// One model in Settings › On-Device Models: name and licence, features, version and size, status, then its action.
 private struct ModelSettingsRow: View {
     let model: ModelDescriptor
     @ObservedObject var controller: ModelStoreController
@@ -716,7 +716,7 @@ private struct StatusLabelStyle: LabelStyle {
     }
 }
 
-/// Every model's licence, upstream source and verbatim notice, from Settings › Models, a licence badge or
+/// Every model's licence, upstream source and verbatim notice, from Settings › On-Device Models, a licence badge or
 /// Lutty Tools › Model Licences…
 struct AcknowledgementsView: View {
     @ObservedObject var controller: ModelStoreController

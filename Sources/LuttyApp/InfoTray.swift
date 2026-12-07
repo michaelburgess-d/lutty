@@ -565,6 +565,11 @@ struct InfoTray: View {
                     .font(LuttyTheme.captionFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.warning)
                     .accessibilityHidden(true)
+            } else if progress.isReady {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(LuttyTheme.captionFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.accent)
+                    .accessibilityHidden(true)
             } else if let fraction = progress.fraction {
                 miniProgressBar(fraction: fraction, tint: tint)
             } else {
@@ -574,13 +579,13 @@ struct InfoTray: View {
             }
             Text(progress.summary)
                 .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(progress.isPaused ? LuttyTheme.warning : LuttyTheme.secondary)
+                .foregroundStyle(progress.isPaused ? LuttyTheme.warning : (progress.isReady ? LuttyTheme.accent : LuttyTheme.secondary))
                 .lineLimit(1)
         }
         .frame(minHeight: 24)
         .contentShape(Rectangle())
 
-        let detail = "\(progress.summary). Click to view Background Jobs."
+        let detail = "\(progress.summary). Click to open Activity."
         return Group {
             if let onTapProgress {
                 Button(action: onTapProgress) { label }
@@ -592,7 +597,7 @@ struct InfoTray: View {
             }
         }
         .fixedSize(horizontal: fixedWidth, vertical: false)
-        .optionTooltip("Background Jobs", detail: detail)
+        .optionTooltip("Open Activity", detail: detail)
         .accessibilityIdentifier("lutty.status.progress")
     }
 

@@ -2,9 +2,10 @@ import LuttyCore
 import SwiftUI
 
 /// Settings › Interface tab (`UX-118`, `UX-121`, `UX-122`, `UX-125`, `UX-256`):
-/// Appearance, General, Tooltips, Layout (with Overlays), and Advanced.
+/// Appearance, General, Tooltips, Workspace Layout (with Overlays), and Advanced.
 struct SettingsInterfaceSection: View {
     let layout: LayoutPreferenceAdapter
+    let onOpenSection: (SettingsSection, String?) -> Void
     let onRequestSectionReset: (_ sectionTitle: String, _ overriddenCount: Int, _ perform: @escaping () -> Void) -> Void
 
     @ObservedObject private var settings = LuttySettings.shared
@@ -87,14 +88,14 @@ struct SettingsInterfaceSection: View {
                 }
             }
 
-            LuttyDisclosure("Layout", id: "settings.ui.layout", systemImage: "rectangle.3.group",
+            LuttyDisclosure("Workspace Layout", id: "settings.ui.layout", systemImage: "rectangle.3.group",
                             detail: LuttySettingsPanel.disclosureDetail(layoutSummary, overrides: layoutOverrides)) {
                 layoutControls
             }
-            .resetAction(title: "Reset Layout",
+            .resetAction(title: "Reset Workspace Layout",
                          detail: "Restore the default selector, lanes, inspector, preview and overlays.",
                          disabled: layout.current == LayoutPreferences.defaults && layoutOverrides == 0) {
-                onRequestSectionReset("Layout", layoutOverrides) {
+                onRequestSectionReset("Workspace Layout", layoutOverrides) {
                     layout.change { $0.reset() }
                 }
             }
@@ -353,6 +354,22 @@ struct SettingsInterfaceSection: View {
                 title: "MKV prepared-video cache",
                 choices: LuttySettingIntRow.cacheSizeChoices(current: settings.mkvCacheMaxMB, presets: [1024, 2048, 5120, 10240, 20480, 40960])
             )
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Analysis cache")
+                    .font(LuttyTheme.bodyFont)
+                    .foregroundStyle(LuttyTheme.primary)
+                Spacer(minLength: 4)
+                Button("On-Device Models →") {
+                    onOpenSection(.models, "settings.models.storage")
+                }
+                .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                .optionTooltip(
+                    "Analysis Cache",
+                    detail: "Configure the on-device model analysis cache limit or empty cached analysis in Settings › On-Device Models › Storage."
+                )
+                .accessibilityIdentifier("lutty.settings.interface.analysisCacheLink")
+            }
+            .frame(minHeight: LuttyTheme.formRowHeight)
             ForEach(extraDescriptors) { descriptor in
                 LuttyRegistrySettingRow(descriptor: descriptor)
             }

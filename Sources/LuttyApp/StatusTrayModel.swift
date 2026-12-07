@@ -202,11 +202,12 @@ struct InfoMode: Equatable, Sendable {
     }
 }
 
-/// One line of background progress, with its fraction when the job reports one. Clicking opens Jobs.
+/// One line of background progress, with its fraction when the job reports one. Clicking opens Activity.
 struct InfoProgress: Equatable, Sendable {
     var summary: String
     var fraction: Double?
     var isPaused = false
+    var isReady = false
 }
 
 struct InfoAreaModel: Equatable, Sendable {
@@ -817,19 +818,27 @@ extension Workspace {
         let combinedFraction: Double? = fractions.isEmpty
             ? nil
             : fractions.reduce(0, +) / Double(fractions.count)
-        if exporting {
-            let exportFraction = activeEntries.first(where: { $0.kind == .export })?.fraction ?? combinedFraction
-            return InfoProgress(summary: "Exporting", fraction: exportFraction, isPaused: false)
-        }
         let activeCount = activeEntries.count
         if activeCount > 0 {
             return InfoProgress(
-                summary: activeCount == 1 ? "1 job" : "\(activeCount) jobs",
+                summary: "\(activeCount) active",
                 fraction: combinedFraction,
                 isPaused: false
             )
         }
-        let pausedCount = jobs.entries.count(where: { $0.state == .paused })
+        if exporting {
+            return InfoProgress(summary: "1 active", fraction: nil, isPaused: false)
+        }
+        let readyCount = jobs.readyDownloadCount
+        if readyCount > 0 {
+            return InfoProgress(
+                summary: "\(readyCount) ready",
+                fraction: nil,
+                isPaused: false,
+                isReady: true
+            )
+        }
+        let pausedCount = jobs.entries.count(where: { $0.state == .paused && $0.attachment?.isReadyDownload != true })
         if pausedCount > 0 {
             return InfoProgress(
                 summary: "\(pausedCount) paused",

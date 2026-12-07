@@ -78,7 +78,7 @@ struct RecordPanel: View {
                     .overlay { highlightOverlay("record.layoutParts") }
 
                     let styleTargetID = record.selectedStudioPartID
-                    LuttyDisclosure("Styles", id: "record.styles", systemImage: "paintbrush",
+                    LuttyDisclosure("Part Styling", id: "record.styles", systemImage: "paintbrush",
                                     detail: selectedStyleDetail) {
                         RecordStylesContent(studio: record.captureStudioAdapter())
                     }
@@ -114,9 +114,11 @@ struct RecordPanel: View {
                     }
                     .overlay { highlightOverlay("record.formats") }
 
-                LuttyDisclosure("Permissions", id: "record.permissions", systemImage: "lock.shield",
-                                detail: permissionsDetail) { permissions }
-                    .overlay { highlightOverlay("record.permissions") }
+                if record.needsPermission || record.screenRecordingRequiresRestart {
+                    LuttyDisclosure("Permissions", id: "record.permissions", systemImage: "lock.shield",
+                                    detail: permissionsDetail, revealed: true) { permissions }
+                        .overlay { highlightOverlay("record.permissions") }
+                }
             }
         case .composite:
             CompositePanel(workspace: workspace, record: record, composite: record.composite)
@@ -408,6 +410,9 @@ struct RecordPanel: View {
     }
 
     private var permissionsDetail: String {
+        if record.screenRecordingRequiresRestart {
+            return "Restart required"
+        }
         let ungranted = record.requiredStreams.filter { record.permission($0) != .authorized }.count
         if ungranted == 0 {
             return "All allowed"
@@ -1018,20 +1023,11 @@ struct RecordPanel: View {
     // MARK: Permissions
 
     private var permissions: some View {
-        let allGranted = !record.needsPermission && !(record.screenPermissionRequested && record.permission(.screen) != .authorized)
+        let missingStreams = RecordStreamKind.allCases.filter { record.permission($0) != .authorized }
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            if allGranted {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(LuttyTheme.success)
-                    Text("All required permissions allowed.")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-            }
-            ForEach(RecordStreamKind.allCases, id: \.self) { stream in permissionRow(stream) }
+            ForEach(missingStreams, id: \.self) { stream in permissionRow(stream) }
 
-            if record.screenPermissionRequested && record.permission(.screen) != .authorized {
+            if record.screenRecordingRequiresRestart {
                 LuttyBanner(
                     severity: .warning,
                     message: "After enabling Lutty in System Settings › Privacy & Security › Screen & System Audio Recording, restart Lutty so macOS applies Screen Recording access.",
@@ -1041,8 +1037,20 @@ struct RecordPanel: View {
                 )
             }
 
-            if !allGranted {
-                Button("No camera? Open the sample session") {
+            HStack(alignment: .firstTextBaseline, spacing: LuttyTheme.rowSpacing) {
+                Button("Privacy Settings…") {
+                    workspace.openInspectorSection("settings.privacy.permissions")
+                }
+                .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                .optionTooltip(
+                    "Privacy Settings",
+                    detail: "Inspect all network services and macOS system permissions in Settings › Privacy."
+                )
+                .accessibilityIdentifier("lutty.record.permissions.openPrivacy")
+
+                Spacer(minLength: 4)
+
+                Button("No camera? Sample session") {
                     openSampleSession()
                 }
                 .buttonStyle(LuttyLinkButtonStyle())
@@ -1086,7 +1094,7 @@ struct RecordPanel: View {
                 }
                 if status != .authorized {
                     LuttyIconButton(
-                        title: "Open Settings",
+                        title: "Open System Settings",
                         systemImage: "gear",
                         detail: "Open System Settings › Privacy & Security › \(name), then allow Lutty.",
                         showsTitle: status != .notDetermined
@@ -1096,6 +1104,13 @@ struct RecordPanel: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(name) permission, \(statusText)")
+    }
+}
+
+extension RecordWorkspace {
+    /// True after persistent Screen Recording access was requested and macOS still requires a restart to apply it.
+    var screenRecordingRequiresRestart: Bool {
+        screenPermissionRequested && permission(.screen) != .authorized
     }
 }
 

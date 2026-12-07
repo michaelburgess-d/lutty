@@ -764,4 +764,53 @@ struct PreviewLayoutTests {
         #expect(!unifyCollapsed.showsLanes && unifyCollapsed.lanesCollapsed && unifyCollapsed.lanesHeight == 0)
         #expect(unifyCollapsed.videoControlsHeight == PreviewLayout.transportHeight)
     }
+
+    @Test func mediaCullSuppressesPhotoStyleShelfAndSelectorOverrideRevealsHiddenTray() {
+        let hiddenPrefs = LayoutPreferences(selector: .hidden, lanes: true)
+        let size = CGSize(width: 1100, height: 800)
+
+        // Browse on Media with a still shows PhotoStyleCarousel; Cull suppresses it (Plan 115).
+        let browseRegions = PreviewLayout.resolve(PreviewLayout.Inputs(
+            page: "media",
+            preferences: LayoutPreferences(selector: .strip),
+            media: .still,
+            hasLibraryMedia: true,
+            cullActive: false
+        ))
+        let cullRegions = PreviewLayout.resolve(PreviewLayout.Inputs(
+            page: "media",
+            preferences: LayoutPreferences(selector: .strip),
+            media: .still,
+            hasLibraryMedia: true,
+            cullActive: true
+        ))
+        #expect(browseRegions.showsStyleCarousel)
+        #expect(!cullRegions.showsStyleCarousel)
+        #expect(PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+            page: "media", preferences: LayoutPreferences(selector: .strip),
+            media: .still, hasLibraryMedia: true, cullActive: true
+        )).styleCarouselHeight == 0)
+
+        // Temporary selectorOverride reveals the tray on Media when user preference is .hidden (Decision 2A).
+        let revealed = PreviewLayout.resolve(PreviewLayout.Inputs(
+            page: "media",
+            preferences: hiddenPrefs,
+            media: .still,
+            hasLibraryMedia: true,
+            selectorOverride: .strip
+        ))
+        #expect(revealed.showsSelector)
+        #expect(revealed.selector == .strip)
+
+        // Leaving Media (no override) respects the untouched hidden preference.
+        let onStyles = PreviewLayout.resolve(PreviewLayout.Inputs(
+            page: "looks",
+            preferences: hiddenPrefs,
+            media: .still,
+            hasLibraryMedia: true,
+            selectorOverride: nil
+        ))
+        #expect(!onStyles.showsSelector)
+        #expect(onStyles.selector == .hidden)
+    }
 }

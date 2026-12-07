@@ -398,8 +398,8 @@ MUTATIONS = [
     ("a computed id without an expansion", "LuttySettingsPanel.swift", '"settings.shortcuts.\\(group.rawValue)"',
      '"settings.keys.\\(group.rawValue)"', "has no known expansion"),
     ("a bare control in AI Generation", "GenerationPanel.swift",
-     '        Group {\n            LuttyDisclosure("Task", id: "generation.task", detail: taskAccountDetail) {',
-     '        Group {\n            Text("Loose")\n            LuttyDisclosure("Task", id: "generation.task", detail: taskAccountDetail) {',
+     '                if model.activeDraft.cleanup {\n                    cleanupControls\n',
+     '                Text("Loose")\n                if model.activeDraft.cleanup {\n                    cleanupControls\n',
      "is outside any section"),
 ]
 
