@@ -2,12 +2,78 @@ import Foundation
 import LuttyCore
 import SwiftUI
 
+/// Category filter pills inside the unified `Activity` centre (Plan 114 / Plan 117).
+enum ActivityFilter: String, CaseIterable, Identifiable, Sendable {
+    case all = "All"
+    case active = "Active"
+    case exports = "Exports"
+    case cloudAI = "Cloud AI"
+    case analysis = "Analysis"
+
+    var id: Self { self }
+    var title: String { rawValue }
+
+    func matches(_ job: BackgroundJob) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .active:
+            return job.state.isInFlight
+                || (job.attachment?.isReadyDownload == true)
+                || (job.attachment?.isUnresolvedCharge == true)
+        case .exports:
+            switch job.kind {
+            case .export, .unify, .composite, .photos: return true
+            default: return false
+            }
+        case .cloudAI:
+            return job.kind == .generation
+        case .analysis:
+            switch job.kind {
+            case .analysis, .modelDownload, .media, .automation, .recording: return true
+            default: return false
+            }
+        }
+    }
+}
+
+/// Optional typed presentation payload carried by `BackgroundJob` for rich rows in the unified `Activity` centre.
+struct ActivityAttachment: Equatable, Sendable {
+    var byteSize: Int64? = nil
+    var warningCount: Int = 0
+    var costLabel: String? = nil
+    var resultCount: Int = 0
+    var isReadyDownload: Bool = false
+    var isUnresolvedCharge: Bool = false
+    var canRetry: Bool = false
+    var canSaveToPhotos: Bool = false
+    var hasCaption: Bool = false
+    var secondaryURLs: [URL] = []
+    var remainingFileURL: URL? = nil
+}
+
+/// Optional contextual row callbacks attached to a job ID inside `BackgroundJobs` (adapter pattern — domain stores stay untouched).
+@MainActor
+struct ActivityRowActions {
+    var onReveal: (() -> Void)? = nil
+    var onShare: (() -> Void)? = nil
+    var onSaveToPhotos: (() -> Void)? = nil
+    var onCopyPath: (() -> Void)? = nil
+    var onCopyCaption: (() -> Void)? = nil
+    var onRetry: (() -> Void)? = nil
+    var onShowRemaining: (() -> Void)? = nil
+    var onDownload: (() -> Void)? = nil
+    var onPreview: (() -> Void)? = nil
+    var onShowInMedia: (() -> Void)? = nil
+    var onDismiss: (() -> Void)? = nil
+}
+
 struct BackgroundJob: Identifiable, Equatable, Sendable {
     typealias PauseReason = AnalysisScheduler.PauseReason
 
     enum Kind: String, Sendable {
         case export = "Export"
-        case generation = "AI Generation"
+        case generation = "Cloud AI"
         case photos = "Apple Photos"
         case automation = "Workflows"
         case media = "Media"
@@ -23,7 +89,7 @@ struct BackgroundJob: Identifiable, Equatable, Sendable {
         var symbol: String {
             switch self {
             case .export: "square.and.arrow.up"
-            case .generation: "sparkles"
+            case .generation: "cloud"
             case .photos: "photo.on.rectangle"
             case .automation: "play.square.stack"
             case .media: "film"
@@ -101,7 +167,7 @@ struct BackgroundJob: Identifiable, Equatable, Sendable {
             case .unify: return "Unify"
             case .recordCapture: return "Record"
             case .recordComposite: return "Record › Composite"
-            case .generation: return "AI Generation"
+            case .generation: return "Cloud AI"
             case .photos: return "Media"
             }
         }
@@ -197,6 +263,7 @@ struct BackgroundJob: Identifiable, Equatable, Sendable {
     var resumable: Bool = false
     var sourceDestination: SourceDestination? = nil
     var deduplicationKey: String? = nil
+    var attachment: ActivityAttachment? = nil
 
     var resolvedSourceDestination: SourceDestination {
         sourceDestination ?? kind.defaultSourceDestination
@@ -256,6 +323,7 @@ struct BackgroundJob: Identifiable, Equatable, Sendable {
 @MainActor
 final class BackgroundJobs: ObservableObject {
     nonisolated static let showJobsRequestedNotification = Notification.Name("LuttyShowBackgroundJobsRequested")
+    nonisolated static let filterUserInfoKey = "filter"
 
     @Published private(set) var entries: [BackgroundJob] = []
     let dockProgress = DockProgressReporter()
@@ -264,8 +332,68 @@ final class BackgroundJobs: ObservableObject {
     private var pauseHandlers: [UUID: () -> Void] = [:]
     private var resumeHandlers: [UUID: () -> Void] = [:]
     private var runNowHandlers: [UUID: () -> Void] = [:]
+    private var rowActions: [UUID: ActivityRowActions] = [:]
     private var slottedDelayedJobs: [String: DelayedBackgroundJob] = [:]
-    private let recentLimit = 24
+    private let recentLimit = 36
+
+    func requestShowActivity(filter: ActivityFilter? = nil) {
+        var userInfo: [AnyHashable: Any] = [:]
+        if let filter { userInfo[Self.filterUserInfoKey] = filter.rawValue }
+        NotificationCenter.default.post(name: Self.showJobsRequestedNotification, object: nil, userInfo: userInfo)
+    }
+
+    var readyDownloadCount: Int {
+        entries.count(where: { $0.attachment?.isReadyDownload == true })
+    }
+
+    func actions(for id: UUID) -> ActivityRowActions? {
+        rowActions[id]
+    }
+
+    func setActivityAttachment(_ id: UUID, _ attachment: ActivityAttachment?) {
+        revise(id) { $0.attachment = attachment }
+    }
+
+    func setActivityActions(_ id: UUID, _ actions: ActivityRowActions?) {
+        if let actions {
+            rowActions[id] = actions
+        } else {
+            rowActions[id] = nil
+        }
+    }
+
+    /// Removes completed, failed, or cancelled recent rows matching `filter` without touching active, paused,
+    /// ready-to-download, or unresolved-charge jobs.
+    func clearFinished(in filter: ActivityFilter = .all) {
+        var removedIDs: [UUID] = []
+        entries = entries.filter { job in
+            let protect = job.state.isInFlight
+                || (job.attachment?.isReadyDownload == true)
+                || (job.attachment?.isUnresolvedCharge == true)
+            if !protect && filter.matches(job) {
+                removedIDs.append(job.id)
+                return false
+            }
+            return true
+        }
+        for id in removedIDs {
+            clearHandlers(for: id)
+            rowActions[id] = nil
+        }
+        dockProgress.sync(entries: entries)
+    }
+
+    /// Dismisses a single non-active job from the Activity list (invoking any domain `onDismiss` callback).
+    func dismiss(_ id: UUID) {
+        guard let index = entries.firstIndex(where: { $0.id == id }),
+              !entries[index].state.isActive else { return }
+        let onDismiss = rowActions[id]?.onDismiss
+        entries.remove(at: index)
+        clearHandlers(for: id)
+        rowActions[id] = nil
+        dockProgress.sync(entries: entries)
+        onDismiss?()
+    }
 
     struct RemainingFile {
         let message: String
@@ -470,21 +598,39 @@ final class BackgroundJobs: ObservableObject {
         dockProgress.sync(entries: entries)
     }
 
-    func keepRecent(_ jobs: [BackgroundJob]) {
-        let inFlight = entries.filter { $0.state.isInFlight }
-        let inFlightIDs = Set(inFlight.map(\.id))
+    func keepRecent(_ jobs: [BackgroundJob], actionsByID: [UUID: ActivityRowActions] = [:]) {
+        let activeOnly = entries.filter { $0.state.isActive }
+        let activeIDs = Set(activeOnly.map(\.id))
+        var paused = Dictionary(entries.filter { $0.state.isPaused }.map { ($0.id, $0) },
+                                uniquingKeysWith: { current, _ in current })
         var recent = Dictionary(entries.filter { !$0.state.isInFlight }.map { ($0.id, $0) },
                                 uniquingKeysWith: { current, _ in current })
-        for var job in jobs where !job.state.isInFlight && !inFlightIDs.contains(job.id) {
-            if let previous = recent[job.id] { job.recentAt = max(previous.recentAt, job.recentAt) }
-            recent[job.id] = job
+        for var job in jobs where !activeIDs.contains(job.id) {
+            if let actions = actionsByID[job.id] {
+                rowActions[job.id] = actions
+            }
+            if job.state.isPaused {
+                recent[job.id] = nil
+                paused[job.id] = job
+            } else if !job.state.isInFlight {
+                paused[job.id] = nil
+                if let previous = recent[job.id] { job.recentAt = max(previous.recentAt, job.recentAt) }
+                recent[job.id] = job
+            }
         }
-        let ordered = recent.values.sorted {
+        let orderedPaused = paused.values.sorted {
             if $0.recentAt == $1.recentAt { return $0.id.uuidString < $1.id.uuidString }
             return $0.recentAt > $1.recentAt
         }
-        let updated = retained(inFlight + ordered)
-        if updated != entries { entries = updated }
+        let orderedRecent = recent.values.sorted {
+            if $0.recentAt == $1.recentAt { return $0.id.uuidString < $1.id.uuidString }
+            return $0.recentAt > $1.recentAt
+        }
+        let updated = retained(activeOnly + orderedPaused + orderedRecent)
+        if updated != entries {
+            entries = updated
+            dockProgress.sync(entries: entries)
+        }
     }
 
     func useID(_ newID: UUID, inPlaceOf id: UUID) {
@@ -499,6 +645,7 @@ final class BackgroundJobs: ObservableObject {
         pauseHandlers[newID] = pauseHandlers.removeValue(forKey: id)
         resumeHandlers[newID] = resumeHandlers.removeValue(forKey: id)
         runNowHandlers[newID] = runNowHandlers.removeValue(forKey: id)
+        rowActions[newID] = rowActions.removeValue(forKey: id)
         entries = updated
         dockProgress.replaceID(id, with: newID)
         longJobNotifier.replaceID(id, with: newID)
@@ -574,13 +721,27 @@ final class BackgroundJobs: ObservableObject {
         (job.state == .queued || job.state == .running || job.state == .paused) && job.cancellable
     }
 
-    /// State-only update when an external coordinator (e.g. `AnalysisScheduler`) pauses a job.
-    func markPaused(_ id: UUID, reason: AnalysisScheduler.PauseReason, detail: String? = nil) {
+    /// State-only update when an external coordinator (e.g. `AnalysisScheduler` or `GenerationWorkspace`) pauses a job.
+    func markPaused(
+        _ id: UUID,
+        reason: AnalysisScheduler.PauseReason,
+        detail: String? = nil,
+        resumable: Bool? = nil,
+        attachment: ActivityAttachment? = nil,
+        onResume: (() -> Void)? = nil
+    ) {
+        if let onResume {
+            resumeHandlers[id] = onResume
+            runNowHandlers[id] = onResume
+        }
         revise(id) {
             guard $0.state == .running || $0.state == .queued || $0.state == .paused else { return }
             $0.state = .paused
             $0.pauseReason = reason
             if let detail { $0.detail = detail }
+            if let resumable { $0.resumable = resumable }
+            else if onResume != nil { $0.resumable = true }
+            if let attachment { $0.attachment = attachment }
         }
     }
 
@@ -723,7 +884,8 @@ final class BackgroundJobs: ObservableObject {
     }
 
     func finish(_ id: UUID, state: BackgroundJob.State = .completed, detail: String? = nil,
-                remaining: URL? = nil, outputURL: URL? = nil) {
+                remaining: URL? = nil, outputURL: URL? = nil,
+                attachment: ActivityAttachment? = nil, actions: ActivityRowActions? = nil) {
         if state == .failed, let detail, let remaining {
             recordRemainingFile(message: detail, url: remaining)
         }
@@ -738,6 +900,7 @@ final class BackgroundJobs: ObservableObject {
         job.cancellable = false
         job.resumable = false
         job.recentAt = .now
+        if let attachment { job.attachment = attachment }
         if state == .completed {
             if let outputURL { job.outputURL = outputURL }
         } else {
@@ -746,6 +909,7 @@ final class BackgroundJobs: ObservableObject {
         let effectiveOutputURL = job.outputURL
         updated.insert(job, at: 0)
         clearHandlers(for: id)
+        if let actions { rowActions[id] = actions }
         entries = retained(updated)
         if state == .failed {
             dockProgress.recordFailure(entries: entries)

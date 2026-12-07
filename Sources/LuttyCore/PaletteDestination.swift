@@ -113,7 +113,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .recordStream: "Stream"
         case .batchApply: "Batch Apply"
         case .batchExport: "Batch Export"
-        case .generationJobs: "AI Generation Jobs"
+        case .generationJobs: "Cloud AI Outputs"
         case .workflowSteps: "Workflow Steps"
         case .workflowGraph: "Workflow Graph"
         case .workflowLastRun: "Workflow Last Run"
@@ -121,7 +121,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .toolSettings: "Editing Settings"
         case .appearanceSettings: "Interface Settings"
         case .modelsSettings: "On-Device Models Settings"
-        case .generationSettings: "AI Generation Settings"
+        case .generationSettings: "Cloud AI Settings"
         case .privacySettings: "Privacy Settings"
         }
     }
@@ -187,8 +187,8 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .audioMatch: ["loudness match", "reference audio", "match tone"]
         case .textPresets: ["text presets", "titles", "captions", "watermarks"]
         case .textLayers: ["overlays", "text list", "tokens"]
-        case .folderEnhance: ["auto enhance", "folder enhance", "open folder"]
-        case .folderAnalyze: ["analyze on open", "background analysis", "watch folder"]
+        case .folderEnhance: ["auto enhance", "folder enhance", "open folder", "folder settings", "folder automation"]
+        case .folderAnalyze: ["analyze on open", "background analysis", "watch folder", "folder settings", "folder automation"]
         case .mediaFilter: ["orientation", "length", "has audio", "hdr"]
         case .mediaSort: ["capture date", "order", "duration"]
         case .mediaGroup: ["camera", "day", "event", "place"]
@@ -196,21 +196,21 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .exportPresets: ["photo", "video", "print", "300 dpi", "heif", "tiff", "png", "instagram", "youtube", "whatsapp", "prores"]
         case .exportSets: ["multi preset", "export bundle", "poster frame"]
         case .exportSettings: ["framing", "fill", "destination", "target size", "dpi", "exif", "gps"]
-        case .exportQueue: ["active exports", "export progress", "jobs"]
-        case .compositeRegions: ["regions", "single recording", "zoom", "teams", "meet", "hide others", "presenter"]
-        case .recordStream: ["stream", "virtual display", "on air", "zoom", "teams", "meet", "slack", "video call", "present", "broadcast"]
+        case .exportQueue: ["active exports", "export progress", "jobs", "activity"]
+        case .compositeRegions: ["regions", "single recording", "zoom", "teams", "meet", "hide others", "presenter", "clean-up presets", "quick layouts"]
+        case .recordStream: ["stream", "virtual display", "on air", "zoom", "teams", "meet", "slack", "video call", "present", "broadcast", "output display"]
         case .batchApply: ["apply edits", "batch enhance", "apply recipe"]
         case .batchExport: ["export selection", "carousel export", "batch preset"]
-        case .generationJobs: ["ai", "jobs", "outputs", "generated"]
+        case .generationJobs: ["ai", "cloud ai", "jobs", "activity", "outputs", "generated", "ai generation jobs", "cloud edit", "clean up"]
         case .workflowSteps: ["workflows", "steps", "draft"]
         case .workflowGraph: ["node editor", "workflow canvas", "branching", "if else", "flowchart"]
         case .workflowLastRun: ["workflows", "last run", "results", "report"]
         case .keyboardSettings: ["keyboard shortcuts", "shortcuts", "keys", "keybindings"]
-        case .toolSettings: ["edit", "ffmpeg", "ffprobe", "tools", "my auto", "remembered tweaks", "style preview", "enhance", "place names", "locations", "brush", "brush defaults"]
-        case .appearanceSettings: ["ui settings", "ui", "interface", "appearance", "theme", "tooltips", "layout", "developer mode"]
+        case .toolSettings: ["edit", "ffmpeg", "ffprobe", "tools", "my auto", "remembered tweaks", "style preview", "enhance", "brush", "brush defaults"]
+        case .appearanceSettings: ["ui settings", "ui", "interface", "appearance", "theme", "tooltips", "layout", "workspace layout", "developer mode"]
         case .modelsSettings: ["models settings", "models", "on-device models", "plugins", "downloads", "core ml", "licences"]
-        case .generationSettings: ["ai settings", "ai generation", "openrouter", "api key"]
-        case .privacySettings: ["privacy", "network", "permissions", "camera", "microphone", "screen recording", "photos", "tcc", "place names"]
+        case .generationSettings: ["ai settings", "ai generation", "cloud ai", "cloud edit", "clean up", "openrouter", "api key", "budget", "spend"]
+        case .privacySettings: ["privacy", "network", "permissions", "camera", "microphone", "screen recording", "photos", "tcc", "place names", "locations", "cloud ai"]
         }
     }
 

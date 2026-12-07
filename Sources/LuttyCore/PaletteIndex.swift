@@ -89,9 +89,9 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
         ),
         HelpTopic(
             id: "ai-generation",
-            title: "AI Generation",
-            summary: "Generate or transform images and video using optional connected OpenRouter models with upfront cost review.",
-            keywords: ["ai", "generation", "openrouter", "prompt", "reference", "cleanup", "remote models"]
+            title: "Cloud AI",
+            summary: "Generate or Cloud Edit images and video using optional connected OpenRouter models with upfront cost review.",
+            keywords: ["ai", "cloud ai", "cloud edit", "ai generation", "generation", "openrouter", "prompt", "reference", "cleanup", "clean up", "remote models"]
         ),
         HelpTopic(
             id: "record-stream",

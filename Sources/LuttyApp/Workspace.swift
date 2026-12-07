@@ -217,6 +217,21 @@ final class Workspace: ObservableObject {
     /// Optional explicit per-visit lanes override while on a surface whose lanes start hidden (`UX-020`).
     /// Cleared on tab switches and `resetLayout()`.
     @Published var surfaceLanesOverride: Bool? = nil
+    /// True when the user explicitly hid the temporarily auto-revealed Media tray during the current visit to `Media` (Plan 115 Decision 2A).
+    /// Cleared when leaving `Media`, showing the selector, or calling `resetLayout()`.
+    @Published var mediaVisitManuallyHidTray = false
+
+    /// Temporary per-visit selector reveal on `Media` when `layout.selector == .hidden` (Plan 115 Decision 2A),
+    /// never mutating the user's saved hidden preference on other tabs.
+    var effectiveSelectorOverride: SelectorSize? {
+        guard page == .media,
+              layout.selector == .hidden,
+              !mediaVisitManuallyHidTray,
+              showsTraySelector else {
+            return nil
+        }
+        return .strip
+    }
     /// Active Settings subsection, mirrored from `WorkspaceView` so menu bar / palette section commands act on it.
     @Published var activeSettingsSection = SettingsSection.interface
     /// Active subtab inside Compose (`Page.unify`): Unify storyboard reel or multi-source Composite.
@@ -489,7 +504,9 @@ final class Workspace: ObservableObject {
             durationReady: durationReady,
             recordSection: activeRecordSection,
             recordPhase: activeRecordPhase,
-            lanesOverride: surfaceLanesOverride
+            lanesOverride: surfaceLanesOverride,
+            selectorOverride: effectiveSelectorOverride,
+            cullActive: page == .media && cull.isCullMode
         )
     }
 
@@ -531,7 +548,9 @@ final class Workspace: ObservableObject {
             hasLibraryMedia: showsTraySelector,
             recordSection: activeRecordSection,
             recordPhase: activeRecordPhase,
-            lanesOverride: surfaceLanesOverride
+            lanesOverride: surfaceLanesOverride,
+            selectorOverride: effectiveSelectorOverride,
+            cullActive: page == .media && cull.isCullMode
         )).pictureAnchor
     }
 
@@ -581,10 +600,15 @@ final class Workspace: ObservableObject {
         togglePreviewFullscreen()
     }
 
+    /// Opens Cloud AI in Cloud Edit mode pre-loaded with the current file/frame, honouring `ProjectTabPolicy` (Plan 114/116).
+    func openCloudEdit(at editedTime: Double? = nil) {
+        openCleanup(at: editedTime ?? playhead)
+    }
+
     func openCleanup() { openCleanup(at: playhead) }
 
     func openCleanup(at editedTime: Double) {
-        guard let selection, !cropEditing else { return }
+        guard activeTabPolicy.isVisible(.generation), let selection, !cropEditing else { return }
         let sourceTime = if isVideo && isCaptureSession && sourceDuration == 0 {
             editedTime
         } else if isVideo {
@@ -1852,6 +1876,9 @@ final class Workspace: ObservableObject {
             TextPresetHoverPreviewHost.shared.cancel()
             TextInlineEditFocusBus.shared.clear()
             if surfaceLanesOverride != nil { surfaceLanesOverride = nil }
+            if oldValue == .media && page != .media && mediaVisitManuallyHidTray {
+                mediaVisitManuallyHidTray = false
+            }
             let inspectorTransition = WorkspaceNavigationReducer.inspectorTransition(
                 from: oldValue.automationName,
                 to: page.automationName,

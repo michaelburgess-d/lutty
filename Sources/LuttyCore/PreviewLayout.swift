@@ -376,6 +376,11 @@ extension PreviewLayout {
         /// Optional explicit per-visit lanes override (`UX-020`). When `nil`, surfaces whose lanes start hidden
         /// (`settings`, `help`) resolve `effectiveLanes` to `false` without mutating `preferences.lanes`.
         public var lanesOverride: Bool?
+        /// Optional temporary per-visit selector size override (Plan 115 Decision 2A): lets `Media` auto-reveal
+        /// Strip/Grid while `preferences.selector == .hidden` without mutating the saved preference on other tabs.
+        public var selectorOverride: SelectorSize?
+        /// True while `Media › Cull` is active; suppresses `PhotoStyleCarousel` on stills (Plan 115).
+        public var cullActive: Bool
 
         public init(page: String,
                     preferences: LayoutPreferences = .defaults,
@@ -386,7 +391,9 @@ extension PreviewLayout {
                     durationReady: Bool = true,
                     recordSection: RecordSection? = nil,
                     recordPhase: RecordPhaseKind? = nil,
-                    lanesOverride: Bool? = nil) {
+                    lanesOverride: Bool? = nil,
+                    selectorOverride: SelectorSize? = nil,
+                    cullActive: Bool = false) {
             self.page = page
             self.preferences = preferences
             self.mode = mode
@@ -397,6 +404,8 @@ extension PreviewLayout {
             self.recordSection = recordSection
             self.recordPhase = recordPhase
             self.lanesOverride = lanesOverride
+            self.selectorOverride = selectorOverride
+            self.cullActive = cullActive
         }
     }
 
@@ -477,7 +486,11 @@ extension PreviewLayout {
         }
 
         public init(inputs: Inputs) {
-            let normalized = inputs.preferences.normalized()
+            var normalized = inputs.preferences.normalized()
+            if let selectorOverride = inputs.selectorOverride {
+                normalized.selector = selectorOverride
+                normalized = normalized.normalized()
+            }
             let surface = WorkspaceSurface.resolved(page: inputs.page)
             let transport = surface.transport(
                 video: inputs.media == .video,
@@ -500,7 +513,8 @@ extension PreviewLayout {
                 && WorkspaceSurface.hasPhotoStyleShelf(
                     page: inputs.page,
                     media: inputs.media,
-                    arrangement: normalized.arrangement
+                    arrangement: normalized.arrangement,
+                    cullActive: inputs.cullActive
                 )
                 && transport == .none
             let controlsPlacement = Self.controlsPlacement(

@@ -193,14 +193,15 @@ struct ProjectModelAndExportTests {
     @Test func railPagesSubtabsAndPageGuardsFollowPolicy() {
         let mediaEdit = ProjectTabPolicy(kind: .mediaEdit)
         #expect(mediaEdit.visibleRailPages == [
-            "media", "looks", "audio", "text", "batch", "export", "settings", "help",
+            "media", "looks", "audio", "text", "batch", "generation", "export", "settings", "help",
         ])
-        #expect(mediaEdit.visibleSubtabs(forRailPage: "media") == [.media, .cull, .generation])
+        #expect(mediaEdit.visibleSubtabs(forRailPage: "media") == [.media, .cull])
+        #expect(mediaEdit.visibleSubtabs(forRailPage: "generation") == [.generation])
         #expect(mediaEdit.visibleSubtabs(forRailPage: "looks") == [.styles, .picture])
         #expect(mediaEdit.visibleSubtabs(forRailPage: "batch") == [.batch, .workflows])
         #expect(mediaEdit.visibleSubtabs(forRailPage: "help") == [.help, .updates])
         #expect(mediaEdit.visibleSubtabs(forRailPage: "unify").isEmpty)
-        #expect(mediaEdit.visibleTabsSummary == "Media · Styles · Audio · Text · Batch · Export")
+        #expect(mediaEdit.visibleTabsSummary == "Media · Styles · Audio · Text · Batch · Cloud AI · Export")
         #expect(mediaEdit.composeRailLabel == "Compose")
         #expect(mediaEdit.allowedWorkflowRunScopes == ["current", "selected", "shown"])
         #expect(mediaEdit.isPageAllowed("looks"))
@@ -213,7 +214,7 @@ struct ProjectModelAndExportTests {
 
         let reel = ProjectTabPolicy(kind: .reel)
         #expect(reel.visibleRailPages == [
-            "media", "looks", "audio", "text", "unify", "export", "settings", "help",
+            "media", "looks", "audio", "text", "unify", "generation", "export", "settings", "help",
         ])
         #expect(reel.visibleSubtabs(forRailPage: "unify") == [.unify])
         #expect(reel.composeRailLabel == "Reel")
@@ -221,21 +222,22 @@ struct ProjectModelAndExportTests {
         #expect(reel.isPageAllowed("unify"))
         #expect(reel.isPageAllowed("touchup"))
         #expect(reel.fallbackPage(for: "batch") == "unify")
-        #expect(reel.visibleTabsSummary == "Media · Styles · Audio · Text · Reel · Export")
+        #expect(reel.visibleTabsSummary == "Media · Styles · Audio · Text · Reel · Cloud AI · Export")
 
         let composite = ProjectTabPolicy(kind: .composite)
         #expect(composite.visibleRailPages == [
-            "media", "looks", "audio", "record", "unify", "export", "settings", "help",
+            "media", "looks", "audio", "record", "unify", "generation", "export", "settings", "help",
         ])
         #expect(composite.visibleSubtabs(forRailPage: "record") == [.recordCapture])
         #expect(composite.visibleSubtabs(forRailPage: "unify") == [.composite])
-        #expect(composite.visibleSubtabs(forRailPage: "media") == [.media, .generation])
+        #expect(composite.visibleSubtabs(forRailPage: "media") == [.media])
+        #expect(composite.visibleSubtabs(forRailPage: "generation") == [.generation])
         #expect(composite.composeRailLabel == "Composite")
         #expect(composite.recordSectionForKind == .capture)
         #expect(composite.allowedWorkflowRunScopes == ["compositeProject", "current", "selected"])
         #expect(composite.isPageAllowed("record"))
         #expect(composite.isPageAllowed("touchup"))
-        #expect(composite.visibleTabsSummary == "Media · Styles · Audio · Record · Composite · Export")
+        #expect(composite.visibleTabsSummary == "Media · Styles · Audio · Record · Composite · Cloud AI · Export")
 
         let stream = ProjectTabPolicy(kind: .stream)
         #expect(stream.visibleRailPages == ["media", "record", "settings", "help"])
@@ -261,10 +263,12 @@ struct ProjectModelAndExportTests {
         #expect(ProjectTab.workflows.automationPageName == "automation")
         #expect(ProjectTab.workflows.railPageName == "batch")
         #expect(ProjectTab.updates.railPageName == "help")
+        #expect(ProjectTab.generation.railPageName == "generation")
+        #expect(ProjectTab.generation.displayTitle == "Cloud AI")
         for tab in ProjectTab.allCases {
             #expect(!tab.displayTitle.isEmpty)
             #expect(["media", "looks", "audio", "text", "record", "unify",
-                     "batch", "export", "settings", "help"].contains(tab.railPageName))
+                     "batch", "generation", "export", "settings", "help"].contains(tab.railPageName))
         }
     }
 

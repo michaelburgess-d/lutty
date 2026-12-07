@@ -1,8 +1,9 @@
 import Foundation
 
 /// One addressable tab or masthead subtab in a project window. Rail tabs group subtabs: `media` groups
-/// `cull` and `generation`, `recordCapture`/`recordStream` share the Record rail tab, `unify`/`composite`
-/// share the Compose rail tab, `batch` groups `workflows`, and `help` groups `updates` (Plan 102 §3).
+/// `cull`, `generation` is a top-level Cloud AI Make tab (Plan 114), `recordCapture`/`recordStream` share
+/// the Record rail tab, `unify`/`composite` share the Compose rail tab, `batch` groups `workflows`, and
+/// `help` groups `updates` (Plan 102 §3).
 public enum ProjectTab: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
     case media
     case cull
@@ -29,7 +30,7 @@ public enum ProjectTab: String, Codable, CaseIterable, Hashable, Identifiable, S
         switch self {
         case .media: "Media"
         case .cull: "Cull"
-        case .generation: "AI"
+        case .generation: "Cloud AI"
         case .styles: "Styles"
         case .picture: "Frame"
         case .audio: "Audio"
@@ -70,7 +71,8 @@ public enum ProjectTab: String, Codable, CaseIterable, Hashable, Identifiable, S
     /// Rail page (top-level navigation entry) this tab belongs to, in navigation-rail naming.
     public var railPageName: String {
         switch self {
-        case .media, .cull, .generation: "media"
+        case .media, .cull: "media"
+        case .generation: "generation"
         case .styles, .picture: "looks"
         case .audio: "audio"
         case .text: "text"
@@ -188,7 +190,7 @@ public struct ProjectTabPolicy: Equatable, Hashable, Sendable {
     /// (`settings`, `help`). A rail page appears when any of its tabs is visible.
     public var visibleRailPages: [String] {
         let order = ["media", "looks", "audio", "text", "record",
-                     "unify", "batch", "export", "settings", "help"]
+                     "unify", "batch", "generation", "export", "settings", "help"]
         let visible = Set(visibleTabs.map(\.railPageName))
         return order.filter { visible.contains($0) }
     }
@@ -262,6 +264,7 @@ public struct ProjectTabPolicy: Equatable, Hashable, Sendable {
         } else if isVisible(.workflows) {
             parts.append(ProjectTab.workflows.displayTitle)
         }
+        if isVisible(.generation) { parts.append(ProjectTab.generation.displayTitle) }
         if isVisible(.export) { parts.append(ProjectTab.export.displayTitle) }
         return parts.joined(separator: " · ")
     }

@@ -149,14 +149,17 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
         page == "media" || page == "looks"
     }
 
-    /// Whether the still photo style shelf shows for `page`, `media`, and `arrangement` (`UX-020`):
-    /// `true` only for a still image in Single preview on Media or Styles.
+    /// Whether the still photo style shelf shows for `page`, `media`, `arrangement`, and `cullActive` (`UX-020`, Plan 115):
+    /// `true` only for a still image in Single preview on Media (Browse) or Styles. Suppressed in Cull mode so the
+    /// loupe and Compare Best stage reclaim the full vertical height.
     public static func hasPhotoStyleShelf(
         page: String,
         media: PreviewMediaKind,
-        arrangement: PreviewArrangement = .single
+        arrangement: PreviewArrangement = .single,
+        cullActive: Bool = false
     ) -> Bool {
-        hasPhotoStyleShelf(page: page) && media == .still && arrangement == .single
+        if page == "media" && cullActive { return false }
+        return hasPhotoStyleShelf(page: page) && media == .still && arrangement == .single
     }
 
     /// Resolves a canonical page name's surface, falling back to `.page` for any unknown name.

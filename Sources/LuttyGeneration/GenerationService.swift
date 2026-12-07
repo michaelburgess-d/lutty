@@ -69,6 +69,17 @@ public actor GenerationService {
 
     public func budget() throws -> GenerationBudget { try ledger.budget() }
 
+    public func periodSpendUSD(referenceDate: Date = Date()) throws -> Decimal {
+        let current = try ledger.budget()
+        return try ledger.periodSpendUSD(periodDays: current.periodDays, referenceDate: referenceDate)
+    }
+
+    public func budgetSnapshot(referenceDate: Date = Date()) throws -> (budget: GenerationBudget, periodSpendUSD: Decimal) {
+        let current = try ledger.budget()
+        let spent = try ledger.periodSpendUSD(periodDays: current.periodDays, referenceDate: referenceDate)
+        return (current, spent)
+    }
+
     public func setBudget(_ budget: GenerationBudget) throws { try ledger.setBudget(budget) }
 
     public func updateBudget(_ change: @Sendable (inout GenerationBudget) -> Void) throws -> GenerationBudget {

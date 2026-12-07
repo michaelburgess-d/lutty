@@ -31,7 +31,6 @@ enum Page: String, CaseIterable {
     var railPage: Page {
         switch self {
         case .looks, .touchUp, .picture: .looks
-        case .generation: .media
         case .automation: .batch
         case .updates: .help
         default: self
@@ -40,7 +39,6 @@ enum Page: String, CaseIterable {
 
     var sectionPages: [Page] {
         switch railPage {
-        case .media: [.media, .generation]
         case .looks: [.looks, .touchUp, .picture]
         case .batch: [.batch, .automation]
         case .help: [.help, .updates]
@@ -55,6 +53,7 @@ enum Page: String, CaseIterable {
         case .looks: "Styles"
         case .picture: "Frame"
         case .unify: "Compose"
+        case .generation: "Cloud AI"
         default: rawValue
         }
     }
@@ -81,7 +80,7 @@ enum Page: String, CaseIterable {
         case .looks: "Look"
         case .touchUp: "TouchUp"
         case .picture: "Frame"
-        case .generation: "AI"
+        case .generation: "Cloud AI"
         default: rawValue
         }
     }
@@ -92,7 +91,7 @@ enum Page: String, CaseIterable {
         case .looks: "Look, styles, masks and colour adjustments"
         case .touchUp: "TouchUp, retouch and depth effects"
         case .picture: "Frame, crop, perspective and stabilisation"
-        case .generation: "AI, generate media"
+        case .generation: "Cloud AI, generate or Cloud Edit media via OpenRouter"
         case .automation: "Workflows, record and run saved workflows"
         case .updates: "Updates, what is new in each release"
         default: rawValue
@@ -111,7 +110,7 @@ enum Page: String, CaseIterable {
         case .record: "record.circle"
         case .unify: "film.stack"
         case .batch: "square.stack"
-        case .generation: "sparkles.rectangle.stack"
+        case .generation: "cloud"
         case .automation: "flowchart"
         case .settings: "gearshape"
         case .help: "questionmark.circle"
@@ -143,7 +142,7 @@ enum Page: String, CaseIterable {
         switch self {
         case .media: "Browse, filter, and cull photos and videos in the current folder."
         case .looks: "Import, browse, and apply styles, local masks, and colour adjustments to the current file."
-        case .touchUp: "Retouch blemishes, dodge and burn, and add lens blur or atmospheric depth effects."
+        case .touchUp: "Retouch blemishes, clone and repair pixels, and add on-device lens blur or atmospheric depth effects."
         case .picture: "Crop, straighten, correct perspective and lens distortion, or stabilise the current file."
         case .audio: "Adjust stereo equaliser, levels, loudness normalisation, and voice clean-up on the current clip."
         case .text: "Add and style titles, captions, and watermarks on the current file."
@@ -151,10 +150,10 @@ enum Page: String, CaseIterable {
         case .record: "Capture camera, microphone, and screen recordings, or present live on Stream."
         case .unify: "Combine photos and videos into a Reel or arrange multi-source Composite scenes."
         case .batch: "Apply edits to the selected files and export them together with one preset."
-        case .generation: "Generate and clean up images and videos using configured AI models."
+        case .generation: "Generate or Cloud Edit images and videos with optional paid OpenRouter models after upfront cost approval."
         case .automation: "Record edits on one file as a workflow, save it, and run it on other files, the selection, "
             + "or the Reel."
-        case .settings: "Configure interface, editing tools, on-device models, AI generation, privacy, and keyboard shortcuts."
+        case .settings: "Configure interface, editing tools, on-device models, Cloud AI, privacy, and keyboard shortcuts."
         case .help: "Learn Lutty with step-by-step guided tutorials on bundled media."
         case .updates: "See what is new in each Lutty release."
         }
@@ -163,11 +162,12 @@ enum Page: String, CaseIterable {
     /// Title Case line 1 of the rail tooltip (`UX-017`, O-18): names grouped header-switch destinations up front.
     var railTooltipTitle: String {
         switch self {
-        case .media: "Media, Cull & AI"
+        case .media: "Media & Cull"
         case .looks: "Styles (Look, TouchUp & Frame)"
         case .record: "Record (Capture & Stream)"
         case .unify: "Compose (Reel & Composite)"
         case .batch: "Batch & Workflows"
+        case .generation: "Cloud AI (OpenRouter)"
         case .help: "Help & Updates"
         default: rawValue
         }
@@ -221,7 +221,7 @@ enum Page: String, CaseIterable {
     var railDetail: String {
         switch self {
         case .media:
-            "Browse, filter, and cull photos and videos in the current folder, or switch to AI to generate media."
+            "Browse, filter, and cull local photos and videos in the current folder."
         case .looks:
             "Apply styles, local masks, and colour adjustments (Look), retouch and add depth effects (TouchUp), or crop and stabilise (Frame)."
         case .record:
@@ -230,6 +230,8 @@ enum Page: String, CaseIterable {
             "Combine photos and videos into a Reel or arrange multi-source Composite scenes."
         case .batch:
             "Apply edits to the selected files and export them, or switch to Workflows to record and run saved steps."
+        case .generation:
+            "Generate or Cloud Edit images and videos with optional paid OpenRouter models. Nothing is sent until enabled and approved."
         case .help:
             "Learn Lutty with step-by-step tutorials, or switch to Updates to see what is new in each release."
         default: detail
@@ -240,18 +242,10 @@ enum Page: String, CaseIterable {
     func railDetail(for policy: ProjectTabPolicy) -> String {
         switch self {
         case .media:
-            let hasCull = policy.isVisible(.cull)
-            let hasAI = policy.isVisible(.generation)
-            if hasCull && hasAI {
-                return "Browse, filter, and cull photos and videos in this project, or switch to AI to generate media."
+            if policy.isVisible(.cull) {
+                return "Browse, filter, and cull local photos and videos in this project."
             }
-            if hasCull {
-                return "Browse, filter, and cull photos and videos in this project."
-            }
-            if hasAI {
-                return "Browse and filter photos and videos in this project, or switch to AI to generate media."
-            }
-            return "Browse and organise backgrounds, slides, overlays, and takes in this project."
+            return "Browse and organise local backgrounds, slides, overlays, and takes in this project."
         case .looks:
             let hasStyles = policy.isVisible(.styles)
             let hasPicture = policy.isVisible(.picture)
@@ -305,6 +299,7 @@ enum Page: String, CaseIterable {
         case .looks: ["styles", "look", "masks", "colour", "adjustments", "brush", "picture"]
         case .touchUp: ["touchup", "touch up", "retouch", "heal", "clone", "blemish", "depth", "blur", "bokeh", "picture", "styles"]
         case .picture: ["frame", "framing", "picture", "crop", "straighten", "rotate", "perspective", "lens", "stabilisation", "styles"]
+        case .generation: ["cloud ai", "cloud edit", "ai", "ai generation", "generate", "openrouter", "clean up", "ai clean up"]
         case .automation: ["automation", "repeat", "workflow"]
         case .record: ["record", "capture", "stream", "camera", "screen recording"]
         case .unify: ["compose", "unify", "composite", "reel", "storyboard", "scenes"]
@@ -335,11 +330,11 @@ enum Page: String, CaseIterable {
         // Edit
         [.media, .looks, .audio, .text],
         // Make
-        [.record, .unify, .batch, .export],
+        [.record, .unify, .batch, .generation, .export],
         // App (⌘, / ⌘?)
         [.settings, .help],
         // Header sub-pages
-        [.generation, .touchUp, .picture, .automation, .updates],
+        [.touchUp, .picture, .automation, .updates],
     ]
 
     /// Flat ordered list of all Go menu destinations derived from `goMenuGroups`.

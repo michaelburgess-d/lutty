@@ -25,7 +25,7 @@ struct SettingsRegistryTests {
 
     @Test func schemaAndLegacyCompletenessGuard() throws {
         let all = SettingsRegistry.all
-        #expect(all.count == 62)
+        #expect(all.count == 64)
 
         var seenKeys: Set<String> = []
         for descriptor in all {
@@ -152,7 +152,7 @@ struct SettingsRegistryTests {
         // Privacy descriptors list all network/permission settings.
         let privacy = SettingsRegistry.privacyDescriptors
         let privacyKeys = Set(privacy.map(\.key))
-        #expect(privacyKeys == ["media.placeNames.enabled", "ai.openRouter.credentialSource", "export.photosAlbum"])
+        #expect(privacyKeys == ["media.placeNames.enabled", "ai.cloud.enabled", "ai.openRouter.credentialSource", "export.photosAlbum"])
         let privacySearch = SettingsRegistry.search("", section: .privacy)
         #expect(Set(privacySearch.map(\.key)) == privacyKeys)
     }
@@ -1309,13 +1309,16 @@ struct SettingsRegistryTests {
         #expect(SettingsRegistry.uiSectionID(forKey: "cache.preview.maxMB") == "interface")
         #expect(SettingsRegistry.uiSectionID(forKey: "cache.mkv.maxMB") == "interface")
         #expect(SettingsRegistry.uiSectionID(forKey: "tools.developerMode") == "editing")
-        #expect(SettingsRegistry.uiSectionID(forKey: "media.placeNames.enabled") == "editing")
+        #expect(SettingsRegistry.uiSectionID(forKey: "media.placeNames.enabled") == "privacy")
         #expect(SettingsRegistry.uiSectionID(forKey: "export.photosAlbum") == "editing")
         #expect(SettingsRegistry.uiSectionID(forKey: "tools.ffmpegPath") == "editing")
         #expect(SettingsRegistry.uiSectionID(forKey: "editing.history.coalesceMs") == "editing")
         #expect(SettingsRegistry.uiSectionID(forKey: "cache.analysis.maxMB") == "models")
         #expect(SettingsRegistry.uiSectionID(forKey: "models.computeUnits") == "models")
+        #expect(SettingsRegistry.uiSectionID(forKey: "ai.cloud.enabled") == "ai")
         #expect(SettingsRegistry.uiSectionID(forKey: "ai.generation.defaultMode") == "ai")
+        #expect(SettingsRegistry.uiSectionID(forKey: "ai.generation.stripReferenceMetadata") == "ai")
+        #expect(SettingsRegistry.uiSectionTitle(forID: "ai") == "Cloud AI")
 
         let interfaceKeys = Set(SettingsRegistry.descriptors(matchingSectionName: "interface")?.map(\.key) ?? [])
         #expect(interfaceKeys.contains("general.startPage"))

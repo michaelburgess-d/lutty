@@ -602,6 +602,14 @@ final class LuttySettings: ObservableObject {
             SettingsMigration.mirrorToLegacyDefaults(val, for: "editing.timeline.rippleDelete", defaults: defaults)
         }
     }
+    /// Master opt-in switch for Cloud AI (`ai.cloud.enabled`, Plan 114). Defaults to `false`; while off,
+    /// zero network requests to `openrouter.ai` fire (including catalogue loads).
+    @Published var cloudAIEnabled: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(cloudAIEnabled), for: "ai.cloud.enabled")
+        }
+    }
     @Published var openRouterCredentialSource: GenerationWorkspace.CredentialSource {
         didSet {
             guard !syncingFromStore else { return }
@@ -618,6 +626,13 @@ final class LuttySettings: ObservableObject {
             let val = SettingValue.string(generationDefaultMode.rawValue)
             _ = try? store.set(val, for: "ai.generation.defaultMode")
             SettingsMigration.mirrorToLegacyDefaults(val, for: "ai.generation.defaultMode", defaults: defaults)
+        }
+    }
+    /// Default for stripping EXIF/GPS metadata from uploaded Cloud AI references (`ai.generation.stripReferenceMetadata`).
+    @Published var stripGenerationReferenceMetadata: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(stripGenerationReferenceMetadata), for: "ai.generation.stripReferenceMetadata")
         }
     }
     @Published var viewerSurface: String {
@@ -831,11 +846,20 @@ final class LuttySettings: ObservableObject {
         styleAutoMethod = store.string(for: "editing.styleAuto.method").flatMap(StyleAutoMethod.init(rawValue:)) ?? .standard
         cropGuide = store.string(for: "editing.crop.guide").flatMap(CropGuideOverlay.init(settingSlug:)) ?? .thirds
         rippleDelete = store.bool(for: "editing.timeline.rippleDelete")
-        openRouterCredentialSource = store.string(for: "ai.openRouter.credentialSource")
+        let resolvedCredentialSource = store.string(for: "ai.openRouter.credentialSource")
             .flatMap(GenerationWorkspace.CredentialSource.init(rawValue:)) ?? .disconnected
+        openRouterCredentialSource = resolvedCredentialSource
+        let storedCloudAIEnabled = store.value(for: "ai.cloud.enabled")?.boolValue ?? false
+        if !store.isOverridden("ai.cloud.enabled"), resolvedCredentialSource != .disconnected {
+            cloudAIEnabled = true
+            _ = try? store.set(.bool(true), for: "ai.cloud.enabled")
+        } else {
+            cloudAIEnabled = storedCloudAIEnabled
+        }
         generationDefaultMode = GenerationWorkspace.composerKind(
             store.string(for: "ai.generation.defaultMode").flatMap(GenerationKind.init(rawValue:)) ?? .image
         )
+        stripGenerationReferenceMetadata = store.value(for: "ai.generation.stripReferenceMetadata")?.boolValue ?? true
         viewerSurface = store.string(for: "appearance.viewer.surface") ?? "auto"
         sdrViewingTransform = store.string(for: "appearance.viewer.sdrViewingTransform")
             .flatMap(ViewingTransform.init(rawValue:)) ?? .standard
@@ -1231,6 +1255,8 @@ final class LuttySettings: ObservableObject {
         if cropGuide != nextCropGuide { cropGuide = nextCropGuide }
         let nextRipple = store.bool(for: "editing.timeline.rippleDelete")
         if rippleDelete != nextRipple { rippleDelete = nextRipple }
+        let nextCloudAIEnabled = store.value(for: "ai.cloud.enabled")?.boolValue ?? false
+        if cloudAIEnabled != nextCloudAIEnabled { cloudAIEnabled = nextCloudAIEnabled }
         let nextCred = store.string(for: "ai.openRouter.credentialSource")
             .flatMap(GenerationWorkspace.CredentialSource.init(rawValue:)) ?? .disconnected
         if openRouterCredentialSource != nextCred { openRouterCredentialSource = nextCred }
@@ -1238,6 +1264,10 @@ final class LuttySettings: ObservableObject {
             store.string(for: "ai.generation.defaultMode").flatMap(GenerationKind.init(rawValue:)) ?? .image
         )
         if generationDefaultMode != nextGenMode { generationDefaultMode = nextGenMode }
+        let nextStripMeta = store.value(for: "ai.generation.stripReferenceMetadata")?.boolValue ?? true
+        if stripGenerationReferenceMetadata != nextStripMeta {
+            stripGenerationReferenceMetadata = nextStripMeta
+        }
         let nextSurface = store.string(for: "appearance.viewer.surface") ?? "auto"
         if viewerSurface != nextSurface { viewerSurface = nextSurface }
         let nextViewing = store.string(for: "appearance.viewer.sdrViewingTransform")

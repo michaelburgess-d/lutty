@@ -90,12 +90,12 @@ public enum GenerationReviewBlocker: Equatable, Sendable {
     /// One short sentence for the page. `output` names the active mode's row, such as "Video".
     public func message(output: String, cleanup: Bool) -> String {
         switch self {
-        case .disconnected: "Connect OpenRouter above to review costs."
+        case .disconnected: "Enable and connect OpenRouter in Settings › Cloud AI to review costs."
         case .busy: "Waiting for the current request to finish."
-        case .noModel: cleanup ? "Choose an editing model." : "Choose a model in the \(output) row."
+        case .noModel: cleanup ? "Choose a Cloud Edit model." : "Choose a model in the \(output) row."
         case .noPrompt: cleanup ? "Describe the changes to make." : "Describe what to make."
         case let .tooManyReferences(limit): "Remove references to meet this model’s limit of \(limit)."
-        case .needsOneSource: "Choose one photo or frame to clean up."
+        case .needsOneSource: "Choose one photo or frame for Cloud Edit."
         }
     }
 }

@@ -348,7 +348,9 @@ struct PaletteIndexTests {
             ("Text Presets", "control:textPresets", "Add Text"),
             ("Keyboard Shortcuts", "setting:keyboardSettings", "Shortcuts"),
             ("Models Settings", "setting:modelsSettings", "On-Device Models Settings"),
-            ("AI Settings", "setting:generationSettings", "AI Generation Settings"),
+            ("Plugins", "setting:modelsSettings", "On-Device Models Settings"),
+            ("AI Settings", "setting:generationSettings", "Cloud AI Settings"),
+            ("AI Generation", "setting:generationSettings", "Cloud AI Settings"),
         ]
         for check in retiredChecks {
             let matches = index.search(check.query)
@@ -364,7 +366,7 @@ struct PaletteIndexTests {
             "Settings › Interface",
             "Settings › Editing",
             "Settings › On-Device Models",
-            "Settings › AI Generation",
+            "Settings › Cloud AI",
             "Settings › Privacy",
             "Settings › Shortcuts",
         ]

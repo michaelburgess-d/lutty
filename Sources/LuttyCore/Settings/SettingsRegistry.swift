@@ -437,12 +437,23 @@ public enum SettingsRegistry {
 
         // MARK: - AI
         SettingDescriptor(
+            key: "ai.cloud.enabled",
+            section: .ai,
+            order: 5,
+            title: "Enable Cloud AI (OpenRouter)",
+            summary: "Allows Cloud AI to load OpenRouter model catalogues and submit paid generation or Cloud Edit requests after cost approval. While off, Lutty makes zero requests to openrouter.ai.",
+            searchTerms: ["ai", "cloud", "cloud ai", "generation", "openrouter", "enable", "network", "privacy", "off"],
+            kind: .bool,
+            defaultValue: .bool(false),
+            flags: [.usesNetwork]
+        ),
+        SettingDescriptor(
             key: "ai.openRouter.credentialSource",
             section: .ai,
             order: 10,
             title: "OpenRouter API key source",
-            summary: "Where AI Generation reads the OpenRouter credential when connecting to remote models.",
-            searchTerms: ["ai", "generation", "openrouter", "api", "key", "keychain", "gopass", "network", "privacy"],
+            summary: "Where Cloud AI reads the OpenRouter credential when connecting to remote models.",
+            searchTerms: ["ai", "cloud ai", "generation", "openrouter", "api", "key", "keychain", "gopass", "network", "privacy"],
             kind: .choice([
                 SettingChoice(value: "disconnected", title: "Disconnected", summary: "Do not connect to OpenRouter."),
                 SettingChoice(value: "keychain", title: "Keychain", summary: "Read the API key from the macOS Keychain."),
@@ -456,15 +467,25 @@ public enum SettingsRegistry {
             key: "ai.generation.defaultMode",
             section: .ai,
             order: 20,
-            title: "Default AI Generation mode",
-            summary: "Output mode selected when opening the AI Generation composer.",
-            searchTerms: ["ai", "generation", "composer", "mode", "image", "video"],
+            title: "Default Cloud AI mode",
+            summary: "Output mode selected when opening the Cloud AI composer.",
+            searchTerms: ["ai", "cloud ai", "generation", "composer", "mode", "image", "video"],
             kind: .choice([
                 SettingChoice(value: "image", title: "Image"),
                 SettingChoice(value: "video", title: "Video"),
             ]),
             defaultValue: .string("image"),
             legacyStorage: .userDefaults("LuttyGenerationMode")
+        ),
+        SettingDescriptor(
+            key: "ai.generation.stripReferenceMetadata",
+            section: .ai,
+            order: 30,
+            title: "Strip metadata from uploaded references",
+            summary: "Removes EXIF, GPS, and camera metadata from reference images before uploading them to OpenRouter.",
+            searchTerms: ["ai", "cloud ai", "generation", "strip", "metadata", "exif", "gps", "references", "privacy"],
+            kind: .bool,
+            defaultValue: .bool(true)
         ),
 
         // MARK: - Tools
@@ -830,7 +851,7 @@ public enum SettingsRegistry {
             return .editing
         case "plugins", "on-device-models", "on-device", "ml":
             return .models
-        case "ai-generation", "generation":
+        case "ai-generation", "cloud-ai", "cloud", "generation":
             return .ai
         case "shortcuts", "keys":
             return .keyboard
@@ -855,7 +876,10 @@ public enum SettingsRegistry {
         if key.hasPrefix("general.") || key.hasPrefix("appearance.") || key.hasPrefix("interface.") {
             return "interface"
         }
-        if key.hasPrefix("editing.") || key.hasPrefix("export.") || key.hasPrefix("media.placeNames.")
+        if key.hasPrefix("media.placeNames.") {
+            return "privacy"
+        }
+        if key.hasPrefix("editing.") || key.hasPrefix("export.")
             || key.hasPrefix("timeline.") || key.hasPrefix("text.") {
             return "editing"
         }
@@ -894,7 +918,7 @@ public enum SettingsRegistry {
         case "interface": "Interface"
         case "editing": "Editing"
         case "models": "On-Device Models"
-        case "ai": "AI Generation"
+        case "ai": "Cloud AI"
         case "privacy": "Privacy"
         case "shortcuts": "Shortcuts"
         default: id
@@ -941,7 +965,7 @@ public enum SettingsRegistry {
             return descriptors(inUISection: "editing")
         case "plugins", "on-device-models", "on-device", "ml":
             return descriptors(inUISection: "models")
-        case "ai-generation", "generation":
+        case "ai-generation", "cloud-ai", "cloud", "generation":
             return descriptors(inUISection: "ai")
         case "shortcuts", "keys":
             return descriptors(inUISection: "shortcuts")

@@ -79,6 +79,16 @@ final class GenerationLedger {
         }
     }
 
+    /// Total committed and reserved spend within the rolling `periodDays` window ending at `referenceDate`.
+    func periodSpendUSD(periodDays: Int, referenceDate: Date = Date()) throws -> Decimal {
+        let clampedDays = max(1, periodDays)
+        let cutoff = referenceDate.timeIntervalSince1970 - Double(clampedDays) * 86_400
+        let rows = try query("SELECT record FROM jobs WHERE reserving = 1 OR created >= ?") {
+            guard sqlite3_bind_double($0, 1, cutoff) == SQLITE_OK else { throw GenerationError.storage }
+        }
+        return rows.reduce(Decimal.zero) { $0 + ($1.job.actualUSD ?? $1.job.reservedUSD) }
+    }
+
     func reserve(_ record: StoredGenerationJob, narrowedBy local: GenerationBudget) throws {
         try Self.validate(local)
         try transaction {

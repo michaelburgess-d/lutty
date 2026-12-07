@@ -18,6 +18,17 @@ extension Workspace {
             changeLayout { $0.setShown(next, .lanes) }
             return
         }
+        if region == .selector && page == .media && layout.selector == .hidden {
+            if effectiveSelectorOverride != nil {
+                mediaVisitManuallyHidTray = true
+            } else {
+                mediaVisitManuallyHidTray = false
+            }
+            return
+        }
+        if region == .selector {
+            mediaVisitManuallyHidTray = false
+        }
         changeLayout { $0.toggle(region) }
     }
 
@@ -26,6 +37,9 @@ extension Workspace {
     func showLayoutRegion(_ region: LayoutRegion) {
         if region == .lanes {
             surfaceLanesOverride = WorkspaceSurface.lanesStartHidden(page: page.automationName) ? true : nil
+        }
+        if region == .selector {
+            mediaVisitManuallyHidTray = false
         }
         changeLayout { $0.setShown(true, region) }
     }
@@ -39,11 +53,17 @@ extension Workspace {
     }
 
     func setSelectorSize(_ size: SelectorSize) {
+        if size == .hidden && page == .media {
+            mediaVisitManuallyHidTray = true
+        } else {
+            mediaVisitManuallyHidTray = false
+        }
         changeLayout { $0.setSelector(size) }
     }
 
     /// Cycle Media Selector Size: Strip, Rows and Grid in turn; a hidden selector comes back as the strip.
     func cycleSelectorSize() {
+        mediaVisitManuallyHidTray = false
         changeLayout { $0.cycleSelector() }
     }
 
@@ -96,6 +116,7 @@ extension Workspace {
     func resetLayout() {
         inspectorAutoRevealed = false
         surfaceLanesOverride = nil
+        mediaVisitManuallyHidTray = false
         nleTimelineState.resetHeightClassOverrides()
         if unifyLoaded {
             unifyNLETimelineState.resetHeightClassOverrides()
