@@ -1222,7 +1222,8 @@ final class Workspace: ObservableObject {
                         let maskSuffix = settings.styleLayers[index].smartMask?.kind == .click ? "Object" : nil
                         settings.styleLayers[index].name = maskSuffix.map { "\(look.title) \($0)" } ?? look.title
                     }
-                    if smartMaskSession.clickMaskEditing {
+                    if smartMaskSession.clickMaskEditing,
+                       !(settings.styleLayers[index].smartMask?.prompts.isEmpty ?? true) {
                         setClickMaskEditing(false)
                     }
                     edit("Apply \(look.title) to \(settings.styleLayers[index].name)", scope: .styles, grade: settings)

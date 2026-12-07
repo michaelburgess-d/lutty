@@ -2,6 +2,10 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## v1.1.4 — 2026-12-07
+
+- **Dedicated Object Tracking Section in Styles** — Replaced the scattered multi-panel mask workflow with a first-class Object Tracking section right under Style Library featuring one-click Pick Object on Preview, live tracked-object list with matte thumbnails, inline Style picker and quick chips (Mono, Stark Mono, Warm, Vibrant), Object vs Background target switch, video tracking controls, and collapsible Refine Edges. <!-- whats-new try:page:looks -->
+
 ## v1.1.3 — 2026-12-07
 
 - **Clean Out-of-Frame Object Tracking Exit** — Clear tracked Click masks cleanly when a moving subject flies out of frame instead of coasting a stale silhouette onto empty background, while continuing to watch for re-entry.

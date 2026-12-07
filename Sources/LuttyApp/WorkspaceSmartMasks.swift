@@ -1511,25 +1511,41 @@ extension Workspace {
         )
     }
 
-    /// One-click entry from Style Library / Target header: creates (or re-activates) a Click object-mask layer,
-    /// enters viewer Click selection immediately, and keeps Style Library visible so the user can click any style
-    /// (e.g. Mono) onto the selected object while video auto-tracking runs in the background.
-    func beginSelectObjectForStyle() {
+    /// All tracked-object layers (`Click` or `Object` smart masks) in stack order.
+    var trackedObjectLayers: [StyleLayerDecision] {
+        grade.styleLayers.filter { layer in
+            guard layer.mask == .smart, let kind = layer.smartMask?.kind else { return false }
+            return kind == .click || kind == .object
+        }
+    }
+
+    /// Currently selected tracked-object layer, or `nil` when Whole Image or a non-object layer is selected.
+    var selectedTrackedObjectLayer: StyleLayerDecision? {
+        guard let selected = selectedStyleLayerDecision,
+              selected.mask == .smart,
+              let kind = selected.smartMask?.kind,
+              kind == .click || kind == .object else { return nil }
+        return selected
+    }
+
+    /// Creates a brand-new Click object-mask layer, selects it, opens Object Tracking, and arms viewer picking.
+    func addTrackedObjectLayer() {
         guard selection != nil else { return }
         if styleBrush.enabled { endBrushing() }
         if cropEditing { finishCrop() }
         if retouchEditing { endRetouch() }
-        if activeClickMaskLayer != nil {
-            setClickMaskEditing(!smartMaskSession.clickMaskEditing)
-            if smartMaskSession.clickMaskEditing {
-                status = "Click an object in the preview, then pick any style"
-            }
-            return
-        }
+
         var settings = grade
         promoteLegacyStyle(in: &settings)
+        let usedNames = Set(settings.styleLayers.map(\.name))
+        var name = "Object"
+        var index = 2
+        while usedNames.contains(name) {
+            name = "Object \(index)"
+            index += 1
+        }
         var newLayer = StyleLayerDecision(
-            name: "Object",
+            name: name,
             styleKey: nil,
             strength: 1.0,
             enabled: true,
@@ -1538,17 +1554,118 @@ extension Workspace {
         newLayer.smartMask = SmartMaskConfig(kind: .click)
         settings.styleLayers.append(newLayer)
         selectedStyleLayer = newLayer.id
-        edit("Select Object", scope: .styles, grade: settings)
-        LuttySectionRegistry.open("styles.library")
+        edit("Add Tracked Object", scope: .styles, grade: settings)
+        LuttySectionRegistry.open("styles.objectTracking")
         if !models.isReady(CoreMLSAM2Backend.manifestModelID) {
             smartMaskSession.clickDownloadPromptLayerID = newLayer.id
-            LuttySectionRegistry.open("styles.mask")
             status = "Download Subject Masks (SAM 2.1) to select objects by clicking"
             return
         }
         smartMaskSession.overlayExplicitlySet = false
         setClickMaskEditing(true)
-        status = "Click an object in the preview, then pick any style"
+        status = "Click an object in the preview to isolate & track it"
+    }
+
+    /// Selects `layerID` and toggles interactive preview picking for that tracked object.
+    func togglePickTrackedObject(_ layerID: UUID) {
+        guard selection != nil,
+              let layer = displayedStyleLayer(withID: layerID),
+              layer.mask == .smart,
+              let kind = layer.smartMask?.kind else { return }
+        if styleBrush.enabled { endBrushing() }
+        if cropEditing { finishCrop() }
+        if retouchEditing { endRetouch() }
+        if selectedStyleLayer != layerID {
+            selectStyleLayer(layerID)
+        }
+        if kind == .object {
+            correctObjectTrackHere(layerID)
+            return
+        }
+        if !models.isReady(CoreMLSAM2Backend.manifestModelID) {
+            smartMaskSession.clickDownloadPromptLayerID = layerID
+            status = "Download Subject Masks (SAM 2.1) to select objects by clicking"
+            return
+        }
+        let next = !smartMaskSession.clickMaskEditing
+        setClickMaskEditing(next)
+        if next {
+            status = "Click to include · ⌥-click to exclude · drag a box"
+        }
+    }
+
+    /// Assigns (or clears) a style key directly on a tracked-object layer with undo and smart auto-naming.
+    func applyStyleKey(_ styleKey: String?, toTrackedObject layerID: UUID) {
+        guard selection != nil else { return }
+        cancelStylePreview()
+        var settings = grade
+        promoteLegacyStyle(in: &settings)
+        guard let index = settings.styleLayers.firstIndex(where: { $0.id == layerID }) else { return }
+        guard settings.styleLayers[index].styleKey != styleKey else { return }
+
+        let priorKey = settings.styleLayers[index].styleKey
+        let priorTitle = priorKey.flatMap { titleForStyleKey($0) }
+        settings.styleLayers[index].styleKey = styleKey
+
+        let actionLabel: String
+        if let styleKey {
+            let newTitle = titleForStyleKey(styleKey) ?? URL(fileURLWithPath: styleKey).deletingPathExtension().lastPathComponent
+            settings.styleLayers[index].enabled = true
+            let currentName = settings.styleLayers[index].name
+            let isGenericName = currentName == "Object"
+                || currentName.hasPrefix("Object ")
+                || currentName == "Click"
+                || currentName == "Layer \(index + 1)"
+                || (priorTitle.map { currentName == $0 || currentName == "\($0) Object" || currentName == "\($0) · Click" } ?? false)
+            if isGenericName {
+                settings.styleLayers[index].name = "\(newTitle) Object"
+            }
+            if smartMaskSession.clickMaskEditing,
+               !(settings.styleLayers[index].smartMask?.prompts.isEmpty ?? true) {
+                setClickMaskEditing(false)
+            }
+            actionLabel = "Apply \(newTitle) to \(settings.styleLayers[index].name)"
+        } else {
+            actionLabel = "Clear Style on \(settings.styleLayers[index].name)"
+        }
+        edit(actionLabel, scope: .styles, grade: settings)
+    }
+
+    /// Resolves a human-readable title for a stock or imported style token.
+    func titleForStyleKey(_ key: String) -> String? {
+        if let stock = StockLook(rawValue: key) { return stock.title }
+        if let match = qualifiedStyleLayerChoices.first(where: { $0.id == key }) { return match.title }
+        return looks.first(where: { styleToken($0) == key })?.title
+    }
+
+    /// Removes every tracked-object layer in one undoable edit (`Object Tracking` header reset).
+    func removeAllTrackedObjectLayers() {
+        let trackedIDs = Set(trackedObjectLayers.map(\.id))
+        guard !trackedIDs.isEmpty else { return }
+        if smartMaskSession.clickMaskEditing {
+            setClickMaskEditing(false)
+        }
+        for id in trackedIDs {
+            cancelSmartMaskTracking(id)
+        }
+        var settings = grade
+        settings.styleLayers.removeAll { trackedIDs.contains($0.id) }
+        if let selected = selectedStyleLayer, trackedIDs.contains(selected) {
+            selectedStyleLayer = settings.styleLayers.last?.id
+        }
+        edit("Remove Tracked Objects", scope: .styles, grade: settings)
+    }
+
+    /// One-click entry: opens Object Tracking, creates (or re-activates) a Click object-mask layer,
+    /// and enters viewer Click selection immediately.
+    func beginSelectObjectForStyle() {
+        guard selection != nil else { return }
+        if let existing = selectedTrackedObjectLayer {
+            LuttySectionRegistry.open("styles.objectTracking")
+            togglePickTrackedObject(existing.id)
+            return
+        }
+        addTrackedObjectLayer()
     }
 
     /// Seeks the video playhead back to the frame where `layerID`'s smart mask is anchored.

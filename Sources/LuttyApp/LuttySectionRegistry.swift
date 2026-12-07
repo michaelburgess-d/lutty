@@ -165,6 +165,8 @@ enum LuttySectionRegistry {
         .section("styles.library", .page(.looks)),
         .group("styles.library.suggested", .page(.looks)),
         .group("styles.library.display", .page(.looks)),
+        .section("styles.objectTracking", .page(.looks)),
+        .group("styles.objectTracking.refine", .page(.looks)),
         .section("styles.controls", .page(.looks)),
         .section("styles.layers", .page(.looks)),
         .group("styles.layers.match", .page(.looks)),

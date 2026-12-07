@@ -264,7 +264,7 @@ struct SmartMaskOverlay: View {
                                                 workspace.moveSmartMaskPrompt(id: pinID, to: normalized, in: layer.id)
                                             } else if clickCount >= 2 {
                                                 clickCoordinator.cancel()
-                                                workspace.openInspectorSection("styles.mask")
+                                                workspace.openInspectorSection("styles.objectTracking")
                                             } else if NSEvent.modifierFlags.contains(.option) {
                                                 clickCoordinator.cancel()
                                                 workspace.toggleSmartMaskPromptPolarity(id: pinID, in: layer.id)
@@ -273,7 +273,7 @@ struct SmartMaskOverlay: View {
                                         case .smartBrush(let positive):
                                             if dist < 4 && clickCount >= 2 {
                                                 clickCoordinator.cancel()
-                                                workspace.openInspectorSection("styles.mask")
+                                                workspace.openInspectorSection("styles.objectTracking")
                                                 return
                                             }
                                             clickCoordinator.cancel()
@@ -328,7 +328,7 @@ struct SmartMaskOverlay: View {
                                                         }
                                                     },
                                                     onDoubleClick: {
-                                                        workspace.openInspectorSection("styles.mask")
+                                                        workspace.openInspectorSection("styles.objectTracking")
                                                     }
                                                 )
                                             }
@@ -372,7 +372,7 @@ struct SmartMaskOverlay: View {
                                     ? "Click an object to isolate & auto-track · Then pick any style"
                                     : "Click an object to isolate · Then pick any style"
                             } else if layer.styleKey == nil && !layer.isAdjustmentLayer {
-                                "Object selected · Click any style in Style Library (e.g. Mono)"
+                                "Object selected · Pick a style in Object Tracking (or Style Library)"
                             } else {
                                 "Click to refine, ⌥-click to exclude · Esc when done"
                             }

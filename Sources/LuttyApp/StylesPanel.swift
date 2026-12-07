@@ -52,6 +52,7 @@ struct StylesPanel: View {
             }
 
             librarySection
+            ObjectTrackingSection(workspace: workspace)
             adjustmentsSection
             layersSection
             if let layer = workspace.selectedStyleLayerDecision {
@@ -122,15 +123,6 @@ struct StylesPanel: View {
                         workspace.searchFocusRequest = nil
                         DispatchQueue.main.async { searchFocused = true }
                     }
-                LuttyIconButton(
-                    title: workspace.clickMaskEditing ? "Done" : "Select Object",
-                    systemImage: "viewfinder",
-                    detail: "Click any object in the preview (e.g. a moving bee) to isolate and auto-track it across video, then click any style tile to style just that object.",
-                    prominent: workspace.clickMaskEditing || workspace.styleTileMaskedTargetLayer != nil,
-                    showsTitle: true,
-                    action: workspace.beginSelectObjectForStyle
-                )
-                .disabled(workspace.selection == nil)
                 LuttyIconButton(
                     title: "Import…",
                     systemImage: "square.and.arrow.down",
