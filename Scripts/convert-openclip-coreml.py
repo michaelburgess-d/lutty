@@ -213,9 +213,17 @@ def build_wrappers_and_convert(args: argparse.Namespace) -> int:
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
 
-    # Disable PyTorch's fused _native_multi_head_attention fast path which coremltools cannot lower.
+    # Disable PyTorch's fused _native_multi_head_attention fast path which coremltools cannot lower,
+    # and prefer explicit math SDPA over fused Flash/MemEfficient kernels when available.
     if hasattr(torch.backends, "mha") and hasattr(torch.backends.mha, "set_fastpath_enabled"):
         torch.backends.mha.set_fastpath_enabled(False)
+    if hasattr(torch.backends, "cuda"):
+        if hasattr(torch.backends.cuda, "enable_flash_sdp"):
+            torch.backends.cuda.enable_flash_sdp(False)
+        if hasattr(torch.backends.cuda, "enable_mem_efficient_sdp"):
+            torch.backends.cuda.enable_mem_efficient_sdp(False)
+        if hasattr(torch.backends.cuda, "enable_math_sdp"):
+            torch.backends.cuda.enable_math_sdp(True)
 
     weights_path: Optional[Path] = args.weights
     if weights_path is not None:
@@ -329,7 +337,7 @@ def build_wrappers_and_convert(args: argparse.Namespace) -> int:
 
     class VisionEncoderWrapper(nn.Module):
         """
-        Wraps OpenCLIP's vision tower to output L2-normalized (1, 512) embeddings.
+        Wraps OpenCLIP's public `encode_image` path to output L2-normalized (1, 512) embeddings.
 
         Core ML's ImageType protobuf only supports a single scalar `imageScale` (not a
         3-channel per-channel scale list). We therefore pass `scale=1/255` in ct.ImageType
@@ -340,22 +348,40 @@ def build_wrappers_and_convert(args: argparse.Namespace) -> int:
 
         def __init__(self, clip_model: nn.Module) -> None:
             super().__init__()
-            self.visual = clip_model.visual
+            self.clip_model = clip_model
             self.register_buffer("mean", torch.tensor(CLIP_MEAN, dtype=torch.float32).view(1, 3, 1, 1))
             self.register_buffer("std", torch.tensor(CLIP_STD, dtype=torch.float32).view(1, 3, 1, 1))
 
         def forward(self, image: torch.Tensor) -> torch.Tensor:
             normalized = (image - self.mean) / self.std
-            features = self.visual(normalized)
+            features = self.clip_model.encode_image(normalized)
             return F.normalize(features.float(), p=2, dim=-1)
 
     class TextEncoderWrapper(nn.Module):
         """
-        Wraps OpenCLIP's text tower (token embedding, positional embedding, causal transformer,
-        final LayerNorm, EOT pooling via gather, projection, L2-normalization).
+        Primary text wrapper calling OpenCLIP's public `encode_text` path directly
+        (token+positional embedding, causal transformer with version-correct tensor layout
+        and mask handling, ln_final, EOT argmax pooling, text_projection) + L2-normalization.
 
         Accepts int32 (1, 77) token IDs for Core ML compatibility and casts to int64 internally
         as required by PyTorch's nn.Embedding and argmax indexing.
+        """
+
+        def __init__(self, clip_model: nn.Module) -> None:
+            super().__init__()
+            self.clip_model = clip_model
+
+        def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+            tokens = input_ids.to(torch.int64)
+            features = self.clip_model.encode_text(tokens)
+            return F.normalize(features.float(), p=2, dim=-1)
+
+    class ManualTextEncoderWrapper(nn.Module):
+        """
+        Fallback text wrapper used only if tracing or converting `clip_model.encode_text` fails
+        (e.g. due to advanced-indexing EOT pooling in older coremltools). Feeds batch-first NLD
+        directly into `transformer` with `clip_model.attn_mask` as-is (open_clip >= 3.x is
+        batch-first internally) and pools the EOT token with `torch.gather`.
         """
 
         def __init__(self, clip_model: nn.Module) -> None:
@@ -370,21 +396,16 @@ def build_wrappers_and_convert(args: argparse.Namespace) -> int:
                 self.register_buffer("attn_mask", attn_mask.detach().clone())
             else:
                 self.register_buffer("attn_mask", None)
-            self.batch_first = bool(getattr(clip_model.transformer, "batch_first", False))
 
         def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
             tokens = input_ids.to(torch.int64)
             x = self.token_embedding(tokens)
             x = x + self.positional_embedding
-            if not self.batch_first:
-                x = x.permute(1, 0, 2)  # NLD -> LND
+            # open_clip >= 3.x text Transformer expects batch-first NLD without permuting.
             x = self.transformer(x, attn_mask=self.attn_mask)
-            if not self.batch_first:
-                x = x.permute(1, 0, 2)  # LND -> NLD
             x = self.ln_final(x)
 
             # Pool the EOT token position (highest token ID in CLIP sequences: 49407).
-            # Using torch.gather avoids torch.arange advanced-indexing tracing issues in coremltools.
             eot_indices = tokens.argmax(dim=-1)
             gather_idx = eot_indices.view(-1, 1, 1).expand(-1, 1, x.shape[-1])
             pooled = torch.gather(x, dim=1, index=gather_idx).squeeze(1)
@@ -414,21 +435,67 @@ def build_wrappers_and_convert(args: argparse.Namespace) -> int:
     patched_count = patch_mha_modules(model)
     print(f"Patched {patched_count} nn.MultiheadAttention modules to explicit matmul attention.")
 
+    # Finite-clamp -inf in causal attn_mask buffers so coremltools k-means palettization and ANE FP16 avoid non-finite constants.
+    def clamp_causal_attn_masks(root: nn.Module) -> int:
+        clamped = 0
+        seen: set[int] = set()
+        candidates: list[torch.Tensor] = []
+        for name, buf in root.named_buffers():
+            if buf is not None and (name == "attn_mask" or name.endswith(".attn_mask")):
+                candidates.append(buf)
+        direct_mask = getattr(root, "attn_mask", None)
+        if isinstance(direct_mask, torch.Tensor):
+            candidates.append(direct_mask)
+        for mask in candidates:
+            if id(mask) in seen or mask.dtype == torch.bool or not mask.is_floating_point():
+                continue
+            seen.add(id(mask))
+            if torch.isneginf(mask).any():
+                mask.copy_(torch.where(torch.isneginf(mask), torch.full_like(mask, -10000.0), mask))
+                clamped += 1
+        return clamped
+
+    clamped_masks = clamp_causal_attn_masks(model)
+    if clamped_masks:
+        print(f"Clamped -inf to -10000.0 in {clamped_masks} causal attn_mask buffer(s) for palettization/ANE.")
+
     vision_wrapper = VisionEncoderWrapper(model).eval()
     text_wrapper = TextEncoderWrapper(model).eval()
 
     with torch.no_grad():
         check_image_emb = vision_wrapper(example_image)
-        check_text_emb = text_wrapper(example_tokens)
         img_diff = float((ref_image_emb - check_image_emb).abs().max().item())
-        txt_diff = float((ref_text_emb - check_text_emb).abs().max().item())
-        print(f"Wrapper parity vs open_clip FP32 — vision max|diff|={img_diff:.2e}, text max|diff|={txt_diff:.2e}")
-        if img_diff > 1e-4 or txt_diff > 1e-4:
-            print("[ERROR] Wrapper output diverged from unpatched open_clip reference.", file=sys.stderr)
+        print(f"Vision wrapper parity vs open_clip FP32 — max|diff|={img_diff:.2e}")
+        if img_diff > 1e-4:
+            print("[ERROR] Vision wrapper output diverged from unpatched open_clip reference.", file=sys.stderr)
             return 1
-
         traced_vision = torch.jit.trace(vision_wrapper, example_image)
-        traced_text = torch.jit.trace(text_wrapper, example_tokens)
+
+    def convert_text_wrapper(wrapper: nn.Module, label: str) -> Any:
+        with torch.no_grad():
+            check_text_emb = wrapper(example_tokens)
+            txt_diff = float((ref_text_emb - check_text_emb).abs().max().item())
+            print(f"Text wrapper ({label}) parity vs open_clip FP32 — max|diff|={txt_diff:.2e}")
+            if txt_diff > 1e-4:
+                raise RuntimeError(
+                    f"Text wrapper ({label}) diverged from reference (max|diff|={txt_diff:.2e} > 1e-4)."
+                )
+            traced = torch.jit.trace(wrapper, example_tokens)
+
+        return ct.convert(
+            traced,
+            convert_to="mlprogram",
+            minimum_deployment_target=ct.target.macOS14,
+            compute_precision=ct.precision.FLOAT16,
+            inputs=[
+                ct.TensorType(
+                    name="input_ids",
+                    shape=(1, CONTEXT_LENGTH),
+                    dtype=np.int32,
+                )
+            ],
+            outputs=[ct.TensorType(name="embedding")],
+        )
 
     out_dir: Path = args.out.expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -459,20 +526,16 @@ def build_wrappers_and_convert(args: argparse.Namespace) -> int:
     vision_mlmodel.save(str(vision_path))
 
     print("Converting text encoder to Core ML mlprogram (macOS 14+, FP16)...")
-    text_mlmodel = ct.convert(
-        traced_text,
-        convert_to="mlprogram",
-        minimum_deployment_target=ct.target.macOS14,
-        compute_precision=ct.precision.FLOAT16,
-        inputs=[
-            ct.TensorType(
-                name="input_ids",
-                shape=(1, CONTEXT_LENGTH),
-                dtype=np.int32,
-            )
-        ],
-        outputs=[ct.TensorType(name="embedding")],
-    )
+    try:
+        text_mlmodel = convert_text_wrapper(text_wrapper, "encode_text")
+    except Exception as primary_exc:
+        print(
+            f"[WARN] Primary encode_text wrapper failed ({type(primary_exc).__name__}: {primary_exc}); "
+            "retrying with ManualTextEncoderWrapper (NLD + torch.gather EOT pooling)...",
+            file=sys.stderr,
+        )
+        fallback_text_wrapper = ManualTextEncoderWrapper(model).eval()
+        text_mlmodel = convert_text_wrapper(fallback_text_wrapper, "manual-fallback")
     text_path = out_dir / "clip-vit-b32-text.mlpackage"
     if text_path.exists():
         shutil.rmtree(text_path)
