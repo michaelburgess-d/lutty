@@ -256,10 +256,16 @@ struct AudioPanel: View {
         let automatic = ProductionExport.defaultLoudnessTarget(forPreset: workspace.activeExportPresetID)
         let gainLabel = normaliseOn ? "Trim after normalising" : "Gain"
         return LuttyDisclosure("Loudness", id: "audio.level", detail: loudnessHeaderDetail) {
-            Toggle("Normalise Loudness", isOn: $workspace.grade.audio.normalizeLoudness)
-                .paletteTarget(.normalizeLoudness)
-                .optionTooltip("Normalise Loudness",
-                               detail: "Makes this clip as loud as the target platform expects. Turn off to return to the source level.")
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Normalise Loudness", isOn: $workspace.grade.audio.normalizeLoudness)
+                    .paletteTarget(.normalizeLoudness)
+                    .optionTooltip("Normalise Loudness",
+                                   detail: "Makes this clip as loud as the target platform expects. Turn off to return to the source level.")
+                if workspace.enhanceEnabledLoudness {
+                    LuttyRowNote("Turned on by Enhance", font: LuttyTheme.captionFont)
+                        .accessibilityIdentifier("lutty.audio.enhanceLoudnessNote")
+                }
+            }
 
             VStack(alignment: .leading, spacing: 4) {
                 LuttyPicker("Target", selection: loudnessTarget,

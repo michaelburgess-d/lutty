@@ -185,6 +185,13 @@ extension Workspace {
         return chips
     }
 
+    /// Whether the selected file's Normalise Loudness is currently on because an Enhance run in this session
+    /// enabled it and its Loudness step still matches what Enhance applied (`UX-028`). Session-only provenance:
+    /// Undo, toggling the Loudness chip off, hand-editing Normalise off, or relaunching clears it.
+    var enhanceEnabledLoudness: Bool {
+        grade.audio.normalizeLoudness && enhanceChips.contains { $0.step == .audio && $0.state == .applied }
+    }
+
     /// Chips core Enhance can decide from the edit alone. Existing framing or loudness takes precedence over an
     /// opt-out and reads OK, so a toggle opens the owner instead of changing values set by hand.
     private static func enhanceStatusChips(_ steps: Set<EnhanceStep>, grade: Grade, asset: URL,
