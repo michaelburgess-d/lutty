@@ -224,7 +224,7 @@ struct FrameProcessingTests {
             targetFPS: 30,
             capabilities: vtCaps
         ))
-        let baselineSeconds = (10.0 * 30.0) * ((1920.0 * 1080.0 / 1_000_000.0) * FrameProcessingEstimator.Calibration.baselineMsPerOutputMP) / 1000.0
+        let baselineSeconds = (10.0 * 30.0) * ((1920.0 * 1080.0 / 1_000_000.0) * FrameProcessingEstimator.Calibration.fallback.baselineMsPerOutputMP) / 1000.0
         #expect(motionBlurOnly.activeProcessors == ["motionBlur"])
         #expect(motionBlurOnly.backends == ["videotoolbox"])
         #expect(motionBlurOnly.missingModels.isEmpty)
@@ -2767,5 +2767,116 @@ struct FrameProcessingTests {
         let psnr = Self.lumaPSNR(previewBytes, exportFrame10.rgba, width: 320, height: 180)
         // Observed on Apple silicon (H.264 8-bit SDR, 320x180 25fps, motionBlur 0.5 highQuality, frame 10): ~46.82 dB.
         #expect(psnr >= 42.0, "Preview vs export parity PSNR \(psnr) dB below 42.0 dB gate")
+    }
+
+    // MARK: - Stage 4 Slice 2: Calibration Store & Pipeline Timing Stats
+
+    @Test(.fastTest) func calibrationStoreRoundTripAndFallbackMerge() throws {
+        FrameProcessingCalibrationStore.resetForTesting()
+        defer { FrameProcessingCalibrationStore.resetForTesting() }
+
+        #expect(FrameProcessingCalibrationStore.storedRates().isEmpty)
+        #expect(FrameProcessingEstimator.currentCalibration() == .fallback)
+
+        FrameProcessingCalibrationStore.record([
+            "motionBlur": VTFrameProcessorPipeline.Stats(frames: 20, seconds: 2.0, megapixels: 40.0),
+            "frameRateConversion": VTFrameProcessorPipeline.Stats(frames: 9, seconds: 1.0, megapixels: 10.0),
+            "temporalDenoise": VTFrameProcessorPipeline.Stats(frames: 15, seconds: 1.0, megapixels: 0.0),
+        ])
+
+        let stored = FrameProcessingCalibrationStore.storedRates()
+        let mbRate = try #require(stored["motionBlur"])
+        #expect(abs(mbRate - 50.0) < 1e-9)
+        #expect(stored["frameRateConversion"] == nil)
+        #expect(stored["temporalDenoise"] == nil)
+
+        let merged = FrameProcessingEstimator.currentCalibration()
+        #expect(abs(merged.motionBlurMsPerMP - 50.0) < 1e-9)
+        #expect(merged.frameRateConversionMsPerMP == FrameProcessingEstimator.Calibration.fallback.frameRateConversionMsPerMP)
+        #expect(merged.temporalNoiseMsPerMP == FrameProcessingEstimator.Calibration.fallback.temporalNoiseMsPerMP)
+        #expect(merged.superResolutionMsPerOutputMP == FrameProcessingEstimator.Calibration.fallback.superResolutionMsPerOutputMP)
+
+        // Latest sustained export replaces prior rate (no cross-export averaging), and out-of-range
+        // stored rates fall back cleanly.
+        FrameProcessingCalibrationStore.record([
+            "motionBlur": VTFrameProcessorPipeline.Stats(frames: 10, seconds: 1.0, megapixels: 40.0),
+            "temporalDenoise": VTFrameProcessorPipeline.Stats(frames: 12, seconds: 0.0001, megapixels: 40.0),
+        ])
+        let updatedRate = try #require(FrameProcessingCalibrationStore.storedRates()["motionBlur"])
+        #expect(abs(updatedRate - 25.0) < 1e-9)
+        let afterUpdate = FrameProcessingEstimator.currentCalibration()
+        #expect(abs(afterUpdate.motionBlurMsPerMP - 25.0) < 1e-9)
+        #expect(afterUpdate.temporalNoiseMsPerMP == FrameProcessingEstimator.Calibration.fallback.temporalNoiseMsPerMP)
+    }
+
+    @Test(.fastTest) func estimatorRespectsInjectedCalibration() throws {
+        let vtCaps = Self.makeAllVideoToolboxCapabilities(srAssetStatus: "ready")
+        let fallbackCal = FrameProcessingEstimator.Calibration.fallback
+        var doubledMB = fallbackCal
+        doubledMB.motionBlurMsPerMP *= 2.0
+
+        let baselineEst = try #require(FrameProcessingEstimator.estimate(
+            frameProcessing: ExportFrameProcessing(),
+            temporalDenoiseActive: false,
+            motionBlurActive: true,
+            outputWidth: 1920,
+            outputHeight: 1080,
+            cropWidth: 1920,
+            cropHeight: 1080,
+            duration: 10,
+            sourceFPS: 30,
+            targetFPS: 30,
+            capabilities: vtCaps,
+            calibration: fallbackCal
+        ))
+        let doubledEst = try #require(FrameProcessingEstimator.estimate(
+            frameProcessing: ExportFrameProcessing(),
+            temporalDenoiseActive: false,
+            motionBlurActive: true,
+            outputWidth: 1920,
+            outputHeight: 1080,
+            cropWidth: 1920,
+            cropHeight: 1080,
+            duration: 10,
+            sourceFPS: 30,
+            targetFPS: 30,
+            capabilities: vtCaps,
+            calibration: doubledMB
+        ))
+        #expect(doubledEst.estimatedSeconds > baselineEst.estimatedSeconds)
+        #expect(doubledEst.speedMultiplier > baselineEst.speedMultiplier)
+    }
+
+    @Test(.fastTest) func pipelineObservedStatsTracksSuccessfulCalls() throws {
+        let caps = FrameProcessingCapabilities.probe()
+        guard caps.frameRateConversion.available else {
+            return
+        }
+
+        let engine = GradeEngine()
+        let pipeline = VTFrameProcessorPipeline()
+        defer { pipeline.endAllSessions() }
+
+        #expect(pipeline.observedStats.isEmpty)
+
+        let width = 320
+        let height = 180
+        let frameA = Self.makeVerticalBarImage(width: width, height: height, barX: 40..<80)
+        let frameB = Self.makeVerticalBarImage(width: width, height: height, barX: 120..<160)
+        let t0 = CMTime(value: 0, timescale: 30)
+        let t1 = CMTime(value: 1, timescale: 30)
+
+        _ = try #require(pipeline.interpolate(
+            previous: frameA, previousTime: t0,
+            next: frameB, nextTime: t1,
+            phase: 0.5, isDiscontinuity: true,
+            quality: .balanced, context: engine.context
+        ))
+
+        let stats = try #require(pipeline.observedStats["frameRateConversion"])
+        #expect(stats.frames == 1)
+        #expect(stats.seconds > 0)
+        let expectedMP = Double(width * height) / 1_000_000.0
+        #expect(abs(stats.megapixels - expectedMP) < 1e-9)
     }
 }

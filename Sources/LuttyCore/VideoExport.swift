@@ -653,6 +653,7 @@ struct ExportVideoSource {
             try await AudioCodecCeiling.verify(of: destination, expected: expected, timeout: stallTimeout,
                                                keeping: staging.holdForReadback())
         }
+        FrameProcessingCalibrationStore.record(frameFXBox.value.observedStats)
         return (sound.count, warnings)
     }
 

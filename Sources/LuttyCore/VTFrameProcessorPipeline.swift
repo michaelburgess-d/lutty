@@ -21,6 +21,8 @@ final class VTPrecomputedFlow {
 /// Every method returns `nil` on unsupported OS/hardware/geometry/timeout so callers fall back
 /// (`blendLinear` for interpolation, source frame for blur).
 final class VTFrameProcessorPipeline {
+    typealias Stats = FrameProcessingCalibrationStore.StageStats
+
     // Shared timeout/detachment pattern with `OpticalFlowSession.ProcessCompletionBox` pending a future dedup.
     @available(macOS 15.4, *)
     private final class ProcessCompletionBox: @unchecked Sendable {
@@ -133,6 +135,7 @@ final class VTFrameProcessorPipeline {
     private var superResolutionPreviousInputFrameStorage: AnyObject?  // VTFrameProcessorFrame when available
     private var superResolutionPreviousOutputFrameStorage: AnyObject? // VTFrameProcessorFrame when available
     private var pixelTransferSession: VTPixelTransferSession?
+    private(set) var observedStats: [String: Stats] = [:]
 
     init() {}
 
@@ -255,7 +258,9 @@ final class VTFrameProcessorPipeline {
             processor: processor,
             parameters: parameters,
             retainedOutputs: [forwardBuffer, backwardBuffer, opticalFlow],
-            slot: &flowSlot
+            slot: &flowSlot,
+            processorName: "opticalFlow",
+            megapixels: (Double(width) * Double(height)) / 1_000_000.0
         ) else {
             return nil
         }
@@ -381,7 +386,9 @@ final class VTFrameProcessorPipeline {
             processor: processor,
             parameters: parameters,
             retainedOutputs: [destinationBuffer],
-            slot: &frcSlot
+            slot: &frcSlot,
+            processorName: "frameRateConversion",
+            megapixels: (Double(width) * Double(height)) / 1_000_000.0
         ) else {
             return nil
         }
@@ -565,7 +572,9 @@ final class VTFrameProcessorPipeline {
             processor: processor,
             parameters: parameters,
             retainedOutputs: [destinationBuffer],
-            slot: &blurSlot
+            slot: &blurSlot,
+            processorName: "motionBlur",
+            megapixels: (Double(width) * Double(height)) / 1_000_000.0
         ) else {
             return nil
         }
@@ -753,7 +762,9 @@ final class VTFrameProcessorPipeline {
             processor: processor,
             parameters: parameters,
             retainedOutputs: [destinationBuffer],
-            slot: &temporalDenoiseSlot
+            slot: &temporalDenoiseSlot,
+            processorName: "temporalDenoise",
+            megapixels: (Double(width) * Double(height)) / 1_000_000.0
         ) else {
             return nil
         }
@@ -865,7 +876,9 @@ final class VTFrameProcessorPipeline {
             processor: processor,
             parameters: parameters,
             retainedOutputs: [destinationBuffer],
-            slot: &superResolutionSlot
+            slot: &superResolutionSlot,
+            processorName: "superResolution",
+            megapixels: (Double(destSpec.width) * Double(destSpec.height)) / 1_000_000.0
         ) else {
             clearSuperResolutionHistory()
             return nil
@@ -1110,10 +1123,13 @@ final class VTFrameProcessorPipeline {
         processor: VTFrameProcessor,
         parameters: any VTFrameProcessorParameters,
         retainedOutputs: [AnyObject],
-        slot: inout SessionSlot<Key>
+        slot: inout SessionSlot<Key>,
+        processorName: String,
+        megapixels: Double
     ) -> Bool {
         let semaphore = DispatchSemaphore(value: 0)
         let completionBox = ProcessCompletionBox(processor: processor, retainedOutputs: retainedOutputs)
+        let start = Date()
         processor.process(parameters: parameters) { _, error in
             completionBox.complete(error: error)
             semaphore.signal()
@@ -1134,6 +1150,12 @@ final class VTFrameProcessorPipeline {
             }
             return false
         }
+        let elapsed = max(0.0, Date().timeIntervalSince(start))
+        var entry = observedStats[processorName] ?? Stats()
+        entry.frames += 1
+        entry.seconds += elapsed
+        entry.megapixels += max(0.0, megapixels)
+        observedStats[processorName] = entry
         return true
     }
 

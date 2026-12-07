@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import VideoToolbox
 
@@ -253,22 +254,75 @@ public struct FrameProcessingCapabilities: Codable, Equatable, Sendable {
 
 /// Deterministic render-time estimator for active video frame-processing stages.
 public enum FrameProcessingEstimator {
-    /// PROVISIONAL calibration constants pending Stage 4 per-device calibration.
-    /// Steady-state milliseconds per megapixel measured on an M4 Pro (2026-12-06 probe):
-    /// FRC/motion blur/temporal noise charge input (crop) megapixels at 1080p;
-    /// super resolution charges OUTPUT megapixels (single 960x540 -4x-> 3840x2160 sample, ~186 ms).
-    public enum Calibration {
-        public static let frameRateConversionMsPerMP: Double = 9.8
-        public static let motionBlurMsPerMP: Double = 10.9
-        public static let temporalNoiseMsPerMP: Double = 6.0
-        /// Per output megapixel; single-sample measurement, video-mode cost still unprofiled.
-        public static let superResolutionMsPerOutputMP: Double = 22.0
+    /// Per-stage cost calibration constants (milliseconds per megapixel per frame).
+    /// `fallback` values come from `Scripts/framefx-benchmark.swift` steady-state medians
+    /// on Apple M4 Pro (macOS 26.6.2, 2026-12-07):
+    /// - FRC, motion blur, and temporal denoise charge input (crop) megapixels (1080p `.normal` medians).
+    /// - Super resolution charges OUTPUT megapixels (median across 720p/1440p/2160p `.video` outputs).
+    /// - `highQualityMultiplier` is the measured FRC 1080p `.quality`/`.normal` ratio (clamped to `1.0...3.0`).
+    public struct Calibration: Equatable, Sendable {
+        public var frameRateConversionMsPerMP: Double
+        public var motionBlurMsPerMP: Double
+        public var temporalNoiseMsPerMP: Double
+        /// Per output megapixel (`.video` mode sequential frames).
+        public var superResolutionMsPerOutputMP: Double
         /// Baseline grade + encode cost in ms per output megapixel per frame.
-        public static let baselineMsPerOutputMP: Double = 6.0
+        public var baselineMsPerOutputMP: Double
         /// Cost multiplier applied to optical-flow FRC and motion blur in `.highQuality` mode.
-        public static let highQualityMultiplier: Double = 1.6
+        public var highQualityMultiplier: Double
         /// Fraction subtracted from the cheaper of motion blur and FRC when both share VideoToolbox optical flow.
-        public static let sharedFlowDiscount: Double = 0.35
+        public var sharedFlowDiscount: Double
+
+        public init(
+            frameRateConversionMsPerMP: Double,
+            motionBlurMsPerMP: Double,
+            temporalNoiseMsPerMP: Double,
+            superResolutionMsPerOutputMP: Double,
+            baselineMsPerOutputMP: Double,
+            highQualityMultiplier: Double,
+            sharedFlowDiscount: Double
+        ) {
+            self.frameRateConversionMsPerMP = frameRateConversionMsPerMP
+            self.motionBlurMsPerMP = motionBlurMsPerMP
+            self.temporalNoiseMsPerMP = temporalNoiseMsPerMP
+            self.superResolutionMsPerOutputMP = superResolutionMsPerOutputMP
+            self.baselineMsPerOutputMP = baselineMsPerOutputMP
+            self.highQualityMultiplier = highQualityMultiplier
+            self.sharedFlowDiscount = sharedFlowDiscount
+        }
+
+        public static let fallback = Calibration(
+            frameRateConversionMsPerMP: 14.05,
+            motionBlurMsPerMP: 5.88,
+            temporalNoiseMsPerMP: 5.32,
+            superResolutionMsPerOutputMP: 26.63,
+            baselineMsPerOutputMP: 6.0,
+            highQualityMultiplier: 1.27,
+            sharedFlowDiscount: 0.35
+        )
+    }
+
+    /// Returns `Calibration.fallback` merged with any sane stored per-processor rates for this chip.
+    public static func currentCalibration() -> Calibration {
+        let stored = FrameProcessingCalibrationStore.storedRates()
+        var calibration = Calibration.fallback
+        func sane(_ value: Double?) -> Double? {
+            guard let value, value.isFinite, (0.1...10_000.0).contains(value) else { return nil }
+            return value
+        }
+        if let rate = sane(stored["frameRateConversion"]) {
+            calibration.frameRateConversionMsPerMP = rate
+        }
+        if let rate = sane(stored["motionBlur"]) {
+            calibration.motionBlurMsPerMP = rate
+        }
+        if let rate = sane(stored["temporalDenoise"]) {
+            calibration.temporalNoiseMsPerMP = rate
+        }
+        if let rate = sane(stored["superResolution"]) {
+            calibration.superResolutionMsPerOutputMP = rate
+        }
+        return calibration
     }
 
     public static func estimate(
@@ -282,7 +336,8 @@ public enum FrameProcessingEstimator {
         duration: Double?,
         sourceFPS: Double?,
         targetFPS: Double?,
-        capabilities: FrameProcessingCapabilities
+        capabilities: FrameProcessingCapabilities,
+        calibration: Calibration = FrameProcessingEstimator.currentCalibration()
     ) -> FrameProcessingEstimate? {
         let safeCropWidth = cropWidth.isFinite ? max(0.0, cropWidth) : 0.0
         let safeCropHeight = cropHeight.isFinite ? max(0.0, cropHeight) : 0.0
@@ -290,7 +345,7 @@ public enum FrameProcessingEstimator {
         let outputMP = (Double(max(0, outputWidth)) * Double(max(0, outputHeight))) / 1_000_000.0
 
         let qualityMultiplier = frameProcessing?.quality == .highQuality
-            ? Calibration.highQualityMultiplier
+            ? calibration.highQualityMultiplier
             : 1.0
 
         let resolvedTargetFPS = targetFPS ?? frameProcessing?.targetFrameRate?.value
@@ -320,7 +375,7 @@ public enum FrameProcessingEstimator {
             activeProcessors.append("temporalDenoise")
             recordBackend(backend)
             if backend == "videotoolbox" {
-                temporalDenoiseCost = cropMP * Calibration.temporalNoiseMsPerMP
+                temporalDenoiseCost = cropMP * calibration.temporalNoiseMsPerMP
             }
         }
 
@@ -332,7 +387,7 @@ public enum FrameProcessingEstimator {
             recordBackend(backend)
             if backend == "videotoolbox" {
                 motionBlurUsesVT = true
-                motionBlurCost = cropMP * Calibration.motionBlurMsPerMP * qualityMultiplier
+                motionBlurCost = cropMP * calibration.motionBlurMsPerMP * qualityMultiplier
             }
         }
 
@@ -344,7 +399,7 @@ public enum FrameProcessingEstimator {
             recordBackend(backend)
             if backend == "videotoolbox" {
                 frcUsesVT = true
-                frcCost = cropMP * Calibration.frameRateConversionMsPerMP * qualityMultiplier
+                frcCost = cropMP * calibration.frameRateConversionMsPerMP * qualityMultiplier
             }
         }
 
@@ -356,7 +411,7 @@ public enum FrameProcessingEstimator {
             activeProcessors.append("superResolution")
             recordBackend(backend)
             if backend == "videotoolbox" {
-                srCost = outputMP * Calibration.superResolutionMsPerOutputMP
+                srCost = outputMP * calibration.superResolutionMsPerOutputMP
             }
         }
 
@@ -364,10 +419,10 @@ public enum FrameProcessingEstimator {
 
         var fxMs = temporalDenoiseCost + motionBlurCost + frcCost + srCost
         if motionBlurUsesVT && frcUsesVT {
-            fxMs -= min(motionBlurCost, frcCost) * Calibration.sharedFlowDiscount
+            fxMs -= min(motionBlurCost, frcCost) * calibration.sharedFlowDiscount
         }
 
-        let baselineMs = outputMP * Calibration.baselineMsPerOutputMP
+        let baselineMs = outputMP * calibration.baselineMsPerOutputMP
         let safeDuration = duration.flatMap { $0.isFinite ? max(0.0, $0) : nil } ?? 0.0
         let rawFPS = resolvedTargetFPS ?? sourceFPS ?? 30.0
         let safeFPS = (rawFPS.isFinite && rawFPS > 0) ? rawFPS : 30.0
@@ -399,6 +454,99 @@ public enum FrameProcessingEstimator {
             backends: backends,
             missingModels: missingModels
         )
+    }
+}
+
+/// Persists observed per-stage frame-processing throughput (`ms/MP`) per CPU chip in `UserDefaults`.
+public enum FrameProcessingCalibrationStore {
+    public struct StageStats: Sendable, Equatable {
+        public var frames: Int
+        public var seconds: Double
+        public var megapixels: Double
+
+        public init(frames: Int = 0, seconds: Double = 0, megapixels: Double = 0) {
+            self.frames = frames
+            self.seconds = seconds
+            self.megapixels = megapixels
+        }
+    }
+
+    private static let defaultsKey = "lutty.frameFXCalibration.v1"
+    private static let lock = NSLock()
+
+    private static func currentChipKey() -> String {
+        var size = 0
+        guard sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0) == 0, size > 0 else {
+            return "unknown-chip"
+        }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("machdep.cpu.brand_string", &buffer, &size, nil, 0) == 0 else {
+            return "unknown-chip"
+        }
+        let bytes: [UInt8]
+        if let nulIndex = buffer.firstIndex(of: 0) {
+            bytes = buffer[..<nulIndex].map { UInt8(bitPattern: $0) }
+        } else {
+            bytes = buffer.map { UInt8(bitPattern: $0) }
+        }
+        let trimmed = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "unknown-chip" : trimmed
+    }
+
+    private static func loadAllUnlocked() -> [String: [String: Double]] {
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode([String: [String: Double]].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    /// Records observed per-stage timings for the current chip.
+    /// Stages with fewer than 10 frames or non-positive megapixels are ignored so short probes do not skew estimates.
+    /// Existing entries for updated stages are replaced directly rather than averaged across exports:
+    /// thermal variance makes long-running averages stale, so the latest sustained export is the best predictor.
+    public static func record(_ stats: [String: StageStats]) {
+        guard !stats.isEmpty else { return }
+        var updates: [String: Double] = [:]
+        for (processorName, stat) in stats {
+            guard stat.frames >= 10,
+                  stat.megapixels.isFinite, stat.megapixels > 0,
+                  stat.seconds.isFinite, stat.seconds >= 0 else {
+                continue
+            }
+            let msPerMP = (stat.seconds * 1000.0) / stat.megapixels
+            guard msPerMP.isFinite else { continue }
+            updates[processorName] = msPerMP
+        }
+        guard !updates.isEmpty else { return }
+
+        let chip = currentChipKey()
+        lock.lock()
+        defer { lock.unlock() }
+        var all = loadAllUnlocked()
+        var chipRates = all[chip] ?? [:]
+        for (processorName, msPerMP) in updates {
+            chipRates[processorName] = msPerMP
+        }
+        all[chip] = chipRates
+        if let encoded = try? JSONEncoder().encode(all) {
+            UserDefaults.standard.set(encoded, forKey: defaultsKey)
+        }
+    }
+
+    /// Returns stored `ms/MP` rates keyed by processor name for the current chip.
+    public static func storedRates() -> [String: Double] {
+        let chip = currentChipKey()
+        lock.lock()
+        defer { lock.unlock() }
+        return loadAllUnlocked()[chip] ?? [:]
+    }
+
+    /// Removes all stored calibration data. Intended for test isolation only.
+    public static func resetForTesting() {
+        lock.lock()
+        defer { lock.unlock() }
+        UserDefaults.standard.removeObject(forKey: defaultsKey)
     }
 }
 
