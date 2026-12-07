@@ -46,10 +46,14 @@ extension Workspace {
     }
 
     /// True when the pinned Styles target bar should appear (`UX-049`): when there is a target choice
-    /// (masked style layer, adjustment layer, multiple shots / active shot offsets) or while brush painting.
+    /// (masked style layer while Style Library is open, adjustment layer, multiple shots / active shot offsets)
+    /// or while brush painting.
     var showsStylesTargetHeader: Bool {
-        isStyleBrushTargetActive
-            || styleTileMaskedTargetLayer != nil
+        let libraryExpanded = LuttySettings.shared.isSectionExpanded("styles.library", default: LuttySectionRegistry.defaultExpanded)
+        let showMaskedTarget = styleTileMaskedTargetLayer != nil
+            && (selectedTrackedObjectLayer == nil || libraryExpanded)
+        return isStyleBrushTargetActive
+            || showMaskedTarget
             || grade.styleLayers.contains(where: \.isAdjustmentLayer)
             || shotPictureShots.count > 1
             || isEditingShotPicture

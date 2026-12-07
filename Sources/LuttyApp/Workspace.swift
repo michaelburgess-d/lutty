@@ -1227,6 +1227,7 @@ final class Workspace: ObservableObject {
                         setClickMaskEditing(false)
                     }
                     edit("Apply \(look.title) to \(settings.styleLayers[index].name)", scope: .styles, grade: settings)
+                    ensureTrackedObjectVideoTrack(for: target.id)
                     return
                 } else {
                     if settings.styleLayers[index].styleKey != nil {

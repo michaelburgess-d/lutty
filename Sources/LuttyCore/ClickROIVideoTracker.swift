@@ -30,7 +30,9 @@ package enum ClickROIVideoTracker {
     private static let minimumROISide: Int = 224
 
     /// Run ROI SAM 2.1 silhouette refinement every N frames (or immediately on large displacement / recovery).
-    private static let samKeyframeInterval: Int = 8
+    /// 24 frames (~0.8s at 30fps) keeps Vision + Appearance tracking fast (~10-15s for 240 frames)
+    /// while refreshing the silhouette often enough to stay crisp through pose changes and takeoff.
+    private static let samKeyframeInterval: Int = 24
 
     /// Number of consecutive occluded frames to coast smoothly before emitting empty masks
     /// while continuing local re-acquisition search on every subsequent frame.
@@ -51,6 +53,7 @@ package enum ClickROIVideoTracker {
         let fgMeanLuma: Float
         let bgMeanLuma: Float
         let lumaPatch: [Float]      // 12×12 zero-mean unit-norm luminance patch of anchorBox
+        let anchorSelfScore: Double // scoreBox(anchorBox, mask: anchorMask) baseline for relative gating
 
         static func extract(
             from rgba: [UInt8],
@@ -126,31 +129,60 @@ package enum ClickROIVideoTracker {
             let patch = extractNormalizedLumaPatch(
                 rgba: rgba, width: width, height: height, box: box
             )
-            return AppearanceModel(
+            let preliminary = AppearanceModel(
                 anchorBox: box,
                 anchorArea: area,
                 fgHist: fgHist,
                 discWeights: discWeights,
                 fgMeanLuma: Float(fgLumaSum / Double(fgTotal)),
                 bgMeanLuma: bgTotal > 0 ? Float(bgLumaSum / Double(bgTotal)) : 128,
-                lumaPatch: patch
+                lumaPatch: patch,
+                anchorSelfScore: 1.0
+            )
+            let selfScore = max(0.35, preliminary.scoreBox(box, in: rgba, width: width, height: height))
+            return AppearanceModel(
+                anchorBox: box,
+                anchorArea: area,
+                fgHist: fgHist,
+                discWeights: discWeights,
+                fgMeanLuma: preliminary.fgMeanLuma,
+                bgMeanLuma: preliminary.bgMeanLuma,
+                lumaPatch: patch,
+                anchorSelfScore: selfScore
             )
         }
 
         /// Scores a candidate bounding box on `rgba` in `[0, 1]`.
-        /// Combines Bhattacharyya colour-histogram similarity, discriminative foreground-vs-background
-        /// colour ratio, and normalised luminance patch correlation.
+        /// Combines interior Bhattacharyya colour-histogram similarity, discriminative
+        /// foreground-vs-background colour ratio, luminance match, and patch correlation
+        /// so an empty flower/background left behind by a departing object scores low.
         func scoreBox(_ box: CGRect, in rgba: [UInt8], width: Int, height: Int, mask: [UInt8]? = nil) -> Double {
-            let x0 = max(0, min(width - 1, Int(floor(box.minX * Double(width)))))
-            let x1 = max(x0, min(width - 1, Int(ceil(box.maxX * Double(width)))))
-            let y0 = max(0, min(height - 1, Int(floor(box.minY * Double(height)))))
-            let y1 = max(y0, min(height - 1, Int(ceil(box.maxY * Double(height)))))
+            // When evaluating an unmasked box, inset 12% so surrounding background clutter at box corners
+            // doesn't dilute foreground purity (e.g. bright lavender petals around a dark bee).
+            let evalBox: CGRect
+            if mask == nil {
+                let ix = box.width * 0.12
+                let iy = box.height * 0.12
+                evalBox = CGRect(
+                    x: box.minX + ix,
+                    y: box.minY + iy,
+                    width: max(0.004, box.width - 2 * ix),
+                    height: max(0.004, box.height - 2 * iy)
+                )
+            } else {
+                evalBox = box
+            }
+            let x0 = max(0, min(width - 1, Int(floor(evalBox.minX * Double(width)))))
+            let x1 = max(x0, min(width - 1, Int(ceil(evalBox.maxX * Double(width)))))
+            let y0 = max(0, min(height - 1, Int(floor(evalBox.minY * Double(height)))))
+            let y1 = max(y0, min(height - 1, Int(ceil(evalBox.maxY * Double(height)))))
 
-            let stepX = max(1, (x1 - x0) / 24)
-            let stepY = max(1, (y1 - y0) / 24)
+            let stepX = max(1, (x1 - x0) / 20)
+            let stepY = max(1, (y1 - y0) / 20)
             var candHist = [Float](repeating: 0, count: Self.histSize)
             var count: Float = 0
             var discSum: Float = 0
+            var lumaSum: Float = 0
 
             var y = y0
             while y <= y1 {
@@ -163,9 +195,13 @@ package enum ClickROIVideoTracker {
                         continue
                     }
                     let pOff = idx * 4
-                    let bin = ((Int(rgba[pOff] >> 5) << 6) | (Int(rgba[pOff + 1] >> 5) << 3) | Int(rgba[pOff + 2] >> 5))
+                    let r = rgba[pOff]
+                    let g = rgba[pOff + 1]
+                    let b = rgba[pOff + 2]
+                    let bin = ((Int(r >> 5) << 6) | (Int(g >> 5) << 3) | Int(b >> 5))
                     candHist[bin] += 1
                     discSum += discWeights[bin]
+                    lumaSum += 0.2126 * Float(r) + 0.7152 * Float(g) + 0.0722 * Float(b)
                     count += 1
                     x += stepX
                 }
@@ -182,6 +218,16 @@ package enum ClickROIVideoTracker {
                 }
             }
             let meanDisc = discSum * invCount
+            let candMeanLuma = lumaSum * invCount
+            // Strong luminance-contrast gate when foreground and background differ in brightness.
+            let fgBgContrast = abs(fgMeanLuma - bgMeanLuma)
+            let lumaPenalty: Double
+            if fgBgContrast > 25 {
+                let lumaErr = abs(Double(candMeanLuma - fgMeanLuma))
+                lumaPenalty = exp(-lumaErr / max(38.0, Double(fgBgContrast) * 0.75))
+            } else {
+                lumaPenalty = 1.0
+            }
 
             let candPatch = Self.extractNormalizedLumaPatch(rgba: rgba, width: width, height: height, box: box)
             var ncc: Float = 0
@@ -190,8 +236,9 @@ package enum ClickROIVideoTracker {
             }
             let nccNorm = Double(max(0, (ncc + 1) * 0.5))
 
-            // Weighted blend: Bhattacharyya (0.45) + discriminative fg/bg ratio (0.40) + luma NCC (0.15)
-            return 0.45 * Double(bhattacharyya) + 0.40 * Double(meanDisc) + 0.15 * nccNorm
+            // Weighted blend modulated by luminance match so an empty bright background never scores like a dark subject.
+            let colorCue = 0.45 * Double(bhattacharyya) + 0.45 * Double(meanDisc) + 0.10 * nccNorm
+            return colorCue * (0.35 + 0.65 * lumaPenalty)
         }
 
         /// Fast O(1)-per-window local re-acquisition search using a 2D summed-area table over
@@ -700,15 +747,20 @@ package enum ClickROIVideoTracker {
             }
 
             // 3. Appearance verification + fast O(1) integral-image local re-acquisition search.
+            // Compare against the anchor's own appearance score so a stationary background/flower
+            // left behind when the object jumps away triggers immediate re-acquisition (<1 ms).
             var visionAppScore: Double = 0
             if let tb = trackedBox {
                 visionAppScore = appearance.scoreBox(tb, in: rgba, width: width, height: height)
             }
+            let relScore = visionAppScore / max(0.35, appearance.anchorSelfScore)
 
             var reacquired = false
-            let needsSearch = isOccluded || trackedBox == nil || visionConf < 0.35 || visionAppScore < 0.28
+            let periodicDriftCheck = (stepsSinceSAM > 0 && stepsSinceSAM % 10 == 0) && relScore < 0.72
+            let needsSearch = isOccluded || trackedBox == nil || visionConf < 0.35 || relScore < 0.56 || periodicDriftCheck
             if needsSearch {
-                let searchRad = min(0.35, max(0.09, 0.08 + 0.012 * Double(occlusionFrames)))
+                let baseRad = relScore < 0.52 ? 0.22 : 0.14
+                let searchRad = min(0.38, max(baseRad, baseRad + 0.015 * Double(occlusionFrames)))
                 if let found = appearance.searchLocal(
                     in: rgba,
                     width: width,
@@ -717,9 +769,19 @@ package enum ClickROIVideoTracker {
                     referenceBox: appearance.anchorBox,
                     searchRadiusNorm: searchRad
                 ) {
-                    let threshold = isOccluded ? 0.36 : max(0.32, visionAppScore + 0.05)
-                    if found.score >= threshold {
+                    let foundRel = found.score / max(0.35, appearance.anchorSelfScore)
+                    let accept: Bool
+                    if isOccluded || trackedBox == nil {
+                        accept = foundRel >= 0.54 && found.score >= 0.30
+                    } else if relScore < 0.52 {
+                        accept = foundRel >= 0.54 && found.score >= visionAppScore + 0.05
+                    } else {
+                        // Drift check: only jump if the found candidate is substantially stronger.
+                        accept = foundRel >= 0.65 && found.score >= visionAppScore + 0.12
+                    }
+                    if accept {
                         trackedBox = found.box
+                        visionAppScore = found.score
                         reacquired = true
                         sequenceHandler = VNSequenceRequestHandler()
                         visionObs = VNDetectedObjectObservation(
@@ -734,7 +796,8 @@ package enum ClickROIVideoTracker {
             // If Vision's box failed appearance verification and local re-acquisition also
             // found no matching candidate, treat the target as occluded/out-of-frame rather
             // than warping a stale silhouette onto empty background.
-            if !reacquired, trackedBox != nil, visionAppScore < 0.24 {
+            let finalRelScore = visionAppScore / max(0.35, appearance.anchorSelfScore)
+            if !reacquired, trackedBox != nil, (visionAppScore < 0.24 || finalRelScore < 0.42) {
                 trackedBox = nil
             }
 
@@ -764,7 +827,7 @@ package enum ClickROIVideoTracker {
             stepsSinceSAM += 1
             let shiftDist = hypot(activeBox.midX - lastGoodBox.midX, activeBox.midY - lastGoodBox.midY)
             let boxSpan = max(lastGoodBox.width, lastGoodBox.height)
-            let movedSignificantly = shiftDist > max(0.025, boxSpan * 0.55)
+            let movedSignificantly = shiftDist > max(0.085, boxSpan * 1.5)
             let needsSAM = reacquired || isOccluded || stepsSinceSAM >= ClickROIVideoTracker.samKeyframeInterval || movedSignificantly
 
             if needsSAM {

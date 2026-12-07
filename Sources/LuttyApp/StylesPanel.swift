@@ -55,7 +55,8 @@ struct StylesPanel: View {
             ObjectTrackingSection(workspace: workspace)
             adjustmentsSection
             layersSection
-            if let layer = workspace.selectedStyleLayerDecision {
+            if let layer = workspace.selectedStyleLayerDecision,
+               workspace.selectedTrackedObjectLayer?.id != layer.id || tutorials.expected != nil {
                 selectedLayerSections(layer)
             }
             sourceSection

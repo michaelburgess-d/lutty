@@ -1300,7 +1300,7 @@ extension Workspace {
             onCommitted: autoTrackVideo ? { [weak self] committedID, committedConfig in
                 guard let self,
                       self.grade.smartMattes.matte(for: committedConfig)?.isEmpty == false else { return }
-                self.trackSmartMask(layerID: committedID, scope: .clip, anchorAtPlayhead: true)
+                self.trackSmartMask(layerID: committedID, scope: .clip, anchorAtPlayhead: false)
             } : nil
         )
     }
@@ -1356,7 +1356,7 @@ extension Workspace {
             onCommitted: autoTrackVideo ? { [weak self] committedID, committedConfig in
                 guard let self,
                       self.grade.smartMattes.matte(for: committedConfig)?.isEmpty == false else { return }
-                self.trackSmartMask(layerID: committedID, scope: .clip, anchorAtPlayhead: true)
+                self.trackSmartMask(layerID: committedID, scope: .clip, anchorAtPlayhead: false)
             } : nil
         )
     }
@@ -1506,7 +1506,7 @@ extension Workspace {
             onCommitted: autoTrackVideo ? { [weak self] committedID, committedConfig in
                 guard let self,
                       self.grade.smartMattes.matte(for: committedConfig)?.isEmpty == false else { return }
-                self.trackSmartMask(layerID: committedID, scope: .clip, anchorAtPlayhead: true)
+                self.trackSmartMask(layerID: committedID, scope: .clip, anchorAtPlayhead: false)
             } : nil
         )
     }
@@ -1629,6 +1629,27 @@ extension Workspace {
             actionLabel = "Clear Style on \(settings.styleLayers[index].name)"
         }
         edit(actionLabel, scope: .styles, grade: settings)
+        if styleKey != nil {
+            ensureTrackedObjectVideoTrack(for: layerID)
+        }
+    }
+
+    /// Starts full-clip video tracking automatically when a video tracked-object layer has prompts
+    /// (or a bound object) and isn't tracked or already tracking yet.
+    func ensureTrackedObjectVideoTrack(for layerID: UUID) {
+        guard isVideo,
+              let layer = displayedStyleLayer(withID: layerID),
+              layer.mask == .smart,
+              let config = layer.smartMask,
+              config.kind == .click || config.kind == .object else { return }
+        let hasSelection = config.kind == .click
+            ? !config.prompts.isEmpty
+            : !(config.objectTrack?.keyframes.isEmpty ?? true)
+        guard hasSelection,
+              !isSmartMaskTracked(layerID),
+              smartMaskSession.trackingRuns[layerID] == nil,
+              smartMaskSession.pending[layerID] == nil else { return }
+        trackSmartMask(layerID: layerID, scope: .clip, anchorAtPlayhead: false)
     }
 
     /// Resolves a human-readable title for a stock or imported style token.
@@ -2919,6 +2940,9 @@ extension Workspace {
                       activeSet.contains(config.identity),
                       let matte = resolved.smartMattes.matte(for: config) else { continue }
                 let existing = updated.matte(for: config)
+                if existing?.track != nil && matte.track == nil {
+                    continue
+                }
                 if existing != matte {
                     if existing?.track != matte.track { trackChanged = true }
                     updated.insert(matte, for: config.identity)

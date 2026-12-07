@@ -2,6 +2,11 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## v1.1.5 — 2026-12-07
+
+- **Reliable Frame-0 Auto-Tracking & Live Preview Progress** — Fixed auto-tracking bailing out if playback/scrubbing moved before initial mask resolution finished, added anchor-relative luminance appearance gating so tracking follows objects that leap between stalks (like the bee on frame 0 of Lavender-Rec709), prevented background refreshes from overwriting tracked video masks, auto-started tracking when applying a style to an untracked object, and added a live tracking progress pill directly on the video preview.
+- **Streamlined Object Tracking UI** — Simplified Styles › Object Tracking to a clean 4-row workspace (adaptive status/progress bar, Style picker with 4 quick chips, Strength, and Object vs Background toggle), tucked advanced edge/selection tools under More, and hid duplicate Layer, Mask, and target header bars while editing a tracked object.
+
 ## v1.1.4 — 2026-12-07
 
 - **Dedicated Object Tracking Section in Styles** — Replaced the scattered multi-panel mask workflow with a first-class Object Tracking section right under Style Library featuring one-click Pick Object on Preview, live tracked-object list with matte thumbnails, inline Style picker and quick chips (Mono, Stark Mono, Warm, Vibrant), Object vs Background target switch, video tracking controls, and collapsible Refine Edges. <!-- whats-new try:page:looks -->

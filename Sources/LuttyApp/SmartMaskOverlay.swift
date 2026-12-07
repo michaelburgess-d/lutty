@@ -96,16 +96,64 @@ struct SmartMaskOverlay: View {
     var body: some View {
         let _ = stabilisationSession.solutionRevision
         let _ = interaction.redrawTick
-        Group {
+        ZStack(alignment: .top) {
             if workspace.clickMaskOverlayActive, let layer = workspace.activeClickMaskLayer, let config = layer.smartMask {
                 clickOverlay(for: layer, config: config)
             } else if workspace.objectMaskOverlayActive, let layer = workspace.activeObjectMaskLayer {
                 objectOverlay(for: layer)
             }
+
+            if workspace.page == .looks, let activeTrack = activeTrackingProgressBanner {
+                trackingProgressPill(layerID: activeTrack.layerID, progress: activeTrack.progress)
+            }
         }
         .onReceive(workspace.viewerRedraw) { _ in
             interaction.redrawTick &+= 1
         }
+    }
+
+    private var activeTrackingProgressBanner: (layerID: UUID, progress: SmartMaskTrackingProgress)? {
+        if let selectedID = workspace.selectedStyleLayer,
+           let progress = session.trackingProgress[selectedID] {
+            return (selectedID, progress)
+        }
+        if let first = workspace.trackedObjectLayers.last(where: { session.trackingProgress[$0.id] != nil }),
+           let progress = session.trackingProgress[first.id] {
+            return (first.id, progress)
+        }
+        return nil
+    }
+
+    private func trackingProgressPill(layerID: UUID, progress: SmartMaskTrackingProgress) -> some View {
+        let pctText: String = if let frac = progress.fraction, frac.isFinite {
+            " \(Int((min(1, max(0, frac)) * 100).rounded()))%"
+        } else {
+            ""
+        }
+        return HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(.white)
+            Text("Tracking object across video\(pctText)")
+                .font(LuttyTheme.secondaryFont.weight(.medium).monospacedDigit())
+                .foregroundStyle(.white)
+            Button("Cancel") {
+                workspace.cancelSmartMaskTracking(layerID)
+            }
+            .font(LuttyTheme.captionFont.weight(.semibold))
+            .buttonStyle(.plain)
+            .foregroundStyle(.white.opacity(0.85))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(.white.opacity(0.16), in: Capsule())
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.black.opacity(0.78), in: Capsule())
+        .overlay(Capsule().strokeBorder(LuttyTheme.accent.opacity(0.85), lineWidth: 1))
+        .padding(.top, 12)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Tracking object across video\(pctText)")
     }
 
     @ViewBuilder
@@ -366,7 +414,7 @@ struct SmartMaskOverlay: View {
                                 .padding(.top, 10)
                                 .allowsHitTesting(false)
                                 .accessibilityHidden(true)
-                        } else {
+                        } else if session.trackingProgress[layer.id] == nil {
                             let pillText: String = if config.prompts.isEmpty {
                                 workspace.isVideo
                                     ? "Click an object to isolate & auto-track · Then pick any style"
