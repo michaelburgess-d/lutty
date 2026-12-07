@@ -145,6 +145,7 @@ struct StyleBrushToolBlock: View {
             "Brush Mode",
             detail: "Sticky Object treats your stroke as 'this object' and snaps the mask to its edges."
         )
+        .tutorialTarget(.maskSticky)
     }
 
     // MARK: - Idle (.brushMask)

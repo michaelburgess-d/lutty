@@ -2104,7 +2104,7 @@ final class Workspace: ObservableObject {
             if guide == .unify, stepIndex <= 1, self.unifyLoaded, !self.unify.selection.isEmpty {
                 self.tutorials.setPendingReelChoice(true)
             }
-            if guide == .smartMasks {
+            if guide == .smartMasks || guide == .objectTracking {
                 LuttySectionRegistry.open("styles.layers")
             } else if guide == .depth {
                 LuttySectionRegistry.open("picture.depth")
@@ -2625,6 +2625,14 @@ final class Workspace: ObservableObject {
         case .maskSubject:
             if current.styleLayers.contains(where: { $0.mask == .smart && $0.smartMask?.kind == .subject }) {
                 tutorials.perform(.maskSubject)
+            }
+        case .maskObjectSelect:
+            if current.styleLayers.contains(where: {
+                $0.mask == .smart
+                    && $0.smartMask?.kind == .object
+                    && !($0.smartMask?.objectTrack?.keyframes.isEmpty ?? true)
+            }) {
+                tutorials.perform(.maskObjectSelect)
             }
         case .duplicateInvertedMask:
             if current.styleLayers.count > previous.styleLayers.count {

@@ -2412,6 +2412,9 @@ extension Workspace {
                     let noun = objects.count == 1 ? "object" : "objects"
                     self.announceSmartMaskStatus("\(objects.count) \(noun) found. Click one to style it.")
                 }
+                if self.tutorials.run?.source == asset {
+                    self.tutorials.perform(.maskObjects)
+                }
             }
         }
     }
@@ -2778,10 +2781,13 @@ extension Workspace {
             trackedSegments: isStickyTrackCorrection ? (existingObjectConfig?.trackedSegments ?? []) : [],
             objectTrack: track
         )
-        let onCommitted: ((UUID, SmartMaskConfig) -> Void)? = if isStickyTrackCorrection,
-                                                                 let oldConfig = existingObjectConfig {
-            { [weak self] targetID, committedConfig in
-                self?.runObjectTrackCorrection(
+        let onCommitted: (UUID, SmartMaskConfig) -> Void = { [weak self] targetID, committedConfig in
+            guard let self else { return }
+            if self.tutorials.run?.source == asset {
+                self.tutorials.perform(.maskSticky)
+            }
+            if isStickyTrackCorrection, let oldConfig = existingObjectConfig {
+                self.runObjectTrackCorrection(
                     layerID: targetID,
                     asset: asset,
                     oldConfig: oldConfig,
@@ -2791,8 +2797,6 @@ extension Workspace {
                     priorSidecar: priorSidecar
                 )
             }
-        } else {
-            nil
         }
         runSmartMaskResolution(
             layerID: layerID,

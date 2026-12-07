@@ -14,6 +14,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
     @ObservedObject private var session: SmartMaskSession
     @ObservedObject private var depthSession: DepthSession
     @ObservedObject private var models: ModelStoreController
+    @ObservedObject private var settings = LuttySettings.shared
 
     init(
         layer: StyleLayerDecision,
@@ -105,6 +106,10 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
 
     private var isObjectLayer: Bool {
         isObjectBound || isObjectPicking
+    }
+
+    private var showsFindObjectsButton: Bool {
+        isObjectLayer && settings.isSectionExpanded("styles.mask.controls", default: LuttySectionRegistry.defaultExpanded)
     }
 
     private var isDepthLayer: Bool {
@@ -274,6 +279,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             ? "Style one detected or brushed object and follow it through the video. Runs on this Mac."
             : "Choose what this style layer affects. Smart masks run on this Mac."
 
+        let maskObjectsTarget: TutorialTarget? = showsFindObjectsButton ? nil : .maskObjects
         return LuttyTitleMenu(
             currentTitle,
             isActive: layer.mask != .whole || isObjectPicking,
@@ -313,6 +319,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             }
         }
         .accessibilityValue(currentTitle)
+        .tutorialTarget(maskObjectsTarget)
     }
 
     // MARK: - First-use Click Download Prompt
@@ -745,8 +752,10 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                 .opacity(dimmed ? 0.55 : 1)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Detected objects")
+                .tutorialTarget(.maskObjectSelect)
             }
 
+            let findButtonTarget: TutorialTarget? = showsFindObjectsButton ? .maskObjects : nil
             HStack(spacing: 6) {
                 Button {
                     context.findObjects(layer.id)
@@ -758,6 +767,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                 .disabled(busy)
                 .optionTooltip(findTitle, detail: "Find the objects in this frame so you can pick one.")
                 .accessibilityLabel("Find objects in this frame")
+                .tutorialTarget(findButtonTarget)
 
                 if isObjectBound {
                     Button {
@@ -1147,10 +1157,12 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                 .optionTooltip("Fine Edges", detail: "Refine hair, fur, and foliage edges against the image.")
                 .accessibilityLabel("Refine fine mask edges")
 
+            let refineBrushTarget: TutorialTarget? = brushBinding.wrappedValue ? nil : .maskSticky
             Toggle("Refine with Brush", isOn: brushBinding)
                 .disabled(!layer.enabled || !layer.hasActiveContent)
                 .optionTooltip("Refine with Brush", detail: "Paint to add or erase areas on top of the smart mask.")
                 .accessibilityLabel("Refine smart mask with brush")
+                .tutorialTarget(refineBrushTarget)
 
             if brushBinding.wrappedValue || !layer.strokes.isEmpty, let brushRefinementContent {
                 brushRefinementContent()
