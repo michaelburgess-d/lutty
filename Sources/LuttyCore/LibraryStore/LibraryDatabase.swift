@@ -1091,6 +1091,205 @@ internal final class LibraryDatabase {
         }
     }
 
+    func remapFilePaths(_ mapping: [String: String]) throws -> Int {
+        guard !mapping.isEmpty else { return 0 }
+        try Task.checkCancellation()
+
+        let normalizedRaw = Self.normalizeKeyed(mapping, normalize: LibraryPathKey.normalizedFilePath)
+        var pairs: [String: String] = [:]
+        pairs.reserveCapacity(normalizedRaw.count)
+        for (oldPath, newRaw) in normalizedRaw {
+            guard !oldPath.isEmpty else { continue }
+            let newPath = LibraryPathKey.normalizedFilePath(newRaw)
+            guard !newPath.isEmpty, oldPath != newPath else { continue }
+            pairs[oldPath] = newPath
+        }
+        guard !pairs.isEmpty else { return 0 }
+
+        var ordered: [(oldPath: String, newPath: String)] = []
+        ordered.reserveCapacity(pairs.count)
+        var remaining = pairs
+        while !remaining.isEmpty {
+            let ready = remaining.keys.filter { key in
+                guard let destination = remaining[key] else { return false }
+                return remaining[destination] == nil
+            }.sorted()
+            if ready.isEmpty {
+                for key in remaining.keys.sorted() {
+                    if let target = remaining.removeValue(forKey: key) {
+                        ordered.append((oldPath: key, newPath: target))
+                    }
+                }
+            } else {
+                for key in ready {
+                    if let target = remaining.removeValue(forKey: key) {
+                        ordered.append((oldPath: key, newPath: target))
+                    }
+                }
+            }
+        }
+
+        let now = Self.currentTimestamp()
+        return try writeTransaction {
+            let conn = try requireConnection()
+            var remappedPaths: Set<String> = []
+
+            func remapTable(
+                name: String,
+                insertSQL: String,
+                hasUpdatedAt: Bool
+            ) throws {
+                let deleteSQL = "DELETE FROM \(name) WHERE file_path = ?1"
+                try withStatement(insertSQL) { insertStmt in
+                    try withStatement(deleteSQL) { deleteStmt in
+                        for entry in ordered {
+                            let newParent = LibraryPathKey.parentDirectoryPath(forFilePath: entry.newPath)
+                            try bind(entry.newPath, to: insertStmt, at: 1)
+                            try bind(newParent, to: insertStmt, at: 2)
+                            if hasUpdatedAt {
+                                try check(sqlite3_bind_int64(insertStmt, 3, now), operation: "remapFilePaths.\(name).time")
+                                try bind(entry.oldPath, to: insertStmt, at: 4)
+                            } else {
+                                try bind(entry.oldPath, to: insertStmt, at: 3)
+                            }
+                            try done(insertStmt, operation: "remapFilePaths.\(name).insert")
+                            let inserted = sqlite3_changes(conn)
+                            try reset(insertStmt)
+                            if inserted > 0 {
+                                try bind(entry.oldPath, to: deleteStmt, at: 1)
+                                try done(deleteStmt, operation: "remapFilePaths.\(name).delete")
+                                try reset(deleteStmt)
+                                remappedPaths.insert(entry.oldPath)
+                            }
+                        }
+                    }
+                }
+            }
+
+            try remapTable(
+                name: "media_edits",
+                insertSQL: """
+                    INSERT OR IGNORE INTO media_edits (file_path, parent_dir, edit_json, bookmark, capabilities_json, updated_at)
+                    SELECT ?1, ?2, edit_json, bookmark, capabilities_json, ?3
+                    FROM media_edits
+                    WHERE file_path = ?4
+                    """,
+                hasUpdatedAt: true
+            )
+            try remapTable(
+                name: "media_moments",
+                insertSQL: """
+                    INSERT OR IGNORE INTO media_moments (file_path, parent_dir, moments_json, bookmark, updated_at)
+                    SELECT ?1, ?2, moments_json, bookmark, ?3
+                    FROM media_moments
+                    WHERE file_path = ?4
+                    """,
+                hasUpdatedAt: true
+            )
+            try remapTable(
+                name: "media_marks",
+                insertSQL: """
+                    INSERT OR IGNORE INTO media_marks (file_path, parent_dir, mark, updated_at)
+                    SELECT ?1, ?2, mark, ?3
+                    FROM media_marks
+                    WHERE file_path = ?4
+                    """,
+                hasUpdatedAt: true
+            )
+            try remapTable(
+                name: "media_enhance_prefs",
+                insertSQL: """
+                    INSERT OR IGNORE INTO media_enhance_prefs (file_path, parent_dir, enhance_json, updated_at)
+                    SELECT ?1, ?2, enhance_json, ?3
+                    FROM media_enhance_prefs
+                    WHERE file_path = ?4
+                    """,
+                hasUpdatedAt: true
+            )
+            try remapTable(
+                name: "media_inherited_defaults",
+                insertSQL: """
+                    INSERT OR IGNORE INTO media_inherited_defaults (file_path, parent_dir, settings_json, updated_at)
+                    SELECT ?1, ?2, settings_json, ?3
+                    FROM media_inherited_defaults
+                    WHERE file_path = ?4
+                    """,
+                hasUpdatedAt: true
+            )
+            try remapTable(
+                name: "media_post_notes",
+                insertSQL: """
+                    INSERT OR IGNORE INTO media_post_notes (file_path, parent_dir, caption, alt_text)
+                    SELECT ?1, ?2, caption, alt_text
+                    FROM media_post_notes
+                    WHERE file_path = ?3
+                    """,
+                hasUpdatedAt: false
+            )
+
+            return remappedPaths.count
+        }
+    }
+
+    func importSlice(
+        _ slice: LibraryFolderSlice,
+        folderDefaults: [String: LibrarySnapshot.FolderSettings] = [:]
+    ) throws {
+        var batch = LibraryMutationBatch()
+
+        let normalizedEdits = Self.normalizeKeyed(slice.edits, normalize: LibraryPathKey.normalizedFilePath)
+        for path in normalizedEdits.keys.sorted() {
+            if let edit = normalizedEdits[path] {
+                batch.setEdit(edit, forFilePath: path)
+            }
+        }
+
+        let normalizedMoments = Self.normalizeKeyed(slice.momentsByFile, normalize: LibraryPathKey.normalizedFilePath)
+        for path in normalizedMoments.keys.sorted() {
+            if let record = normalizedMoments[path] {
+                batch.setMoments(record, forFilePath: path)
+            }
+        }
+
+        let normalizedMarks = Self.normalizeKeyed(slice.marks, normalize: LibraryPathKey.normalizedFilePath)
+        for path in normalizedMarks.keys.sorted() {
+            if let mark = normalizedMarks[path], mark != .unmarked {
+                batch.setMark(mark, forFilePath: path)
+            }
+        }
+
+        let normalizedEnhance = Self.normalizeKeyed(slice.enhanceByFile, normalize: LibraryPathKey.normalizedFilePath)
+        for path in normalizedEnhance.keys.sorted() {
+            if let record = normalizedEnhance[path], !record.isEmpty {
+                batch.setEnhance(record, forFilePath: path)
+            }
+        }
+
+        let normalizedInherited = Self.normalizeKeyed(slice.inheritedDefaults, normalize: LibraryPathKey.normalizedFilePath)
+        for path in normalizedInherited.keys.sorted() {
+            if let settings = normalizedInherited[path] {
+                batch.setInheritedDefaults(settings, forFilePath: path)
+            }
+        }
+
+        let normalizedPostNotes = Self.normalizeKeyed(slice.postNotes, normalize: LibraryPathKey.normalizedFilePath)
+        for path in normalizedPostNotes.keys.sorted() {
+            if let notes = normalizedPostNotes[path], !(notes.caption.isEmpty && notes.altText.isEmpty) {
+                batch.setPostNotes(notes, forFilePath: path)
+            }
+        }
+
+        let normalizedDefaults = Self.normalizeKeyed(folderDefaults, normalize: LibraryPathKey.normalizedFolderPath)
+        for folder in normalizedDefaults.keys.sorted() {
+            if let settings = normalizedDefaults[folder] {
+                batch.setFolderDefaults(settings, forFolderPath: folder)
+            }
+        }
+
+        guard !batch.isEmpty else { return }
+        try saveMutations(batch)
+    }
+
     // MARK: - Initialization & v1 -> v2 Migration
 
     private func verifyReadyV2OnRWHandle(supportedCapabilities: Set<String>) throws {
