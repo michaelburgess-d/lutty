@@ -7100,12 +7100,22 @@
       "inCLIdoc": true
     },
     {
+      "id": "mask objects",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "mask set",
       "inCapabilities": true,
       "inCLIdoc": true
     },
     {
       "id": "mask click",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "mask correct",
       "inCapabilities": true,
       "inCLIdoc": true
     },
