@@ -14,13 +14,7 @@ struct EnhanceOutcomeLine: Identifiable, Equatable, Sendable {
 
 extension EnhanceStep {
     /// Unified en-GB step title across Enhance popover, chips, Settings, Batch, and History (`O-6`, `O-12`).
-    var displayTitle: String {
-        switch self {
-        case .colour: "Colour"
-        case .frame: "Level & Frame"
-        case .audio: "Loudness"
-        }
-    }
+    var displayTitle: String { displayName }
 
     /// Plain-language owner name opened by the chip's trailing arrow (`O-6`, `O-12`).
     var displayOwner: String {
@@ -174,58 +168,25 @@ struct EnhancePresentation {
         declined: Set<EnhanceStep>,
         loudnessTarget: AudioEdits.LoudnessTarget
     ) -> [EnhanceOutcomeLine] {
-        let offered = EnhanceStep.offered(video: video)
-        let chosenSet = Set(chosenSteps)
-        let knownByStep: [EnhanceStep: EnhanceOutcome]
+        let known: [EnhanceOutcome]
         if let source {
             let options = Enhance.Options(
                 steps: chosenSteps,
                 declined: declined,
                 automaticLoudnessTarget: loudnessTarget
             )
-            let outcomes = Enhance.status(for: grade, source: source, options: options)
-            knownByStep = Dictionary(uniqueKeysWithValues: outcomes.map { ($0.step, $0) })
+            known = Enhance.status(for: grade, source: source, options: options)
         } else {
-            knownByStep = [:]
+            known = []
         }
-
-        // Order for readability in the front-door popover: Colour, Loudness (video), Level & Frame.
-        let orderedSteps: [EnhanceStep] = offered.sorted { lhs, rhs in
-            let rank: (EnhanceStep) -> Int = { step in
-                switch step {
-                case .colour: 0
-                case .audio: 1
-                case .frame: 2
-                }
-            }
-            return rank(lhs) < rank(rhs)
-        }
-
-        return orderedSteps.map { step in
-            let isOn = chosenSet.contains(step)
-            if !isOn {
-                let offCopy: String = switch step {
-                case .colour: "off: Auto Adjust sets exposure and white balance. Turn on in Settings ›"
-                case .audio: "off: normalises loudness to the export target. Turn on in Settings ›"
-                case .frame: "off: straightens and crops. Turn on in Settings ›"
-                }
-                return EnhanceOutcomeLine(step: step, title: step.displayTitle, summary: offCopy, isEnabled: false)
-            }
-            if let known = knownByStep[step] {
-                let cleaned = known.summary
-                    .replacingOccurrences(of: "normalization", with: "normalisation")
-                    .replacingOccurrences(of: "Normalization", with: "Normalisation")
-                return EnhanceOutcomeLine(step: step, title: step.displayTitle, summary: cleaned, isEnabled: true)
-            }
-            let plannedCopy: String = switch step {
-            case .colour:
-                "Auto Adjust sets exposure and white balance"
-            case .audio:
-                "normalise to \(loudnessTarget.title) \(Int(loudnessTarget.lufs)) LUFS (follows the export preset)"
-            case .frame:
-                video ? "straightens tilted horizons, cropping the edges" : "straightens tilted horizons and refines framing"
-            }
-            return EnhanceOutcomeLine(step: step, title: step.displayTitle, summary: plannedCopy, isEnabled: true)
+        return Enhance.planLines(
+            offered: EnhanceStep.offered(video: video),
+            chosen: chosenSteps,
+            video: video,
+            loudnessTarget: loudnessTarget,
+            known: known
+        ).map { line in
+            EnhanceOutcomeLine(step: line.step, title: line.title, summary: line.summary, isEnabled: line.isEnabled)
         }
     }
 

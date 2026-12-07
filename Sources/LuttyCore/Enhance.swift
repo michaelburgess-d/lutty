@@ -8,6 +8,15 @@ public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
     /// CLI's `--steps`. Level & Frame is opt-in: it straightens and crops, and a crop should never be a surprise
     /// (owner, 2026-12-04).
     public static let defaultSteps: [EnhanceStep] = [.colour, .audio]
+
+    /// Unified en-GB step title across Enhance popover, chips, Settings, Batch, History, and CLI (`O-6`, `O-12`).
+    public var displayName: String {
+        switch self {
+        case .colour: "Colour"
+        case .frame: "Level & Frame"
+        case .audio: "Loudness"
+        }
+    }
 }
 
 /// Per-file Enhance preferences. Rendering and the edit journal do not read this record.
@@ -60,8 +69,8 @@ public struct EnhanceOutcome: Sendable {
     public let changed: [String]
     public let frameMode: AutoFrameMode?
 
-    fileprivate init(_ step: EnhanceStep, _ state: State, _ summary: String,
-                     changed: [String] = [], frameMode: AutoFrameMode? = nil) {
+    init(_ step: EnhanceStep, _ state: State, _ summary: String,
+         changed: [String] = [], frameMode: AutoFrameMode? = nil) {
         self.step = step
         self.state = state
         self.summary = summary
@@ -158,6 +167,98 @@ public enum Enhance {
                 return .measured(integrated)
             })
         }
+    }
+
+    /// One plain-English planned outcome line shared by the app's Enhance popover and `lutty-cli edit enhance` (`UX-028`).
+    public struct PlanLine: Identifiable, Equatable, Sendable {
+        public let step: EnhanceStep
+        public let title: String
+        public let summary: String
+        public let isEnabled: Bool
+        public var id: EnhanceStep { step }
+
+        public init(step: EnhanceStep, title: String, summary: String, isEnabled: Bool) {
+            self.step = step
+            self.title = title
+            self.summary = summary
+            self.isEnabled = isEnabled
+        }
+    }
+
+    /// Steps offered for a kind of media. Loudness never applies to a still.
+    public static func offeredSteps(video: Bool) -> [EnhanceStep] {
+        EnhanceStep.allCases.filter { video || $0 != .audio }
+    }
+
+    /// Builds plain-English planned outcome lines shared by the Enhance popover and `lutty-cli edit enhance` (`UX-028`).
+    /// Lines are ordered for readability: Colour, Loudness (video only), Level & Frame.
+    public static func planLines(
+        offered: [EnhanceStep]? = nil,
+        chosen: [EnhanceStep],
+        video: Bool,
+        loudnessTarget: AudioEdits.LoudnessTarget = .podcast,
+        known: [EnhanceOutcome] = []
+    ) -> [PlanLine] {
+        let baseOffered = offered ?? offeredSteps(video: video)
+        let offeredSet = Set(baseOffered.filter { video || $0 != .audio })
+        let chosenSet = Set(chosen)
+        let knownByStep = Dictionary(known.map { ($0.step, $0) }, uniquingKeysWith: { first, _ in first })
+        let displayOrder: [EnhanceStep] = [.colour, .audio, .frame]
+        let orderedSteps = displayOrder.filter { offeredSet.contains($0) }
+
+        return orderedSteps.map { step in
+            guard chosenSet.contains(step) else {
+                return PlanLine(
+                    step: step,
+                    title: step.displayName,
+                    summary: offSummary(for: step),
+                    isEnabled: false
+                )
+            }
+            if let outcome = knownByStep[step] {
+                return PlanLine(
+                    step: step,
+                    title: step.displayName,
+                    summary: normaliseSummarySpelling(outcome.summary),
+                    isEnabled: true
+                )
+            }
+            return PlanLine(
+                step: step,
+                title: step.displayName,
+                summary: plannedSummary(for: step, video: video, loudnessTarget: loudnessTarget),
+                isEnabled: true
+            )
+        }
+    }
+
+    private static func offSummary(for step: EnhanceStep) -> String {
+        switch step {
+        case .colour: "off: Auto Adjust sets exposure and white balance. Turn on in Settings ›"
+        case .audio: "off: normalises loudness to the export target. Turn on in Settings ›"
+        case .frame: "off: straightens and crops. Turn on in Settings ›"
+        }
+    }
+
+    private static func plannedSummary(
+        for step: EnhanceStep,
+        video: Bool,
+        loudnessTarget: AudioEdits.LoudnessTarget
+    ) -> String {
+        switch step {
+        case .colour:
+            "Auto Adjust sets exposure and white balance"
+        case .audio:
+            "normalise to \(loudnessTarget.title) \(Int(loudnessTarget.lufs)) LUFS (follows the export preset)"
+        case .frame:
+            video ? "straightens tilted horizons, cropping the edges" : "straightens tilted horizons and refines framing"
+        }
+    }
+
+    private static func normaliseSummarySpelling(_ summary: String) -> String {
+        summary
+            .replacingOccurrences(of: "normalization", with: "normalisation")
+            .replacingOccurrences(of: "Normalization", with: "Normalisation")
     }
 
     /// Outcomes that can be determined from the edit alone. Steps that still need analysis are omitted.
