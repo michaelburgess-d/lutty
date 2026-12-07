@@ -75,13 +75,13 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
     var body: some View {
         InspectorColumnLayout(side: side, inspectorWidth: width) {
             VStack(spacing: 0) {
-                HStack(alignment: .bottom, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
                     LuttyPaneMasthead(title: title, page: page)
                     LuttySectionsChevron(tracker: sectionTracker, page: page)
                 }
                 .padding(.horizontal, LuttyTheme.paneInset)
                 .padding(.top, LuttyPaneMasthead.verticalPadding)
-                .padding(.bottom, 6)
+                .padding(.bottom, 4)
                 if page == .looks || page == .touchUp || page == .picture || page == .video || page == .videoEffects || page == .audio || page == .text {
                     EditsSummaryLine(workspace: workspace)
                         .padding(.horizontal, LuttyTheme.paneInset)
@@ -116,6 +116,13 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                     inspectorScrollContainer
                         .tutorialViewport(.inspector)
                 }
+                HStack(spacing: 0) {
+                    LuttyWatermarkWordmark(accent: LuttyTheme.railAccent(for: page))
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, LuttyTheme.paneInset)
+                .padding(.top, 2)
+                .padding(.bottom, 6)
             }
             .frame(width: width)
             // Only the background runs under the top safe area in native full screen; the masthead stays below it.

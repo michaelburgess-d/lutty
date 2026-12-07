@@ -64,7 +64,7 @@ struct TonalRGBControls: View {
             }
             .padding(12)
             .background {
-                RoundedRectangle(cornerRadius: 10)
+                RoundedRectangle(cornerRadius: LuttyTheme.cardCornerRadius)
                     .fill(LuttyTheme.panel)
             }
         }

@@ -861,7 +861,7 @@ private struct ProjectHubKindCard: View {
                             .foregroundStyle(isSelected ? accent : LuttyTheme.muted)
                         if isSelected {
                             Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 13))
+                                .font(LuttyTheme.iconSmallFont)
                                 .foregroundStyle(accent)
                                 .accessibilityHidden(true)
                         }

@@ -382,15 +382,7 @@ struct LuttyColourWheel: View {
             Circle()
                 .fill(
                     AngularGradient(
-                        gradient: Gradient(colors: [
-                            Color(red: 0.90, green: 0.36, blue: 0.38).opacity(0.46), // 0 deg Red (right)
-                            Color(red: 0.72, green: 0.40, blue: 0.88).opacity(0.42), // 60 deg Magenta (bottom-right)
-                            Color(red: 0.36, green: 0.62, blue: 0.96).opacity(0.46), // 120 deg Blue (bottom-left)
-                            Color(red: 0.30, green: 0.80, blue: 0.84).opacity(0.42), // 180 deg Cyan (left)
-                            Color(red: 0.38, green: 0.84, blue: 0.48).opacity(0.46), // 240 deg Green (top-left)
-                            Color(red: 0.90, green: 0.72, blue: 0.34).opacity(0.42), // 300 deg Yellow (top-right)
-                            Color(red: 0.90, green: 0.36, blue: 0.38).opacity(0.46), // 360 deg Red
-                        ]),
+                        gradient: Gradient(colors: LuttyTheme.colourWheelSpectrum),
                         center: .center
                     )
                 )

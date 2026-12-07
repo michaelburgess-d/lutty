@@ -1010,7 +1010,7 @@ private struct ViewerZoomControl: View {
                     .foregroundStyle(isFit ? LuttyTheme.secondary : LuttyTheme.primary)
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
+                    .font(LuttyTheme.miniGlyphFont)
                     .foregroundStyle(LuttyTheme.muted)
                     .accessibilityHidden(true)
             }

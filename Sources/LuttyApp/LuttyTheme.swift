@@ -15,6 +15,7 @@ enum LuttyTheme {
     static let miniGlyphFont: Font = .system(size: 8.5, weight: .semibold)
     static let sectionFont: Font = .system(size: 15.5, weight: .semibold)
     static let titleFont: Font = .system(size: 21, weight: .semibold)
+    static let emptyStateHeadingFont: Font = .system(size: 18, weight: .semibold)
     static let emptyStateGlyphFont: Font = .system(size: 32, weight: .light)
     static let largeIconCompactFont: Font = .system(size: 15, weight: .medium)
     static let largeIconRegularFont: Font = .system(size: 18, weight: .regular)
@@ -31,7 +32,9 @@ enum LuttyTheme {
     nonisolated static let trayControlSize = CGSize(width: 28, height: 26)
     nonisolated static let trayGlyphSize: CGFloat = 13
     nonisolated static let playButtonSize = CGSize(width: 26, height: 26)
+    nonisolated static let heroCornerRadius: CGFloat = 16
     nonisolated static let panelCornerRadius: CGFloat = 12
+    nonisolated static let cardCornerRadius: CGFloat = 10
     nonisolated static let controlCornerRadius: CGFloat = 8
     nonisolated static let fieldCornerRadius: CGFloat = 7
     nonisolated static let badgeCornerRadius: CGFloat = 5
@@ -102,6 +105,17 @@ enum LuttyTheme {
     static var success: Color { isNeon ? rgb(0x52EB8C) : surfaceColor(obsidian: 0x7EC48F, graphite: 0x8BD09B) }
     /// High-clarity live / recording indicator red.
     static var live: Color { isNeon ? rgb(0xFF3B5C) : surfaceColor(obsidian: 0xE5484D, graphite: 0xEF5358) }
+
+    /// Desaturated dark-room chromatic sweep for the 2D RGB Colour Balance wheel (0 deg Red -> 360 deg Red).
+    static let colourWheelSpectrum: [Color] = [
+        rgb(0xE65C61).opacity(0.46), // 0 deg Red (right)
+        rgb(0xB866E0).opacity(0.42), // 60 deg Magenta (bottom-right)
+        rgb(0x5C9EF5).opacity(0.46), // 120 deg Blue (bottom-left)
+        rgb(0x4DCCD6).opacity(0.42), // 180 deg Cyan (left)
+        rgb(0x61D67A).opacity(0.46), // 240 deg Green (top-left)
+        rgb(0xE6B857).opacity(0.42), // 300 deg Yellow (top-right)
+        rgb(0xE65C61).opacity(0.46), // 360 deg Red
+    ]
 
     /// Per-tab accents (`DESIGN-GUIDE.md §2.3`): luminous neon hues in Neon mode, calm pastels otherwise.
     static func railAccent(for page: Page) -> Color {

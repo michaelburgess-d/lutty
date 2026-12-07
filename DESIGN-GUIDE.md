@@ -127,7 +127,7 @@ Lutty offers three appearance themes under `Settings › Interface › Theme` (`
 - **Zero Interior Rules:** Lavender/Electric-Violet `Adjustments` header + unified `Auto Adjust ▾` split pill + quiet `Match to…` button, separated from Light/Colour/RGB/Detail purely by spacing.
 
 ### 5.6 Export Inspector & Single-Row Settings Navigation
-- **Clean Masthead:** Inline quiet `Collapse` toggle with zero overlapping cropped tab artwork and zero overhanging divider line.
+- **Top-Aligned Masthead & Bottom-Left Watermark:** Remove the wordmark from tab headers so tab subtitles (`Media  Cull`, `Look  TouchUp  Frame`, `Edit  Effects  Audio`, `Files  Carousel  Sets`, etc.) align flush at the very top of every tab (`34 pt` header height matching `PreviewTopStripBar`), beside an inline quiet `Collapse All` / `Expand All` toggle with zero overhanging divider line. Place a 1.5× (`102 × 34 pt`) watermarked Lutty wordmark (`LuttyWatermarkWordmark`) in the bottom-left of every tab at low resting opacity (`0.18`, zero idle animation) that illuminates with a radial glow, masked calligraphic sheen, and twinkling 4-pointed sparkles on mouse-over.
 - **Structured 2-Line Output Summary Card (`PrimaryActionHeader`):**
   - Line 1: Output filename (`#F0F1F3` semibold) + trailing clickable destination path (`Documents/export/ ↗`).
   - Line 2: Cleanly spaced monospaced spec tokens (`1920×1080`, `30 fps`, `H.264 SDR`, `0:40 · 6 shots`).

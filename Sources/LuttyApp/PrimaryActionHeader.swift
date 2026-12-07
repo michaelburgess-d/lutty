@@ -308,7 +308,7 @@ private struct StructuredConsequenceCard: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(LuttyTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+            .background(LuttyTheme.surface, in: RoundedRectangle(cornerRadius: LuttyTheme.cardCornerRadius))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(consequence)
         } else {

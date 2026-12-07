@@ -3,36 +3,29 @@ import ImageIO
 import LuttyCore
 import SwiftUI
 
-/// The inspector's header: the Lutty wordmark over the tab's title on the left and, when Tab Artwork is on, the
-/// tab's art on the right at the header's full height. Every tab uses this same layout at the same height, so the
-/// title never moves when switching tabs and the pane's content always starts at the same place. A grouped page's
-/// title is the group itself ("Media | Cull"), whose words open its pages. The title keeps its full size; the art
-/// gives way when the title needs the room.
+/// The inspector's top header: the tab's title / sub-tab switcher aligned right at the very top of the pane and,
+/// when Tab Artwork is on, subtle tab art on the trailing side. Every tab uses this same compact single-row height
+/// so the title never moves when switching tabs and the pane's content always starts at the same place. A grouped
+/// page's title is the group itself ("Media  Cull"), whose words open its pages. The Lutty wordmark sits separately
+/// as an interactive watermark in the bottom-left of every tab (`LuttyWatermarkWordmark`).
 struct LuttyPaneMasthead: View {
-    /// Compact masthead height so the first section starts higher while keeping wordmark + title balanced (`A1-09`).
-    static let height: CGFloat = 48
-    /// Padding above and below the header.
-    static let verticalPadding: CGFloat = 7
-    private static let wordmarkSize = CGSize(width: 68, height: 20)
-    private static let titleHeight: CGFloat = 26
-    private static let artWidth: CGFloat = 96
+    /// Single-row masthead height aligned to the top of the inspector (`verticalPadding + height == PreviewTopStripMetrics.height`).
+    static let height: CGFloat = 30
+    /// Compact top inset so tab titles sit flush at the top edge while preserving hover-pill clearance.
+    static let verticalPadding: CGFloat = 4
+    private static let titleHeight: CGFloat = 28
+    private static let artWidth: CGFloat = 72
 
     let title: String
     let page: Page
     @EnvironmentObject private var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
 
-    private static let wordmark = Bundle.main.url(forResource: "LuttyWordmark", withExtension: "png")
-        .flatMap(NSImage.init(contentsOf:))
-
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: Self.height - Self.wordmarkSize.height - Self.titleHeight) {
-                wordmarkView
-                mastheadTitle
-                    .frame(height: Self.titleHeight, alignment: .leading)
-            }
-            .layoutPriority(1)
+            mastheadTitle
+                .frame(height: Self.titleHeight, alignment: .leading)
+                .layoutPriority(1)
             if settings.showArt {
                 TabArtwork(page: page)
                     .frame(minWidth: 0, maxWidth: Self.artWidth)
@@ -50,19 +43,7 @@ struct LuttyPaneMasthead: View {
                 Spacer(minLength: 0)
             }
         }
-        .frame(height: Self.height)
-    }
-
-    private var wordmarkView: some View {
-        Group {
-            if let wordmark = Self.wordmark {
-                Image(nsImage: wordmark).resizable().scaledToFit()
-            } else {
-                Text("Lutty").font(.custom("SnellRoundhand", size: 22)).lineLimit(1)
-            }
-        }
-        .frame(width: Self.wordmarkSize.width, height: Self.wordmarkSize.height, alignment: .leading)
-        .accessibilityHidden(true)
+        .frame(height: Self.height, alignment: .top)
     }
 
     /// Type size, width and word gap for a grouped title, widest first. Both groups fit at the normal title size:
@@ -435,6 +416,217 @@ struct LuttyPaneMasthead: View {
             workspace.page = section
             workspace.tutorials.perform(.tab(section))
         }
+    }
+}
+
+/// Watermarked Lutty wordmark placed in the bottom-left of every tab at ~1.5x the former masthead size.
+/// Stays quiet and low-contrast at rest with zero idle animation; on mouse-over it illuminates with a luminous
+/// halo, a masked specular sheen across the calligraphy, and twinkling 4-pointed sparkles around the strokes.
+struct LuttyWatermarkWordmark: View {
+    /// ~1.5x the previous 68x20 masthead box, matching `LuttyWordmark.svg`'s exact 3:1 aspect ratio (`138x46`).
+    static let size = CGSize(width: 102, height: 34)
+
+    let accent: Color
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var hoverState = HoverState()
+
+    private static let wordmark = Bundle.main.url(forResource: "LuttyWordmark", withExtension: "png")
+        .flatMap(NSImage.init(contentsOf:))
+
+    @MainActor
+    private final class HoverState: ObservableObject {
+        @Published var isHovered = false
+        var hoverStartedAt = Date.now
+    }
+
+    private struct SparkleSpec {
+        let nx: CGFloat
+        let ny: CGFloat
+        let maxRadius: CGFloat
+        let speed: Double
+        let phase: Double
+        let usesTabAccent: Bool
+    }
+
+    /// Curated sparkle anchors aligned with `LuttyWordmark.svg`'s twin stars and sweeping calligraphic loops.
+    private static let sparkles: [SparkleSpec] = [
+        SparkleSpec(nx: 0.87, ny: 0.27, maxRadius: 6.4, speed: 3.2, phase: 0.2, usesTabAccent: false),
+        SparkleSpec(nx: 0.94, ny: 0.22, maxRadius: 4.5, speed: 3.9, phase: 1.5, usesTabAccent: true),
+        SparkleSpec(nx: 0.19, ny: 0.17, maxRadius: 4.8, speed: 2.7, phase: 2.4, usesTabAccent: false),
+        SparkleSpec(nx: 0.08, ny: 0.62, maxRadius: 3.6, speed: 3.5, phase: 3.8, usesTabAccent: true),
+        SparkleSpec(nx: 0.55, ny: 0.23, maxRadius: 4.4, speed: 2.9, phase: 0.9, usesTabAccent: false),
+        SparkleSpec(nx: 0.39, ny: 0.75, maxRadius: 3.8, speed: 3.6, phase: 4.7, usesTabAccent: true),
+        SparkleSpec(nx: 0.68, ny: 0.72, maxRadius: 4.0, speed: 2.5, phase: 5.4, usesTabAccent: false),
+        SparkleSpec(nx: 0.79, ny: 0.84, maxRadius: 4.6, speed: 3.3, phase: 2.9, usesTabAccent: true),
+    ]
+
+    var body: some View {
+        let hovered = hoverState.isHovered
+        ZStack(alignment: .leading) {
+            // Soft radial illumination halo behind the calligraphy on hover.
+            Ellipse()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            LuttyTheme.accent.opacity(0.32),
+                            accent.opacity(0.18),
+                            Color.clear,
+                        ],
+                        center: .center,
+                        startRadius: 2,
+                        endRadius: 64
+                    )
+                )
+                .frame(width: Self.size.width + 26, height: Self.size.height + 16)
+                .offset(x: -10, y: 0)
+                .blur(radius: 9)
+                .scaleEffect(hovered ? 1.04 : 0.76)
+                .opacity(hovered ? 1 : 0)
+                .allowsHitTesting(false)
+
+            // Base wordmark: understated watermark at rest, full luminous silver on hover.
+            wordmarkBase
+                .opacity(hovered ? 1.0 : 0.18)
+                .saturation(hovered ? 1.0 : 0.15)
+                .brightness(hovered ? 0.12 : 0)
+                .shadow(color: LuttyTheme.accent.opacity(hovered ? 0.68 : 0), radius: hovered ? 9 : 0, x: 0, y: 0)
+                .shadow(color: Color.white.opacity(hovered ? 0.40 : 0), radius: hovered ? 3 : 0, x: 0, y: 0)
+                .overlay {
+                    if hovered && !reduceMotion {
+                        animatedSheenAndSparkles
+                            .allowsHitTesting(false)
+                    } else if hovered && reduceMotion {
+                        staticReducedMotionSparkles
+                            .allowsHitTesting(false)
+                    }
+                }
+        }
+        .frame(width: Self.size.width, height: Self.size.height, alignment: .leading)
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: hovered)
+        .onHover { inside in
+            if inside && !hoverState.isHovered {
+                hoverState.hoverStartedAt = .now
+            }
+            hoverState.isHovered = inside
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var wordmarkBase: some View {
+        Group {
+            if let wordmark = Self.wordmark {
+                Image(nsImage: wordmark)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                Text("Lutty")
+                    .font(.custom("SnellRoundhand", size: 33))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(1)
+            }
+        }
+        .frame(width: Self.size.width, height: Self.size.height, alignment: .leading)
+    }
+
+    /// Mounted strictly while hovered (with Reduce Motion off) so idle tabs run zero animation frames.
+    private var animatedSheenAndSparkles: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            let elapsed = max(0, context.date.timeIntervalSince(hoverState.hoverStartedAt))
+            let entry = min(1.0, elapsed / 0.22)
+            let sweepCycle = elapsed.truncatingRemainder(dividingBy: 2.6) / 2.6
+            let sweepOffset = CGFloat(-0.65 + sweepCycle * 2.3) * Self.size.width
+
+            ZStack {
+                // Travelling specular sheen masked strictly to the wordmark calligraphy.
+                LinearGradient(
+                    colors: [
+                        .clear,
+                        Color.white.opacity(0.45 * entry),
+                        LuttyTheme.accent.opacity(0.32 * entry),
+                        .clear,
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .frame(width: 40, height: Self.size.height + 16)
+                .rotationEffect(.degrees(18))
+                .offset(x: sweepOffset)
+                .frame(width: Self.size.width, height: Self.size.height)
+                .mask { wordmarkBase }
+                .blendMode(.plusLighter)
+
+                // Twinkling 4-pointed concave star sparkles around the strokes and signature stars.
+                Canvas { graphics, canvasSize in
+                    for spec in Self.sparkles {
+                        let wave = 0.5 + 0.5 * sin(elapsed * spec.speed + spec.phase)
+                        let twinkle = pow(wave, 2.4)
+                        let intensity = twinkle * entry
+                        guard intensity > 0.04 else { continue }
+
+                        let driftY = CGFloat(-1.8 * sin(elapsed * spec.speed * 0.5 + spec.phase))
+                        let center = CGPoint(
+                            x: spec.nx * canvasSize.width,
+                            y: spec.ny * canvasSize.height + driftY
+                        )
+                        let radius = spec.maxRadius * CGFloat(0.38 + 0.78 * twinkle)
+                        let angle = CGFloat(0.28 * sin(elapsed * spec.speed * 0.6 + spec.phase))
+                        let coreColor: Color = spec.usesTabAccent ? accent : .white
+                        let haloColor: Color = spec.usesTabAccent ? accent : LuttyTheme.accent
+
+                        let haloRadius = radius * 1.05
+                        let haloRect = CGRect(
+                            x: center.x - haloRadius,
+                            y: center.y - haloRadius,
+                            width: haloRadius * 2,
+                            height: haloRadius * 2
+                        )
+                        graphics.fill(
+                            Path(ellipseIn: haloRect),
+                            with: .color(haloColor.opacity(intensity * 0.36))
+                        )
+
+                        let star = Self.sparkleStarPath(center: center, radius: radius, rotation: angle)
+                        graphics.fill(star, with: .color(coreColor.opacity(0.20 + 0.80 * intensity)))
+                    }
+                }
+                .frame(width: Self.size.width + 16, height: Self.size.height + 14)
+                .offset(x: 2, y: 0)
+            }
+        }
+    }
+
+    private var staticReducedMotionSparkles: some View {
+        Canvas { graphics, canvasSize in
+            for spec in Self.sparkles.prefix(2) {
+                let center = CGPoint(x: spec.nx * canvasSize.width, y: spec.ny * canvasSize.height)
+                let star = Self.sparkleStarPath(center: center, radius: spec.maxRadius * 0.85, rotation: 0)
+                let color: Color = spec.usesTabAccent ? accent : .white
+                graphics.fill(star, with: .color(color.opacity(0.9)))
+            }
+        }
+        .frame(width: Self.size.width + 16, height: Self.size.height + 14)
+        .offset(x: 2, y: 0)
+    }
+
+    /// Four-pointed concave diamond star matching the signature sparkles in `LuttyWordmark.svg`.
+    private static func sparkleStarPath(center: CGPoint, radius: CGFloat, rotation: CGFloat) -> Path {
+        let inner = radius * 0.22
+        let points: [CGPoint] = (0..<8).map { index in
+            let r = index.isMultiple(of: 2) ? radius : inner
+            let theta = rotation + CGFloat(index) * (.pi / 4)
+            return CGPoint(x: center.x + cos(theta) * r, y: center.y + sin(theta) * r)
+        }
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        for point in points.dropFirst() {
+            path.addLine(to: point)
+        }
+        path.closeSubpath()
+        return path
     }
 }
 

@@ -384,7 +384,7 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
             if let onDismissEmptyLaneHint {
                 Button(action: onDismissEmptyLaneHint) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(LuttyTheme.miniGlyphFont)
                         .foregroundStyle(LuttyTheme.muted)
                         .frame(width: 16, height: 16)
                         .background(LuttyTheme.elevated, in: Circle())

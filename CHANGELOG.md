@@ -2,6 +2,12 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## v2.0.0-rc2 — 2026-12-07
+
+- **Tonal Design System & Neon Default Theme** — Replaced heavy border cages and mouse-click focus rings with a 5-step tonal surface ramp, made the Neon theme the default (retaining Near Black and Graphite), centred the preview canvas, unified icon sizing, made Legacy Composite and timeline hints dismissable, and surfaced a labelled Revert button beside Enhance. <!-- whats-new try:setting:appearance.theme -->
+- **Spatial Adjustments & Single-Row Settings** — Upgraded Adjustments to a 2-column scrubbable value-pill grid with an interactive 2D RGB Colour Balance wheel, streamlined Export Reel headers, and replaced wrapping Settings tabs with a single-row segmented track (`Interface · Edit · Models · AI · Privacy · Keys`). <!-- whats-new try:page:looks -->
+- **Top-Aligned Tab Headers & Interactive Watermark Logo** — Removed the wordmark from the top of every tab so tab subtitles (`Media Cull`, `Look TouchUp Frame`, `Edit Effects Audio`) align flush at the top, and placed a 1.5× watermarked Lutty wordmark in the bottom-left of every tab that illuminates and sparkles on hover. <!-- whats-new try:page:media -->
+
 ## v2.0.0-rc1 — 2026-12-07
 
 - **Unified Video Editing Tab & Drill-In Timeline** — Edit video in a dedicated drill-in workspace with live transitions, animated text, keyframed ClipMotion and VideoFX, and a shared NLE timeline adapter so preview and export stay pixel-identical. <!-- whats-new try:page:timeline -->

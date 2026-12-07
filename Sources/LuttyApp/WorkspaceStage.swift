@@ -184,7 +184,7 @@ struct WorkspaceStage: View {
 
             VStack(spacing: 6) {
                 Text(heading)
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(LuttyTheme.emptyStateHeadingFont)
                     .foregroundStyle(LuttyTheme.primary)
                     .multilineTextAlignment(.center)
                 Text(message)
@@ -281,7 +281,7 @@ struct WorkspaceStage: View {
         .padding(.vertical, 28)
         .frame(maxWidth: 540)
         .background {
-            RoundedRectangle(cornerRadius: 16)
+            RoundedRectangle(cornerRadius: LuttyTheme.heroCornerRadius)
                 .fill(LuttyTheme.panel)
         }
         .padding(20)
