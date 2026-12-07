@@ -264,6 +264,15 @@ public struct EditHistoryChange: Sendable {
                         }
                     }
                 }
+                if old.strokes != new.strokes {
+                    var strokeProbe = new
+                    strokeProbe.strokes = old.strokes
+                    strokeProbe.brushTrack = old.brushTrack
+                    if strokeProbe == old {
+                        if new.strokes.count < old.strokes.count { return "Remove Last Stroke" }
+                        return new.mask == .smart ? "Refine Mask Brush" : "Brush Stroke"
+                    }
+                }
                 if old.adjustments != new.adjustments {
                     return "Adjust \(new.name)"
                 }

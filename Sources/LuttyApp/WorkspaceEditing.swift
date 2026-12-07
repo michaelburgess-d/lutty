@@ -327,6 +327,10 @@ extension Workspace {
     func applyLookToFolder() { applyStyle(to: Set(media)) }
 
     func applyStyle(to targets: Set<URL>) {
+        // Bulk-apply goes through the same portable sanitization as Copy/Paste so it never stamps
+        // this clip's mask analysis times, tracked segments, or static brush strokes onto other
+        // files, and never promotes a local brush layer to a whole-frame grade (Plan 15 C2).
+        let portableLayers = PortableEditRecipe.sanitizedStyleLayers(grade.styleLayers, copyingEdits: true)
         var changes: [EditHistoryChange] = []
         var grades: [URL: Grade] = [:]
         for url in targets where url != selection {
@@ -335,7 +339,7 @@ extension Workspace {
             decision.look = grade.look
             decision.unresolvedCreativeStyle = grade.unresolvedCreativeStyle
             decision.strength = grade.strength
-            decision.styleLayers = grade.styleLayers
+            decision.styleLayers = portableLayers
             decision.autoMode = grade.autoMode
             decision.autoBias = grade.autoBias
             decision.autoAdjustment = nil

@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreImage
+import CoreMedia
 import Foundation
 import ImageIO
 import Testing
@@ -228,13 +229,12 @@ struct SmartMaskTests {
         #expect(stack.count == 2)
         #expect(added != smartLayer.id)
 
-        // StyleStackEditing.audition does not treat a smart layer as a brush target.
+        // StyleStackEditing.audition targets a smart-masked LUT layer when refining with brush.
         let previewID = UUID()
         let auditioned = StyleStackEditing.audition(key: "cool", name: "Cool", previewID: previewID,
                                                     brushTarget: smartLayer.id, in: [smartLayer])
-        #expect(auditioned.count == 2)
-        #expect(auditioned[0].styleKey == "warm")
-        #expect(auditioned[1].id == previewID && auditioned[1].styleKey == "cool")
+        #expect(auditioned.count == 1)
+        #expect(auditioned[0].id == smartLayer.id && auditioned[0].styleKey == "cool")
 
         // Summary formatting.
         #expect(StyleStackEditing.summary(smartLayer) == "75%, Subject")
@@ -778,7 +778,7 @@ struct SmartMaskTests {
         )
         source.styleLayers = [smartLayer, brushLayer]
 
-        // Saved recipe: version 5, strips instances & sourceTime, keeps brush strokes.
+        // Saved recipe: version 5, strips instances, sourceTime, and clip-specific brush strokes.
         let saved = try PortableEditRecipe(name: "Portrait Look", grade: source, groups: [.styles])
         #expect(saved.version == 5)
         let roundTripped = try JSONDecoder().decode(PortableEditRecipe.self, from: JSONEncoder().encode(saved))
@@ -790,6 +790,7 @@ struct SmartMaskTests {
         #expect(appliedSaved.styleLayers[0].smartMask?.sourceTime == nil)
         #expect(appliedSaved.styleLayers[0].smartMask?.refinement.feather == 0.15)
         #expect(appliedSaved.styleLayers[1].mask == .brush)
+        #expect(appliedSaved.styleLayers[1].strokes.isEmpty)
 
         // Mislabelled version 4 recipe with smart mask is rejected.
         var raw = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? [String: Any])
@@ -800,7 +801,7 @@ struct SmartMaskTests {
         }
 
         // Copy-edits keeps smart masks in portable form, strips hidden brush strokes on smart layers,
-        // and flattens brush layers to whole.
+        // and omits static brush layers instead of promoting them to whole-frame grades.
         var sourceWithHiddenStrokes = source
         sourceWithHiddenStrokes.styleLayers[0].strokes = [
             StyleBrushStroke(points: [StyleMaskPoint(x: 0.2, y: 0.2)], radius: 0.1)
@@ -808,12 +809,11 @@ struct SmartMaskTests {
         let copied = try PortableEditRecipe(copyingEditsFrom: sourceWithHiddenStrokes, groups: [.styles])
         #expect(copied.version == 5)
         let appliedCopy = try copied.applying(to: Grade(), groups: [.styles], availableStyles: [:])
+        #expect(appliedCopy.styleLayers.count == 1)
         #expect(appliedCopy.styleLayers[0].mask == .smart)
         #expect(appliedCopy.styleLayers[0].smartMask?.kind == .person)
         #expect(appliedCopy.styleLayers[0].smartMask?.instances == nil)
         #expect(appliedCopy.styleLayers[0].strokes.isEmpty)
-        #expect(appliedCopy.styleLayers[1].mask == .whole)
-        #expect(appliedCopy.styleLayers[1].strokes.isEmpty)
 
         // Non-smart layer carrying stray smartMask is rejected by PortableEditRecipe.
         var strayGrade = Grade()
@@ -826,6 +826,454 @@ struct SmartMaskTests {
         #expect(throws: Error.self) {
             _ = try PortableEditRecipe(copyingEditsFrom: strayGrade, groups: [.styles])
         }
+    }
+
+    // MARK: 14. Workstream B Hardening Tests (Pre-Invert, Circular EDT, GPU Fine Edges, Cut Suppression, Overlay, Tracking Brush)
+
+    @Test func refinementAndConfigBackwardCompatibleCodableAndPruning() throws {
+        // Legacy SmartMaskRefinement JSON without new fields decodes with zero defaults.
+        let legacyRefJSON = Data(#"{"invert":true,"feather":0.2,"expand":-0.1}"#.utf8)
+        let decodedRef = try JSONDecoder().decode(SmartMaskRefinement.self, from: legacyRefJSON)
+        #expect(decodedRef.invert == true)
+        #expect(decodedRef.feather == 0.2)
+        #expect(decodedRef.expand == -0.1)
+        #expect(decodedRef.fineEdges == false)
+        #expect(decodedRef.cleanBlack == 0)
+        #expect(decodedRef.cleanWhite == 0)
+        #expect(decodedRef.temporalSmoothing == 0)
+        #expect(decodedRef.cutFadeFrames == 0)
+        #expect(decodedRef.isValid)
+
+        // Full SmartMaskRefinement + excludedSegments round-trip.
+        let fullRef = SmartMaskRefinement(
+            invert: false, feather: 0.15, expand: 0.1, fineEdges: true,
+            cleanBlack: 0.08, cleanWhite: 0.05, temporalSmoothing: 0.4, cutFadeFrames: 6
+        )
+        let segA = UUID()
+        let fullConfig = SmartMaskConfig(
+            kind: .subject, refinement: fullRef, excludedSegments: [segA]
+        )
+        let roundConfig = try JSONDecoder().decode(SmartMaskConfig.self, from: JSONEncoder().encode(fullConfig))
+        #expect(roundConfig == fullConfig)
+        #expect(roundConfig.excludedSegments == [segA])
+
+        // SmartMatteSet.prune drops superseded identities while retaining active ones.
+        var set = SmartMatteSet()
+        let id1 = SmartMaskConfig(kind: .subject).identity
+        let id2 = SmartMaskConfig(kind: .person).identity
+        let id3 = SmartMaskConfig(kind: .click, prompts: [SmartMaskPrompt(kind: .point(x: 0.5, y: 0.5, positive: true))]).identity
+        let m = try syntheticMatte(key: "prune-test")
+        set.insert(m, for: id1)
+        set.insert(m, for: id2)
+        set.insert(m, for: id3)
+        #expect(set.count == 3)
+        set.prune(keeping: [id1, id3])
+        #expect(set.count == 2)
+        #expect(set.matte(for: id1) != nil)
+        #expect(set.matte(for: id2) == nil)
+        #expect(set.matte(for: id3) != nil)
+    }
+
+    @Test func preInvertDuplicateComplementarityAndPairedParallelBlending() throws {
+        let width = 64
+        let height = 36
+        let matte = try syntheticMatte(
+            width: width, height: height,
+            rect: CGRect(x: 12, y: 6, width: 30, height: 22),
+            key: "complement-matte"
+        )
+        let paintStroke = StyleBrushStroke(points: [StyleMaskPoint(x: 0.80, y: 0.50)], radius: 0.14, hardness: 0.7, erases: false)
+        let eraseStroke = StyleBrushStroke(points: [StyleMaskPoint(x: 0.35, y: 0.50)], radius: 0.12, hardness: 0.7, erases: true)
+
+        let baseRef = SmartMaskRefinement(
+            invert: false, feather: 0.25, expand: 0.08, fineEdges: false, cleanBlack: 0.05, cleanWhite: 0.05
+        )
+        var invRef = baseRef
+        invRef.invert = true
+
+        let cfg1 = SmartMaskConfig(kind: .subject, refinement: baseRef)
+        let cfg2 = SmartMaskConfig(kind: .subject, refinement: invRef)
+
+        var layer1 = StyleLayerDecision(name: "Subject", styleKey: "warm", strength: 1.0, strokes: [paintStroke, eraseStroke])
+        SmartMaskEditing.apply(cfg1, to: &layer1)
+        var layer2 = StyleLayerDecision(name: "Background", styleKey: "cool", strength: 1.0, strokes: [paintStroke, eraseStroke])
+        SmartMaskEditing.apply(cfg2, to: &layer2)
+
+        var mattes = SmartMatteSet()
+        mattes.insert(matte, for: cfg1.identity)
+
+        // CPU SmartMaskEvaluator: Mask1 + Mask2 == 1.0 everywhere (including painted & erased brush strokes!).
+        let eval1 = try #require(SmartMaskEvaluator.evaluateCGImage(layer: layer1, mattes: mattes))
+        let eval2 = try #require(SmartMaskEvaluator.evaluateCGImage(layer: layer2, mattes: mattes))
+        #expect(eval1.image.bitsPerComponent == 16, "Brush-composited smart mask should preserve 16-bit precision")
+        let p1 = try #require(SmartMatteRefinement.extractGrayFloat(from: eval1.image))
+        let p2 = try #require(SmartMatteRefinement.extractGrayFloat(from: eval2.image))
+        var maxSumErr: Float = 0
+        for (a, b) in zip(p1, p2) {
+            maxSumErr = max(maxSumErr, abs((a + b) - 1.0))
+        }
+        #expect(maxSumErr < 0.002, "Expected Mask1 + Mask2 == 1 identically, max error \(maxSumErr)")
+
+        // GPU GradeEngine.coverage: Mask1 + Mask2 == 1.0 everywhere even with fineEdges == true!
+        let engine = GradeEngine()
+        let guide = ViewerParityTests.chart(width: width, height: height)
+        var fineLayer1 = layer1
+        var fineLayer2 = layer2
+        fineLayer1.smartMask?.refinement.fineEdges = true
+        fineLayer2.smartMask?.refinement.fineEdges = true
+        guard case .mask(let m1CI) = GradeEngine.coverage(of: fineLayer1, extent: guide.extent, mattes: mattes, guideSource: guide),
+              case .mask(let m2CI) = GradeEngine.coverage(of: fineLayer2, extent: guide.extent, mattes: mattes, guideSource: guide) else {
+            Issue.record("Expected .mask coverage for both complementary fine-edges layers")
+            return
+        }
+        let m1Pixels = ViewerParityTests.pixels(m1CI, in: guide.extent, engine: engine)
+        let m2Pixels = ViewerParityTests.pixels(m2CI, in: guide.extent, engine: engine)
+        var maxGpuErr: Float = 0
+        for (a, b) in zip(m1Pixels, m2Pixels) {
+            maxGpuErr = max(maxGpuErr, abs((a.x + b.x) - 1.0))
+        }
+        #expect(maxGpuErr < 0.01, "Expected GPU Mask1 + Mask2 == 1 with fineEdges + strokes, max error \(maxGpuErr)")
+
+        // Paired parallel blending: adjacent complementary layers with a feathered mask blend `m*L1(I0) + (1-m)*L2(I0)`
+        // rather than serial `L2(mix(I0, L1(I0), m))`.
+        let uniform = CIImage(color: CIColor(red: 0.45, green: 0.45, blue: 0.45))
+            .cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+        let midMaskPixels = [UInt8](repeating: 128, count: width * height)
+        let midMaskCG = try #require(SmartMatteResult.makeGray8Image(pixels: midMaskPixels, width: width, height: height))
+        let midMatte = SmartMatte(key: "mid-50", image: midMaskCG, instanceCount: 1, coverage: 0.5, isEmpty: false)
+        let pairCfg1 = SmartMaskConfig(kind: .subject, refinement: SmartMaskRefinement(invert: false))
+        let pairCfg2 = SmartMaskConfig(kind: .subject, refinement: SmartMaskRefinement(invert: true))
+        var adj1 = PictureAdjustments()
+        adj1.exposure = 1.5
+        var adj2 = PictureAdjustments()
+        adj2.exposure = -1.5
+        var pLayer1 = StyleLayerDecision(name: "Bright", strength: 1.0, adjustments: adj1)
+        SmartMaskEditing.apply(pairCfg1, to: &pLayer1)
+        var pLayer2 = StyleLayerDecision(name: "Dark", strength: 1.0, adjustments: adj2)
+        SmartMaskEditing.apply(pairCfg2, to: &pLayer2)
+        var pairMattes = SmartMatteSet()
+        pairMattes.insert(midMatte, for: pairCfg1.identity)
+
+        let combined = engine.applyStyleLayers(uniform, layers: [pLayer1, pLayer2], mattes: pairMattes, resolve: { _ in nil })
+        let l1Only = engine.adjustPicture(uniform, with: adj1, includeVignette: false)
+        let l2Only = engine.adjustPicture(uniform, with: adj2, includeVignette: false)
+        let sampleRect = CGRect(x: 30, y: 16, width: 2, height: 2)
+        let cPx = try #require(ViewerParityTests.pixels(combined, in: sampleRect, engine: engine).first)
+        let l1Px = try #require(ViewerParityTests.pixels(l1Only, in: sampleRect, engine: engine).first)
+        let l2Px = try #require(ViewerParityTests.pixels(l2Only, in: sampleRect, engine: engine).first)
+        let mWeight = Float(128.0 / 255.0)
+        let expectedParallel = mWeight * l1Px.x + (1.0 - mWeight) * l2Px.x
+        #expect(abs(cPx.x - expectedParallel) < 0.015,
+                "Paired complementary layers should blend parallel m*L1(I0)+(1-m)*L2(I0): got \(cPx.x) vs \(expectedParallel)")
+    }
+
+    @Test func cutBoundaryStrokeSuppressionExactSourceTimeAndEmptyTrackedInvertParity() throws {
+        let dir = try makeTempDir("lutty-cut-suppression")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let width = 64
+        let height = 36
+        var frames: [MaskTrackFrameInput] = []
+        // Frames 0..4 (0.0 .. 4/30s): active foreground; Frame 5 (5/30s): covered all-zero frame (subject left frame).
+        for idx in 0..<6 {
+            var pixels = [UInt8](repeating: 0, count: width * height)
+            if idx < 5 {
+                for y in 8..<28 {
+                    for x in 16..<48 { pixels[y * width + x] = 255 }
+                }
+            }
+            frames.append(MaskTrackFrameInput(pts: CMTime(value: CMTimeValue(idx), timescale: 30), shotIndex: 0, pixels: pixels))
+        }
+
+        let sourceURL = dir.appending(path: "clip.mp4")
+        try Data("clip".utf8).write(to: sourceURL)
+        let fp = try #require(SourceFingerprint(sourceURL))
+        let cacheKey = try AnalysisCacheKey(
+            source: fp, featureID: "masks.foreground.track", modelID: "stub", modelVersion: "v1",
+            parameters: ["scope": "segment"], schemaVersion: 1
+        )
+        let cache = AnalysisCache(directory: dir.appending(path: "cache"))
+        let frameCache = MaskTrackFrameCache(maxFramesPerTrack: 16, maxTotalBytes: 8 * 1024 * 1024)
+        let handle = try MaskTrackStore.save(
+            width: width, height: height, frames: frames, cuts: [0.2],
+            coverage: [MaskTrackRange(start: 0.0, end: 5.0 / 30.0)],
+            for: cacheKey, cache: cache, frameCache: frameCache
+        )
+        let anchorCG = try #require(handle.decodeFrame(at: 0))
+        let trackedMatte = SmartMatte(
+            key: "tracked-cut-test", image: anchorCG, instanceCount: 1, coverage: 0.3,
+            isEmpty: false, track: handle, sourceDuration: CMTime(seconds: 2.0, preferredTimescale: 600)
+        )
+
+        let config = SmartMaskConfig(kind: .subject)
+        var layer = StyleLayerDecision(
+            name: "Subject", styleKey: "warm", strength: 1.0,
+            strokes: [StyleBrushStroke(points: [StyleMaskPoint(x: 0.5, y: 0.5)], radius: 0.2, hardness: 1.0)]
+        )
+        SmartMaskEditing.apply(config, to: &layer)
+        var mattes = SmartMatteSet()
+        mattes.insert(trackedMatte, for: config.identity)
+        let extent = CGRect(x: 0, y: 0, width: width, height: height)
+
+        // Covered frame (t = 2/30s): produces .mask.
+        let coveredTime = CMTime(value: 2, timescale: 30)
+        if case .mask = GradeEngine.coverage(of: layer, extent: extent, mattes: mattes, sourceTime: coveredTime) {
+            // Expected.
+        } else {
+            Issue.record("Expected .mask coverage on covered tracked frame.")
+        }
+
+        // Uncovered frame past cut (t = 1.0s): returns .none WITHOUT leaking static layer.strokes!
+        let pastCutTime = CMTime(seconds: 1.0, preferredTimescale: 600)
+        if case .none = GradeEngine.coverage(of: layer, extent: extent, mattes: mattes, sourceTime: pastCutTime) {
+            // Expected: static strokes suppressed past cut!
+        } else {
+            Issue.record("Static refinement brush strokes must NOT render past a tracked cut boundary.")
+        }
+
+        // Explicit `.invalid` sourceTime (timeline gap): returns nil / .none!
+        #expect(trackedMatte.resolvedImage(atEditedTime: 0.0, sourceTime: .invalid, timeline: TimelineEdits()) == nil)
+        if case .none = GradeEngine.coverage(of: layer, extent: extent, mattes: mattes, at: 0.0, sourceTime: .invalid) {
+            // Expected.
+        } else {
+            Issue.record("Explicit .invalid sourceTime on a gap must return .none.")
+        }
+
+        // Covered all-zero frame (frame 5 = 5/30s) with `invert == true` and NO strokes:
+        // both GradeEngine.coverage and SmartMaskEvaluator.evaluateCGImage return .none / nil (render <-> CLI parity).
+        var invertedNoStrokes = layer
+        invertedNoStrokes.strokes = []
+        invertedNoStrokes.smartMask?.refinement.invert = true
+        let emptyFrameTime = CMTime(value: 5, timescale: 30)
+        if case .none = GradeEngine.coverage(of: invertedNoStrokes, extent: extent, mattes: mattes, sourceTime: emptyFrameTime) {
+            // Expected.
+        } else {
+            Issue.record("All-zero tracked frame with invert == true and no strokes must return .none.")
+        }
+        #expect(SmartMaskEvaluator.evaluateCGImage(layer: invertedNoStrokes, mattes: mattes, sourceTime: emptyFrameTime) == nil)
+    }
+
+    @Test func circularExpandContractAvoidsDiagonalOverExpansionAndCleanLevelsWork() throws {
+        // 64x64 matte with a single 1x1 foreground dot at center (32, 32).
+        let size = 64
+        var dot = [UInt8](repeating: 0, count: size * size)
+        dot[32 * size + 32] = 255
+        let dotCG = try #require(SmartMatteResult.makeGray8Image(pixels: dot, width: size, height: size))
+        let dotMatte = SmartMatte(key: "circular-dot", image: dotCG, instanceCount: 1, coverage: 0.001, isEmpty: false)
+
+        // expand = 0.5 -> radius = 0.5 * 0.2 * 64 = 6.4 px.
+        let expanded = try #require(SmartMatteRefinement.refined(dotMatte, SmartMaskRefinement(expand: 0.5)))
+        let px = try grayPixels(expanded)
+        // Cardinal pixel at distance 6.0 (32 + 6, 32) is inside circle radius 6.4.
+        #expect(px[32 * size + 38] > 180, "Cardinal distance 6.0 should be foreground")
+        // Diagonal pixel at (32 + 5, 32 + 5) has Euclidean distance sqrt(50) ≈ 7.07 > 6.4 -> outside circle!
+        // (Old square vImageMax_Planar8 would have made even (32 + 6, 32 + 6) at d=8.48 full 255!)
+        #expect(px[37 * size + 37] < 60, "Diagonal distance 7.07 must stay outside circular radius 6.4")
+        #expect(px[38 * size + 38] == 0, "Diagonal corner at distance 8.48 must be 0")
+
+        // Clean Black / Clean White matte choke: clips faint 8% background veil to 0 and 92% hole to 255.
+        var noisy = [UInt8](repeating: 20, count: size * size) // ~7.8% gray veil
+        for y in 20..<44 {
+            for x in 20..<44 { noisy[y * size + x] = 235 } // ~92.2% near-white foreground
+        }
+        let noisyCG = try #require(SmartMatteResult.makeGray8Image(pixels: noisy, width: size, height: size))
+        let noisyMatte = SmartMatte(key: "noisy-veil", image: noisyCG, instanceCount: 1, coverage: 0.3, isEmpty: false)
+        let cleaned = try #require(SmartMatteRefinement.refined(
+            noisyMatte, SmartMaskRefinement(cleanBlack: 0.12, cleanWhite: 0.12)
+        ))
+        let cleanedPx = try grayPixels(cleaned)
+        #expect(cleanedPx[2 * size + 2] == 0, "cleanBlack should eliminate 8% background veil")
+        #expect(cleanedPx[32 * size + 32] == 255, "cleanWhite should solidify 92% foreground")
+    }
+
+    @Test func gpuAndCpuColorGuidedFilterSnapIsoluminantEdgesWithParity() throws {
+        let width = 64
+        let height = 36
+        // Isoluminant red vs green boundary at x = 32 (both have Rec.709 luminance ~0.35, huge RGB contrast!).
+        var rgba = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let off = (y * width + x) * 4
+                if x < 32 {
+                    rgba[off] = 220; rgba[off + 1] = 48; rgba[off + 2] = 48
+                } else {
+                    rgba[off] = 48; rgba[off + 1] = 112; rgba[off + 2] = 48
+                }
+            }
+        }
+        let guideCG = try #require(rgba.withUnsafeBytes { raw -> CGImage? in
+            guard let provider = CGDataProvider(data: Data(raw) as CFData) else { return nil }
+            return CGImage(
+                width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: width * 4, space: GradeEngine.sRGB,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+            )
+        })
+
+        // Soft ramp matte spanning x = 26...38.
+        var soft = [UInt8](repeating: 0, count: width * height)
+        for y in 0..<height {
+            for x in 0..<width {
+                let ramp = min(1.0, max(0.0, Double(38 - x) / 12.0))
+                soft[y * width + x] = UInt8((ramp * 255.0).rounded())
+            }
+        }
+        let softCG = try #require(SmartMatteResult.makeGray8Image(pixels: soft, width: width, height: height))
+
+        // CPU 3-channel RGB guided filter snaps the isoluminant edge sharply.
+        let cpuCG = try #require(MaskEdgeRefinement.applyGuidedFilter(to: softCG, guide: guideCG, radius: 4, epsilon: 1e-3))
+        let cpuPx = try grayPixels(cpuCG)
+        let softContrast = Int(soft[18 * width + 30]) - Int(soft[18 * width + 34])
+        let cpuContrast = Int(cpuPx[18 * width + 30]) - Int(cpuPx[18 * width + 34])
+        #expect(cpuContrast > softContrast + 30, "3-channel CPU guided filter should sharpen isoluminant RGB edge")
+
+        // GPU MPSImageGuidedFilter produces matching sharp isoluminant edge with zero readback inside CIImage graph.
+        let engine = GradeEngine()
+        let softCI = CIImage(cgImage: softCG, options: [.colorSpace: NSNull()])
+        let guideCI = CIImage(cgImage: guideCG)
+        let gpuCI = MaskEdgeRefinement.applyGPUGuidedFilter(matte: softCI, guide: guideCI, radius: 4, epsilon: 1e-3)
+        let gpuLeft = try #require(ViewerParityTests.pixels(gpuCI, in: CGRect(x: 30, y: 18, width: 1, height: 1), engine: engine).first).x
+        let gpuRight = try #require(ViewerParityTests.pixels(gpuCI, in: CGRect(x: 34, y: 18, width: 1, height: 1), engine: engine).first).x
+        let gpuContrast = Int(((gpuLeft - gpuRight) * 255.0).rounded())
+        #expect(gpuContrast > softContrast + 30, "GPU MPSImageGuidedFilter should sharpen isoluminant RGB edge")
+        #expect(abs(gpuContrast - cpuContrast) < 35, "GPU and CPU 3-channel guided filter should agree closely")
+    }
+
+    @Test func emptyMaskRubyAndAlphaOverlaysRenderBeforeFirstStroke() throws {
+        let engine = GradeEngine()
+        let source = CIImage(color: CIColor(red: 0.25, green: 0.55, blue: 0.30))
+            .cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+        let emptyBrush = StyleLayerDecision(name: "Empty Brush", styleKey: "warm", strength: 1.0, mask: .brush, strokes: [])
+        var grade = Grade()
+        grade.styleLayers = [emptyBrush]
+
+        let base = engine.render(source, with: grade)
+        let ruby = engine.render(source, with: grade, maskOverlay: StyleMaskOverlay(layerID: emptyBrush.id, mode: .ruby))
+        let alpha = engine.render(source, with: grade, maskOverlay: StyleMaskOverlay(layerID: emptyBrush.id, mode: .alpha))
+
+        let rect = CGRect(x: 12, y: 12, width: 4, height: 4)
+        let basePx = try #require(ViewerParityTests.pixels(base, in: rect, engine: engine).first)
+        let rubyPx = try #require(ViewerParityTests.pixels(ruby, in: rect, engine: engine).first)
+        let alphaPx = try #require(ViewerParityTests.pixels(alpha, in: rect, engine: engine).first)
+
+        #expect(rubyPx.x > basePx.x + 0.20, "Ruby overlay on empty brush mask must tint unmasked frame red")
+        #expect(alphaPx.x < 0.02 && alphaPx.y < 0.02 && alphaPx.z < 0.02,
+                "Alpha overlay on empty brush mask must render solid black (0), got \(alphaPx)")
+    }
+
+    @Test func brushMotionTrackInterpolationTrackerAndSmartBrushPromptExtractor() throws {
+        // 1. BrushMotionTrack Codable, Hashable, interpolation (including shortest-arc rotation), and coverage.
+        let track = BrushMotionTrack(
+            anchorTime: 0.0,
+            anchorBounds: CGRect(x: 0.20, y: 0.30, width: 0.10, height: 0.10),
+            keyframes: [
+                BrushTrackKeyframe(sourceTime: 0.0, tx: 0.0, ty: 0.0, scale: 1.0, rotation: 3.0, confidence: 1.0, visible: true),
+                BrushTrackKeyframe(sourceTime: 1.0, tx: 0.4, ty: 0.2, scale: 1.5, rotation: -3.0, confidence: 0.8, visible: true),
+            ],
+            trackedRanges: [SmartMaskTimeRange(start: 0.0, end: 1.0)]
+        )
+        let roundTrack = try JSONDecoder().decode(BrushMotionTrack.self, from: JSONEncoder().encode(track))
+        #expect(roundTrack == track)
+        #expect(roundTrack.hashValue == track.hashValue)
+
+        let mid = try #require(track.transform(atSourceTime: 0.5))
+        #expect(abs(mid.tx - 0.2) < 1e-6)
+        #expect(abs(mid.ty - 0.1) < 1e-6)
+        #expect(abs(mid.scale - 1.25) < 1e-6)
+        // Shortest arc from +3.0 rad to -3.0 rad passes through +pi (not 0!).
+        #expect(abs(abs(mid.rotation) - .pi) < 0.05, "Expected shortest-arc angle near ±pi, got \(mid.rotation)")
+        // Outside trackedRanges returns nil.
+        #expect(track.transform(atSourceTime: 2.0) == nil)
+
+        // 2. BrushMotionTracker tracks a moving textured target across frames and stops cleanly at a hard cut.
+        let w = 128
+        let h = 72
+        func makeFrame(targetCenterX: Int, targetCenterY: Int, isCutScene: Bool = false) throws -> CGImage {
+            var rgba = [UInt8](repeating: 255, count: w * h * 4)
+            for y in 0..<h {
+                for x in 0..<w {
+                    let off = (y * w + x) * 4
+                    if isCutScene {
+                        rgba[off] = 240; rgba[off + 1] = 230; rgba[off + 2] = 40
+                    } else {
+                        // Subtle dark background gradient.
+                        let bg = UInt8(30 + ((x + y) & 15))
+                        rgba[off] = bg; rgba[off + 1] = bg; rgba[off + 2] = bg
+                        // High-contrast 16x16 textured target (checker + bright core).
+                        let dx = x - targetCenterX
+                        let dy = y - targetCenterY
+                        if abs(dx) <= 7 && abs(dy) <= 7 {
+                            let stripe = ((dx + dy) & 2) == 0
+                            rgba[off] = stripe ? 245 : 70
+                            rgba[off + 1] = stripe ? 210 : 40
+                            rgba[off + 2] = stripe ? 30 : 20
+                        }
+                    }
+                }
+            }
+            return try #require(rgba.withUnsafeBytes { raw -> CGImage? in
+                guard let provider = CGDataProvider(data: Data(raw) as CFData) else { return nil }
+                return CGImage(
+                    width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
+                    bytesPerRow: w * 4, space: GradeEngine.sRGB,
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                    provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+                )
+            })
+        }
+
+        // Target starts at (32, 36) top-left (normalized bottom-left: x=0.25, y=0.50), moves +6 px/frame right for 6 frames, then hard cut!
+        var seq: [(pts: Double, image: CGImage)] = []
+        for idx in 0..<8 {
+            let isCut = idx >= 6
+            let img = try makeFrame(targetCenterX: 32 + idx * 6, targetCenterY: 36, isCutScene: isCut)
+            seq.append((pts: Double(idx) / 30.0, image: img))
+        }
+        let anchorStroke = StyleBrushStroke(
+            points: [StyleMaskPoint(x: 32.0 / Double(w), y: 0.5)],
+            radius: 0.08, hardness: 0.9
+        )
+        let tracked = try BrushMotionTracker.trackBrush(strokes: [anchorStroke], anchorTime: 0.0, frames: seq)
+        // Should track up to frame 5 (t = 5/30s, dx = +30 px = +30/128 ≈ +0.234) and stop before the hard cut at frame 6.
+        let kf5 = try #require(tracked.transform(atSourceTime: 5.0 / 30.0))
+        #expect(kf5.visible == true)
+        #expect(abs(kf5.tx - (30.0 / Double(w))) < 0.05, "Expected tracked tx near 0.234, got \(kf5.tx)")
+        #expect(abs(kf5.ty) < 0.05, "Expected tracked ty near 0, got \(kf5.ty)")
+        #expect(tracked.transform(atSourceTime: 7.0 / 30.0) == nil, "Brush tracker must stop cleanly at hard scene cut")
+
+        // 3. SmartBrushPromptExtractor: interior positive points + tight box, negative points-only, and native-res ROI crop.
+        let scribble: [CGPoint] = (0...10).map { i in
+            CGPoint(x: 0.40 + Double(i) * 0.01, y: 0.50 + sin(Double(i) * 0.5) * 0.02)
+        }
+        let posPrompts = SmartBrushPromptExtractor.extractPrompts(
+            fromNormalizedPoints: scribble, positive: true, sourceTime: 1.5, segmentID: nil, maxPoints: 5
+        )
+        #expect(!posPrompts.isEmpty && posPrompts.count <= 5)
+        #expect(posPrompts.contains { if case .box = $0.kind { return true }; return false })
+        #expect(posPrompts.allSatisfy { $0.isValid && $0.sourceTime == 1.5 })
+        #expect(posPrompts.reduce(0) { $0 + $1.tokenCount } <= SmartMaskPrompt.maximumTokens)
+
+        let negPrompts = SmartBrushPromptExtractor.extractPrompts(
+            fromNormalizedPoints: scribble, positive: false, maxPoints: 4
+        )
+        #expect(!negPrompts.isEmpty && negPrompts.count <= 4)
+        #expect(negPrompts.allSatisfy {
+            if case .point(_, _, let positive) = $0.kind { return !positive }
+            return false
+        })
+
+        // Tiny 20x16 px bee at (1000, 500) on 3840x2160 4K frame -> min 256x256 ROI crop centered on bee!
+        let beePrompts = [
+            SmartMaskPrompt(kind: .box(x: 1000.0 / 3840.0, y: 500.0 / 2160.0, width: 20.0 / 3840.0, height: 16.0 / 2160.0))
+        ]
+        let beeROI = try #require(SmartBrushPromptExtractor.roiCropRect(for: beePrompts, imageSize: CGSize(width: 3840, height: 2160)))
+        #expect(beeROI.width == 256 && beeROI.height == 256)
+        #expect(abs(beeROI.midX - 1010) <= 2 && abs(beeROI.midY - 508) <= 2)
+
+        // Full-frame subject needs no ROI crop (returns nil).
+        let hugePrompts = [SmartMaskPrompt(kind: .box(x: 0.05, y: 0.05, width: 0.90, height: 0.90))]
+        #expect(SmartBrushPromptExtractor.roiCropRect(for: hugePrompts, imageSize: CGSize(width: 3840, height: 2160)) == nil)
     }
 
     // MARK: 13. Real Vision probe (opt-in)

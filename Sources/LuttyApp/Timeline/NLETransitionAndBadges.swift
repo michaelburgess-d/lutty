@@ -499,7 +499,7 @@ private struct NLEEffectBadgePill: View {
                     shape.strokeBorder(color.opacity(0.95), lineWidth: 0.75)
                 }
             }
-            .opacity(badge.isBypassed ? 0.65 : 1.0)
+            .opacity((badge.isBypassed || !badge.isActive) ? 0.65 : 1.0)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -515,7 +515,7 @@ struct WorkspaceHistory: Codable {
             case "text add", "text set", "text remove": self = .text
             case "style layers add", "style layers add-adjustment", "style layers set",
                  "style layers move", "style layers remove",
-                 "mask set", "mask click", "mask correct", "mask track", "mask clear": self = .styles
+                 "mask set", "mask click", "mask correct", "mask track", "mask duplicate-inverted", "mask track-brush", "mask clear": self = .styles
             case "audio set", "audio preset", "audio match": self = .audio
             case "timeline split", "timeline speed", "timeline ramp", "timeline conform", "timeline freeze",
                  "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset",

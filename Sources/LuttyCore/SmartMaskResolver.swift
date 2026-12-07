@@ -26,6 +26,11 @@ public actor SmartMaskResolver {
     private let memoryCache: NSCache<NSString, SmartMatte>
     private let inFlight = SingleFlightGroup<String, SmartMatte>()
 
+    /// Tiny LRU of decoded analysis frames so 60 ms hover ticks never re-develop RAW or
+    /// re-seek video when the SAM embedding (or the frame itself) is already warm.
+    private static let analysisImageLRUCapacity = 4
+    private var analysisImageLRU: [(key: String, image: CGImage, frameTime: Double?)] = []
+
     package init(
         provider: any SmartMatteProvider = VisionMatteProvider(),
         samProvider: SAM2MatteProvider = .live,
@@ -76,11 +81,101 @@ public actor SmartMaskResolver {
         return detections.filter { $0.confidence >= threshold }
     }
 
-    /// Runs lightweight SAM 2.1 hover preview at `hoverPoint` (normalized `[0, 1]^2`, top-left origin),
-    /// reusing the cached `ImageEncoder` embedding for the current frame.
+    /// Canonical SAM `imageCacheKey` shared by resolver and tracker so interactive and
+    /// tracked frames hit the same `ImageEncoder` embedding instead of evicting each other.
+    package static func imageCacheKey(
+        fingerprintDesc: String,
+        input: InputProfile,
+        rawLensCorrection: Bool,
+        frameTime: Double?
+    ) -> String {
+        let timeTag = frameTime.map { String(Int64(($0 * 1000.0).rounded())) } ?? "still"
+        return "\(fingerprintDesc)|\(input.rawValue)|\(rawLensCorrection ? 1 : 0)|\(timeTag)"
+    }
+
+    /// Partitions Click prompts to the keyframe group nearest `frameTime`.
+    /// Prompts without `sourceTime` (stills / legacy) always apply; when no prompt carries
+    /// a timestamp — or no frame time is known — all prompts are returned unchanged.
+    package static func partitionedPrompts(
+        _ prompts: [SmartMaskPrompt],
+        forFrameTime frameTime: Double?,
+        segmentID: UUID? = nil
+    ) -> [SmartMaskPrompt] {
+        let timestamped = prompts.filter { $0.sourceTime != nil }
+        guard !timestamped.isEmpty, let frameTime, frameTime.isFinite else { return prompts }
+        // Nearest distinct prompt time (quantized to milliseconds like cache keys).
+        var nearest: Double?
+        var nearestDist = Double.infinity
+        for prompt in timestamped {
+            guard let t = prompt.sourceTime, t.isFinite else { continue }
+            let d = abs(t - frameTime)
+            if d < nearestDist {
+                nearestDist = d
+                nearest = t
+            }
+        }
+        guard let nearest else { return prompts }
+        return prompts.filter { prompt in
+            guard let t = prompt.sourceTime else { return true }
+            guard abs(t - nearest) <= 0.0015 else { return false }
+            if let segmentID, let promptSegment = prompt.segmentID {
+                return promptSegment == segmentID
+            }
+            return true
+        }
+    }
+
+    /// Returns the keyframe prompt group anchored *at* `frameTime` (within `tolerance`),
+    /// or `nil` when no timestamped group lives there. Used by video tracking to re-anchor.
+    package static func keyframePrompts(
+        _ prompts: [SmartMaskPrompt],
+        atFrameTime frameTime: Double,
+        tolerance: Double
+    ) -> [SmartMaskPrompt]? {
+        guard frameTime.isFinite else { return nil }
+        let hasNearby = prompts.contains {
+            guard let t = $0.sourceTime, t.isFinite else { return false }
+            return abs(t - frameTime) <= tolerance
+        }
+        guard hasNearby else { return nil }
+        let group = partitionedPrompts(prompts, forFrameTime: frameTime)
+        return group.isEmpty ? nil : group
+    }
+
+    private func cachedAnalysisInput(
+        source: URL,
+        isVideo: Bool,
+        input: InputProfile,
+        lensCorrection: Bool,
+        frameTime: Double?,
+        lruKey: String
+    ) async throws -> (image: CGImage, frameTime: Double?) {
+        if let idx = analysisImageLRU.firstIndex(where: { $0.key == lruKey }) {
+            let hit = analysisImageLRU.remove(at: idx)
+            analysisImageLRU.append(hit)
+            return (hit.image, hit.frameTime)
+        }
+        let decoded = try await Self.analysisInput(
+            source: source, isVideo: isVideo, input: input,
+            lensCorrection: lensCorrection, frameTime: frameTime
+        )
+        analysisImageLRU.removeAll { $0.key == lruKey }
+        analysisImageLRU.append((lruKey, decoded.image, decoded.frameTime))
+        if analysisImageLRU.count > Self.analysisImageLRUCapacity {
+            analysisImageLRU.removeFirst(analysisImageLRU.count - Self.analysisImageLRUCapacity)
+        }
+        return decoded
+    }
+
+    /// Runs lightweight SAM 2.1 hover preview at `hoverPoint` (normalized `[0, 1]^2`, top-left origin).
+    /// Checks the cached `ImageEncoder` embedding *before* decoding any media; only an
+    /// embedding miss decodes the analysis frame (LRU-cached) and runs `ImageEncoder`
+    /// through `AnalysisScheduler` (`.heavy` / `.interactive`). Cache hits run
+    /// `PromptEncoder + MaskDecoder` directly so hover stays sub-20 ms.
     package func previewClickMatte(
         hoverPoint: CGPoint,
         existingPrompts: [SmartMaskPrompt] = [],
+        positive: Bool = true,
         source: URL,
         grade: Grade,
         sourceTime: Double? = nil
@@ -88,22 +183,87 @@ public actor SmartMaskResolver {
         try Task.checkCancellation()
         let isVideo = GradeEngine.isVideo(source)
         let inputProfile = grade.input.supported(for: source)
-        let input = try await Self.analysisInput(
-            source: source,
-            isVideo: isVideo,
-            input: inputProfile,
-            lensCorrection: grade.geometry.rawLensCorrection,
-            frameTime: isVideo ? (sourceTime ?? 0) : nil
-        )
+        let lensCorrection = grade.geometry.rawLensCorrection
+        let requestedTime: Double? = isVideo ? (sourceTime ?? 0) : nil
         let fp = SourceFingerprint(source).map { String(describing: $0) } ?? source.standardizedFileURL.path
-        let timeTag = input.frameTime.map { String(Int64(($0 * 1000.0).rounded())) } ?? "still"
-        let key = "\(fp)|\(inputProfile.rawValue)|\(grade.geometry.rawLensCorrection ? 1 : 0)|\(timeTag)"
-        return try await samProvider.previewMatte(
-            hoverPoint: hoverPoint,
-            existingPrompts: existingPrompts,
-            image: input.image,
-            imageCacheKey: key
+        let requestedKey = Self.imageCacheKey(
+            fingerprintDesc: fp, input: inputProfile,
+            rawLensCorrection: lensCorrection, frameTime: requestedTime
         )
+        let framePrompts = Self.partitionedPrompts(existingPrompts, forFrameTime: requestedTime)
+
+        // 1. Zero-decode fast path: cached embedding for the requested frame.
+        if let encoding = await samProvider.cachedEncoding(forKey: requestedKey) {
+            return try await samProvider.previewMatte(
+                hoverPoint: hoverPoint,
+                existingPrompts: framePrompts,
+                positive: positive,
+                encoding: encoding
+            )
+        }
+
+        // 2. Decode the analysis frame once (LRU-cached across hover ticks).
+        let input = try await cachedAnalysisInput(
+            source: source, isVideo: isVideo, input: inputProfile,
+            lensCorrection: lensCorrection, frameTime: requestedTime, lruKey: requestedKey
+        )
+        let key = Self.imageCacheKey(
+            fingerprintDesc: fp, input: inputProfile,
+            rawLensCorrection: lensCorrection, frameTime: input.frameTime
+        )
+
+        // 3. Decoded PTS may differ from requested time — re-check before scheduling encode.
+        if key != requestedKey, let encoding = await samProvider.cachedEncoding(forKey: key) {
+            return try await samProvider.previewMatte(
+                hoverPoint: hoverPoint,
+                existingPrompts: framePrompts,
+                positive: positive,
+                encoding: encoding
+            )
+        }
+
+        // 4. True miss: gate the `ImageEncoder` run through the scheduler.
+        guard let fingerprint = SourceFingerprint(source) else {
+            return try await samProvider.previewMatte(
+                hoverPoint: hoverPoint,
+                existingPrompts: framePrompts,
+                positive: positive,
+                image: input.image,
+                imageCacheKey: key
+            )
+        }
+        let hoverKey = try AnalysisCacheKey(
+            source: fingerprint,
+            featureID: SmartMaskKind.click.featureID,
+            modelID: samProvider.modelID,
+            modelVersion: await samProvider.modelVersion(),
+            parameters: [
+                "hover": "\(Int64((Double(hoverPoint.x) * 1_000_000).rounded())),\(Int64((Double(hoverPoint.y) * 1_000_000).rounded())),\(positive ? 1 : 0)",
+                "frame": key,
+            ],
+            schemaVersion: Self.schemaVersion
+        )
+        let request = AnalysisJobRequest(
+            cacheKey: hoverKey,
+            title: "Click Mask Preview",
+            featureID: SmartMaskKind.click.featureID,
+            sourceURL: source,
+            modelID: samProvider.modelID,
+            weightClass: .heavy,
+            priority: .interactive
+        )
+        let samProvider = self.samProvider
+        let image = input.image
+        return try await scheduler.submit(request) { context in
+            try await context.checkpoint()
+            return try await samProvider.previewMatte(
+                hoverPoint: hoverPoint,
+                existingPrompts: framePrompts,
+                positive: positive,
+                image: image,
+                imageCacheKey: key
+            )
+        }
     }
 
     /// Tracks a video smart mask across `scope` (`.segment` or `.clip`) using this resolver's configured
@@ -356,14 +516,31 @@ public actor SmartMaskResolver {
                     result = SmartMatteResult(image: empty.image, instanceCount: 0, coverage: 0, isEmpty: true, origin: .cameraAuxiliary)
                 } else {
                     resolvedModelID = provider.modelID(kind: kind, instances: normalizedInstances)
-                    result = try provider.matte(kind: kind, instances: normalizedInstances, image: input.image)
+                    let visionRequest = AnalysisJobRequest(
+                        cacheKey: preparedKey,
+                        title: "\(kind.title) Mask",
+                        featureID: kind.featureID,
+                        sourceURL: source,
+                        modelID: resolvedModelID,
+                        weightClass: .light,
+                        priority: .interactive
+                    )
+                    result = try await scheduler.submit(visionRequest) { context in
+                        try await context.checkpoint()
+                        return try provider.matte(kind: kind, instances: normalizedInstances, image: input.image)
+                    }
                 }
             } else if kind.isCameraAuxiliary {
                 let empty = try SmartMatteResult.empty(width: input.image.width, height: input.image.height, instanceCount: 0)
                 result = SmartMatteResult(image: empty.image, instanceCount: 0, coverage: 0, isEmpty: true, origin: .cameraAuxiliary)
             } else if kind == .click {
-                let timeTag = input.frameTime.map { String(Int64(($0 * 1000.0).rounded())) } ?? "still"
-                let imageKey = "\(fingerprintDesc)|\(inputProfile.rawValue)|\(lensCorrection ? 1 : 0)|\(timeTag)"
+                let imageKey = Self.imageCacheKey(
+                    fingerprintDesc: fingerprintDesc, input: inputProfile,
+                    rawLensCorrection: lensCorrection, frameTime: input.frameTime
+                )
+                let framePrompts = Self.partitionedPrompts(
+                    prompts, forFrameTime: input.frameTime ?? frameTime
+                )
                 let clickRequest = AnalysisJobRequest(
                     cacheKey: preparedKey,
                     title: "Click Mask",
@@ -375,7 +552,7 @@ public actor SmartMaskResolver {
                 )
                 result = try await scheduler.submit(clickRequest) { context in
                     try await context.checkpoint()
-                    return try await samProvider.matte(prompts: prompts, image: input.image, imageCacheKey: imageKey)
+                    return try await samProvider.matte(prompts: framePrompts, image: input.image, imageCacheKey: imageKey)
                 }
             } else if kind == .object, let objectTrack {
                 guard let keyframe = Self.selectKeyframe(
@@ -395,8 +572,10 @@ public actor SmartMaskResolver {
                         nil
                     }
                 let objectPrompts = Self.objectPrompts(for: keyframe)
-                let timeTag = input.frameTime.map { String(Int64(($0 * 1000.0).rounded())) } ?? "still"
-                let imageKey = "\(fingerprintDesc)|\(inputProfile.rawValue)|\(lensCorrection ? 1 : 0)|\(timeTag)"
+                let imageKey = Self.imageCacheKey(
+                    fingerprintDesc: fingerprintDesc, input: inputProfile,
+                    rawLensCorrection: lensCorrection, frameTime: input.frameTime
+                )
                 let objectRequest = AnalysisJobRequest(
                     cacheKey: preparedKey,
                     title: "Object Mask",
@@ -446,7 +625,21 @@ public actor SmartMaskResolver {
                     }
                 }
             } else {
-                result = try provider.matte(kind: kind, instances: normalizedInstances, image: input.image)
+                // Vision Subject/Person go through the scheduler so ANE work respects
+                // thermal / memory-pressure arbitration instead of racing heavy jobs.
+                let visionRequest = AnalysisJobRequest(
+                    cacheKey: preparedKey,
+                    title: "\(kind.title) Mask",
+                    featureID: kind.featureID,
+                    sourceURL: source,
+                    modelID: provider.modelID(kind: kind, instances: normalizedInstances),
+                    weightClass: .light,
+                    priority: .interactive
+                )
+                result = try await scheduler.submit(visionRequest) { context in
+                    try await context.checkpoint()
+                    return try provider.matte(kind: kind, instances: normalizedInstances, image: input.image)
+                }
             }
             let computed = SmartMatte(
                 key: digest,

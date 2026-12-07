@@ -181,19 +181,41 @@ enum VisionSkinMasker {
                 guard faceRect.width >= 2, faceRect.height >= 2 else { continue }
 
                 // 1. Fill face skin contour (polygon from landmarks, or inscribed ellipse if unavailable).
+                //    Forehead extension follows the head tilt (eye-line angle, falling back to
+                //    Vision `face.roll`) instead of assuming an axis-aligned face.
+                let rollAngle = faceRollAngle(face: face, bbox: bbox, width: w, height: h)
+                let faceCenter = CGPoint(x: faceRect.midX, y: faceRect.midY)
                 context.setFillColor(gray: 1, alpha: 1)
                 if let contour = face.landmarks?.faceContour, contour.pointCount >= 3 {
                     let points = imagePoints(for: contour, in: bbox, width: w, height: h)
-                    let foreheadLeft = CGPoint(x: faceRect.minX + faceRect.width * 0.22,
-                                               y: faceRect.maxY - faceRect.height * 0.06)
-                    let foreheadCenter = CGPoint(x: faceRect.midX, y: faceRect.maxY - faceRect.height * 0.02)
-                    let foreheadRight = CGPoint(x: faceRect.maxX - faceRect.width * 0.22,
-                                                y: faceRect.maxY - faceRect.height * 0.06)
+                    let foreheadLeft = rotated(
+                        CGPoint(x: faceRect.minX + faceRect.width * 0.22,
+                                y: faceRect.maxY - faceRect.height * 0.06),
+                        around: faceCenter, angle: rollAngle
+                    )
+                    let foreheadCenter = rotated(
+                        CGPoint(x: faceRect.midX, y: faceRect.maxY - faceRect.height * 0.02),
+                        around: faceCenter, angle: rollAngle
+                    )
+                    let foreheadRight = rotated(
+                        CGPoint(x: faceRect.maxX - faceRect.width * 0.22,
+                                y: faceRect.maxY - faceRect.height * 0.06),
+                        around: faceCenter, angle: rollAngle
+                    )
                     let polygon = points + [foreheadRight, foreheadCenter, foreheadLeft]
                     fillPolygon(polygon, in: context)
                 } else {
                     let ellipse = faceRect.insetBy(dx: faceRect.width * 0.10, dy: faceRect.height * 0.08)
-                    context.fillEllipse(in: ellipse)
+                    if abs(rollAngle) > 0.001 {
+                        context.saveGState()
+                        context.translateBy(x: faceCenter.x, y: faceCenter.y)
+                        context.rotate(by: rollAngle)
+                        context.translateBy(x: -faceCenter.x, y: -faceCenter.y)
+                        context.fillEllipse(in: ellipse)
+                        context.restoreGState()
+                    } else {
+                        context.fillEllipse(in: ellipse)
+                    }
                 }
 
                 // 2. Subtract non-skin features: eyes, eyebrows, inner lips.
@@ -221,6 +243,47 @@ enum VisionSkinMasker {
         }
         guard drawn else { return nil }
         return bytes.map { Float($0) / 255.0 }
+    }
+
+    /// Head tilt in radians (CCW positive, matching Vision `roll` and the y-up bitmap):
+    /// the eye-line angle when both eye landmarks exist, else `face.roll`, else `0`.
+    private static func faceRollAngle(
+        face: VNFaceObservation,
+        bbox: CGRect,
+        width w: CGFloat,
+        height h: CGFloat
+    ) -> CGFloat {
+        if let landmarks = face.landmarks,
+           let leftEye = landmarks.leftEye, leftEye.pointCount > 0,
+           let rightEye = landmarks.rightEye, rightEye.pointCount > 0 {
+            func center(_ region: VNFaceLandmarkRegion2D) -> CGPoint {
+                let pts = imagePoints(for: region, in: bbox, width: w, height: h)
+                let n = CGFloat(max(1, pts.count))
+                return CGPoint(
+                    x: pts.reduce(CGFloat(0)) { $0 + $1.x } / n,
+                    y: pts.reduce(CGFloat(0)) { $0 + $1.y } / n
+                )
+            }
+            let left = center(leftEye)
+            let right = center(rightEye)
+            let dx = right.x - left.x
+            if abs(dx) > 0.5 || abs(right.y - left.y) > 0.5 {
+                return atan2(right.y - left.y, dx)
+            }
+        }
+        if let roll = face.roll {
+            return CGFloat(roll.doubleValue)
+        }
+        return 0
+    }
+
+    private static func rotated(_ point: CGPoint, around center: CGPoint, angle: CGFloat) -> CGPoint {
+        guard abs(angle) > 0.001 else { return point }
+        let c = cos(angle)
+        let s = sin(angle)
+        let dx = point.x - center.x
+        let dy = point.y - center.y
+        return CGPoint(x: center.x + dx * c - dy * s, y: center.y + dx * s + dy * c)
     }
 
     private static func imagePoints(

@@ -94,9 +94,15 @@ struct StyleBrushToolBlock: View {
     var onStickyModeChanged: ((Bool) -> Void)? = nil
 
     @ObservedObject private var settings = LuttySettings.shared
+    @EnvironmentObject private var workspace: Workspace
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if mode == .brushMask, layer.isAdjustmentLayer,
+               !layer.hasEffectiveAdjustments, layer.strokes.isEmpty {
+                LuttyRowNote("Paint your area (shown in Ruby), then adjust sliders below—or start with Fill to adjust first.")
+            }
+
             if brush.enabled {
                 paintingControls
             } else if mode == .brushMask {
@@ -106,6 +112,14 @@ struct StyleBrushToolBlock: View {
                     undoStrokeButton
                     clearButton
                 }
+            }
+
+            if mode == .brushMask, workspace.isVideo, layer.mask.usesBrush, !layer.strokes.isEmpty {
+                trackBrushRow
+            }
+
+            if mode == .smartRefinement, brush.enabled, workspace.isVideo {
+                LuttyRowNote("Refinement strokes stay fixed in the frame.")
             }
         }
         .onChange(of: brush.stickyObject) { _, isSticky in
@@ -163,7 +177,9 @@ struct StyleBrushToolBlock: View {
                 .disabled(paintAvailability.isDisabled)
 
             Button {
-                brush.erases = false
+                // Universal polarity: a filled (`.inverseBrush`) layer resumes in Erase so the first
+                // stroke brushes out; every other brush layer resumes in Paint, which reveals.
+                brush.erases = (layer.mask == .inverseBrush)
                 brush.enabled = true
             } label: {
                 HStack(spacing: 6) {
@@ -187,7 +203,9 @@ struct StyleBrushToolBlock: View {
             .accessibilityLabel("Paint on Picture")
             .optionTooltip(
                 "Paint on Picture",
-                detail: paintAvailability.tooltip(whenEnabled: "Paints this layer onto the picture with a soft brush. Strokes undo one at a time."),
+                detail: paintAvailability.tooltip(whenEnabled: layer.mask == .inverseBrush
+                    ? "Brushes this filled layer out of the picture, starting in Erase. Paint reveals it again. Strokes undo one at a time."
+                    : "Reveals this layer on the picture with a soft brush. Erase hides it again. Strokes undo one at a time."),
                 action: .toggleBrush
             )
 
@@ -217,8 +235,8 @@ struct StyleBrushToolBlock: View {
                             : "Scribble over an object to snap the mask to its edges."
                     }
                     return erases
-                        ? "Erases brush strokes from this layer's mask."
-                        : "Paints brush strokes onto this layer's mask."
+                        ? "Hides this layer where you brush."
+                        : "Reveals this layer where you brush."
                 }
             )
 
@@ -234,7 +252,7 @@ struct StyleBrushToolBlock: View {
                 accessibilityTitle: "Brush Size",
                 undoable: false
             )
-            .optionTooltip("Brush Size", detail: "Brush diameter as a percentage of the picture's shorter side. Press [ or ] to resize.")
+            .optionTooltip("Brush Size", detail: "Brush diameter as a percentage of the picture's shorter side. Press \(smallerBrushKey) or \(largerBrushKey) to resize.")
 
             LuttyInlineSliderRow(
                 title: "Hardness",
@@ -273,7 +291,7 @@ struct StyleBrushToolBlock: View {
                 moreMenu
             }
 
-            LuttyRowNote(brush.stickyObject ? stickyModeNote : "\(polarityNote) Done, B or Esc stops painting.")
+            LuttyRowNote(brush.stickyObject ? stickyModeNote : paintingExitNote)
         }
     }
 
@@ -286,7 +304,7 @@ struct StyleBrushToolBlock: View {
             requirement: "paint a stroke first"
         )
         return Button {
-            update(layer.id) { _ = $0.strokes.popLast() }
+            workspace.undoLastBrushStroke(for: layer.id)
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "arrow.uturn.backward")
@@ -323,9 +341,10 @@ struct StyleBrushToolBlock: View {
                     $0.mask = .inverseBrush
                     $0.strokes.removeAll()
                 }
-                brush.erases = false
                 if layer.enabled && layer.hasActiveContent { brush.enabled = true }
             }
+            // Filling selects Erase so the next stroke brushes out from the filled layer.
+            brush.erases = true
         } label: {
             Text("Fill")
                 .font(LuttyTheme.secondaryFont.weight(.medium))
@@ -338,7 +357,7 @@ struct StyleBrushToolBlock: View {
         .accessibilityLabel("Fill Mask")
         .optionTooltip(
             "Fill Mask",
-            detail: availability.tooltip(whenEnabled: "Fills the whole frame with this layer so you can brush it out. ⌘Z restores it.")
+            detail: availability.tooltip(whenEnabled: "Fills the whole frame with this layer and selects Erase so you can brush it out. ⌘Z restores it.")
         )
     }
 
@@ -424,7 +443,59 @@ struct StyleBrushToolBlock: View {
         .fixedSize()
     }
 
+    // MARK: - Video Brush Tracking
+
+    /// Compact video-only tracking row for manual brush masks, reusing the Smart Mask tracking
+    /// grammar: strokes are `Fixed in Frame` until `Track Brush` makes them follow motion.
+    private var trackBrushRow: some View {
+        HStack(spacing: 6) {
+            if layer.brushTrack == nil {
+                Label("Fixed in Frame", systemImage: "pin")
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button {
+                    workspace.trackBrushLayer(layer.id, scope: .segment)
+                } label: {
+                    Text("Track Brush")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .lineLimit(1)
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: true))
+                .accessibilityLabel("Track brush strokes across video")
+                .optionTooltip("Track Brush", detail: "Follows the painted area as it moves, until the next cut.")
+            } else {
+                Label("Following Motion", systemImage: "scope")
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button {
+                    workspace.clearBrushTrack(for: layer.id)
+                } label: {
+                    Text("Clear Track")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .lineLimit(1)
+                }
+                .buttonStyle(LuttyButtonStyle())
+                .accessibilityLabel("Clear brush track")
+                .optionTooltip("Clear Track", detail: "Returns these strokes to fixed positions in the frame. ⌘Z restores the track.")
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
     // MARK: - Helpers
+
+    /// Live brush-size keys: style-brush resizing shares the Retouch size chords (`[` / `]` by default).
+    private var smallerBrushKey: String {
+        settings.shortcuts.bindings(for: .smallerRetouchBrush).first?.display ?? "["
+    }
+
+    private var largerBrushKey: String {
+        settings.shortcuts.bindings(for: .largerRetouchBrush).first?.display ?? "]"
+    }
 
     private var stickyModeNote: String {
         if brush.erases {
@@ -433,16 +504,19 @@ struct StyleBrushToolBlock: View {
         return "Scribble over an object to snap the mask to its edges. Esc cancels."
     }
 
-    private var polarityNote: String {
-        // Smart-mask brush strokes composite after `refinement.invert`, so only `.inverseBrush`
-        // inverts painting/erasing polarity (StyleLayers.swift:174-247, StyleBrushCanvas.swift:135).
-        let hidesLayer = brush.erases != (layer.mask == .inverseBrush)
-        switch (brush.erases, hidesLayer) {
-        case (false, false): return "Painting reveals this layer."
-        case (false, true): return "Painting hides this layer."
-        case (true, true): return "Erasing hides this layer."
-        case (true, false): return "Erasing reveals this layer."
+    /// Painting footer naming the live Toggle Brush chord instead of a hardcoded key.
+    private var paintingExitNote: String {
+        if let key = settings.shortcuts.bindings(for: .toggleBrush).first?.display {
+            return "\(polarityNote) Done, \(key) or Esc stops painting."
         }
+        return "\(polarityNote) Done or Esc stops painting."
+    }
+
+    private var polarityNote: String {
+        // Universal polarity on every mask type: Paint (`erases == false`) always reveals the layer
+        // and Erase (`erases == true`) always hides it; `.inverseBrush` inversion is resolved inside
+        // the canvas/core stroke mapping, never by negating these verbs in the inspector.
+        brush.erases ? "Erasing hides this layer." : "Painting reveals this layer."
     }
 
     private func update(_ id: UUID, transform: (inout StyleLayerDecision) -> Void) {
@@ -451,7 +525,7 @@ struct StyleBrushToolBlock: View {
     }
 }
 
-/// Top-level Mask section for the selected style layer (`id: "styles.mask"`), expanding once when brush mode opens (`IDEAS #1`).
+/// Top-level Mask section for the selected style layer (`id: "styles.mask"`), always freely collapsible (`IDEAS.md:7`).
 struct StyleMaskSection: View {
     let layer: StyleLayerDecision
     @Binding var layers: [StyleLayerDecision]
@@ -473,8 +547,10 @@ struct StyleMaskSection: View {
     }
 
     var body: some View {
+        // Never lock or force this disclosure from brush state (`IDEAS.md:7`): it stays freely
+        // collapsible while painting so Adjustments can stay co-visible.
         LuttyDisclosure("Mask", id: "styles.mask", systemImage: "circle.dashed",
-                        detail: sectionDetail, revealed: brush.enabled) {
+                        detail: sectionDetail) {
             StyleLayerMaskRow(
                 layer: layer,
                 context: smartMasks,
@@ -542,7 +618,6 @@ struct StyleMaskSection: View {
             return nil
         case .brush, .inverseBrush:
             var parts = ["Brush"]
-            if brush.enabled { parts.append(brush.stickyObject ? "sticky object" : "painting") }
             if layer.mask == .inverseBrush && layer.strokes.isEmpty {
                 parts.append("filled")
             } else if layer.strokes.isEmpty {
@@ -552,6 +627,7 @@ struct StyleMaskSection: View {
                 let count = layer.strokes.count
                 parts.append(count == 1 ? "1 stroke" : "\(count) strokes")
             }
+            if brush.enabled { parts.append(brush.stickyObject ? "sticky object" : "painting") }
             return parts.joined(separator: " · ")
         case .smart:
             guard let config = layer.smartMask else { return "Smart Mask" }

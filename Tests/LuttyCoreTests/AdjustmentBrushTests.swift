@@ -306,11 +306,23 @@ struct AdjustmentBrushTests {
         #expect(!StyleStackEditing.summary(neutralLayer).contains("No style"))
 
         let previewID = UUID()
-        let auditioned = StyleStackEditing.audition(
+        // While actively brushing an adjustment layer, hovering a style tile is a no-op so it never
+        // contradicts the brush guard or wipes the adjustment layer.
+        let auditionedWhileBrushing = StyleStackEditing.audition(
             key: StockLook.warm.rawValue,
             name: "Warm",
             previewID: previewID,
             brushTarget: brushLayer.id,
+            in: [brushLayer]
+        )
+        #expect(auditionedWhileBrushing == [brushLayer])
+
+        // When not actively brushing (`brushTarget: nil`), auditioning still preserves the adjustment layer.
+        let auditioned = StyleStackEditing.audition(
+            key: StockLook.warm.rawValue,
+            name: "Warm",
+            previewID: previewID,
+            brushTarget: nil,
             in: [brushLayer]
         )
         #expect(auditioned.count == 2)
@@ -488,16 +500,17 @@ struct AdjustmentBrushTests {
         #expect(decoded.version == 6)
         let applied = try decoded.applying(to: Grade(), groups: [.styles, .picture], availableStyles: [:])
         #expect(applied.picture == v6Grade.picture)
-        #expect(applied.styleLayers == v6Grade.styleLayers)
+        var expectedSavedLayers = v6Grade.styleLayers
+        expectedSavedLayers[0].strokes = []
+        #expect(applied.styleLayers == expectedSavedLayers)
 
-        // Copy-edits preserves adjustments while resetting brush mask to .whole and clearing strokes.
+        // Copy-edits omits static brush layers instead of promoting local adjustments to .whole,
+        // while still preserving v6 tonal RGB picture adjustments.
         let copy = try PortableEditRecipe(copyingEditsFrom: v6Grade, groups: [.styles, .picture])
         #expect(copy.version == 6)
         let pasted = try copy.applying(to: Grade(), groups: [.styles, .picture], availableStyles: [:])
-        #expect(pasted.styleLayers.count == 1)
-        #expect(pasted.styleLayers[0].mask == .whole)
-        #expect(pasted.styleLayers[0].strokes.isEmpty)
-        #expect(pasted.styleLayers[0].adjustments == layerAdj)
+        #expect(pasted.styleLayers.isEmpty)
+        #expect(pasted.picture == v6Grade.picture)
 
         // Downgrading v6 envelope without v6 features drops back to v1.
         var downgradedObj = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(plainRecipe)) as? [String: Any])

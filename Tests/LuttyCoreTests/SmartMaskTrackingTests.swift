@@ -109,6 +109,57 @@ private final class MockSAM2Backend: SAM2InferenceBackend, @unchecked Sendable {
     }
 }
 
+/// Encode-slow backend proving cancelled hover waiters still retain finished embeddings.
+private final class SlowMockSAM2Backend: SAM2InferenceBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _encodeCount = 0
+
+    var modelID: String { "mock.slow-sam2" }
+    var encodeCount: Int { lock.withLock { _encodeCount } }
+
+    func currentModelVersion() async -> String { "mock-slow-v1" }
+
+    func encodeImage(_ image: CGImage) async throws -> SAM2EncodedImage {
+        lock.withLock { _encodeCount += 1 }
+        try await Task.sleep(for: .milliseconds(160))
+        return SAM2EncodedImage(
+            imageWidth: image.width, imageHeight: image.height,
+            modelVersion: "mock-slow-v1", customTag: "slow-enc"
+        )
+    }
+
+    func decodeMask(
+        encoding: SAM2EncodedImage,
+        tokens: [SAM2PromptToken],
+        targetWidth: Int,
+        targetHeight: Int
+    ) async throws -> SmartMatteResult {
+        let pixels = [UInt8](repeating: 200, count: targetWidth * targetHeight)
+        guard let image = SmartMatteResult.makeGray8Image(
+            pixels: pixels, width: targetWidth, height: targetHeight
+        ) else {
+            throw LuttyError.message("Slow mock could not build matte.")
+        }
+        return SmartMatteResult(image: image, instanceCount: 1, coverage: 0.78, isEmpty: false)
+    }
+}
+
+private func makeFlowField(
+    width: Int,
+    height: Int,
+    vectorAt: (Int, Int) -> (Float, Float)
+) -> MaskOpticalFlow.FlowField {
+    var vectors = [Float](repeating: 0, count: width * height * 2)
+    for y in 0..<height {
+        for x in 0..<width {
+            let (dx, dy) = vectorAt(x, y)
+            vectors[(y * width + x) * 2] = dx
+            vectors[(y * width + x) * 2 + 1] = dy
+        }
+    }
+    return MaskOpticalFlow.FlowField(width: width, height: height, vectors: vectors)
+}
+
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct SmartMaskTrackingTests {
     // MARK: 1. .lmask LZ4 round-trip & AnalysisArtifactStore lease persistence
@@ -820,6 +871,378 @@ struct SmartMaskTrackingTests {
         let bgAlpha = Double(pixels[Int(0.75 * Double(h)) * w + Int(0.20 * Double(w))]) / 255.0
         #expect(centerAlpha >= 0.85, "Expected clicked object center alpha >= 0.85, got \(centerAlpha)")
         #expect(bgAlpha <= 0.15, "Expected background alpha <= 0.15, got \(bgAlpha)")
+    }
+
+    // MARK: 11. Workstream A hardening (Plan 15)
+
+    @Test func clickSamplingFindsSmallCircleAndTinyObjects() throws {
+        let w = 64
+        let h = 36
+        // Small filled circle (r = 3) — the old 18 px grid at analysis res missed these.
+        var circle = [UInt8](repeating: 0, count: w * h)
+        for y in 0..<h {
+            for x in 0..<w {
+                let dx = x - 44
+                let dy = y - 10
+                if dx * dx + dy * dy <= 9 { circle[y * w + x] = 255 }
+            }
+        }
+        let sampled = try #require(MaskOpticalFlow.samplePrompts(from: circle, width: w, height: h))
+        let positives = sampled.prompts.filter {
+            if case .point(_, _, true) = $0.kind { return true }
+            return false
+        }
+        #expect(!positives.isEmpty)
+        for prompt in positives {
+            guard case let .point(nx, ny, _) = prompt.kind else { continue }
+            let px = min(w - 1, max(0, Int(nx * Double(w))))
+            let py = min(h - 1, max(0, Int(ny * Double(h))))
+            #expect(circle[py * w + px] >= 180, "Positive prompt must sit on foreground")
+        }
+        #expect(abs(sampled.box.minX - 41.0 / 64.0) < 0.03)
+        #expect(abs(sampled.box.minY - 7.0 / 36.0) < 0.06)
+
+        // 2×2 object still yields prompts (single/tiny spans are valid).
+        var tiny = [UInt8](repeating: 0, count: w * h)
+        tiny[20 * w + 10] = 255
+        tiny[20 * w + 11] = 255
+        tiny[21 * w + 10] = 255
+        tiny[21 * w + 11] = 255
+        #expect(MaskOpticalFlow.samplePrompts(from: tiny, width: w, height: h) != nil)
+        // Moving-circle warp: interior points follow foreground flow, box is not pinned.
+        #expect(MaskOpticalFlow.foregroundArea(circle) > 20)
+    }
+
+    @Test func clickWarpUsesForegroundMotionAndNegativeOnlyGuard() throws {
+        let w = 64
+        let h = 36
+        let forward = makeFlowField(width: w, height: h) { x, y in
+            (x >= 10 && x < 30 && y >= 8 && y < 22) ? (6, 3) : (0, 0)
+        }
+        let backward = makeFlowField(width: w, height: h) { x, y in
+            (x >= 16 && x < 36 && y >= 11 && y < 25) ? (-6, -3) : (0, 0)
+        }
+        func normPoint(_ px: Int, _ py: Int, positive: Bool) -> SmartMaskPrompt {
+            SmartMaskPrompt(kind: .point(
+                x: (Double(px) + 0.5) / Double(w),
+                y: (Double(py) + 0.5) / Double(h),
+                positive: positive
+            ))
+        }
+        let prompts: [SmartMaskPrompt] = [
+            normPoint(15, 12, positive: true),
+            normPoint(24, 18, positive: true),
+            normPoint(2, 2, positive: false),
+            SmartMaskPrompt(kind: .box(x: 10.0 / 64.0, y: 8.0 / 36.0, width: 20.0 / 64.0, height: 14.0 / 36.0)),
+        ]
+        let warped = MaskOpticalFlow.warpPrompts(prompts, forward: forward, backward: backward, width: w, height: h)
+        #expect(warped.survivalFraction == 1.0)
+        let warpedPositives = warped.prompts.compactMap { prompt -> (Double, Double)? in
+            guard case let .point(x, y, true) = prompt.kind else { return nil }
+            return (x, y)
+        }
+        #expect(warpedPositives.count == 2)
+        // Stale negatives are dropped (regenerated by the caller), never background-warped.
+        #expect(!warped.prompts.contains {
+            if case .point(_, _, false) = $0.kind { return true }
+            return false
+        })
+        let warpedBox = warped.prompts.compactMap { prompt -> CGRect? in
+            guard case let .box(x, y, bw, bh) = prompt.kind else { return nil }
+            return CGRect(x: x, y: y, width: bw, height: bh)
+        }.first
+        let box = try #require(warpedBox)
+        #expect(abs(box.minX * Double(w) - 16.0) < 1.5, "Box must follow foreground (+6), got \(box.minX * Double(w))")
+        #expect(abs(box.minY * Double(h) - 11.0) < 1.5)
+
+        // Regenerated negatives land on background outside the predicted mask.
+        var predicted = [UInt8](repeating: 0, count: w * h)
+        for y in 11..<25 {
+            for x in 16..<36 { predicted[y * w + x] = 255 }
+        }
+        let negatives = MaskOpticalFlow.negativePrompts(outside: predicted, width: w, height: h, box: box)
+        #expect(!negatives.isEmpty)
+        for prompt in negatives {
+            guard case let .point(nx, ny, false) = prompt.kind else {
+                Issue.record("Expected negative point prompt")
+                continue
+            }
+            let px = min(w - 1, max(0, Int(nx * Double(w))))
+            let py = min(h - 1, max(0, Int(ny * Double(h))))
+            #expect(predicted[py * w + px] <= 30)
+        }
+
+        // Negative-only guard: SAM must never run without a positive point or box.
+        #expect(!SmartMaskTracker.hasUsableClickPrompt([normPoint(2, 2, positive: false)]))
+        #expect(!SmartMaskTracker.hasUsableClickPrompt([]))
+        #expect(SmartMaskTracker.hasUsableClickPrompt([normPoint(15, 12, positive: true)]))
+        #expect(SmartMaskTracker.hasUsableClickPrompt([
+            SmartMaskPrompt(kind: .box(x: 0.2, y: 0.2, width: 0.3, height: 0.3))
+        ]))
+    }
+
+    @Test func clickPromptPartitioningByKeyframeTime() throws {
+        let early = SmartMaskPrompt(kind: .point(x: 0.2, y: 0.5, positive: true), sourceTime: 0.0)
+        let late = SmartMaskPrompt(kind: .point(x: 0.8, y: 0.5, positive: true), sourceTime: 5.0)
+        let untimed = SmartMaskPrompt(kind: .point(x: 0.5, y: 0.9, positive: false))
+        let all = [early, late, untimed]
+        let atLate = SmartMaskResolver.partitionedPrompts(all, forFrameTime: 5.02)
+        #expect(atLate.contains(late))
+        #expect(atLate.contains(untimed))
+        #expect(!atLate.contains(early))
+        // No timestamps anywhere → unchanged (stills / legacy configs).
+        #expect(SmartMaskResolver.partitionedPrompts([untimed], forFrameTime: 3.0) == [untimed])
+        #expect(SmartMaskResolver.keyframePrompts(all, atFrameTime: 2.5, tolerance: 0.1) == nil)
+        #expect(SmartMaskResolver.keyframePrompts(all, atFrameTime: 5.0, tolerance: 0.1) != nil)
+    }
+
+    @Test func lmaskContentTagSurvivesMergeIndexShift() throws {
+        let dir = try makeTempDir("lutty-lmask-tag")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let w = 8
+        let h = 6
+        func frame(_ value: CMTimeValue, fill: UInt8) -> MaskTrackFrameInput {
+            MaskTrackFrameInput(
+                pts: CMTime(value: value, timescale: 10),
+                pixels: [UInt8](repeating: fill, count: w * h)
+            )
+        }
+        let urlA = dir.appending(path: "a.lmask")
+        try MaskTrackStore.writePack(
+            to: urlA, width: w, height: h,
+            frames: [frame(50, fill: 200), frame(51, fill: 200)],
+            cuts: [], coverage: [MaskTrackRange(start: 5.0, end: 5.1)]
+        )
+        let handleA = try MaskTrackStore.open(fileURL: urlA, key: "merge-key")
+        let taggedA = try #require(handleA.frameWithTag(atSourceTime: CMTime(value: 50, timescale: 10)))
+
+        // Merged pack prepends an earlier segment: index 0 changes identity entirely.
+        let urlB = dir.appending(path: "b.lmask")
+        try MaskTrackStore.writePack(
+            to: urlB, width: w, height: h,
+            frames: [frame(0, fill: 40), frame(1, fill: 40), frame(50, fill: 90), frame(51, fill: 90)],
+            cuts: [], coverage: [MaskTrackRange(start: 0.0, end: 5.1)]
+        )
+        let handleB = try MaskTrackStore.open(fileURL: urlB, key: "merge-key")
+        let taggedB = try #require(handleB.frameWithTag(atSourceTime: CMTime(value: 50, timescale: 10)))
+        #expect(taggedA.cacheTag != taggedB.cacheTag, "Re-track/merge must invalidate downstream cache tags")
+        #expect(taggedB.cacheTag.contains("@"))
+        #expect(taggedB.cacheTag.hasSuffix("#50/10"), "Tag carries rational PTS, got \(taggedB.cacheTag)")
+        #expect(handleA.contentDigest != handleB.contentDigest)
+        let decodedB = try #require(handleB.decodePixels(at: 2))
+        #expect(decodedB.allSatisfy { $0 == 90 })
+    }
+
+    @Test func logitUpsamplingEmptinessAndFlatScores() throws {
+        // Realistic background logits leave exactly zero alpha and report empty.
+        let empty = try CoreMLSAM2Backend.upsampleLogitsToGray8(
+            [Float](repeating: -5.0, count: 16 * 16),
+            srcWidth: 16, srcHeight: 16, targetWidth: 64, targetHeight: 36
+        )
+        #expect(empty.allSatisfy { $0 == 0 })
+        #expect(SmartMatteResult.measure(gray8: empty).isEmpty)
+        #expect(SmartMatteResult.measure(gray8: [UInt8](repeating: 12, count: 64)).isEmpty)
+
+        // Diagonal/vertical logit edge upsamples smoothly (monotonic, with intermediates).
+        var edgeLogits = [Float](repeating: 0, count: 4 * 2)
+        for y in 0..<2 {
+            edgeLogits[y * 4 + 0] = -8
+            edgeLogits[y * 4 + 1] = -2
+            edgeLogits[y * 4 + 2] = 2
+            edgeLogits[y * 4 + 3] = 8
+        }
+        let edge = try CoreMLSAM2Backend.upsampleLogitsToGray8(
+            edgeLogits, srcWidth: 4, srcHeight: 2, targetWidth: 64, targetHeight: 36
+        )
+        let midRow = Array(edge[(18 * 64)..<(19 * 64)])
+        #expect(midRow.first == 0)
+        #expect(midRow.last == 255)
+        #expect(midRow.contains(where: { $0 > 0 && $0 < 255 }))
+        for i in 1..<midRow.count {
+            #expect(midRow[i] >= midRow[i - 1], "Bilinear logit ramp must stay monotonic (no Lanczos ringing)")
+        }
+
+        // Flat `[3]` scores tensor must not trap; candidate 1 (score 0.9) wins.
+        let side = 16
+        let masks = try MLMultiArray(shape: [1, 3, NSNumber(value: side), NSNumber(value: side)], dataType: .float32)
+        let flatScores = try MLMultiArray(shape: [3], dataType: .float32)
+        flatScores[[0]] = NSNumber(value: Float(0.1))
+        flatScores[[1]] = NSNumber(value: Float(0.9))
+        flatScores[[2]] = NSNumber(value: Float(0.2))
+        let ptr = masks.dataPointer.assumingMemoryBound(to: Float.self)
+        let stride0 = masks.strides[1].intValue
+        let strideY = masks.strides[2].intValue
+        for c in 0..<3 {
+            for y in 0..<side {
+                for x in 0..<side {
+                    ptr[c * stride0 + y * strideY + x] = (c == 1 && x < side / 2) ? 8.0 : -8.0
+                }
+            }
+        }
+        let decoded = try CoreMLSAM2Backend.decodeLowResResult(
+            lowResMasks: masks, scores: flatScores, targetWidth: 64, targetHeight: 36
+        )
+        #expect(!decoded.isEmpty)
+        let pixels = try #require(SmartMatteRefinement.extractGray8(from: decoded.image))
+        #expect(pixels[18 * 64 + 8] > 200)
+        #expect(pixels[18 * 64 + 56] == 0)
+    }
+
+    @Test func sameLuminanceCutAndSingleFrameFlash() throws {
+        let red = try makeSyntheticRGBImage(width: 64, height: 36) { _, _ in (255, 0, 0) }
+        let blue = try makeSyntheticRGBImage(width: 64, height: 36) { _, _ in (0, 0, 255) }
+        let sigRed = try #require(MaskCutDetector.signature(for: red))
+        let sigBlue = try #require(MaskCutDetector.signature(for: blue))
+        let diff = MaskCutDetector.difference(sigRed, sigBlue)
+        #expect(diff.lumaJump < 0.25, "Red→blue luma jump should be small, got \(diff.lumaJump)")
+        #expect(MaskCutDetector.isCut(sigRed, sigBlue), "Same-luminance color cut must still fire")
+
+        let dark = try makeSyntheticRGBImage(width: 64, height: 36) { _, _ in (20, 30, 40) }
+        let flash = try makeSyntheticRGBImage(width: 64, height: 36) { _, _ in (250, 250, 250) }
+        let warm = try makeSyntheticRGBImage(width: 64, height: 36) { _, _ in (240, 210, 150) }
+        let sigDark = try #require(MaskCutDetector.signature(for: dark))
+        let sigFlash = try #require(MaskCutDetector.signature(for: flash))
+        let sigWarm = try #require(MaskCutDetector.signature(for: warm))
+        #expect(MaskCutDetector.isCut(sigDark, sigFlash))
+        #expect(MaskCutDetector.isSingleFrameFlash(before: sigDark, spike: sigFlash, after: sigDark))
+        #expect(!MaskCutDetector.isConfirmedCut(before: sigDark, spike: sigFlash, after: sigDark))
+        #expect(!MaskCutDetector.isSingleFrameFlash(before: sigDark, spike: sigWarm, after: sigWarm))
+        #expect(MaskCutDetector.isConfirmedCut(before: sigDark, spike: sigWarm, after: sigWarm))
+    }
+
+    @Test func personInstanceSwapAssociatesByWarpedIoU() throws {
+        let w = 64
+        let h = 36
+        func boxMask(xRange: Range<Int>, yRange: Range<Int>) -> [UInt8] {
+            var px = [UInt8](repeating: 0, count: w * h)
+            for y in yRange {
+                for x in xRange { px[y * w + x] = 255 }
+            }
+            return px
+        }
+        // Previous (warped) person sits left; Vision swapped indices this frame:
+        // index 1 is now the right-hand person, index 2 is our left-hand person.
+        let warpedPrev = boxMask(xRange: 4..<24, yRange: 6..<30)
+        let candidates = [
+            PersonInstanceMask(index: 1, pixels: boxMask(xRange: 40..<60, yRange: 6..<30), width: w, height: h),
+            PersonInstanceMask(index: 2, pixels: boxMask(xRange: 6..<26, yRange: 6..<30), width: w, height: h),
+        ]
+        #expect(VisionMatteProvider.bestMatchingPersonInstance(
+            previousWarped: warpedPrev, candidates: candidates
+        ) == 2)
+        let ranked = VisionMatteProvider.rankedPersonInstances(
+            previousWarped: warpedPrev, candidates: candidates
+        )
+        #expect(ranked.first?.index == 2)
+        // No overlap at all → no forced match.
+        let disjoint = [PersonInstanceMask(index: 3, pixels: boxMask(xRange: 44..<60, yRange: 6..<30), width: w, height: h)]
+        #expect(VisionMatteProvider.bestMatchingPersonInstance(
+            previousWarped: warpedPrev, candidates: disjoint
+        ) == nil)
+    }
+
+    @Test func vfrLocalToleranceAndBackwardChunkNarrowing() throws {
+        let dir = try makeTempDir("lutty-vfr-tolerance")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let w = 8
+        let h = 6
+        var frames: [MaskTrackFrameInput] = []
+        // 32 dense frames @ 60 fps (10/600 apart), then sparse @ 15 fps (40/600 apart).
+        var value: CMTimeValue = 0
+        for i in 0..<32 {
+            frames.append(MaskTrackFrameInput(
+                pts: CMTime(value: value, timescale: 600),
+                pixels: [UInt8](repeating: UInt8(100 + i), count: w * h)
+            ))
+            value += 10
+        }
+        var sparsePTS: [CMTimeValue] = []
+        for _ in 0..<8 {
+            value += 40
+            sparsePTS.append(value)
+            frames.append(MaskTrackFrameInput(
+                pts: CMTime(value: value, timescale: 600),
+                pixels: [UInt8](repeating: 220, count: w * h)
+            ))
+        }
+        let lastSeconds = Double(value) / 600.0
+        let url = dir.appending(path: "vfr.lmask")
+        try MaskTrackStore.writePack(
+            to: url, width: w, height: h, frames: frames,
+            cuts: [], coverage: [MaskTrackRange(start: 0, end: lastSeconds)]
+        )
+        let handle = try MaskTrackStore.open(fileURL: url, key: "vfr")
+        // 40 ms past a sparse frame: inside local (1.5 × 66 ms) tolerance, outside the
+        // dense-prefix global tolerance (1.5 × 16.7 ms ≈ 25 ms).
+        let sparseSeconds = Double(sparsePTS[2]) / 600.0
+        #expect(handle.frameWithTag(
+            atSourceTime: CMTime(seconds: sparseSeconds + 0.04, preferredTimescale: 600_000)
+        ) != nil)
+
+        // Chunk narrowing always makes progress and lands contiguous with the window top.
+        #expect(SmartMaskTracker.backwardChunkNeedsNarrowing(
+            decodedCount: 64, maxFrames: 64, lastDecodedPTS: 1.0, chunkEnd: 2.0
+        ))
+        #expect(!SmartMaskTracker.backwardChunkNeedsNarrowing(
+            decodedCount: 10, maxFrames: 64, lastDecodedPTS: 2.0, chunkEnd: 2.0
+        ))
+        var start = 0.0
+        let dt = 1.0 / 120.0
+        for _ in 0..<12 {
+            let lastPTS = start + 63 * dt
+            guard SmartMaskTracker.backwardChunkNeedsNarrowing(
+                decodedCount: 64, maxFrames: 64, lastDecodedPTS: lastPTS, chunkEnd: 2.0
+            ) else { break }
+            let narrowed = SmartMaskTracker.narrowedChunkStart(
+                chunkStart: start, chunkEnd: 2.0, lastDecodedPTS: lastPTS
+            )
+            #expect(narrowed > start)
+            #expect(narrowed <= lastPTS + 1e-9)
+            start = narrowed
+        }
+        #expect(start + 64 * dt >= 2.0 - 0.01, "Narrowed window must reach the top contiguously")
+    }
+
+    @Test func hoverCancellationRetainsEmbeddingAndNegativePreview() async throws {
+        let slow = SlowMockSAM2Backend()
+        let provider = SAM2MatteProvider(backend: slow)
+        let image = try makeSyntheticRGBImage(width: 64, height: 36) { _, _ in (120, 120, 120) }
+        let prompt = SmartMaskPrompt(kind: .point(x: 0.5, y: 0.5, positive: true))
+
+        #expect(await provider.cachedEncoding(forKey: "slow-frame") == nil)
+        let task = Task {
+            try await provider.matte(prompts: [prompt], image: image, imageCacheKey: "slow-frame")
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        task.cancel()
+        let outcome = await task.result
+        if case .success = outcome {
+            Issue.record("Cancelled hover waiter should surface cancellation")
+        }
+        // The finished encode is retained even though its only waiter cancelled.
+        var retained = false
+        for _ in 0..<30 {
+            if await provider.cachedEncoding(forKey: "slow-frame") != nil {
+                retained = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(retained, "Cancelled encode must still populate the embedding LRU")
+        _ = try await provider.matte(prompts: [prompt], image: image, imageCacheKey: "slow-frame")
+        #expect(slow.encodeCount == 1, "Second hover must reuse the retained embedding")
+
+        // Exclude (⌥) hover previews encode label 0.0.
+        let backend = MockSAM2Backend()
+        let fastProvider = SAM2MatteProvider(backend: backend)
+        _ = try await fastProvider.previewMatte(
+            hoverPoint: CGPoint(x: 0.25, y: 0.75),
+            existingPrompts: [],
+            positive: false,
+            image: image,
+            imageCacheKey: "neg-frame"
+        )
+        #expect(backend.lastTokens.contains(where: { $0.label == 0.0 }))
     }
 }
 

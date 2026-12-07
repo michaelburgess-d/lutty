@@ -231,6 +231,26 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         return groups
     }
 
+    /// Style layers safe to carry onto other media (Plan 15 C2): smart-mask configs go through
+    /// `SmartMaskEditing.portable` (no instance picks, analysis `sourceTime`, tracked or excluded
+    /// segment IDs, or per-prompt timestamps), every brush stroke and brush motion track is dropped
+    /// because both paint one clip's exact pixels, and — for copied edits — static `.brush` and
+    /// `.inverseBrush` layers are omitted entirely rather than silently promoted to `.whole`
+    /// full-frame grades. Saved recipes keep brush layers as empty shells to repaint per file.
+    public static func sanitizedStyleLayers(
+        _ layers: [StyleLayerDecision],
+        copyingEdits: Bool
+    ) -> [StyleLayerDecision] {
+        layers.compactMap { layer in
+            if copyingEdits && layer.mask.usesBrush { return nil }
+            var portableLayer = SmartMaskEditing.portable(layer)
+            portableLayer.strokes = []
+            portableLayer.brushTrack = nil
+            portableLayer.smartMask?.excludedSegments = []
+            return portableLayer
+        }
+    }
+
     public init(name: String, grade: Grade, groups: Set<RecipeGroup>, autoFrame: Bool = false) throws {
         try self.init(name: name, grade: grade, groups: groups, autoFrame: autoFrame, copyingEdits: false)
     }
@@ -337,20 +357,12 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             titles[fingerprint] = title
             return fingerprint
         }
-        var layers = grade.styleLayers
+        for layer in grade.styleLayers {
+            try SmartMaskEditing.validate(layer)
+            try layer.validateAdjustmentLayer()
+        }
+        var layers = Self.sanitizedStyleLayers(grade.styleLayers, copyingEdits: copyingEdits)
         for index in layers.indices {
-            try SmartMaskEditing.validate(layers[index])
-            try layers[index].validateAdjustmentLayer()
-            if layers[index].mask == .smart {
-                layers[index] = SmartMaskEditing.portable(layers[index])
-                if copyingEdits {
-                    layers[index].strokes = []
-                }
-            } else if copyingEdits {
-                layers[index].mask = .whole
-                layers[index].strokes = []
-                layers[index].smartMask = nil
-            }
             if let key = layers[index].styleKey { layers[index].styleKey = try portable(key) }
         }
         if let key = slot?.styleKey { slot?.styleKey = try portable(key) }
@@ -425,12 +437,15 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
                 try SmartMaskEditing.validate(layer)
                 try layer.validateAdjustmentLayer()
             }
+            // Recipes saved by older builds can still carry clip-specific brush strokes and mask
+            // timestamps; sanitize on the way out as well so applying one never stamps them.
+            let portableRecorded = Self.sanitizedStyleLayers(recorded, copyingEdits: copiedEdits == true)
             if let look {
                 guard look.strength.isFinite, (0...1).contains(look.strength) else {
                     throw LuttyError.message("The recipe's style strength is out of range.")
                 }
             }
-            let keys = recorded.compactMap(\.styleKey) + (look.map { [$0.styleKey] } ?? [])
+            let keys = portableRecorded.compactMap(\.styleKey) + (look.map { [$0.styleKey] } ?? [])
             let dependencies = Set(keys.filter { StockLook(rawValue: $0) == nil })
             var paths: [String: String] = [:]
             var differing: Set<String> = []
@@ -463,7 +478,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             }
             func local(_ key: String) -> String { paths[key] ?? key }
             if styleLayers != nil {
-                layers = recorded.map { item in
+                layers = portableRecorded.map { item in
                     var layer = item
                     if let key = layer.styleKey { layer.styleKey = local(key) }
                     return layer

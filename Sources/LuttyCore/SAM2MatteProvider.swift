@@ -287,7 +287,10 @@ package struct CoreMLSAM2Backend: SAM2InferenceBackend {
     }
 
     /// Selects the highest-IoU candidate among the 3 `low_res_masks` logits (`[1, 3, 256, 256]`),
-    /// applies sigmoid -> `[0, 255]`, and resizes cleanly to `(targetWidth, targetHeight)`.
+    /// bilinearly upsamples the continuous `Float32` logits to `(targetWidth, targetHeight)`
+    /// *before* mapping to alpha (so the `logit == 0` contour stays smooth and sub-pixel),
+    /// then applies sigmoid with a soft deadzone (`logit <= -3.5 → 0`, `>= +3.5 → 255`)
+    /// so typical SAM background logits (`-3…-6`) leave exactly zero bleed.
     package static func decodeLowResResult(
         lowResMasks: MLMultiArray,
         scores: MLMultiArray,
@@ -300,7 +303,13 @@ package struct CoreMLSAM2Backend: SAM2InferenceBackend {
         var bestCandidate = 0
         var bestScore = -Float.infinity
         for idx in 0..<candidateCount {
-            let score = scores[[0, NSNumber(value: idx)]].floatValue
+            // `scores` is `[1, 3]` from the Apple export but tolerate a flat `[3]` tensor:
+            // indexing a 1-D array with two subscripts traps.
+            let score: Float = if scores.shape.count == 1 {
+                scores[[NSNumber(value: idx)]].floatValue
+            } else {
+                scores[[0, NSNumber(value: idx)]].floatValue
+            }
             if score.isFinite && score > bestScore {
                 bestScore = score
                 bestCandidate = idx
@@ -313,7 +322,7 @@ package struct CoreMLSAM2Backend: SAM2InferenceBackend {
         let strideY = lowResMasks.strides.count >= 4 ? lowResMasks.strides[2].intValue : maskWidth
         let strideX = lowResMasks.strides.count >= 4 ? lowResMasks.strides[3].intValue : 1
 
-        var lowResGray = [UInt8](repeating: 0, count: maskWidth * maskHeight)
+        var lowResLogits = [Float](repeating: 0, count: maskWidth * maskHeight)
         if lowResMasks.dataType == .float16 {
             let ptr = lowResMasks.dataPointer.assumingMemoryBound(to: Float16.self)
             let base = bestCandidate * stride0
@@ -322,7 +331,7 @@ package struct CoreMLSAM2Backend: SAM2InferenceBackend {
                 let dstRow = y * maskWidth
                 for x in 0..<maskWidth {
                     let logit = Float(ptr[rowBase + x * strideX])
-                    lowResGray[dstRow + x] = Self.sigmoidByte(logit)
+                    lowResLogits[dstRow + x] = logit.isFinite ? logit : 0
                 }
             }
         } else if lowResMasks.dataType == .float32 {
@@ -333,7 +342,7 @@ package struct CoreMLSAM2Backend: SAM2InferenceBackend {
                 let dstRow = y * maskWidth
                 for x in 0..<maskWidth {
                     let logit = ptr[rowBase + x * strideX]
-                    lowResGray[dstRow + x] = Self.sigmoidByte(logit)
+                    lowResLogits[dstRow + x] = logit.isFinite ? logit : 0
                 }
             }
         } else {
@@ -343,13 +352,13 @@ package struct CoreMLSAM2Backend: SAM2InferenceBackend {
                 let dstRow = y * maskWidth
                 for x in 0..<maskWidth {
                     let logit = lowResMasks[[0, bestNum, yNum, NSNumber(value: x)]].floatValue
-                    lowResGray[dstRow + x] = Self.sigmoidByte(logit)
+                    lowResLogits[dstRow + x] = logit.isFinite ? logit : 0
                 }
             }
         }
 
-        let scaled = try VisionMatteProvider.scaleGray8(
-            lowResGray,
+        let scaled = try Self.upsampleLogitsToGray8(
+            lowResLogits,
             srcWidth: maskWidth,
             srcHeight: maskHeight,
             targetWidth: targetWidth,
@@ -366,6 +375,66 @@ package struct CoreMLSAM2Backend: SAM2InferenceBackend {
             isEmpty: stats.isEmpty,
             origin: .model
         )
+    }
+
+    /// Bilinearly upsamples `Float32` logits to target resolution (`vImageScale_PlanarF`,
+    /// `kvImageNoFlags` — non-ringing, unlike Lanczos), then maps each upsampled logit to
+    /// `UInt8` alpha via `logitByte`. Exposed for unit tests without Core ML tensors.
+    package static func upsampleLogitsToGray8(
+        _ logits: [Float],
+        srcWidth: Int,
+        srcHeight: Int,
+        targetWidth: Int,
+        targetHeight: Int
+    ) throws -> [UInt8] {
+        guard srcWidth > 0, srcHeight > 0, targetWidth > 0, targetHeight > 0,
+              logits.count == srcWidth * srcHeight else {
+            throw LuttyError.message("Invalid dimensions for SAM logit upsampling.")
+        }
+        var upsampled: [Float]
+        if srcWidth == targetWidth && srcHeight == targetHeight {
+            upsampled = logits
+        } else {
+            var source = logits
+            var dest = [Float](repeating: 0, count: targetWidth * targetHeight)
+            let bytesPerFloat = MemoryLayout<Float>.size
+            let err = source.withUnsafeMutableBytes { srcBytes in
+                dest.withUnsafeMutableBytes { dstBytes -> vImage_Error in
+                    var srcBuf = vImage_Buffer(
+                        data: srcBytes.baseAddress!,
+                        height: vImagePixelCount(srcHeight),
+                        width: vImagePixelCount(srcWidth),
+                        rowBytes: srcWidth * bytesPerFloat
+                    )
+                    var dstBuf = vImage_Buffer(
+                        data: dstBytes.baseAddress!,
+                        height: vImagePixelCount(targetHeight),
+                        width: vImagePixelCount(targetWidth),
+                        rowBytes: targetWidth * bytesPerFloat
+                    )
+                    return vImageScale_PlanarF(&srcBuf, &dstBuf, nil, vImage_Flags(kvImageNoFlags))
+                }
+            }
+            guard err == kvImageNoError else {
+                throw LuttyError.message("Failed to upsample SAM logits (vImage error \(err)).")
+            }
+            upsampled = dest
+        }
+        var gray = [UInt8](repeating: 0, count: upsampled.count)
+        for i in upsampled.indices {
+            gray[i] = Self.logitByte(upsampled[i])
+        }
+        return gray
+    }
+
+    /// Sigmoid with soft deadzone: confident background/foreground logits saturate to
+    /// exactly `0` / `255` so empty SAM masks report zero bleed (see `SmartMatteResult.measure`).
+    @inline(__always)
+    package static func logitByte(_ logit: Float) -> UInt8 {
+        guard logit.isFinite else { return 0 }
+        if logit <= -3.5 { return 0 }
+        if logit >= 3.5 { return 255 }
+        return Self.sigmoidByte(logit)
     }
 
     @inline(__always)
@@ -398,9 +467,22 @@ package actor SAM2MatteProvider {
     private let backend: any SAM2InferenceBackend
     private var embeddingLRU: [CacheEntry] = []
     private var inFlightEncodes: [String: InFlightEncode] = [:]
+    private var didRegisterMemoryPressure = false
 
     package init(backend: any SAM2InferenceBackend = CoreMLSAM2Backend()) {
         self.backend = backend
+    }
+
+    /// Lazily subscribes `embeddingLRU` (≈32 MiB of FP16 tensors) to memory-pressure purges.
+    /// Registered on first use rather than in `init` so the escaping observer never captures
+    /// a partially-initialised actor.
+    private func ensureMemoryPressureRegistration() {
+        guard !didRegisterMemoryPressure else { return }
+        didRegisterMemoryPressure = true
+        ModelRuntime.addMemoryPressureObserver { [weak self] event in
+            guard event.contains(.warning) || event.contains(.critical) else { return }
+            Task { await self?.clearEmbeddingCache() }
+        }
     }
 
     package nonisolated var modelID: String { backend.modelID }
@@ -415,6 +497,20 @@ package actor SAM2MatteProvider {
 
     package func clearEmbeddingCache() {
         embeddingLRU.removeAll()
+    }
+
+    /// Fast embedding lookup for hover preview: returns the cached `ImageEncoder` output for
+    /// `key` (the base `imageCacheKey` without the `"|WxH"` suffix, or a full key) without
+    /// touching media. Promotes the hit to most-recently-used. `nil` means the caller must
+    /// decode the analysis frame and run `ImageEncoder` (through `AnalysisScheduler`).
+    package func cachedEncoding(forKey key: String) -> SAM2EncodedImage? {
+        ensureMemoryPressureRegistration()
+        let idx = embeddingLRU.firstIndex(where: { $0.key == key })
+            ?? embeddingLRU.firstIndex(where: { $0.key.hasPrefix(key + "|") })
+        guard let idx else { return nil }
+        let entry = embeddingLRU.remove(at: idx)
+        embeddingLRU.append(entry)
+        return entry.encoding
     }
 
     /// Converts validated `SmartMaskPrompt` entries (normalized `[0, 1]^2` top-left origin) into
@@ -473,21 +569,66 @@ package actor SAM2MatteProvider {
         )
     }
 
+    /// Decodes against an already-cached encoding (from `cachedEncoding(forKey:)`) at the
+    /// encoding's own analysis resolution — zero media decode, zero `ImageEncoder` work.
+    package func matte(
+        prompts: [SmartMaskPrompt],
+        encoding: SAM2EncodedImage
+    ) async throws -> SmartMatteResult {
+        try Task.checkCancellation()
+        let tokens = try Self.encodeTokens(from: prompts)
+        return try await backend.decodeMask(
+            encoding: encoding,
+            tokens: tokens,
+            targetWidth: encoding.imageWidth,
+            targetHeight: encoding.imageHeight
+        )
+    }
+
     /// Runs lightweight hover-preview inference at `hoverPoint` (normalized `[0, 1]^2`, top-left origin),
     /// reusing the cached `ImageEncoder` embedding so hover runs only `PromptEncoder` + `MaskDecoder`.
+    /// `positive == false` previews an exclude (`⌥`) point.
     package func previewMatte(
         hoverPoint: CGPoint,
         existingPrompts: [SmartMaskPrompt] = [],
+        positive: Bool = true,
         image: CGImage,
         imageCacheKey: String
     ) async throws -> SmartMatteResult {
         try Task.checkCancellation()
+        let combined = try Self.combinedHoverPrompts(
+            hoverPoint: hoverPoint, existingPrompts: existingPrompts, positive: positive
+        )
+        return try await matte(prompts: combined, image: image, imageCacheKey: imageCacheKey)
+    }
+
+    /// Hover preview against a cached encoding (see `cachedEncoding(forKey:)`).
+    package func previewMatte(
+        hoverPoint: CGPoint,
+        existingPrompts: [SmartMaskPrompt] = [],
+        positive: Bool = true,
+        encoding: SAM2EncodedImage
+    ) async throws -> SmartMatteResult {
+        try Task.checkCancellation()
+        let combined = try Self.combinedHoverPrompts(
+            hoverPoint: hoverPoint, existingPrompts: existingPrompts, positive: positive
+        )
+        return try await matte(prompts: combined, encoding: encoding)
+    }
+
+    private static func combinedHoverPrompts(
+        hoverPoint: CGPoint,
+        existingPrompts: [SmartMaskPrompt],
+        positive: Bool
+    ) throws -> [SmartMaskPrompt] {
         guard hoverPoint.x.isFinite, hoverPoint.y.isFinite,
               (0.0...1.0).contains(hoverPoint.x), (0.0...1.0).contains(hoverPoint.y) else {
             throw LuttyError.message("Hover point coordinates must be within 0...1.")
         }
         var combined = existingPrompts
-        let hoverPrompt = SmartMaskPrompt(kind: .point(x: Double(hoverPoint.x), y: Double(hoverPoint.y), positive: true))
+        let hoverPrompt = SmartMaskPrompt(
+            kind: .point(x: Double(hoverPoint.x), y: Double(hoverPoint.y), positive: positive)
+        )
         let existingTokens = combined.reduce(0) { $0 + $1.tokenCount }
         if existingTokens + hoverPrompt.tokenCount <= SmartMaskPrompt.maximumTokens {
             combined.append(hoverPrompt)
@@ -495,10 +636,11 @@ package actor SAM2MatteProvider {
             // Keep within the 14-token cap by previewing only the hover point if committed prompts already fill the budget.
             combined = [hoverPrompt]
         }
-        return try await matte(prompts: combined, image: image, imageCacheKey: imageCacheKey)
+        return combined
     }
 
     private func cachedOrEncode(image: CGImage, key: String) async throws -> SAM2EncodedImage {
+        ensureMemoryPressureRegistration()
         let fullKey = "\(key)|\(image.width)x\(image.height)"
         if let idx = embeddingLRU.firstIndex(where: { $0.key == fullKey }) {
             let entry = embeddingLRU.remove(at: idx)
@@ -519,13 +661,40 @@ package actor SAM2MatteProvider {
         }
         inFlightEncodes[fullKey] = InFlightEncode(id: entryID, task: task, waiters: 1)
 
+        // Retention observer: Core ML `ImageEncoder` cannot abort mid-ANE execution, so a
+        // cancelled hover waiter must never discard a finished embedding. This detached
+        // completion stores the result into `embeddingLRU` even when every waiter cancelled,
+        // and `releaseEncodeWaiter` deliberately never cancels the encode task itself.
+        Task { [weak self] in
+            do {
+                let encoding = try await task.value
+                await self?.finishEncode(encoding: encoding, fullKey: fullKey, entryID: entryID)
+            } catch {
+                await self?.failEncode(fullKey: fullKey, entryID: entryID)
+            }
+        }
+
         let encoding = try await awaitInFlightEncode(fullKey: fullKey, entryID: entryID, task: task)
+        finishEncode(encoding: encoding, fullKey: fullKey, entryID: entryID)
+        return encoding
+    }
+
+    /// Idempotently stores a completed encoding and clears its in-flight entry.
+    private func finishEncode(encoding: SAM2EncodedImage, fullKey: String, entryID: UUID) {
+        if let entry = inFlightEncodes[fullKey], entry.id == entryID {
+            inFlightEncodes[fullKey] = nil
+        }
         embeddingLRU.removeAll { $0.key == fullKey }
         embeddingLRU.append(CacheEntry(key: fullKey, encoding: encoding))
         if embeddingLRU.count > Self.embeddingCacheCapacity {
             embeddingLRU.removeFirst(embeddingLRU.count - Self.embeddingCacheCapacity)
         }
-        return encoding
+    }
+
+    private func failEncode(fullKey: String, entryID: UUID) {
+        if let entry = inFlightEncodes[fullKey], entry.id == entryID {
+            inFlightEncodes[fullKey] = nil
+        }
     }
 
     private func awaitInFlightEncode(
@@ -564,12 +733,10 @@ package actor SAM2MatteProvider {
 
     private func releaseEncodeWaiter(fullKey: String, entryID: UUID) {
         guard var entry = inFlightEncodes[fullKey], entry.id == entryID else { return }
-        entry.waiters -= 1
-        if entry.waiters <= 0 {
-            inFlightEncodes[fullKey] = nil
-            entry.task.cancel()
-        } else {
-            inFlightEncodes[fullKey] = entry
-        }
+        // Never cancel an in-flight same-frame encode: the ANE job runs to completion
+        // anyway and the retention observer caches its embedding for the next hover tick.
+        // Keep the entry (even at zero waiters) so late arrivals coalesce onto it.
+        entry.waiters = max(0, entry.waiters - 1)
+        inFlightEncodes[fullKey] = entry
     }
 }

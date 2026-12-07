@@ -1211,5 +1211,13 @@ struct BatchPanel: View {
                 .buttonStyle(LuttyLinkButtonStyle())
             }
         }
+        if targets.isEmpty || targets.contains(where: GradeEngine.isVideo) {
+            Toggle("Auto-track smart masks on export", isOn: $workspace.exportAutoTrackMasks)
+                .font(LuttyTheme.secondaryFont)
+                .optionTooltip(
+                    "Auto-track Smart Masks on Export",
+                    detail: "Track untracked smart masks across each clip before encoding so masked grades follow movement instead of holding one frame's mask."
+                )
+        }
     }
 }

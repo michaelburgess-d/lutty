@@ -2,6 +2,13 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## v1.1.1 — 2026-12-07
+
+- **Motion-Tracked Brush & Smart Brush Selection** — Track painted Style and Adjustment Brushes across moving video subjects with a zero-download native-resolution motion tracker, or scribble directly inside Click selection to snap SAM 2.1 masks to small and fast-moving objects. <!-- whats-new try:page:looks -->
+- **Zoomed, Stabilised Masking & Unlocked Inspector Panels** — Keep active zoom, pan, and crop while brushing or refining masks (with Spacebar-drag panning and universal Paint-to-reveal / Erase-to-hide polarity), align Click and Depth overlays through video stabilisation, and freely collapse Mask and Refine Mask sections while painting.
+- **GPU Fine Edges, Cleaner Inverted Masks & Safer Video Export** — Moved Fine Edges guided filtering onto the GPU with circular Expand/Contract and Clean Black/White controls, made Duplicate Layer with Inverted Mask cleanly complementary without feathered edge fringes, defaulted video export to auto-track smart masks with live progress, and stopped Copy/Paste from promoting local brush layers to whole-frame grades.
+- **Direct Pin Editing, Interactive Timeline Coverage & Stronger Video Tracking** — Drag, toggle, or delete individual Click pins with live Option-exclude previews, click untracked timeline coverage spans or cut ticks to jump straight there, keep Person masks locked to the same person across crossings, and eliminate stale cache frames on multi-shot re-tracks.
+
 ## v1.1.0 — 2026-12-07
 
 - **Object Tracking & Sticky Object Brush** — Detect individual objects on a frame, bind a style or adjustment layer with one click or a loose Sticky Object brush stroke, and track that object across video shots with correction keyframes and honest Lost spans. <!-- whats-new try:page:looks tutorial:objectTracking -->

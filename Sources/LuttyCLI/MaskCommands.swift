@@ -119,6 +119,42 @@ enum MaskCommands {
             next.decisions[file] = decision
             return (result, next)
 
+        case "mask duplicate-inverted":
+            let sourceLayer = layers[layerIndex]
+            guard sourceLayer.mask != .whole else {
+                throw CLIError.usage("mask duplicate-inverted requires a layer with a brush or smart mask.")
+            }
+            var copy = sourceLayer
+            copy.id = UUID()
+            let baseName = copy.name.hasSuffix(" (Inverted)")
+                ? String(copy.name.dropLast(" (Inverted)".count))
+                : "\(copy.name) (Inverted)"
+            let usedNames = Set(layers.map(\.name))
+            if !usedNames.contains(baseName) {
+                copy.name = baseName
+            } else {
+                var suffix = 2
+                while usedNames.contains("\(baseName) \(suffix)") { suffix += 1 }
+                copy.name = "\(baseName) \(suffix)"
+            }
+            SmartMaskEditing.setInverted(!copy.maskInverted, on: &copy)
+            do { try SmartMaskEditing.validate(copy) }
+            catch { throw CLIError.usage(error.localizedDescription) }
+            layers.insert(copy, at: layerIndex + 1)
+            let result: [String: Any] = [
+                "file": file,
+                "layerIndex": layerIndex + 1,
+                "layerID": copy.id.uuidString,
+                "duplicatedFrom": sourceLayer.id.uuidString,
+                "mask": copy.mask.rawValue,
+                "kind": copy.maskChoice.rawValue,
+                "inverted": copy.maskInverted,
+            ]
+            decision.styleLayers = layers
+            var next = state
+            next.decisions[file] = decision
+            return (result, next)
+
         case "mask set":
             guard let kindRaw = command["kind"] else {
                 throw CLIError.usage("Specify a mask kind with --kind whole|subject|person|click|object|depth|brush|hair|skin|sky.")
@@ -489,6 +525,7 @@ enum MaskCommands {
             let scopeRaw = command["scope"] ?? MaskTrackScope.segment.rawValue
             let scopeName = try command.choice(scopeRaw, from: MaskTrackScope.allCases.map(\.rawValue), label: "scope")
             let scope = MaskTrackScope(rawValue: scopeName) ?? .segment
+            let forceRetrack = command["force"] != nil
             let anchorSourceTime = try await state.resolveSourceTime(
                 command: command, source: source, file: file,
                 decision: decision, fallback: config.sourceTime
@@ -503,7 +540,8 @@ enum MaskCommands {
                         source: source,
                         grade: grade,
                         scope: depthScope,
-                        sourceTime: anchorSourceTime
+                        sourceTime: anchorSourceTime,
+                        force: forceRetrack
                     )
                 } catch let error as ModelStoreError {
                     throw CLIError.failed(error.cliErrorCode, error.localizedDescription)
@@ -515,6 +553,7 @@ enum MaskCommands {
                     "layerID": layer.id.uuidString,
                     "kind": config.kind.rawValue,
                     "scope": scope.rawValue,
+                    "force": forceRetrack,
                     "model": report.modelID,
                     "framesTracked": report.framesAnalyzed,
                     "cutsDetected": [],
@@ -535,7 +574,8 @@ enum MaskCommands {
                         source: source,
                         grade: grade,
                         scope: scope,
-                        anchorSourceTime: anchorSourceTime
+                        anchorSourceTime: anchorSourceTime,
+                        forceRetrack: forceRetrack
                     )
                 } catch let error as ModelStoreError {
                     throw CLIError.failed(error.cliErrorCode, error.localizedDescription)
@@ -569,6 +609,7 @@ enum MaskCommands {
                     "layerID": layer.id.uuidString,
                     "kind": config.kind.rawValue,
                     "scope": scope.rawValue,
+                    "force": forceRetrack,
                     "model": objectResult.modelID,
                     "framesTracked": objectResult.framesTracked,
                     "cutsDetected": objectResult.cutsDetected,
@@ -591,7 +632,8 @@ enum MaskCommands {
                     source: source,
                     grade: grade,
                     scope: scope,
-                    anchorSourceTime: anchorSourceTime
+                    anchorSourceTime: anchorSourceTime,
+                    forceRetrack: forceRetrack
                 )
             } catch let error as ModelStoreError {
                 throw CLIError.failed(error.cliErrorCode, error.localizedDescription)
@@ -621,12 +663,60 @@ enum MaskCommands {
                 "layerID": layer.id.uuidString,
                 "kind": config.kind.rawValue,
                 "scope": scope.rawValue,
+                "force": forceRetrack,
                 "model": trackResult.modelID,
                 "framesTracked": trackResult.framesTracked,
                 "cutsDetected": trackResult.cutsDetected,
                 "coverage": trackResult.coverage.map { ["start": $0.start, "end": $0.end] },
                 "cacheBytes": trackResult.cacheBytes,
                 "elapsedMilliseconds": trackResult.elapsedMilliseconds,
+            ]
+            guard original != layers else { return (result, nil) }
+            decision.styleLayers = layers
+            var next = state
+            next.decisions[file] = decision
+            return (result, next)
+
+        case "mask track-brush":
+            guard GradeEngine.isVideo(source) else {
+                throw CLIError.usage("mask track-brush requires a video.")
+            }
+            let layer = layers[layerIndex]
+            guard !layer.strokes.isEmpty else {
+                throw CLIError.usage("mask track-brush requires a layer with brush strokes.")
+            }
+            let scopeRaw = command["scope"] ?? MaskTrackScope.segment.rawValue
+            let scopeName = try command.choice(scopeRaw, from: MaskTrackScope.allCases.map(\.rawValue), label: "scope")
+            let scope = MaskTrackScope(rawValue: scopeName) ?? .segment
+            let anchorSourceTime = try await state.resolveSourceTime(
+                command: command, source: source, file: file,
+                decision: decision, fallback: layer.smartMask?.sourceTime
+            ) ?? 0
+            let grade = try decision.grade(library: state.styleURLs)
+            let trackStart = ContinuousClock.now
+            let brushTrack: BrushMotionTrack
+            do {
+                brushTrack = try await BrushMotionTracker.trackBrush(
+                    strokes: layer.strokes,
+                    anchorTime: anchorSourceTime,
+                    source: source,
+                    timeline: grade.timeline,
+                    scope: scope,
+                    onProgress: nil
+                )
+            } catch let error as ModelStoreError {
+                throw CLIError.failed(error.cliErrorCode, error.localizedDescription)
+            }
+            layers[layerIndex].brushTrack = brushTrack
+            let result: [String: Any] = [
+                "file": file,
+                "layerIndex": layerIndex,
+                "layerID": layer.id.uuidString,
+                "scope": scope.rawValue,
+                "anchorTime": brushTrack.anchorTime,
+                "keyframes": brushTrack.keyframes.count,
+                "brushTrack": try json(brushTrack),
+                "elapsedMilliseconds": elapsedMilliseconds(since: trackStart),
             ]
             guard original != layers else { return (result, nil) }
             decision.styleLayers = layers
@@ -673,6 +763,7 @@ enum MaskCommands {
             let baseImage: CGImage
             let cacheTag: String
             var usedTrack = false
+            var isUncovered = false
             let activeIsEmpty: Bool
             if let editedTime = requestedEditedTime, matte.track != nil {
                 if let tracked = matte.resolvedImage(atEditedTime: editedTime, timeline: grade.timeline) {
@@ -685,6 +776,7 @@ enum MaskCommands {
                     baseImage = empty.image
                     cacheTag = "\(matte.key)#uncovered"
                     activeIsEmpty = true
+                    isUncovered = true
                 }
             } else if let editedTime = requestedEditedTime,
                       config.kind == .depth,
@@ -708,6 +800,7 @@ enum MaskCommands {
                     baseImage = empty.image
                     cacheTag = "\(matte.key)#uncovered"
                     activeIsEmpty = true
+                    isUncovered = true
                 }
             } else if let mapped = mappedSourceTime, requestedEditedTime != nil, GradeEngine.isVideo(source) {
                 var timedConfig = config
@@ -725,41 +818,33 @@ enum MaskCommands {
             let image: CGImage
             if raw {
                 image = baseImage
-            } else if activeIsEmpty {
-                if !layer.strokes.isEmpty {
-                    let strokeKey = "\(layer.id.uuidString)|empty|\(baseImage.width)x\(baseImage.height)"
-                    guard let composited = MaskEdgeRefinement.compositeBrushStrokes(
-                        layer.strokes, over: baseImage, cacheKey: strokeKey
-                    ) else {
-                        throw CLIError.failed("E_OPERATION", "Could not apply brush refinement for mask export.")
-                    }
-                    image = composited
-                } else {
-                    image = baseImage
-                }
             } else {
-                let guide: CGImage? = if config.refinement.fineEdges {
+                // Single source of truth with the renderer (Plan 15 C4): refinement, pre-invert
+                // brush compositing, invert-last, and the uncovered-vs-empty distinction all come
+                // from SmartMaskEvaluator, so `mask export` can never diverge from preview/export.
+                let guide: CGImage? = if config.refinement.fineEdges && !isUncovered {
                     try? await loadGuideImage(source: source, grade: grade, sourceTime: mappedSourceTime,
                                               editedTime: requestedEditedTime,
                                               width: baseImage.width, height: baseImage.height)
                 } else {
                     nil
                 }
-                guard let refined = MaskEdgeRefinement.refinedWithTag(
-                    baseImage, cacheKey: cacheTag, refinement: config.refinement, guide: guide
-                ) else {
-                    throw CLIError.failed("E_OPERATION", "Could not refine the smart matte for export.")
-                }
-                if !layer.strokes.isEmpty {
-                    let strokeKey = "\(layer.id.uuidString)|\(refined.cacheTag)"
-                    guard let composited = MaskEdgeRefinement.compositeBrushStrokes(
-                        layer.strokes, over: refined.image, cacheKey: strokeKey
-                    ) else {
-                        throw CLIError.failed("E_OPERATION", "Could not apply brush refinement for mask export.")
-                    }
-                    image = composited
+                if let evaluated = SmartMaskEvaluator.evaluateCGImage(
+                    rawMatte: baseImage,
+                    cacheTag: cacheTag,
+                    isEmpty: activeIsEmpty,
+                    isTrackedUncovered: isUncovered,
+                    refinement: config.refinement,
+                    strokes: layer.strokes,
+                    layerID: layer.id,
+                    guide: guide
+                ) {
+                    image = evaluated.image
                 } else {
-                    image = refined.image
+                    // Uncovered tracked time, or a covered empty matte with nothing painted: the
+                    // layer applies nowhere (even inverted), so export the zero matte verbatim and
+                    // never resurrect static refinement strokes onto an uncovered frame.
+                    image = try SmartMatteResult.empty(width: baseImage.width, height: baseImage.height).image
                 }
             }
             let pngData = try SmartMaskResolver.encodePNG(image)
@@ -783,6 +868,7 @@ enum MaskCommands {
                 "tracked": usedTrack,
                 "origin": matte.origin.cliName,
                 "empty": activeIsEmpty,
+                "uncovered": isUncovered,
             ]
             return (result, nil)
 

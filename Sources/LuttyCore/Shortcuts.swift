@@ -625,6 +625,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .quickLookOriginal: [.init("y", .command)]
         case .toggleMaskOverlay: [.init("m", [.option, .shift])]
         case .invertMask: [.init("i", .shift)]
+        // Plain K stops playback (`.stop`, `.video`) and B/⇧B split and detect shots, so the
+        // brush toggle takes ⇧K in `.styles`: the Lightroom adjustment-brush key, shifted.
+        case .toggleBrush: [.init("k", .shift)]
         case .findObjects: [.init("o", [.option, .shift])]
         case .pickFocusPoint: [.init("f")]
         case .toggleDepthOverlay: [.init("d")]
@@ -717,7 +720,7 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
                        .previousInGroup, .nextInGroup,
                        .matchToReference, .toggleMatchReference, .quickLookOriginal,
-                       .toggleMaskOverlay, .invertMask,
+                       .toggleMaskOverlay, .invertMask, .toggleBrush,
                        .findObjects, .toggleStickyBrush, .correctObjectTrack,
                        .pickFocusPoint, .toggleDepthOverlay,
                        .generationTab, .automationTab, .helpTab, .updatesTab,

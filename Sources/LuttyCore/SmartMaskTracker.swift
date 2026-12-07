@@ -44,24 +44,34 @@ public struct MaskTrackResult: Sendable {
     }
 }
 
-/// Visual cut detector combining downsampled 64×36 RGB histogram L1 distance (> 0.45) and
-/// mean absolute luminance jump (> 0.25) so un-split clips with camera cuts stop cleanly.
+/// Visual cut detector over downsampled 64×36 frames. A cut fires on *either* a large
+/// global RGB histogram change *or* a large spatial `4×4` block-color change, so
+/// same-luminance editorial cuts (shot/reverse-shot, red→blue) are caught without the
+/// old `histogramL1 > 0.45 && lumaJump > 0.25` luminance gate. Single-frame flashes are
+/// rejected with the one-frame `isSingleFrameFlash(before:spike:after:)` confirmation.
 public enum MaskCutDetector {
     public static let sampleWidth = 64
     public static let sampleHeight = 36
     public static let binsPerChannel = 16
     public static let histogramL1Threshold: Double = 0.45
     public static let lumaJumpThreshold: Double = 0.25
+    public static let blockGridSide = 4
+    /// Mean absolute `4×4` block RGB change (in `[0, 1]`) that alone signals a cut.
+    public static let spatialThreshold: Double = 0.20
 
     public struct Signature: Equatable, Sendable {
         /// Normalized 16-bin histograms for R, G, B (48 bins total; each channel sums to 1.0).
         public let histogram: [Float]
         /// Mean Rec.709 luminance in `[0, 1]`.
         public let meanLuma: Double
+        /// Per-block mean RGB (`4×4×3 = 48` values in `[0, 1]`, row-major blocks, R/G/B minor).
+        /// Empty for signatures built by older callers; spatial checks then read as `0`.
+        public let blockMeans: [Float]
 
-        public init(histogram: [Float], meanLuma: Double) {
+        public init(histogram: [Float], meanLuma: Double, blockMeans: [Float] = []) {
             self.histogram = histogram
             self.meanLuma = meanLuma
+            self.blockMeans = blockMeans
         }
     }
 
@@ -89,11 +99,21 @@ public enum MaskCutDetector {
 
     public static func signature(rgba: [UInt8], pixelCount: Int) -> Signature {
         guard pixelCount > 0, rgba.count >= pixelCount * 4 else {
-            return Signature(histogram: [Float](repeating: 0, count: binsPerChannel * 3), meanLuma: 0)
+            return Signature(
+                histogram: [Float](repeating: 0, count: binsPerChannel * 3),
+                meanLuma: 0,
+                blockMeans: [Float](repeating: 0, count: blockGridSide * blockGridSide * 3)
+            )
         }
         var hist = [Float](repeating: 0, count: binsPerChannel * 3)
         var lumaSum: Double = 0
         let invPixels = Float(1.0 / Double(pixelCount))
+        // Spatial layout assumes the canonical 64-wide sample (height derived), which is
+        // what `signature(for:)` always renders.
+        let sampleW = sampleWidth
+        let sampleH = max(1, pixelCount / sampleW)
+        var blockSums = [Double](repeating: 0, count: blockGridSide * blockGridSide * 3)
+        var blockCounts = [Int](repeating: 0, count: blockGridSide * blockGridSide)
         for i in 0..<pixelCount {
             let off = i * 4
             let r = rgba[off]
@@ -103,8 +123,28 @@ public enum MaskCutDetector {
             hist[binsPerChannel + Int(g >> 4)] += invPixels
             hist[2 * binsPerChannel + Int(b >> 4)] += invPixels
             lumaSum += (0.2126 * Double(r) + 0.7152 * Double(g) + 0.0722 * Double(b)) / 255.0
+            let x = i % sampleW
+            let y = i / sampleW
+            let bx = min(blockGridSide - 1, x * blockGridSide / sampleW)
+            let by = min(blockGridSide - 1, y * blockGridSide / sampleH)
+            let block = by * blockGridSide + bx
+            blockSums[block * 3 + 0] += Double(r) / 255.0
+            blockSums[block * 3 + 1] += Double(g) / 255.0
+            blockSums[block * 3 + 2] += Double(b) / 255.0
+            blockCounts[block] += 1
         }
-        return Signature(histogram: hist, meanLuma: lumaSum / Double(pixelCount))
+        var blockMeans = [Float](repeating: 0, count: blockSums.count)
+        for block in 0..<(blockGridSide * blockGridSide) where blockCounts[block] > 0 {
+            let inv = 1.0 / Double(blockCounts[block])
+            blockMeans[block * 3 + 0] = Float(blockSums[block * 3 + 0] * inv)
+            blockMeans[block * 3 + 1] = Float(blockSums[block * 3 + 1] * inv)
+            blockMeans[block * 3 + 2] = Float(blockSums[block * 3 + 2] * inv)
+        }
+        return Signature(
+            histogram: hist,
+            meanLuma: lumaSum / Double(pixelCount),
+            blockMeans: blockMeans
+        )
     }
 
     /// Returns normalized RGB histogram L1 distance in `[0, 1]` and absolute mean luminance jump in `[0, 1]`.
@@ -118,9 +158,35 @@ public enum MaskCutDetector {
         return (l1 / 6.0, abs(lhs.meanLuma - rhs.meanLuma))
     }
 
+    /// Mean absolute `4×4` block RGB change in `[0, 1]` (`0` when either signature lacks blocks).
+    public static func spatialDifference(_ lhs: Signature, _ rhs: Signature) -> Double {
+        let count = min(lhs.blockMeans.count, rhs.blockMeans.count)
+        guard count > 0 else { return 0 }
+        var sum: Double = 0
+        for i in 0..<count {
+            sum += abs(Double(lhs.blockMeans[i]) - Double(rhs.blockMeans[i]))
+        }
+        return sum / Double(count)
+    }
+
     public static func isCut(_ lhs: Signature, _ rhs: Signature) -> Bool {
         let diff = difference(lhs, rhs)
-        return diff.histogramL1 > histogramL1Threshold && diff.lumaJump > lumaJumpThreshold
+        // OR logic: a wholesale color/layout change is a cut even at identical mean
+        // luminance; the joint gate remains as a sensitive secondary trigger.
+        return diff.histogramL1 > histogramL1Threshold
+            || spatialDifference(lhs, rhs) > spatialThreshold
+            || (diff.histogramL1 > 0.30 && diff.lumaJump > lumaJumpThreshold)
+    }
+
+    /// True when `spike` is a one-frame flash/strobe between two frames of the same shot
+    /// (`before → spike` looks like a cut but `before → after` does not).
+    public static func isSingleFrameFlash(before: Signature, spike: Signature, after: Signature) -> Bool {
+        isCut(before, spike) && !isCut(before, after)
+    }
+
+    /// One-frame-confirmed cut between `before` and `spike`, given the following frame.
+    public static func isConfirmedCut(before: Signature, spike: Signature, after: Signature) -> Bool {
+        isCut(before, spike) && !isSingleFrameFlash(before: before, spike: spike, after: after)
     }
 }
 
@@ -287,6 +353,8 @@ package enum MaskOpticalFlow {
 
     /// Blends 25% of backward-warped previous mask with 75% of current Vision mask on low-motion pixels
     /// (gated by `backwardFlow` `curr -> prev` in current frame coordinates) to suppress edge chatter without ghosting.
+    /// Single fused pass: each flow vector is sampled once and the warped previous value is
+    /// bilinearly fetched inline (no intermediate warped buffer, no second flow sampling).
     package static func temporalEMA(
         current: [UInt8],
         previous: [UInt8],
@@ -294,21 +362,33 @@ package enum MaskOpticalFlow {
         width: Int,
         height: Int
     ) -> [UInt8] {
-        let warpedPrev = warpMask(previous, width: width, height: height, backwardFlow: backwardFlow)
         let motionThreshold = max(2.0, 0.015 * Float(min(width, height)))
-
         var blended = current
+        guard previous.count >= width * height, current.count >= width * height else { return blended }
         for y in 0..<height {
             let row = y * width
             for x in 0..<width {
                 let (bdx, bdy) = backwardFlow.sampleDisplacement(
                     atPixelX: Float(x), y: Float(y), imageWidth: width, imageHeight: height
                 )
-                if hypot(bdx, bdy) <= motionThreshold {
-                    let idx = row + x
-                    let value = 0.75 * Float(current[idx]) + 0.25 * Float(warpedPrev[idx])
-                    blended[idx] = UInt8(min(255, max(0, Int(value.rounded()))))
-                }
+                guard hypot(bdx, bdy) <= motionThreshold else { continue }
+                let sx = Float(x) + bdx
+                let sy = Float(y) + bdy
+                guard sx >= 0, sy >= 0, sx <= Float(width - 1), sy <= Float(height - 1) else { continue }
+                let x0 = Int(floor(sx))
+                let y0 = Int(floor(sy))
+                let x1 = min(width - 1, x0 + 1)
+                let y1 = min(height - 1, y0 + 1)
+                let wx = sx - Float(x0)
+                let wy = sy - Float(y0)
+                let v00 = Float(previous[y0 * width + x0])
+                let v10 = Float(previous[y0 * width + x1])
+                let v01 = Float(previous[y1 * width + x0])
+                let v11 = Float(previous[y1 * width + x1])
+                let warped = (v00 * (1 - wx) + v10 * wx) * (1 - wy) + (v01 * (1 - wx) + v11 * wx) * wy
+                let idx = row + x
+                let value = 0.75 * Float(current[idx]) + 0.25 * warped
+                blended[idx] = UInt8(min(255, max(0, Int(value.rounded()))))
             }
         }
         return blended
@@ -316,57 +396,104 @@ package enum MaskOpticalFlow {
 
     /// Samples up to 5 interior positive points, up to 4 exterior negative points, and a tight bounding box
     /// from an L8 mask in normalized `[0, 1]^2` top-left coordinates.
+    ///
+    /// Full-resolution scan (no grid step): objects only a few pixels across (bees, balls,
+    /// distant people) still yield prompts. Positives sit at chamfer distance-transform
+    /// peaks — deep interior pixels farthest from any boundary — spread across the shape.
     package static func samplePrompts(from pixels: [UInt8], width: Int, height: Int) -> (prompts: [SmartMaskPrompt], box: CGRect)? {
+        guard width > 0, height > 0, pixels.count >= width * height else { return nil }
         var minX = width
         var maxX = -1
         var minY = height
         var maxY = -1
-        var fgPoints: [(x: Int, y: Int)] = []
-
-        let step = max(1, min(width, height) / 32)
-        for y in stride(from: 0, to: height, by: step) {
+        var fgCount = 0
+        for y in 0..<height {
             let row = y * width
-            for x in stride(from: 0, to: width, by: step) {
-                if pixels[row + x] >= 180 {
-                    if x < minX { minX = x }
-                    if x > maxX { maxX = x }
-                    if y < minY { minY = y }
-                    if y > maxY { maxY = y }
-                    fgPoints.append((x, y))
-                }
+            for x in 0..<width where pixels[row + x] >= 180 {
+                if x < minX { minX = x }
+                if x > maxX { maxX = x }
+                if y < minY { minY = y }
+                if y > maxY { maxY = y }
+                fgCount += 1
             }
         }
-        guard !fgPoints.isEmpty, maxX > minX, maxY > minY else { return nil }
+        guard fgCount > 0, maxX >= minX, maxY >= minY else { return nil }
 
-        let posCount = min(5, fgPoints.count)
-        var prompts: [SmartMaskPrompt] = []
-        let stridePos = max(1, fgPoints.count / posCount)
-        for i in 0..<posCount {
-            let pt = fgPoints[min(fgPoints.count - 1, i * stridePos + stridePos / 2)]
-            prompts.append(SmartMaskPrompt(kind: .point(
+        // Two-pass chamfer distance (×10 integers; orthogonal 10, diagonal 14) restricted
+        // to the tight bbox (padded by 1) so cost scales with object size, not frame size.
+        let bx0 = max(0, minX - 1)
+        let by0 = max(0, minY - 1)
+        let bx1 = min(width - 1, maxX + 1)
+        let by1 = min(height - 1, maxY + 1)
+        let bw = bx1 - bx0 + 1
+        let bh = by1 - by0 + 1
+        let inf = 1_000_000
+        var dist = [Int](repeating: 0, count: bw * bh)
+        for y in 0..<bh {
+            let srcRow = (by0 + y) * width
+            let dstRow = y * bw
+            for x in 0..<bw {
+                dist[dstRow + x] = pixels[srcRow + bx0 + x] >= 180 ? inf : 0
+            }
+        }
+        for y in 0..<bh {
+            let row = y * bw
+            for x in 0..<bw {
+                var d = dist[row + x]
+                guard d > 0 else { continue }
+                if x > 0 { d = min(d, dist[row + x - 1] + 10) }
+                if y > 0 {
+                    d = min(d, dist[row - bw + x] + 10)
+                    if x > 0 { d = min(d, dist[row - bw + x - 1] + 14) }
+                    if x + 1 < bw { d = min(d, dist[row - bw + x + 1] + 14) }
+                }
+                dist[row + x] = d
+            }
+        }
+        for y in stride(from: bh - 1, through: 0, by: -1) {
+            let row = y * bw
+            for x in stride(from: bw - 1, through: 0, by: -1) {
+                var d = dist[row + x]
+                guard d > 0 else { continue }
+                if x + 1 < bw { d = min(d, dist[row + x + 1] + 10) }
+                if y + 1 < bh {
+                    d = min(d, dist[row + bw + x] + 10)
+                    if x + 1 < bw { d = min(d, dist[row + bw + x + 1] + 14) }
+                    if x > 0 { d = min(d, dist[row + bw + x - 1] + 14) }
+                }
+                dist[row + x] = d
+            }
+        }
+
+        // Rank interior pixels by clearance; greedily keep spread-out peaks.
+        var ranked: [(x: Int, y: Int, d: Int)] = []
+        ranked.reserveCapacity(min(fgCount, 4096))
+        for y in 0..<bh {
+            let row = y * bw
+            for x in 0..<bw where dist[row + x] > 0 {
+                ranked.append((bx0 + x, by0 + y, dist[row + x]))
+            }
+        }
+        ranked.sort { $0.d > $1.d }
+        let diag = hypot(Double(maxX - minX + 1), Double(maxY - minY + 1))
+        let minSeparation = max(1.0, diag / 4.0)
+        var chosen: [(x: Int, y: Int)] = []
+        for cand in ranked {
+            if chosen.allSatisfy({ hypot(Double($0.x - cand.x), Double($0.y - cand.y)) >= minSeparation }) {
+                chosen.append((cand.x, cand.y))
+                if chosen.count == 5 { break }
+            }
+        }
+        if chosen.isEmpty, let peak = ranked.first {
+            chosen.append((peak.x, peak.y))
+        }
+
+        var prompts: [SmartMaskPrompt] = chosen.map { pt in
+            SmartMaskPrompt(kind: .point(
                 x: (Double(pt.x) + 0.5) / Double(width),
                 y: (Double(pt.y) + 0.5) / Double(height),
                 positive: true
-            )))
-        }
-
-        let padX = max(2, (maxX - minX) / 8)
-        let padY = max(2, (maxY - minY) / 8)
-        let candidates: [(Int, Int)] = [
-            (max(0, minX - padX), max(0, minY - padY)),
-            (min(width - 1, maxX + padX), max(0, minY - padY)),
-            (max(0, minX - padX), min(height - 1, maxY + padY)),
-            (min(width - 1, maxX + padX), min(height - 1, maxY + padY)),
-        ]
-        var negAdded = 0
-        for (cx, cy) in candidates where pixels[cy * width + cx] <= 30 {
-            prompts.append(SmartMaskPrompt(kind: .point(
-                x: (Double(cx) + 0.5) / Double(width),
-                y: (Double(cy) + 0.5) / Double(height),
-                positive: false
-            )))
-            negAdded += 1
-            if negAdded == 4 { break }
+            ))
         }
 
         let box = CGRect(
@@ -375,6 +502,9 @@ package enum MaskOpticalFlow {
             width: max(1.0 / Double(width), Double(maxX - minX + 1) / Double(width)),
             height: max(1.0 / Double(height), Double(maxY - minY + 1) / Double(height))
         )
+        prompts.append(contentsOf: Self.negativePrompts(
+            outside: pixels, width: width, height: height, box: box
+        ))
         prompts.append(SmartMaskPrompt(kind: .box(
             x: box.minX, y: box.minY,
             width: min(1.0 - box.minX, box.width),
@@ -383,9 +513,75 @@ package enum MaskOpticalFlow {
         return (prompts, box)
     }
 
+    /// Up to 4 negative points just outside `box` that sit on background (`<= 30`) in `pixels`.
+    /// Used both for fresh sampling and to *regenerate* negatives around a predicted mask —
+    /// stale negatives are never warped with background flow.
+    package static func negativePrompts(
+        outside pixels: [UInt8],
+        width: Int,
+        height: Int,
+        box: CGRect
+    ) -> [SmartMaskPrompt] {
+        guard width > 0, height > 0, pixels.count >= width * height else { return [] }
+        let minX = Int((box.minX * Double(width)).rounded(.down))
+        let minY = Int((box.minY * Double(height)).rounded(.down))
+        let maxX = Int((box.maxX * Double(width)).rounded(.up)) - 1
+        let maxY = Int((box.maxY * Double(height)).rounded(.up)) - 1
+        let padX = max(2, (maxX - minX) / 8)
+        let padY = max(2, (maxY - minY) / 8)
+        let midX = (minX + maxX) / 2
+        let midY = (minY + maxY) / 2
+        let candidates: [(Int, Int)] = [
+            (max(0, minX - padX), max(0, minY - padY)),
+            (min(width - 1, maxX + padX), max(0, minY - padY)),
+            (max(0, minX - padX), min(height - 1, maxY + padY)),
+            (min(width - 1, maxX + padX), min(height - 1, maxY + padY)),
+            (midX, max(0, minY - padY)),
+            (midX, min(height - 1, maxY + padY)),
+            (max(0, minX - padX), midY),
+            (min(width - 1, maxX + padX), midY),
+        ]
+        var negatives: [SmartMaskPrompt] = []
+        for (cx, cy) in candidates where pixels[cy * width + cx] <= 30 {
+            negatives.append(SmartMaskPrompt(kind: .point(
+                x: (Double(cx) + 0.5) / Double(width),
+                y: (Double(cy) + 0.5) / Double(height),
+                positive: false
+            )))
+            if negatives.count == 4 { break }
+        }
+        return negatives
+    }
+
+    /// Foreground pixel count at threshold 128.
+    package static func foregroundArea(_ pixels: [UInt8]) -> Int {
+        pixels.reduce(0) { $0 + ($1 >= 128 ? 1 : 0) }
+    }
+
+    /// Forward-backward warp consistency in `[0, 1]`: warps `previous` into the current
+    /// frame (`backwardFlow`), warps the result back with `forwardFlow`, and IoUs against
+    /// the original. Steady rigid motion scores ~1 (unlike raw `IoU(prev, warped)`).
+    package static func warpConsistency(
+        previous: [UInt8],
+        warped: [UInt8],
+        forwardFlow: FlowField?,
+        width: Int,
+        height: Int
+    ) -> Double {
+        guard let forwardFlow else { return maskIoU(previous, warped) }
+        let roundTripped = warpMask(warped, width: width, height: height, backwardFlow: forwardFlow)
+        return maskIoU(previous, roundTripped)
+    }
+
     /// Warps sampled prompts forward from frame A to frame B using `forward` (`A -> B`, indexed in A)
     /// and optional `backward` (`B -> A`, indexed in B) forward-backward consistency check.
-    /// Returns `(warpedPrompts, survivalFraction)`.
+    ///
+    /// Only *interior positive* points sample flow. The box is moved by the robust median
+    /// foreground displacement (plus spread-ratio scale) — AABB corners sit on background
+    /// for any non-rectangular object and must never sample background flow. Exterior
+    /// negative points are dropped, never warped; callers regenerate them outside the
+    /// predicted frame-B mask with `negativePrompts(outside:width:height:box:)`.
+    /// `survivalFraction` counts positive points (plus the box when a motion estimate exists).
     package static func warpPrompts(
         _ prompts: [SmartMaskPrompt],
         forward: FlowField,
@@ -395,10 +591,11 @@ package enum MaskOpticalFlow {
     ) -> (prompts: [SmartMaskPrompt], survivalFraction: Double) {
         let consistencyLimit = max(3.0, 0.02 * Float(min(width, height)))
 
-        func warpPoint(_ nx: Double, _ ny: Double) -> (x: Double, y: Double)? {
+        func warpPositive(_ nx: Double, _ ny: Double) -> (x: Double, y: Double, dx: Double, dy: Double)? {
             let px = Float(nx * Double(width)) - 0.5
             let py = Float(ny * Double(height)) - 0.5
             let (dx, dy) = forward.sampleDisplacement(atPixelX: px, y: py, imageWidth: width, imageHeight: height)
+            guard dx.isFinite, dy.isFinite else { return nil }
             let nxPx = px + dx
             let nyPx = py + dy
             guard nxPx >= -0.5, nyPx >= -0.5, nxPx < Float(width), nyPx < Float(height) else { return nil }
@@ -408,42 +605,63 @@ package enum MaskOpticalFlow {
             }
             return (
                 min(1.0, max(0.0, Double(nxPx + 0.5) / Double(width))),
-                min(1.0, max(0.0, Double(nyPx + 0.5) / Double(height)))
+                min(1.0, max(0.0, Double(nyPx + 0.5) / Double(height))),
+                Double(dx), Double(dy)
             )
         }
 
-        var totalPoints = 0
-        var survivedPoints = 0
-        var warped: [SmartMaskPrompt] = []
+        var totalPositives = 0
+        var survived: [(srcX: Double, srcY: Double, x: Double, y: Double, dx: Double, dy: Double)] = []
+        var sourceBox: (x: Double, y: Double, w: Double, h: Double)?
 
         for prompt in prompts {
             switch prompt.kind {
             case let .point(x, y, positive):
-                totalPoints += 1
-                if let moved = warpPoint(x, y) {
-                    survivedPoints += 1
-                    warped.append(SmartMaskPrompt(kind: .point(x: moved.x, y: moved.y, positive: positive)))
+                guard positive else { continue } // stale negatives: dropped, regenerated by caller
+                totalPositives += 1
+                if let moved = warpPositive(x, y) {
+                    survived.append((x, y, moved.x, moved.y, moved.dx, moved.dy))
                 }
             case let .box(x, y, w, h):
-                totalPoints += 2
-                let tl = warpPoint(x, y)
-                let br = warpPoint(min(1, x + w), min(1, y + h))
-                if tl != nil { survivedPoints += 1 }
-                if br != nil { survivedPoints += 1 }
-                if let tl, let br {
-                    let minX = min(tl.x, br.x)
-                    let minY = min(tl.y, br.y)
-                    let maxX = max(tl.x, br.x)
-                    let maxY = max(tl.y, br.y)
-                    let bw = maxX - minX
-                    let bh = maxY - minY
-                    if bw > 1e-3 && bh > 1e-3 {
-                        warped.append(SmartMaskPrompt(kind: .box(x: minX, y: minY, width: bw, height: bh)))
-                    }
-                }
+                sourceBox = (x, y, w, h)
             }
         }
-        let fraction = totalPoints > 0 ? Double(survivedPoints) / Double(totalPoints) : 0
+
+        var warped: [SmartMaskPrompt] = survived.map {
+            SmartMaskPrompt(kind: .point(x: $0.x, y: $0.y, positive: true))
+        }
+
+        var survivedUnits = survived.count
+        var totalUnits = totalPositives + (sourceBox != nil ? 1 : 0)
+        if let box = sourceBox, !survived.isEmpty {
+            // Robust similarity: median translation + centroid-spread scale.
+            let dxs = survived.map(\.dx).sorted()
+            let dys = survived.map(\.dy).sorted()
+            let medDx = dxs[dxs.count / 2] / Double(max(1, width))
+            let medDy = dys[dys.count / 2] / Double(max(1, height))
+            var scale = 1.0
+            if survived.count >= 2 {
+                let srcCx = survived.map(\.srcX).reduce(0, +) / Double(survived.count)
+                let srcCy = survived.map(\.srcY).reduce(0, +) / Double(survived.count)
+                let dstCx = survived.map(\.x).reduce(0, +) / Double(survived.count)
+                let dstCy = survived.map(\.y).reduce(0, +) / Double(survived.count)
+                let srcSpread = survived.map { hypot($0.srcX - srcCx, $0.srcY - srcCy) }.reduce(0, +)
+                let dstSpread = survived.map { hypot($0.x - dstCx, $0.y - dstCy) }.reduce(0, +)
+                if srcSpread > 1e-9 {
+                    scale = min(2.0, max(0.5, dstSpread / srcSpread))
+                }
+            }
+            let newW = min(1.0, max(1e-3, box.w * scale))
+            let newH = min(1.0, max(1e-3, box.h * scale))
+            let centerX = box.x + box.w / 2 + medDx
+            let centerY = box.y + box.h / 2 + medDy
+            let newX = min(1.0 - newW, max(0.0, centerX - newW / 2))
+            let newY = min(1.0 - newH, max(0.0, centerY - newH / 2))
+            warped.append(SmartMaskPrompt(kind: .box(x: newX, y: newY, width: newW, height: newH)))
+            survivedUnits += 1
+        }
+        if totalUnits == 0 { totalUnits = 1 }
+        let fraction = Double(survivedUnits) / Double(totalUnits)
         return (warped, fraction)
     }
 
@@ -469,8 +687,48 @@ public enum SmartMaskTracker {
     package static let trackSchemaVersion = 2
     private static let samKeyframeInterval = 3
     private static let samIoURepromptThreshold = 0.88
+    /// Forward-backward warp consistency below this forces a SAM keyframe.
+    private static let warpConsistencyThreshold = 0.75
+    /// Warped/previous foreground-area ratio outside this band forces a SAM keyframe.
+    private static let areaChangeBand: ClosedRange<Double> = 0.70...1.43
     private static let minPointSurvivalFraction = 0.20
+    /// Frames a Click track coasts on flow-warped prediction through occlusion before loss.
+    private static let occlusionGraceFrames = 8
     package static let backwardChunkFrames = 48
+
+    /// SAM re-prompt safety: at least one positive point or a valid predicted box is
+    /// required — negative-only prompts make SAM explode to the complement region.
+    package static func hasUsableClickPrompt(_ prompts: [SmartMaskPrompt]) -> Bool {
+        prompts.contains { prompt in
+            switch prompt.kind {
+            case .point(_, _, true): true
+            case .box(_, _, _, _): prompt.isValid
+            case .point(_, _, _): false
+            }
+        }
+    }
+
+    /// Narrowed backward-chunk start after a `maxFrames` truncation: advances toward
+    /// `chunkEnd` (never past the last decoded PTS) so the retry window stays contiguous
+    /// with `lastProcessedTime` and no frames fall into the truncation gap.
+    package static func narrowedChunkStart(
+        chunkStart: Double,
+        chunkEnd: Double,
+        lastDecodedPTS: Double
+    ) -> Double {
+        let midpoint = (chunkStart + chunkEnd) / 2
+        return max(chunkStart, min(lastDecodedPTS, max(midpoint, chunkStart + 1e-4)))
+    }
+
+    package static func backwardChunkNeedsNarrowing(
+        decodedCount: Int,
+        maxFrames: Int,
+        lastDecodedPTS: Double?,
+        chunkEnd: Double
+    ) -> Bool {
+        guard decodedCount >= maxFrames, let lastDecodedPTS else { return false }
+        return lastDecodedPTS < chunkEnd - 0.001
+    }
 
     /// Source-space cache key decoupled from timeline splits/trims and tracking scope so
     /// splitting or trimming a clip never invalidates tracked source-space `.lmask` frames
@@ -480,6 +738,9 @@ public enum SmartMaskTracker {
         let instances: [Int]?
         let prompts: [SmartMaskPrompt.Canonical]
         let objectTrack: String?
+        /// Quantized anchor time for `.click` only (semantic kinds stay time-invariant so
+        /// timeline edits never invalidate whole-clip Subject/Person tracks).
+        let sourceTimeMilliseconds: Int64?
         let input: String
         let analysisLongEdge: Int
     }
@@ -608,8 +869,11 @@ public enum SmartMaskTracker {
                     anchorSeconds: prepared.anchorSeconds,
                     prompts: config.prompts,
                     explicitCuts: prepared.explicitCutTimes,
+                    scope: scope,
                     samProvider: samProvider,
-                    sourceKeyPrefix: prepared.cacheKey.digest,
+                    fingerprintDesc: String(describing: prepared.fingerprint),
+                    input: prepared.input,
+                    rawLensCorrection: grade.geometry.rawLensCorrection,
                     context: context,
                     report: report
                 )
@@ -777,6 +1041,39 @@ public enum SmartMaskTracker {
             return chunk
         }
 
+        /// Backward-pass chunk that is always contiguous with `endSeconds`: when VFR/high-FPS
+        /// content truncates `decodeChunk` at `maxFrames` before reaching the window top,
+        /// the window is narrowed toward the top and re-read, so frames between the
+        /// truncation point and `lastProcessedTime` are never silently dropped.
+        /// Returns the frames plus the effective (possibly narrowed) window start.
+        func decodeBackwardChunk(
+            from startSeconds: Double,
+            to endSeconds: Double,
+            maxFrames: Int,
+            context: AnalysisJobContext
+        ) async throws -> (frames: [DecodedVideoFrame], effectiveStart: Double) {
+            var effectiveStart = startSeconds
+            var chunk = try await decodeChunk(
+                from: effectiveStart, to: endSeconds, maxFrames: maxFrames, context: context
+            )
+            while SmartMaskTracker.backwardChunkNeedsNarrowing(
+                decodedCount: chunk.count,
+                maxFrames: maxFrames,
+                lastDecodedPTS: chunk.last?.pts.seconds,
+                chunkEnd: endSeconds
+            ), let lastPTS = chunk.last?.pts.seconds {
+                let narrowed = SmartMaskTracker.narrowedChunkStart(
+                    chunkStart: effectiveStart, chunkEnd: endSeconds, lastDecodedPTS: lastPTS
+                )
+                guard narrowed > effectiveStart + 1e-6 else { break }
+                effectiveStart = narrowed
+                chunk = try await decodeChunk(
+                    from: effectiveStart, to: endSeconds, maxFrames: maxFrames, context: context
+                )
+            }
+            return (chunk, effectiveStart)
+        }
+
         /// Reads the single frame closest to `targetSeconds` within `[rangeStart, rangeEnd]`.
         func frameNearest(
             to targetSeconds: Double,
@@ -817,30 +1114,40 @@ public enum SmartMaskTracker {
             reduced: Grade
         ) -> CGImage? {
             let raw = geometry.present(pixelBuffer, using: engine, input: input)
-            let normalized = reduced.rendersScene
-                ? engine.renderScene(raw, with: reduced, auto: nil)
-                : engine.normalize(raw, with: reduced)
+            let rawExtent = raw.extent
+            let rawLongEdge = max(rawExtent.width, rawExtent.height)
+            guard !rawExtent.isInfinite, !rawExtent.isEmpty, rawLongEdge > 0 else { return nil }
 
-            let extent = normalized.extent
-            let longEdge = max(extent.width, extent.height)
-            guard !extent.isInfinite, !extent.isEmpty, longEdge > 0 else { return nil }
-            let aligned = extent.origin == .zero
-                ? normalized
-                : normalized.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
-            let scale = min(1.0, CGFloat(SmartMaskResolver.analysisLongEdge) / longEdge)
-            let w = max(1, Int((extent.width * scale).rounded()))
-            let h = max(1, Int((extent.height * scale).rounded()))
-            let sized: CIImage
+            // Downscale to analysis resolution *before* the neutral scene render so 4K
+            // sources don't pay full-res `renderScene` per tracked frame (matching
+            // `SmartMaskResolver.analysisInput`, which also shrinks first via the scrubber).
+            let alignedRaw = rawExtent.origin == .zero
+                ? raw
+                : raw.transformed(by: CGAffineTransform(translationX: -rawExtent.minX, y: -rawExtent.minY))
+            let scale = min(1.0, CGFloat(SmartMaskResolver.analysisLongEdge) / rawLongEdge)
+            let w = max(1, Int((rawExtent.width * scale).rounded()))
+            let h = max(1, Int((rawExtent.height * scale).rounded()))
+            let sizedRaw: CIImage
             if scale < 1.0 {
-                let scaleY = Double(h) / Double(extent.height)
-                let aspect = (Double(w) / Double(extent.width)) / scaleY
-                sized = aligned.clampedToExtent().applyingFilter("CILanczosScaleTransform", parameters: [
+                let scaleY = Double(h) / Double(rawExtent.height)
+                let aspect = (Double(w) / Double(rawExtent.width)) / scaleY
+                sizedRaw = alignedRaw.clampedToExtent().applyingFilter("CILanczosScaleTransform", parameters: [
                     "inputScale": scaleY,
                     "inputAspectRatio": aspect,
                 ]).cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
             } else {
-                sized = aligned.cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+                sizedRaw = alignedRaw.cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
             }
+
+            let normalized = reduced.rendersScene
+                ? engine.renderScene(sizedRaw, with: reduced, auto: nil)
+                : engine.normalize(sizedRaw, with: reduced)
+            let extent = normalized.extent
+            guard !extent.isInfinite, !extent.isEmpty else { return nil }
+            let aligned = extent.origin == .zero
+                ? normalized
+                : normalized.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+            let sized = aligned.cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
             return SharedCIContexts.working.createCGImage(
                 sized,
                 from: CGRect(x: 0, y: 0, width: w, height: h),
@@ -851,6 +1158,69 @@ public enum SmartMaskTracker {
     }
 
     // MARK: - Streaming Semantic Tracking (Subject / Person)
+
+    /// One semantic frame's L8 pixels: Person-subset frames associate Vision's arbitrary
+    /// per-frame instance indices against the backward-warped previous mask (greedy IoU)
+    /// so `Person 1` survives crossings; everything else runs the Vision matte at video
+    /// quality (`.balanced`, no instance-count side request). Temporal EMA uses the same
+    /// backward flow field — computed once.
+    private static func semanticFramePixels(
+        visionProvider: any SmartMatteProvider,
+        kind: SmartMaskKind,
+        instances: [Int]?,
+        image: CGImage,
+        prevPixels: [UInt8]?,
+        prevImage: CGImage?,
+        width: Int,
+        height: Int
+    ) throws -> [UInt8] {
+        let bwdFlow: MaskOpticalFlow.FlowField? = if let prevImage {
+            MaskOpticalFlow.computeFlow(from: image, to: prevImage)
+        } else {
+            nil
+        }
+
+        var pixels: [UInt8]?
+        if kind == .person, let instances, !instances.isEmpty,
+           let prevPixels, let bwdFlow {
+            let warpedPrev = MaskOpticalFlow.warpMask(
+                prevPixels, width: width, height: height, backwardFlow: bwdFlow
+            )
+            let candidates = (try? visionProvider.personInstanceMasks(image: image)) ?? []
+            let ranked = VisionMatteProvider.rankedPersonInstances(
+                previousWarped: warpedPrev, candidates: candidates
+            )
+            if !ranked.isEmpty {
+                var union = [UInt8](repeating: 0, count: width * height)
+                for match in ranked.prefix(instances.count) {
+                    for i in union.indices where match.pixels.indices.contains(i) {
+                        union[i] = max(union[i], match.pixels[i])
+                    }
+                }
+                pixels = union
+            }
+        }
+
+        if pixels == nil {
+            let result = try visionProvider.matte(
+                kind: kind, instances: instances, image: image,
+                includeInstanceCount: false, quality: .balanced
+            )
+            guard let mattePixels = SmartMatteRefinement.extractGray8(from: result.image) else {
+                throw LuttyError.message("Could not read Vision matte bytes during video tracking.")
+            }
+            pixels = mattePixels
+        }
+
+        var resolved = pixels!
+        if let prevPixels, let bwdFlow {
+            resolved = MaskOpticalFlow.temporalEMA(
+                current: resolved, previous: prevPixels, backwardFlow: bwdFlow,
+                width: width, height: height
+            )
+        }
+        return resolved
+    }
 
     private static func trackSemanticStreaming(
         stream: VideoStreamSource,
@@ -870,6 +1240,7 @@ public enum SmartMaskTracker {
 
         if scope == .clip {
             // Single sequential forward stream: holds only `prev` + `curr` in RAM and LZ4-compresses every frame immediately.
+            // Visual cuts are confirmed one frame late so a 1-frame flash never splits a shot.
             var compressed: [MaskTrackCompressedFrame] = []
             var width = 0
             var height = 0
@@ -878,6 +1249,19 @@ public enum SmartMaskTracker {
             var prevSig: MaskCutDetector.Signature?
             var prevTime: Double?
             var shotIndex: Int32 = 0
+            var pendingCut: (time: Double, beforeSig: MaskCutDetector.Signature?, spikeSig: MaskCutDetector.Signature?, compressedIndex: Int, pixels: [UInt8], pts: CMTime)?
+
+            func confirmPendingClipCut() {
+                guard let pending = pendingCut else { return }
+                pendingCut = nil
+                shotIndex += 1
+                detectedCuts.append(pending.time)
+                if compressed.indices.contains(pending.compressedIndex) {
+                    compressed[pending.compressedIndex] = MaskTrackStore.compressFrame(
+                        pts: pending.pts, shotIndex: shotIndex, pixels: pending.pixels
+                    )
+                }
+            }
 
             try await stream.forEachFrame(from: rangeStart, to: rangeEnd, context: context) { frame in
                 if width == 0 {
@@ -886,28 +1270,46 @@ public enum SmartMaskTracker {
                 }
                 let sig = MaskCutDetector.signature(for: frame.image)
                 let currTime = frame.pts.seconds
+
+                var suppressCutThisFrame = false
+                if let pending = pendingCut {
+                    let isFlash = pending.beforeSig != nil && pending.spikeSig != nil && sig != nil &&
+                        MaskCutDetector.isSingleFrameFlash(before: pending.beforeSig!, spike: pending.spikeSig!, after: sig!)
+                    if isFlash {
+                        pendingCut = nil
+                        // The flash→return edge also looks like a cut; don't re-arm on it.
+                        suppressCutThisFrame = true
+                    } else {
+                        confirmPendingClipCut()
+                    }
+                }
+
                 let isVisualCut = (prevSig != nil && sig != nil && MaskCutDetector.isCut(prevSig!, sig!))
                 let isExplicitCut = prevTime.map { pt in
                     explicitCuts.contains(where: { $0 > pt + 1e-4 && $0 <= currTime + 1e-4 })
                 } ?? false
-                if prevTime != nil && (isVisualCut || isExplicitCut) {
+                var framePrevPixels = prevPixels
+                var framePrevImage = prevImage
+                if prevTime != nil && isExplicitCut {
                     shotIndex += 1
-                    prevPixels = nil
-                    prevImage = nil
+                    framePrevPixels = nil
+                    framePrevImage = nil
                     detectedCuts.append(currTime)
                 }
 
-                let result = try visionProvider.matte(kind: kind, instances: instances, image: frame.image)
-                guard var pixels = SmartMatteRefinement.extractGray8(from: result.image) else {
-                    throw LuttyError.message("Could not read Vision matte bytes during video tracking.")
-                }
-                if let pPixels = prevPixels, let pImage = prevImage,
-                   let bwdFlow = MaskOpticalFlow.computeFlow(from: frame.image, to: pImage) {
-                    pixels = MaskOpticalFlow.temporalEMA(
-                        current: pixels, previous: pPixels, backwardFlow: bwdFlow, width: width, height: height
+                let pixels = try Self.semanticFramePixels(
+                    visionProvider: visionProvider, kind: kind, instances: instances,
+                    image: frame.image, prevPixels: framePrevPixels, prevImage: framePrevImage,
+                    width: width, height: height
+                )
+                compressed.append(MaskTrackStore.compressFrame(pts: frame.pts, shotIndex: shotIndex, pixels: pixels))
+
+                if prevTime != nil && isVisualCut && !isExplicitCut && !suppressCutThisFrame && pendingCut == nil {
+                    pendingCut = (
+                        time: currTime, beforeSig: prevSig, spikeSig: sig,
+                        compressedIndex: compressed.count - 1, pixels: pixels, pts: frame.pts
                     )
                 }
-                compressed.append(MaskTrackStore.compressFrame(pts: frame.pts, shotIndex: shotIndex, pixels: pixels))
                 prevPixels = pixels
                 prevImage = frame.image
                 prevSig = sig
@@ -920,6 +1322,8 @@ public enum SmartMaskTracker {
                 ))
                 return true
             }
+            // A cut on the final frame has no confirming successor; treat it as real.
+            confirmPendingClipCut()
 
             let ranges = coverageRanges(from: compressed)
             return StreamTrackOutput(
@@ -941,40 +1345,68 @@ public enum SmartMaskTracker {
         let width = anchorFrame.image.width
         let height = anchorFrame.image.height
         let anchorSig = MaskCutDetector.signature(for: anchorFrame.image)
-        let anchorResult = try visionProvider.matte(kind: kind, instances: instances, image: anchorFrame.image)
-        guard let anchorPixels = SmartMatteRefinement.extractGray8(from: anchorResult.image) else {
-            throw LuttyError.message("Could not read Vision matte bytes at anchor frame.")
-        }
+        let anchorPixels = try Self.semanticFramePixels(
+            visionProvider: visionProvider, kind: kind, instances: instances,
+            image: anchorFrame.image, prevPixels: nil, prevImage: nil,
+            width: width, height: height
+        )
 
         var compressed: [MaskTrackCompressedFrame] = [
             MaskTrackStore.compressFrame(pts: anchorFrame.pts, shotIndex: 0, pixels: anchorPixels)
         ]
 
-        // 1. Forward pass from anchor -> rangeEnd
+        // 1. Forward pass from anchor -> rangeEnd (visual cuts confirmed one frame late
+        //    so a 1-frame flash is tracked through instead of ending the segment).
         var prevPixels = anchorPixels
         var prevImage = anchorFrame.image
         var prevSig = anchorSig
         var prevTime = anchorFrame.pts.seconds
+        var pendingCut: (time: Double, beforeSig: MaskCutDetector.Signature?, spikeSig: MaskCutDetector.Signature?, savedPixels: [UInt8], savedImage: CGImage, savedSig: MaskCutDetector.Signature?, savedTime: Double, compressedCount: Int)?
 
         try await stream.forEachFrame(from: anchorFrame.pts.seconds, to: rangeEnd, context: context) { frame in
             let currTime = frame.pts.seconds
             if currTime <= anchorFrame.pts.seconds + 1e-5 { return true }
             let sig = MaskCutDetector.signature(for: frame.image)
+
+            var suppressCutThisFrame = false
+            if let pending = pendingCut {
+                let isFlash = pending.beforeSig != nil && pending.spikeSig != nil && sig != nil &&
+                    MaskCutDetector.isSingleFrameFlash(before: pending.beforeSig!, spike: pending.spikeSig!, after: sig!)
+                if isFlash {
+                    pendingCut = nil
+                    suppressCutThisFrame = true
+                    prevPixels = pending.savedPixels
+                    prevImage = pending.savedImage
+                    prevSig = pending.savedSig
+                    prevTime = pending.savedTime
+                } else {
+                    // Confirmed cut: drop the tentatively-tracked spike frame and stop.
+                    compressed.removeLast(compressed.count - pending.compressedCount)
+                    detectedCuts.append(pending.time)
+                    pendingCut = nil
+                    return false
+                }
+            }
+
             let isVisualCut = (prevSig != nil && sig != nil && MaskCutDetector.isCut(prevSig!, sig!))
             let isExplicitCut = explicitCuts.contains(where: { $0 > prevTime + 1e-4 && $0 <= currTime + 1e-4 })
-            if isVisualCut || isExplicitCut {
+            if isExplicitCut {
                 detectedCuts.append(currTime)
                 return false
             }
-            let result = try visionProvider.matte(kind: kind, instances: instances, image: frame.image)
-            guard var pixels = SmartMatteRefinement.extractGray8(from: result.image) else {
-                throw LuttyError.message("Could not read Vision matte bytes during video tracking.")
-            }
-            if let bwdFlow = MaskOpticalFlow.computeFlow(from: frame.image, to: prevImage) {
-                pixels = MaskOpticalFlow.temporalEMA(
-                    current: pixels, previous: prevPixels, backwardFlow: bwdFlow, width: width, height: height
+            if isVisualCut && !suppressCutThisFrame && pendingCut == nil {
+                pendingCut = (
+                    time: currTime, beforeSig: prevSig, spikeSig: sig,
+                    savedPixels: prevPixels, savedImage: prevImage, savedSig: prevSig,
+                    savedTime: prevTime, compressedCount: compressed.count
                 )
             }
+
+            let pixels = try Self.semanticFramePixels(
+                visionProvider: visionProvider, kind: kind, instances: instances,
+                image: frame.image, prevPixels: prevPixels, prevImage: prevImage,
+                width: width, height: height
+            )
             compressed.append(MaskTrackStore.compressFrame(pts: frame.pts, shotIndex: 0, pixels: pixels))
             prevPixels = pixels
             prevImage = frame.image
@@ -987,6 +1419,11 @@ public enum SmartMaskTracker {
                 stage: "Tracking frame \(compressed.count)"
             ))
             return true
+        }
+        if let pending = pendingCut {
+            compressed.removeLast(compressed.count - pending.compressedCount)
+            detectedCuts.append(pending.time)
+            pendingCut = nil
         }
 
         // 2. Bounded-chunk backward pass from anchor -> rangeStart
@@ -1001,16 +1438,18 @@ public enum SmartMaskTracker {
         while chunkEnd > rangeStart + 1e-5 && !hitBackwardCut {
             try await context.checkpoint()
             let chunkStart = max(rangeStart, chunkEnd - chunkSpan)
-            let chunk = try await stream.decodeChunk(
+            let decoded = try await stream.decodeBackwardChunk(
                 from: chunkStart,
                 to: chunkEnd,
                 maxFrames: backwardChunkFrames + 16,
                 context: context
             )
+            let chunk = decoded.frames
+            let effectiveStart = decoded.effectiveStart
             let earlier = chunk.filter { $0.pts.seconds < lastProcessedTime - 1e-5 }
             if earlier.isEmpty {
-                if chunkStart <= rangeStart + 1e-5 { break }
-                chunkEnd = chunkStart
+                if effectiveStart <= rangeStart + 1e-5 { break }
+                chunkEnd = effectiveStart
                 continue
             }
             for frame in earlier.reversed() {
@@ -1024,15 +1463,11 @@ public enum SmartMaskTracker {
                     hitBackwardCut = true
                     break
                 }
-                let result = try visionProvider.matte(kind: kind, instances: instances, image: frame.image)
-                guard var pixels = SmartMatteRefinement.extractGray8(from: result.image) else {
-                    throw LuttyError.message("Could not read Vision matte bytes during video tracking.")
-                }
-                if let bwdFlow = MaskOpticalFlow.computeFlow(from: frame.image, to: prevImage) {
-                    pixels = MaskOpticalFlow.temporalEMA(
-                        current: pixels, previous: prevPixels, backwardFlow: bwdFlow, width: width, height: height
-                    )
-                }
+                let pixels = try Self.semanticFramePixels(
+                    visionProvider: visionProvider, kind: kind, instances: instances,
+                    image: frame.image, prevPixels: prevPixels, prevImage: prevImage,
+                    width: width, height: height
+                )
                 compressed.append(MaskTrackStore.compressFrame(pts: frame.pts, shotIndex: 0, pixels: pixels))
                 prevPixels = pixels
                 prevImage = frame.image
@@ -1045,8 +1480,8 @@ public enum SmartMaskTracker {
                     stage: "Tracking frame \(compressed.count)"
                 ))
             }
-            if chunkStart <= rangeStart + 1e-5 { break }
-            chunkEnd = min(chunkStart, lastProcessedTime)
+            if effectiveStart <= rangeStart + 1e-5 { break }
+            chunkEnd = min(effectiveStart, lastProcessedTime)
         }
 
         let ordered = compressed.sorted { $0.pts < $1.pts }
@@ -1068,8 +1503,11 @@ public enum SmartMaskTracker {
         anchorSeconds: Double,
         prompts: [SmartMaskPrompt],
         explicitCuts: [Double],
+        scope: MaskTrackScope,
         samProvider: SAM2MatteProvider,
-        sourceKeyPrefix: String,
+        fingerprintDesc: String,
+        input: InputProfile,
+        rawLensCorrection: Bool,
         context: AnalysisJobContext,
         report: @Sendable (AnalysisProgress) -> Void
     ) async throws -> StreamTrackOutput {
@@ -1083,14 +1521,41 @@ public enum SmartMaskTracker {
         let height = anchorFrame.image.height
         let anchorSig = MaskCutDetector.signature(for: anchorFrame.image)
         let totalSpan = max(stream.nominalFrameDuration, rangeEnd - rangeStart)
+        let keyframeTolerance = max(0.06, 1.5 * stream.nominalFrameDuration)
+        let emptyPixels = [UInt8](repeating: 0, count: width * height)
 
-        let anchorResult = try await samProvider.matte(
-            prompts: prompts,
-            image: anchorFrame.image,
-            imageCacheKey: "\(sourceKeyPrefix)#\(Int64((anchorFrame.pts.seconds * 1000.0).rounded()))"
+        func imageKey(at seconds: Double) -> String {
+            SmartMaskResolver.imageCacheKey(
+                fingerprintDesc: fingerprintDesc, input: input,
+                rawLensCorrection: rawLensCorrection, frameTime: seconds
+            )
+        }
+
+        func samPixels(
+            prompts samPrompts: [SmartMaskPrompt], image: CGImage, seconds: Double
+        ) async throws -> [UInt8]? {
+            let capped = capPromptsToTokenBudget(samPrompts.filter { $0.isValid })
+            guard hasUsableClickPrompt(capped) else { return nil }
+            let result = try await samProvider.matte(
+                prompts: capped, image: image, imageCacheKey: imageKey(at: seconds)
+            )
+            return SmartMatteRefinement.extractGray8(from: result.image)
+        }
+
+        func reanchorPixels(for frame: DecodedVideoFrame) async throws -> [UInt8]? {
+            guard let group = SmartMaskResolver.keyframePrompts(
+                prompts, atFrameTime: frame.pts.seconds, tolerance: keyframeTolerance
+            ) else { return nil }
+            return try await samPixels(prompts: group, image: frame.image, seconds: frame.pts.seconds)
+        }
+
+        let anchorPrompts = SmartMaskResolver.partitionedPrompts(
+            prompts, forFrameTime: anchorFrame.pts.seconds
         )
-        guard let anchorPixels = SmartMatteRefinement.extractGray8(from: anchorResult.image) else {
-            throw LuttyError.message("Could not read anchor SAM matte bytes.")
+        guard let anchorPixels = try await samPixels(
+            prompts: anchorPrompts, image: anchorFrame.image, seconds: anchorFrame.pts.seconds
+        ) else {
+            throw LuttyError.message("Click mask tracking requires a positive point or box prompt at the anchor frame.")
         }
 
         var compressed: [MaskTrackCompressedFrame] = [
@@ -1098,120 +1563,300 @@ public enum SmartMaskTracker {
         ]
         var detectedCuts: [Double] = []
 
+        func occludedStep(warped: [UInt8], prevPixels: [UInt8], streak: inout Int) -> [UInt8]? {
+            streak += 1
+            guard streak <= occlusionGraceFrames else { return nil }
+            // Coast on the flow prediction (or hold the last mask when flow lost it entirely).
+            return MaskOpticalFlow.foregroundArea(warped) > 0 ? warped : prevPixels
+        }
+
         func stepFrame(
             prevImage: CGImage,
             prevPixels: [UInt8],
             currFrame: DecodedVideoFrame,
-            stepsSinceKeyframe: inout Int
+            stepsSinceKeyframe: inout Int,
+            occlusionStreak: inout Int
         ) async throws -> [UInt8]? {
+            let currTime = currFrame.pts.seconds
+
+            // User correction keyframe at this timestamp wins over propagation.
+            if let correction = SmartMaskResolver.keyframePrompts(
+                prompts, atFrameTime: currTime, tolerance: keyframeTolerance
+            ), hasUsableClickPrompt(correction),
+               let corrected = try await samPixels(
+                   prompts: correction, image: currFrame.image, seconds: currTime
+               ), MaskOpticalFlow.foregroundArea(corrected) > 0 {
+                stepsSinceKeyframe = 0
+                occlusionStreak = 0
+                if let bwd = MaskOpticalFlow.computeFlow(from: currFrame.image, to: prevImage) {
+                    return MaskOpticalFlow.temporalEMA(
+                        current: corrected, previous: prevPixels, backwardFlow: bwd,
+                        width: width, height: height
+                    )
+                }
+                return corrected
+            }
+
             let fwdFlow = MaskOpticalFlow.computeFlow(from: prevImage, to: currFrame.image)
             let bwdFlow = MaskOpticalFlow.computeFlow(from: currFrame.image, to: prevImage)
-
-            let warpedMask: [UInt8]
-            if let bwdFlow {
-                warpedMask = MaskOpticalFlow.warpMask(
+            let warpedMask: [UInt8] = if let bwdFlow {
+                MaskOpticalFlow.warpMask(
                     prevPixels, width: width, height: height, backwardFlow: bwdFlow, forwardFlow: fwdFlow
                 )
             } else {
-                warpedMask = prevPixels
+                prevPixels
             }
 
             stepsSinceKeyframe += 1
-            let iou = MaskOpticalFlow.maskIoU(prevPixels, warpedMask)
-            let needsKeyframe = (stepsSinceKeyframe >= samKeyframeInterval) || (iou < samIoURepromptThreshold)
+            let prevArea = MaskOpticalFlow.foregroundArea(prevPixels)
+            let warpedArea = MaskOpticalFlow.foregroundArea(warpedMask)
+            let areaRatio = prevArea > 0 ? Double(warpedArea) / Double(prevArea) : 1.0
+            let consistency = MaskOpticalFlow.warpConsistency(
+                previous: prevPixels, warped: warpedMask, forwardFlow: fwdFlow,
+                width: width, height: height
+            )
+            let needsKeyframe = stepsSinceKeyframe >= samKeyframeInterval
+                || consistency < warpConsistencyThreshold
+                || !areaChangeBand.contains(areaRatio)
 
-            var nextPixels = warpedMask
-            if needsKeyframe, let fwdFlow,
-               let sampled = MaskOpticalFlow.samplePrompts(from: prevPixels, width: width, height: height) {
+            if needsKeyframe {
+                guard let fwdFlow,
+                      let sampled = MaskOpticalFlow.samplePrompts(
+                          from: prevPixels, width: width, height: height
+                      ) else {
+                    return occludedStep(warped: warpedMask, prevPixels: prevPixels, streak: &occlusionStreak)
+                }
                 let warpedPrompts = MaskOpticalFlow.warpPrompts(
                     sampled.prompts, forward: fwdFlow, backward: bwdFlow, width: width, height: height
                 )
-                if warpedPrompts.survivalFraction < minPointSurvivalFraction || warpedPrompts.prompts.isEmpty {
-                    return nil
+                let predictedBox: CGRect = warpedPrompts.prompts.compactMap { prompt -> CGRect? in
+                    guard case let .box(x, y, w, h) = prompt.kind else { return nil }
+                    return CGRect(x: x, y: y, width: w, height: h)
+                }.first ?? MaskOpticalFlow.samplePrompts(
+                    from: warpedMask, width: width, height: height
+                )?.box ?? sampled.box
+                let negatives = MaskOpticalFlow.negativePrompts(
+                    outside: warpedMask, width: width, height: height, box: predictedBox
+                )
+                let candidate = warpedPrompts.prompts + negatives
+                guard hasUsableClickPrompt(candidate) else {
+                    return occludedStep(warped: warpedMask, prevPixels: prevPixels, streak: &occlusionStreak)
                 }
-                let cappedPrompts = capPromptsToTokenBudget(warpedPrompts.prompts)
-                if !cappedPrompts.isEmpty {
-                    let keyResult = try await samProvider.matte(
-                        prompts: cappedPrompts,
-                        image: currFrame.image,
-                        imageCacheKey: "\(sourceKeyPrefix)#\(Int64((currFrame.pts.seconds * 1000.0).rounded()))"
-                    )
-                    if let keyBytes = SmartMatteRefinement.extractGray8(from: keyResult.image) {
-                        nextPixels = keyBytes
-                        stepsSinceKeyframe = 0
+                if let keyBytes = try await samPixels(
+                    prompts: candidate, image: currFrame.image, seconds: currTime
+                ) {
+                    guard MaskOpticalFlow.foregroundArea(keyBytes) > 0 else {
+                        return occludedStep(warped: warpedMask, prevPixels: prevPixels, streak: &occlusionStreak)
                     }
+                    stepsSinceKeyframe = 0
+                    occlusionStreak = 0
+                    if let bwdFlow {
+                        return MaskOpticalFlow.temporalEMA(
+                            current: keyBytes, previous: prevPixels, backwardFlow: bwdFlow,
+                            width: width, height: height
+                        )
+                    }
+                    return keyBytes
                 }
-            } else if let warpedCG = SmartMatteResult.makeGray8Image(pixels: warpedMask, width: width, height: height),
-                      let snapped = MaskEdgeRefinement.applyGuidedFilter(to: warpedCG, guide: currFrame.image),
-                      let snappedBytes = SmartMatteRefinement.extractGray8(from: snapped) {
-                nextPixels = snappedBytes
+                return occludedStep(warped: warpedMask, prevPixels: prevPixels, streak: &occlusionStreak)
             }
-            return nextPixels
+
+            if warpedArea == 0 && prevArea > 0 {
+                return occludedStep(warped: warpedMask, prevPixels: prevPixels, streak: &occlusionStreak)
+            }
+            occlusionStreak = 0
+            if let warpedCG = SmartMatteResult.makeGray8Image(pixels: warpedMask, width: width, height: height),
+               let snapped = MaskEdgeRefinement.applyGuidedFilter(to: warpedCG, guide: currFrame.image),
+               let snappedBytes = SmartMatteRefinement.extractGray8(from: snapped) {
+                return snappedBytes
+            }
+            return warpedMask
         }
 
-        // 1. Forward pass from anchor -> rangeEnd (streaming 2 frames at a time)
+        // 1. Forward pass from anchor -> rangeEnd (streaming 2 frames at a time).
+        //    `.segment` stops at the first confirmed cut/loss; `.clip` crosses cuts,
+        //    re-anchoring on the next keyframe prompt group (empty frames until then).
         var prevImage = anchorFrame.image
         var prevPixels = anchorPixels
         var prevSig = anchorSig
         var prevTime = anchorFrame.pts.seconds
         var stepsSinceKeyframe = 0
+        var occlusionStreak = 0
+        var shotIndex: Int32 = 0
+        var awaitingReanchor = false
+        var pendingCut: (frame: DecodedVideoFrame, spikeSig: MaskCutDetector.Signature?, beforeSig: MaskCutDetector.Signature?, savedPixels: [UInt8], savedImage: CGImage, savedSig: MaskCutDetector.Signature?, savedTime: Double, savedSteps: Int, savedStreak: Int, savedShot: Int32, savedAwaiting: Bool, compressedCount: Int)?
+
+        func appendForward(_ frame: DecodedVideoFrame, pixels: [UInt8], sig: MaskCutDetector.Signature?) {
+            compressed.append(MaskTrackStore.compressFrame(pts: frame.pts, shotIndex: shotIndex, pixels: pixels))
+            prevImage = frame.image
+            prevPixels = pixels
+            prevSig = sig
+            prevTime = frame.pts.seconds
+            let frac = min(1.0, max(0.0, (frame.pts.seconds - rangeStart) / totalSpan))
+            report(AnalysisProgress(
+                fraction: 0.05 + 0.45 * frac,
+                stage: "Tracking frame \(compressed.count)"
+            ))
+        }
+
+        func processCutStart(_ frame: DecodedVideoFrame, sig: MaskCutDetector.Signature?) async throws {
+            if let seeded = try await reanchorPixels(for: frame),
+               MaskOpticalFlow.foregroundArea(seeded) > 0 {
+                awaitingReanchor = false
+                stepsSinceKeyframe = 0
+                occlusionStreak = 0
+                appendForward(frame, pixels: seeded, sig: sig)
+            } else {
+                awaitingReanchor = true
+                appendForward(frame, pixels: emptyPixels, sig: sig)
+            }
+        }
+
+        func processForward(_ frame: DecodedVideoFrame, sig: MaskCutDetector.Signature?) async throws -> Bool {
+            if awaitingReanchor {
+                if let seeded = try await reanchorPixels(for: frame),
+                   MaskOpticalFlow.foregroundArea(seeded) > 0 {
+                    awaitingReanchor = false
+                    stepsSinceKeyframe = 0
+                    occlusionStreak = 0
+                    appendForward(frame, pixels: seeded, sig: sig)
+                    return true
+                }
+                appendForward(frame, pixels: emptyPixels, sig: sig)
+                return true
+            }
+            guard let nextPixels = try await stepFrame(
+                prevImage: prevImage, prevPixels: prevPixels, currFrame: frame,
+                stepsSinceKeyframe: &stepsSinceKeyframe, occlusionStreak: &occlusionStreak
+            ) else {
+                if scope == .segment {
+                    detectedCuts.append(frame.pts.seconds)
+                    return false
+                }
+                awaitingReanchor = true
+                appendForward(frame, pixels: emptyPixels, sig: sig)
+                return true
+            }
+            appendForward(frame, pixels: nextPixels, sig: sig)
+            return true
+        }
 
         try await stream.forEachFrame(from: anchorFrame.pts.seconds, to: rangeEnd, context: context) { currFrame in
             let currTime = currFrame.pts.seconds
             if currTime <= anchorFrame.pts.seconds + 1e-5 { return true }
             let currSig = MaskCutDetector.signature(for: currFrame.image)
+
+            var suppressCutThisFrame = false
+            if let pending = pendingCut {
+                let isFlash = pending.beforeSig != nil && pending.spikeSig != nil && currSig != nil &&
+                    MaskCutDetector.isSingleFrameFlash(before: pending.beforeSig!, spike: pending.spikeSig!, after: currSig!)
+                if isFlash {
+                    pendingCut = nil
+                    suppressCutThisFrame = true
+                    prevPixels = pending.savedPixels
+                    prevImage = pending.savedImage
+                    prevSig = pending.savedSig
+                    prevTime = pending.savedTime
+                    stepsSinceKeyframe = pending.savedSteps
+                    occlusionStreak = pending.savedStreak
+                } else {
+                    compressed.removeLast(compressed.count - pending.compressedCount)
+                    prevPixels = pending.savedPixels
+                    prevImage = pending.savedImage
+                    prevSig = pending.savedSig
+                    prevTime = pending.savedTime
+                    stepsSinceKeyframe = pending.savedSteps
+                    occlusionStreak = pending.savedStreak
+                    shotIndex = pending.savedShot
+                    awaitingReanchor = pending.savedAwaiting
+                    detectedCuts.append(pending.frame.pts.seconds)
+                    pendingCut = nil
+                    if scope == .segment {
+                        return false
+                    }
+                    shotIndex += 1
+                    try await processCutStart(pending.frame, sig: pending.spikeSig)
+                    return try await processForward(currFrame, sig: currSig)
+                }
+            }
+
             let isVisualCut = (prevSig != nil && currSig != nil && MaskCutDetector.isCut(prevSig!, currSig!))
             let isExplicitCut = explicitCuts.contains(where: { $0 > prevTime + 1e-4 && $0 <= currTime + 1e-4 })
-            if isVisualCut || isExplicitCut {
+            if isExplicitCut {
                 detectedCuts.append(currTime)
-                return false
+                if scope == .segment { return false }
+                shotIndex += 1
+                try await processCutStart(currFrame, sig: currSig)
+                return true
             }
-            guard let nextPixels = try await stepFrame(
-                prevImage: prevImage,
-                prevPixels: prevPixels,
-                currFrame: currFrame,
-                stepsSinceKeyframe: &stepsSinceKeyframe
-            ) else {
-                detectedCuts.append(currTime)
-                return false
+            if isVisualCut && !suppressCutThisFrame && pendingCut == nil {
+                pendingCut = (
+                    frame: currFrame, spikeSig: currSig, beforeSig: prevSig,
+                    savedPixels: prevPixels, savedImage: prevImage, savedSig: prevSig,
+                    savedTime: prevTime, savedSteps: stepsSinceKeyframe,
+                    savedStreak: occlusionStreak, savedShot: shotIndex,
+                    savedAwaiting: awaitingReanchor, compressedCount: compressed.count
+                )
             }
-            compressed.append(MaskTrackStore.compressFrame(pts: currFrame.pts, shotIndex: 0, pixels: nextPixels))
-            prevImage = currFrame.image
-            prevPixels = nextPixels
-            prevSig = currSig
-            prevTime = currTime
-
-            let frac = min(1.0, max(0.0, (currTime - rangeStart) / totalSpan))
-            report(AnalysisProgress(
-                fraction: 0.05 + 0.45 * frac,
-                stage: "Tracking frame \(compressed.count)"
-            ))
-            return true
+            return try await processForward(currFrame, sig: currSig)
+        }
+        if let pending = pendingCut {
+            compressed.removeLast(compressed.count - pending.compressedCount)
+            detectedCuts.append(pending.frame.pts.seconds)
+            pendingCut = nil
+            if scope == .clip {
+                prevPixels = pending.savedPixels
+                prevImage = pending.savedImage
+                prevSig = pending.savedSig
+                prevTime = pending.savedTime
+                shotIndex = pending.savedShot + 1
+                awaitingReanchor = pending.savedAwaiting
+                try await processCutStart(pending.frame, sig: pending.spikeSig)
+            }
         }
 
-        // 2. Bounded-chunk backward pass from anchor -> rangeStart (at most `backwardChunkFrames` frames buffered per chunk)
+        // 2. Bounded-chunk backward pass from anchor -> rangeStart (at most `backwardChunkFrames` frames buffered per chunk).
+        //    `.clip` crosses cuts backward too (decrementing shot index, re-anchoring on keyframes).
         prevImage = anchorFrame.image
         prevPixels = anchorPixels
         prevSig = anchorSig
         stepsSinceKeyframe = 0
+        occlusionStreak = 0
+        shotIndex = 0
+        awaitingReanchor = false
         var lastProcessedTime = anchorFrame.pts.seconds
         let chunkSpan = max(0.5, Double(backwardChunkFrames) * stream.nominalFrameDuration)
         var chunkEnd = lastProcessedTime
         var hitBackwardCut = false
 
+        func appendBackward(_ frame: DecodedVideoFrame, pixels: [UInt8], sig: MaskCutDetector.Signature?) {
+            compressed.append(MaskTrackStore.compressFrame(pts: frame.pts, shotIndex: shotIndex, pixels: pixels))
+            prevImage = frame.image
+            prevPixels = pixels
+            prevSig = sig
+            lastProcessedTime = frame.pts.seconds
+            let frac = min(1.0, max(0.0, (anchorFrame.pts.seconds - frame.pts.seconds) / totalSpan))
+            report(AnalysisProgress(
+                fraction: 0.50 + 0.45 * frac,
+                stage: "Tracking frame \(compressed.count)"
+            ))
+        }
+
         while chunkEnd > rangeStart + 1e-5 && !hitBackwardCut {
             try await context.checkpoint()
             let chunkStart = max(rangeStart, chunkEnd - chunkSpan)
-            let chunk = try await stream.decodeChunk(
+            let decoded = try await stream.decodeBackwardChunk(
                 from: chunkStart,
                 to: chunkEnd,
                 maxFrames: backwardChunkFrames + 16,
                 context: context
             )
+            let chunk = decoded.frames
+            let effectiveStart = decoded.effectiveStart
             let earlier = chunk.filter { $0.pts.seconds < lastProcessedTime - 1e-5 }
             if earlier.isEmpty {
-                if chunkStart <= rangeStart + 1e-5 { break }
-                chunkEnd = chunkStart
+                if effectiveStart <= rangeStart + 1e-5 { break }
+                chunkEnd = effectiveStart
                 continue
             }
             for currFrame in earlier.reversed() {
@@ -1222,33 +1867,55 @@ public enum SmartMaskTracker {
                 let isExplicitCut = explicitCuts.contains(where: { $0 > currTime + 1e-4 && $0 <= lastProcessedTime + 1e-4 })
                 if isVisualCut || isExplicitCut {
                     detectedCuts.append(lastProcessedTime)
-                    hitBackwardCut = true
-                    break
+                    if scope == .segment {
+                        hitBackwardCut = true
+                        break
+                    }
+                    shotIndex -= 1
+                    stepsSinceKeyframe = 0
+                    occlusionStreak = 0
+                    if let seeded = try await reanchorPixels(for: currFrame),
+                       MaskOpticalFlow.foregroundArea(seeded) > 0 {
+                        awaitingReanchor = false
+                        appendBackward(currFrame, pixels: seeded, sig: currSig)
+                    } else {
+                        awaitingReanchor = true
+                        appendBackward(currFrame, pixels: emptyPixels, sig: currSig)
+                    }
+                    continue
+                }
+                if awaitingReanchor {
+                    if let seeded = try await reanchorPixels(for: currFrame),
+                       MaskOpticalFlow.foregroundArea(seeded) > 0 {
+                        awaitingReanchor = false
+                        stepsSinceKeyframe = 0
+                        occlusionStreak = 0
+                        appendBackward(currFrame, pixels: seeded, sig: currSig)
+                    } else {
+                        appendBackward(currFrame, pixels: emptyPixels, sig: currSig)
+                    }
+                    continue
                 }
                 guard let nextPixels = try await stepFrame(
                     prevImage: prevImage,
                     prevPixels: prevPixels,
                     currFrame: currFrame,
-                    stepsSinceKeyframe: &stepsSinceKeyframe
+                    stepsSinceKeyframe: &stepsSinceKeyframe,
+                    occlusionStreak: &occlusionStreak
                 ) else {
-                    detectedCuts.append(currTime)
-                    hitBackwardCut = true
-                    break
+                    if scope == .segment {
+                        detectedCuts.append(currTime)
+                        hitBackwardCut = true
+                        break
+                    }
+                    awaitingReanchor = true
+                    appendBackward(currFrame, pixels: emptyPixels, sig: currSig)
+                    continue
                 }
-                compressed.append(MaskTrackStore.compressFrame(pts: currFrame.pts, shotIndex: 0, pixels: nextPixels))
-                prevImage = currFrame.image
-                prevPixels = nextPixels
-                prevSig = currSig
-                lastProcessedTime = currTime
-
-                let frac = min(1.0, max(0.0, (anchorFrame.pts.seconds - currTime) / totalSpan))
-                report(AnalysisProgress(
-                    fraction: 0.50 + 0.45 * frac,
-                    stage: "Tracking frame \(compressed.count)"
-                ))
+                appendBackward(currFrame, pixels: nextPixels, sig: currSig)
             }
-            if chunkStart <= rangeStart + 1e-5 { break }
-            chunkEnd = min(chunkStart, lastProcessedTime)
+            if effectiveStart <= rangeStart + 1e-5 { break }
+            chunkEnd = min(effectiveStart, lastProcessedTime)
         }
 
         let ordered = compressed.sorted { $0.pts < $1.pts }
@@ -1435,6 +2102,9 @@ public enum SmartMaskTracker {
             instances: config.identity.instances,
             prompts: config.identity.prompts,
             objectTrack: objectTrackFragment,
+            sourceTimeMilliseconds: config.kind == .click
+                ? Int64(((config.sourceTime ?? anchor) * 1000.0).rounded())
+                : nil,
             input: input.rawValue,
             analysisLongEdge: SmartMaskResolver.analysisLongEdge
         )

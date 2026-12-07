@@ -92,7 +92,13 @@ struct StyleTile: View {
                 StyleTilePointer(
                     single: { activate(modifiers: $0) },
                     double: look.map { style in
-                        { workspace.activateStyleTileFromLibrary(style, mode: .toggle) }
+                        {
+                            if workspace.brushEditing {
+                                workspace.notifyBrushTileBlocked()
+                            } else {
+                                workspace.activateStyleTileFromLibrary(style, mode: .toggle)
+                            }
+                        }
                     },
                     // The click edits the selected asset, and Option-click the media selection too.
                     target: ClickTarget(selection: workspace.selection, media: workspace.selectedTargets)
@@ -161,7 +167,11 @@ struct StyleTile: View {
                     if let look {
                         // The same toggle as a double-click: the whole-frame layer is added, hidden or shown.
                         Button(layer == nil ? "Add as Layer" : enabled ? "Hide Layer" : "Show Layer") {
-                            workspace.activateStyleTileFromLibrary(look, mode: .toggle)
+                            if workspace.brushEditing {
+                                workspace.notifyBrushTileBlocked()
+                            } else {
+                                workspace.activateStyleTileFromLibrary(look, mode: .toggle)
+                            }
                         }
                         Button("Brush In") { workspace.brushInStyle(look) }
                     }
@@ -171,21 +181,28 @@ struct StyleTile: View {
     }
 
     private func activate(modifiers: NSEvent.ModifierFlags) {
+        // Single-click tile commits never touch the stack mid-paint (including the `Original` tile):
+        // pulse the target bar instead so painting the current layer is never silently discarded.
+        if workspace.brushEditing {
+            workspace.notifyBrushTileBlocked()
+            return
+        }
         workspace.activateStyleTileFromLibrary(look)
-        if !workspace.brushEditing {
-            if let stock = look?.stockLook, workspace.tutorials.expected == .style(stock) {
-                if let source = workspace.tutorials.run?.source, workspace.selection == source {
-                    workspace.tutorials.perform(.style(stock))
-                }
-            } else if modifiers.contains(.option) {
-                workspace.applyStyle(to: workspace.selectedTargets)
+        if let stock = look?.stockLook, workspace.tutorials.expected == .style(stock) {
+            if let source = workspace.tutorials.run?.source, workspace.selection == source {
+                workspace.tutorials.perform(.style(stock))
             }
+        } else if modifiers.contains(.option) {
+            workspace.applyStyle(to: workspace.selectedTargets)
         }
     }
 
     /// O-18 style tile tooltip (`UX-048`, `UX-051`): intent statement first, then gesture summary and undoability.
     private func tooltip(_ membership: StyleTileMembership?) -> String {
         guard let look else {
+            if workspace.brushEditing {
+                return "Shows the picture with no creative style.\nFinish painting (Done or Esc) to change styles. Hover still previews."
+            }
             return "Shows the picture with no creative style. ⌘Z restores previous layers."
         }
         let intent = Self.intentDescription(for: look, fallbackFile: workspace.styleFiles[look.id]?.lastPathComponent,

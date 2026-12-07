@@ -190,6 +190,36 @@ public enum ProductionExport {
         case retrying
     }
 
+    /// Bridges the resolvers' synchronous `AnalysisProgress` callbacks into the export's async
+    /// `Progress` sink in order, so mask tracking and depth analysis stream `.analysing` updates
+    /// instead of leaving the export looking frozen before encoding starts (Plan 15 C1).
+    private final class AnalysisProgressForwarder: @unchecked Sendable {
+        private let sink: (@Sendable (Progress) async -> Void)?
+        private let lock = NSLock()
+        private var chain: Task<Void, Never>?
+
+        init(_ sink: (@Sendable (Progress) async -> Void)?) {
+            self.sink = sink
+        }
+
+        func forward(_ update: AnalysisProgress) {
+            guard let sink, let fraction = update.fraction, fraction.isFinite else { return }
+            let clamped = min(1, max(0, fraction))
+            lock.lock()
+            let previous = chain
+            chain = Task {
+                await previous?.value
+                await sink(.analysing(clamped))
+            }
+            lock.unlock()
+        }
+
+        func finish() async {
+            let pending = lock.withLock { chain }
+            await pending?.value
+        }
+    }
+
     public enum FillMode: String, CaseIterable, Codable, Identifiable, Sendable {
         case color, blur, matte
         public var id: Self { self }
@@ -776,7 +806,11 @@ public enum ProductionExport {
         existingTrack: MaskTrackHandle?
     ) async -> Bool {
         guard duration.isFinite, duration > 0 else { return existingTrack == nil }
-        let segments = grade.timeline.segments(sourceDuration: duration).filter { !$0.isGap }
+        // Segments the user excluded with "Continue Without Mask" never require tracked coverage.
+        let excludedSegments = Set(config.excludedSegments)
+        let segments = grade.timeline.segments(sourceDuration: duration).filter {
+            !$0.isGap && !excludedSegments.contains($0.id) && !excludedSegments.contains($0.sectionID)
+        }
         guard !segments.isEmpty else { return false }
         let track: MaskTrackHandle?
         if let existingTrack {
@@ -966,7 +1000,13 @@ public enum ProductionExport {
                 false
             }
             if !covered {
-                let report = try await depthResolver.analyze(source: source, grade: grade, scope: .clip)
+                await progress?(.analysing(0))
+                let progressForwarder = AnalysisProgressForwarder(progress)
+                let report = try await depthResolver.analyze(
+                    source: source, grade: grade, scope: .clip,
+                    onProgress: { progressForwarder.forward($0) }
+                )
+                await progressForwarder.finish()
                 grade.depthMap = report.map
             }
         }
@@ -996,9 +1036,13 @@ public enum ProductionExport {
                 )
                 if untracked {
                     if configuration.autoTrackMasks {
+                        await progress?(.analysing(0))
+                        let progressForwarder = AnalysisProgressForwarder(progress)
                         let tracked = try await resolver.track(
-                            config: config, source: source, grade: grade, scope: .clip
+                            config: config, source: source, grade: grade, scope: .clip,
+                            onProgress: { progressForwarder.forward($0) }
                         )
+                        await progressForwarder.finish()
                         let resolvedDuration = existing.sourceDuration
                             ?? (effectiveDuration > 0 ? CMTime(seconds: effectiveDuration, preferredTimescale: 600_000) : nil)
                         let updated = SmartMatte(
@@ -1123,18 +1167,41 @@ public enum ProductionExport {
             }
         } else if configuration.isVideoSource {
             let frame = try await posterVideoFrameWithSourceTime(source: source, grade: grade, posterTime: configuration.posterTime)
-            if !frame.isGap, DepthResolver.gradeRequiresDepth(grade) {
+            if !frame.isGap {
                 let posterSourceSeconds = frame.sourceTime.flatMap { $0.isNumeric ? $0.seconds : nil } ?? frame.time
-                let coveredByTrack = grade.depthMap?.track?.covers(sourceSeconds: posterSourceSeconds) == true
-                let alreadyAtPoster: Bool = if let existingTime = grade.depthMap?.frameTime, existingTime.isFinite {
-                    abs(existingTime - posterSourceSeconds) <= 0.02
-                } else {
-                    false
+                var needsSmartResolve = false
+                // Re-anchor untracked semantic masks (Subject/Person, including inverted "background"
+                // grades) at the poster frame so a still grabbed mid-clip never bakes the matte from
+                // whichever frame the mask was created on (Plan 15 C1). Tracked mattes that already
+                // cover the poster time resolve per-frame at render and stay untouched.
+                for index in grade.styleLayers.indices {
+                    let layer = grade.styleLayers[index]
+                    guard layer.enabled, layer.mask == .smart, layer.hasActiveContent,
+                          PictureAdjustments.clamp(layer.strength, to: 0...1) > 0,
+                          var config = layer.smartMask,
+                          config.kind == .subject || config.kind == .person else { continue }
+                    let matte = grade.smartMattes.matte(for: config)
+                    if let track = matte?.track, track.covers(sourceSeconds: posterSourceSeconds) { continue }
+                    if let frameTime = matte?.frameTime, abs(frameTime - posterSourceSeconds) <= 0.02 { continue }
+                    config.sourceTime = posterSourceSeconds
+                    grade.styleLayers[index].smartMask = config
+                    needsSmartResolve = true
                 }
-                if !coveredByTrack && !alreadyAtPoster {
-                    let depthResolver = DepthResolver.override ?? .live
-                    let posterMap = try await depthResolver.depthMap(for: source, grade: grade, frameTime: posterSourceSeconds)
-                    grade.depthMap = posterMap
+                if DepthResolver.gradeRequiresDepth(grade) {
+                    let coveredByTrack = grade.depthMap?.track?.covers(sourceSeconds: posterSourceSeconds) == true
+                    let alreadyAtPoster: Bool = if let existingTime = grade.depthMap?.frameTime, existingTime.isFinite {
+                        abs(existingTime - posterSourceSeconds) <= 0.02
+                    } else {
+                        false
+                    }
+                    if !coveredByTrack && !alreadyAtPoster {
+                        let depthResolver = DepthResolver.override ?? .live
+                        let posterMap = try await depthResolver.depthMap(for: source, grade: grade, frameTime: posterSourceSeconds)
+                        grade.depthMap = posterMap
+                        needsSmartResolve = true
+                    }
+                }
+                if needsSmartResolve {
                     grade = try await resolver.resolve(grade, source: source)
                 }
             }
@@ -1547,7 +1614,9 @@ extension ProductionExport {
         var autoFit8MB = false
         var carouselSlides: Int?
         var carouselAlign = 0.0
-        var autoTrackMasks = false
+        /// Video exports track untracked smart masks before encoding by default so a masked grade
+        /// follows movement instead of silently holding one frame's matte (Plan 15 C1).
+        var autoTrackMasks = true
         var frameProcessing = ExportFrameProcessing()
         var allowModelDownload = false
 

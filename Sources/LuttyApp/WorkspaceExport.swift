@@ -333,6 +333,7 @@ extension Workspace {
                     settings.merge(batchFrameProcessing.exportSettingsDictionary(includeTargetFps: false)) { current, incoming in
                         current.isEmpty ? incoming : current
                     }
+                    settings["autoTrackMasks"] = exportAutoTrackMasks ? "true" : "false"
                 }
                 settings.removeValue(forKey: "carouselSlides")
                 settings.removeValue(forKey: "carouselAlign")
@@ -432,6 +433,10 @@ extension Workspace {
             if let dpi = exportDPI, target != .custom, target != .customPhoto {
                 settings["dpi"] = String(dpi)
             }
+        } else if !exportAutoTrackMasks {
+            settings["autoTrackMasks"] = "false"
+        } else if isUserPreset {
+            settings["autoTrackMasks"] = "true"
         }
         switch target {
         case .highDefVideo:
@@ -1272,6 +1277,7 @@ extension Workspace {
             for (key, value) in batchFrameProcessing.exportSettingsDictionary(includeTargetFps: false) where settings[key] == nil {
                 settings[key] = value
             }
+            settings["autoTrackMasks"] = exportAutoTrackMasks ? "true" : "false"
         }
         do {
             let options = try ProductionExport.outputExtensions(source: selection, preset: presetID, settings: settings)

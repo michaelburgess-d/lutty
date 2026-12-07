@@ -715,7 +715,11 @@ struct StylesPanel: View {
             detail: "Creates a new adjustment brush or style layer, or jumps to Style Library.",
             accessibilityLabel: "Add layer"
         ) {
-            Button("New Adjustment Brush") { workspace.newAdjustmentBrush() }
+            Button("New Adjustment Brush") {
+                // A fresh brush needs Mask + Adjustments co-visible first; Layer settings stay collapsed.
+                UserDefaults.standard.set(false, forKey: StyleLayerMenu.settingsExpandedKey)
+                workspace.newAdjustmentBrush()
+            }
                 .disabled(workspace.selection == nil)
                 .accessibilityIdentifier("lutty.styles.target.newBrush")
             Menu("Brush In a Style") {
@@ -1058,7 +1062,7 @@ private struct CustomStyleTile: View {
         .overlay {
             if workspace.selection != nil {
                 StyleTilePointer(
-                    single: { _ in workspace.applyCustomAdjustmentStyle(style, mode: .only) },
+                    single: { _ in useOnly() },
                     double: { workspace.applyCustomAdjustmentStyle(style, mode: .stack) }
                 )
                 .accessibilityHidden(true)
@@ -1080,19 +1084,19 @@ private struct CustomStyleTile: View {
         .optionTooltip(
             style.name,
             detail: (summary.isEmpty ? "Custom adjustment style." : summary.joined(separator: ", ") + ".")
-                + "\nClick to use it alone; double-click to add it as a layer. Right-click to brush it in, rename or delete. ⌘Z undoes a replace."
+                + (workspace.brushEditing
+                    ? "\nFinish painting (Done or Esc) to use it alone. Double-click adds it as a layer and stops painting."
+                    : "\nClick to use it alone; double-click to add it as a layer. Right-click to brush it in, rename or delete. ⌘Z undoes a replace.")
         )
         .focusable(workspace.selection != nil)
         .onKeyPress(keys: [.return, .space]) { event in
             guard workspace.selection != nil, event.phase == .down else { return .ignored }
-            workspace.applyCustomAdjustmentStyle(style, mode: .only)
+            useOnly()
             return .handled
         }
         .accessibilityRepresentation {
             Button(style.name) {
-                if workspace.selection != nil {
-                    workspace.applyCustomAdjustmentStyle(style, mode: .only)
-                }
+                useOnly()
             }
             .accessibilityValue("Custom style")
             .accessibilityActions {
@@ -1106,6 +1110,16 @@ private struct CustomStyleTile: View {
             }
         }
     }
+
+    /// Single-click "use alone" commit, blocked with a target-bar pulse while brush painting.
+    private func useOnly() {
+        guard workspace.selection != nil else { return }
+        if workspace.brushEditing {
+            workspace.notifyBrushTileBlocked()
+            return
+        }
+        workspace.applyCustomAdjustmentStyle(style, mode: .only)
+    }
 }
 
 /// Conditional pinned header directly below the Styles inspector masthead (`UX-049`, `UX-057`):
@@ -1114,6 +1128,18 @@ private struct CustomStyleTile: View {
 struct StylesEditingTargetHeader: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var conflict = StylesBrushConflictNotice.shared
+
+    /// Target-bar title with an explicit slider scope while painting: Adjustments edit this layer
+    /// only for Adjustment Brushes; a plain Style Layer's sliders still edit the Whole Image.
+    private var targetScopeTitle: String {
+        guard workspace.isStyleBrushTargetActive,
+              let layer = workspace.selectedStyleLayerDecision else {
+            return workspace.editingTargetTitle
+        }
+        return layer.isAdjustmentLayer
+            ? "Painting \(layer.name) · Sliders: This Layer"
+            : "Painting \(layer.name) · Sliders: Whole Image"
+    }
 
     var body: some View {
         if workspace.showsStylesTargetHeader {
@@ -1125,14 +1151,14 @@ struct StylesEditingTargetHeader: View {
                             .font(LuttyTheme.secondaryFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.accent)
                             .accessibilityHidden(true)
-                        Text(workspace.editingTargetTitle)
+                        Text(targetScopeTitle)
                             .font(LuttyTheme.secondaryFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.accent)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .layoutPriority(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .optionTooltip("Editing Target", detail: workspace.editingTargetTitle)
+                            .optionTooltip("Editing Target", detail: targetScopeTitle)
                         Button("Done") {
                             workspace.endBrushing()
                         }
@@ -1165,10 +1191,19 @@ struct StylesEditingTargetHeader: View {
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Editing target")
-                .accessibilityValue(workspace.editingTargetTitle)
+                .accessibilityValue(targetScopeTitle)
                 .accessibilityIdentifier("lutty.styles.targetHeader")
 
-                if let conflictMessage = conflict.message, workspace.isStyleBrushTargetActive {
+                if let guardNotice = workspace.brushTileGuardNotice {
+                    Label(guardNotice, systemImage: "exclamationmark.circle")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.warning)
+                        .lineLimit(1)
+                        .accessibilityLabel(guardNotice)
+                }
+
+                if let conflictMessage = conflict.message, workspace.isStyleBrushTargetActive,
+                   conflictMessage != workspace.brushTileGuardNotice {
                     Label(conflictMessage, systemImage: "exclamationmark.circle")
                         .font(LuttyTheme.captionFont.weight(.medium))
                         .foregroundStyle(LuttyTheme.warning)

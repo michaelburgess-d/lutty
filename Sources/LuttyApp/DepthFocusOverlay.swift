@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import LuttyCore
 import SwiftUI
 
@@ -14,6 +15,7 @@ import SwiftUI
 private final class DepthFocusClickCoordinator: ObservableObject {
     private static let doubleClickDistanceTolerance: CGFloat = 6
 
+    @Published var redrawTick: UInt64 = 0
     private var pendingTask: Task<Void, Never>?
     private var pendingLocation: CGPoint?
     private var pendingAction: (() -> Void)?
@@ -72,6 +74,7 @@ private final class DepthFocusClickCoordinator: ObservableObject {
 struct DepthFocusOverlay: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var session: DepthSession
+    @ObservedObject private var stabilisationSession: StabilisationSession
     @Environment(\.displayScale) private var displayScale
     @StateObject private var clickCoordinator = DepthFocusClickCoordinator()
 
@@ -80,9 +83,12 @@ struct DepthFocusOverlay: View {
     init(workspace: Workspace) {
         self.workspace = workspace
         _session = ObservedObject(wrappedValue: workspace.depthSession)
+        _stabilisationSession = ObservedObject(wrappedValue: workspace.stabilisationSession)
     }
 
     var body: some View {
+        let _ = stabilisationSession.solutionRevision
+        let _ = clickCoordinator.redrawTick
         let isPickingFocus = workspace.depthFocusOverlayActive
         let isPickingMask = workspace.depthMaskPickOverlayActive
         let isPickingCinematic = workspace.cinematicFocusOverlayActive
@@ -177,6 +183,9 @@ struct DepthFocusOverlay: View {
                     modeBarPill(isPickingMask: isPickingMask, isPickingCinematic: isPickingCinematic)
                         .padding(.top, 10)
                 }
+            }
+            .onReceive(workspace.viewerRedraw) { _ in
+                clickCoordinator.redrawTick &+= 1
             }
             .onDisappear {
                 clickCoordinator.cancel()

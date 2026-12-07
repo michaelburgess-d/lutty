@@ -78,6 +78,10 @@ struct TimelineEditor: View {
                                 coverage: coverage,
                                 width: proxy.size.width,
                                 scale: scale,
+                                layerName: workspace.displayedStyleLayer(withID: coverage.layerID)?.name,
+                                onSeekTime: { editedTime, promptTrack in
+                                    workspace.seekToSmartMaskTime(editedTime, promptTrack: promptTrack)
+                                },
                                 onLostSpanClick: coverage.lostSpans.isEmpty ? nil : { editedTime in
                                     workspace.seekToLostObjectSpan(layerID: coverage.layerID, editedTime: editedTime)
                                 }
@@ -718,26 +722,133 @@ struct TimelineMarker: View {
     }
 }
 
-/// Thin 4 pt tracking coverage band pinned along the top edge of the cut strip (no extra lane added).
-/// Shows tracked intervals in `LuttyTheme.accent`, untracked intervals as a dimmed dashed band,
-/// Lost object spans as 45° amber hatching (clickable to seek + arm `Correct Here…`), detected cut
-/// boundaries as 1.5 pt amber ticks, and user correction keyframes as white diamond markers.
+/// Thin 4 pt tracking coverage band pinned along the top edge of the cut strip (no extra lane added),
+/// backed by an 8 pt interactive hit band (`D3`).
+/// Shows tracked intervals in `LuttyTheme.accent`, untracked intervals as a dimmed dashed band (clickable
+/// to seek & prompt `Track Segment`), Lost object spans as 45° amber hatching (clickable to seek + arm
+/// `Correct Here…`), detected cut boundaries as 1.5 pt amber ticks (clickable to jump to the cut), and
+/// user correction keyframes as white diamond markers.
 struct SmartMaskTimelineCoverageBar: View {
     let coverage: SmartMaskTimelineCoverage
     let width: CGFloat
     let scale: CGFloat
+    var layerName: String? = nil
     var windowStartX: CGFloat = 0
     var windowWidth: CGFloat? = nil
+    var onSeekTime: ((Double, Bool) -> Void)? = nil
     var onLostSpanClick: ((Double) -> Void)? = nil
 
+    @MainActor
+    private final class HoverState: ObservableObject {
+        @Published var hoveredGlobalX: CGFloat? = nil
+    }
+
+    @StateObject private var hoverState = HoverState()
+
     private static let barHeight: CGFloat = 4
+    private static let hitBandHeight: CGFloat = 8
+    private static let cutTickHitHalfWidth: CGFloat = 5
+
+    private enum HitRegion: Equatable {
+        case cut(Double)
+        case lost(SmartMaskTimelineCoverage.LostSpan)
+        case untracked(SmartMaskTimelineCoverage.Span, editedTime: Double)
+        case tracked(editedTime: Double)
+    }
+
+    private var trackedPercent: Int {
+        var tracked = 0.0
+        var total = 0.0
+        for span in coverage.spans {
+            let len = max(0, span.end - span.start)
+            total += len
+            if span.tracked { tracked += len }
+        }
+        guard total > 1e-6 else { return 0 }
+        return Int(((tracked / total) * 100).rounded())
+    }
+
+    private var displayLayerName: String {
+        if let name = layerName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        return "Smart Mask"
+    }
+
+    private func hitRegion(atGlobalX x: CGFloat) -> HitRegion? {
+        guard width > 0, scale > 0 else { return nil }
+        // 1. Amber cut ticks take highest precision priority.
+        var bestCut: Double?
+        var bestCutDist = Self.cutTickHitHalfWidth
+        for cut in coverage.cuts {
+            let cutCenterX = min(width - 0.75, max(0.75, CGFloat(cut) * scale))
+            let dist = abs(x - cutCenterX)
+            if dist <= bestCutDist {
+                bestCutDist = dist
+                bestCut = cut
+            }
+        }
+        if let bestCut {
+            return .cut(bestCut)
+        }
+
+        // 2. Lost object spans (when correction callback is wired).
+        if onLostSpanClick != nil {
+            for lost in coverage.lostSpans {
+                let spanX = max(0, CGFloat(lost.start) * scale)
+                let spanW = min(max(0, width - spanX), max(8, CGFloat(lost.end - lost.start) * scale))
+                if x >= spanX, x <= spanX + spanW {
+                    return .lost(lost)
+                }
+            }
+        }
+
+        let editedTime = min(coverage.duration, max(0, Double(x / scale)))
+
+        // 3. Untracked dashed spans (with 2 pt tolerance for narrow untracked regions).
+        let timeTolerance = Double(2.0 / scale)
+        if let untracked = coverage.spans.first(where: {
+            !$0.tracked && editedTime >= $0.start - timeTolerance && editedTime <= $0.end + timeTolerance
+        }) {
+            let clamped = min(untracked.end, max(untracked.start, editedTime))
+            return .untracked(untracked, editedTime: clamped)
+        }
+
+        // 4. Tracked coverage region.
+        return .tracked(editedTime: editedTime)
+    }
+
+    private func tooltipText(for region: HitRegion?) -> String {
+        let prefix = "\(displayLayerName) · Tracked \(trackedPercent)%"
+        let hasUntracked = coverage.spans.contains(where: { !$0.tracked })
+        switch region {
+        case .cut:
+            return "\(prefix) — click to jump to detected cut"
+        case .lost:
+            return "Object lost — click to jump here and correct track"
+        case .untracked:
+            return "\(prefix) — click untracked region to seek & track"
+        case .tracked, .none:
+            if hasUntracked {
+                return "\(prefix) — click untracked region to seek & track"
+            }
+            if !coverage.cuts.isEmpty {
+                return "\(prefix) — click an amber cut tick to jump to the cut"
+            }
+            return prefix
+        }
+    }
 
     var body: some View {
         let drawWidth = min(3584, max(0, windowWidth ?? width))
         let startX = windowWidth == nil ? CGFloat(0) : windowStartX
         let canvasHeight: CGFloat = coverage.correctionTimes.isEmpty ? Self.barHeight : 7
         let interactiveLost = onLostSpanClick != nil && !coverage.lostSpans.isEmpty
-        let frameHeight: CGFloat = interactiveLost ? max(10, canvasHeight) : canvasHeight
+        let isInteractive = onSeekTime != nil || interactiveLost
+        let frameHeight: CGFloat = isInteractive
+            ? max(Self.hitBandHeight, interactiveLost ? 10 : canvasHeight)
+            : canvasHeight
+        let hoveredRegion = hoverState.hoveredGlobalX.flatMap { hitRegion(atGlobalX: $0) }
 
         ZStack(alignment: .topLeading) {
             if drawWidth > 0 {
@@ -753,13 +864,21 @@ struct SmartMaskTimelineCoverageBar: View {
                             if span.tracked {
                                 barCtx.fill(Path(rect), with: .color(LuttyTheme.accent))
                             } else {
-                                barCtx.fill(Path(rect), with: .color(Color.white.opacity(0.14)))
+                                let isHoveredSpan: Bool = if case let .untracked(hoveredSpan, _) = hoveredRegion {
+                                    hoveredSpan.id == span.id
+                                } else {
+                                    false
+                                }
+                                barCtx.fill(
+                                    Path(rect),
+                                    with: .color(Color.white.opacity(isHoveredSpan ? 0.24 : 0.14))
+                                )
                                 var dashLine = Path()
                                 dashLine.move(to: CGPoint(x: rect.minX, y: Self.barHeight * 0.5))
                                 dashLine.addLine(to: CGPoint(x: rect.maxX, y: Self.barHeight * 0.5))
                                 barCtx.stroke(
                                     dashLine,
-                                    with: .color(Color.white.opacity(0.30)),
+                                    with: .color(Color.white.opacity(isHoveredSpan ? 0.58 : 0.30)),
                                     style: StrokeStyle(lineWidth: 1.5, dash: [3, 3])
                                 )
                             }
@@ -784,10 +903,16 @@ struct SmartMaskTimelineCoverageBar: View {
                             }
                         }
                         for cut in coverage.cuts {
-                            let globalX = min(width - 1.5, max(0, CGFloat(cut) * scale - 0.75))
+                            let isHoveredCut: Bool = if case let .cut(hoveredCut) = hoveredRegion {
+                                abs(hoveredCut - cut) < 1e-6
+                            } else {
+                                false
+                            }
+                            let tickWidth: CGFloat = isHoveredCut ? 2.5 : 1.5
+                            let globalX = min(width - tickWidth, max(0, CGFloat(cut) * scale - tickWidth * 0.5))
                             let cx = globalX - startX
                             guard cx >= -2, cx <= size.width + 2 else { continue }
-                            let tick = CGRect(x: cx, y: 0, width: 1.5, height: Self.barHeight)
+                            let tick = CGRect(x: cx, y: 0, width: tickWidth, height: Self.barHeight)
                             barCtx.fill(Path(tick), with: .color(.orange))
                         }
                     }
@@ -813,33 +938,52 @@ struct SmartMaskTimelineCoverageBar: View {
                 .frame(width: drawWidth, height: canvasHeight)
                 .offset(x: startX)
                 .allowsHitTesting(false)
-            }
 
-            if interactiveLost, let onLostSpanClick {
-                ForEach(coverage.lostSpans) { lost in
-                    let spanX = max(0, CGFloat(lost.start) * scale)
-                    let spanW = min(max(0, width - spanX), max(8, CGFloat(lost.end - lost.start) * scale))
-                    if spanW > 0, spanX + spanW >= startX - 16, spanX <= startX + drawWidth + 16 {
-                        Button {
-                            onLostSpanClick(lost.start)
-                        } label: {
-                            Color.clear
-                                .frame(width: spanW, height: frameHeight)
-                                .contentShape(Rectangle())
+                if isInteractive {
+                    Color.clear
+                        .frame(width: drawWidth, height: frameHeight)
+                        .contentShape(Rectangle())
+                        .offset(x: startX)
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active(let location):
+                                hoverState.hoveredGlobalX = startX + location.x
+                            case .ended:
+                                hoverState.hoveredGlobalX = nil
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .offset(x: spanX)
-                        .help("Object lost — click to jump here and correct track")
-                        .accessibilityLabel("Object lost span, click to seek and correct")
-                    }
+                        .gesture(
+                            DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                                .onEnded { value in
+                                    guard hypot(value.translation.width, value.translation.height) < 6 else { return }
+                                    let globalX = startX + value.location.x
+                                    guard let target = hitRegion(atGlobalX: globalX) else { return }
+                                    switch target {
+                                    case .cut(let cutTime):
+                                        onSeekTime?(cutTime, false)
+                                    case .lost(let lost):
+                                        if let onLostSpanClick {
+                                            onLostSpanClick(lost.start)
+                                        } else {
+                                            onSeekTime?(lost.start, true)
+                                        }
+                                    case .untracked(_, let editedTime):
+                                        onSeekTime?(editedTime, true)
+                                    case .tracked(let editedTime):
+                                        onSeekTime?(editedTime, false)
+                                    }
+                                }
+                        )
+                        .help(tooltipText(for: hoveredRegion))
                 }
             }
         }
         .frame(width: width, height: frameHeight, alignment: .topLeading)
-        .allowsHitTesting(interactiveLost)
-        .accessibilityElement(children: interactiveLost ? .contain : .ignore)
-        .accessibilityLabel("Smart mask tracking coverage")
+        .allowsHitTesting(isInteractive)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(displayLayerName) smart mask tracking coverage")
         .accessibilityValue(coverage.accessibilitySummary)
+        .accessibilityHint("Click an untracked span to seek and track, or click an amber cut tick to jump to the cut.")
     }
 }
 

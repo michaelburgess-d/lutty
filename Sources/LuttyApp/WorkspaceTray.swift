@@ -902,8 +902,12 @@ private struct WorkspaceTrayTimelineStack: View {
                         coverage: coverage,
                         width: contentWidth,
                         scale: scale,
+                        layerName: workspace.displayedStyleLayer(withID: coverage.layerID)?.name,
                         windowStartX: window.startX,
                         windowWidth: window.width,
+                        onSeekTime: { editedTime, promptTrack in
+                            workspace.seekToSmartMaskTime(editedTime, promptTrack: promptTrack)
+                        },
                         onLostSpanClick: coverage.lostSpans.isEmpty ? nil : { editedTime in
                             workspace.seekToLostObjectSpan(layerID: coverage.layerID, editedTime: editedTime)
                         }

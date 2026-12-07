@@ -473,6 +473,11 @@ struct ExportPanel: View {
                     ReelCoverControls(workspace: workspace)
                 }
                 ExportFrameProcessingControls(workspace: workspace)
+                Toggle("Auto-track smart masks on export", isOn: $workspace.exportAutoTrackMasks)
+                    .optionTooltip(
+                        "Auto-track Smart Masks on Export",
+                        detail: "Track untracked smart masks across the clip before encoding so masked grades follow movement instead of holding one frame's mask."
+                    )
             }
 
             LuttyDisclosure("Format Details", id: "export.settings.format",

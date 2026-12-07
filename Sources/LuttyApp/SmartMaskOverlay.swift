@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import LuttyCore
 import SwiftUI
 
@@ -75,128 +76,378 @@ struct SmartMaskOverlay: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var session: SmartMaskSession
     @ObservedObject private var models: ModelStoreController
+    @ObservedObject private var stabilisationSession: StabilisationSession
     @Environment(\.displayScale) private var displayScale
     @StateObject private var interaction = Interaction()
     @StateObject private var clickCoordinator = SmartMaskClickCoordinator()
 
     private static let boxDragThreshold: CGFloat = 8
     private static let pinDiameter: CGFloat = 16
+    private static let pinHitRadius: CGFloat = 12
+    private static let offFrameOpacity: Double = 0.35
 
     init(workspace: Workspace) {
         self.workspace = workspace
         _session = ObservedObject(wrappedValue: workspace.smartMaskSession)
         _models = ObservedObject(wrappedValue: workspace.models)
+        _stabilisationSession = ObservedObject(wrappedValue: workspace.stabilisationSession)
     }
 
     var body: some View {
-        if workspace.clickMaskOverlayActive, let layer = workspace.activeClickMaskLayer, let config = layer.smartMask {
-            let tokens = config.promptTokenCount
-            let atPointLimit = tokens + 1 > SmartMaskPrompt.maximumTokens
-            let atBoxLimit = tokens + 2 > SmartMaskPrompt.maximumTokens
+        let _ = stabilisationSession.solutionRevision
+        let _ = interaction.redrawTick
+        Group {
+            if workspace.clickMaskOverlayActive, let layer = workspace.activeClickMaskLayer, let config = layer.smartMask {
+                clickOverlay(for: layer, config: config)
+            } else if workspace.objectMaskOverlayActive, let layer = workspace.activeObjectMaskLayer {
+                objectOverlay(for: layer)
+            }
+        }
+        .onReceive(workspace.viewerRedraw) { _ in
+            interaction.redrawTick &+= 1
+        }
+    }
+
+    @ViewBuilder
+    private func clickOverlay(for layer: StyleLayerDecision, config: SmartMaskConfig) -> some View {
+        let isEditing = workspace.clickMaskEditing
+        let inputMode = workspace.clickInputMode
+        let tokens = config.promptTokenCount
+        let atPointLimit = tokens + 1 > SmartMaskPrompt.maximumTokens
+        let atBoxLimit = tokens + 2 > SmartMaskPrompt.maximumTokens
+        let showDimmedPassive = !isEditing && !config.prompts.isEmpty && workspace.viewerMaskOverlay != nil
+
+        if isEditing || showDimmedPassive {
             GeometryReader { proxy in
                 let mapping = workspace.smartMaskTransformStack(in: proxy.size, displayScale: displayScale)
                 ZStack(alignment: .top) {
-                    Canvas { canvas, _ in
+                    let canvasView = Canvas { canvas, _ in
                         guard let mapping else { return }
-                        drawPrompts(config.prompts, in: &canvas, mapping: mapping)
+                        if !isEditing {
+                            var passiveCanvas = canvas
+                            passiveCanvas.opacity = 0.30
+                            drawPrompts(config.prompts, config: config, in: &passiveCanvas, mapping: mapping, interactive: false)
+                            return
+                        }
+                        drawPrompts(config.prompts, config: config, in: &canvas, mapping: mapping, interactive: true)
                         if let dragRect = interaction.activeBoxRect {
                             drawDragBox(dragRect, in: &canvas, blocked: atBoxLimit)
                         }
-                    }
-                    .contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active(let location):
-                            guard !interaction.isDragging else { return }
-                            guard !atPointLimit, let mapping,
-                                  let normalized = Self.viewportToPromptPoint(location, mapping: mapping) else {
-                                workspace.clearClickHoverPreview()
-                                return
-                            }
-                            workspace.updateClickHoverPreview(normalizedPoint: normalized)
-                        case .ended:
-                            workspace.clearClickHoverPreview()
+                        if case let .smartBrush(positive) = interaction.dragMode,
+                           !interaction.smartBrushViewportPoints.isEmpty {
+                            drawSmartBrushTrail(
+                                interaction.smartBrushViewportPoints,
+                                positive: positive,
+                                in: &canvas
+                            )
+                        }
+                        if !interaction.isDragging,
+                           interaction.hoveredPromptID == nil,
+                           let hover = interaction.hoverLocation {
+                            drawHoverReticle(
+                                at: hover,
+                                positive: !interaction.optionHeld,
+                                isSmartBrush: inputMode == .smartBrush,
+                                in: &canvas
+                            )
                         }
                     }
-                    .gesture(
-                        DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                            .onChanged { value in
-                                if interaction.dragStart == nil {
-                                    interaction.dragStart = value.startLocation
-                                }
-                                interaction.dragCurrent = value.location
-                                if interaction.activeBoxRect != nil {
+
+                    if isEditing {
+                        let hoveredPin: SmartMaskPrompt? = interaction.hoveredPromptID.flatMap { id in
+                            config.prompts.first { $0.id == id }
+                        }
+                        canvasView
+                            .contentShape(Rectangle())
+                            .onContinuousHover { phase in
+                                switch phase {
+                                case .active(let location):
+                                    interaction.latestViewSize = proxy.size
+                                    interaction.hoverLocation = location
+                                    guard !interaction.isDragging else { return }
+                                    let hitPin = mapping.flatMap {
+                                        Self.hitTestPointPrompt(at: location, in: config.prompts, mapping: $0)
+                                    }
+                                    if interaction.hoveredPromptID != hitPin?.id {
+                                        interaction.hoveredPromptID = hitPin?.id
+                                    }
+                                    if inputMode == .smartBrush || hitPin != nil {
+                                        workspace.clearClickHoverPreview()
+                                        return
+                                    }
+                                    guard !atPointLimit, let mapping,
+                                          let normalized = Self.viewportToPromptPoint(location, mapping: mapping) else {
+                                        workspace.clearClickHoverPreview()
+                                        return
+                                    }
+                                    workspace.updateClickHoverPreview(
+                                        normalizedPoint: normalized,
+                                        positive: !interaction.optionHeld
+                                    )
+                                case .ended:
+                                    interaction.hoverLocation = nil
+                                    interaction.hoveredPromptID = nil
                                     workspace.clearClickHoverPreview()
                                 }
                             }
-                            .onEnded { value in
-                                let start = interaction.dragStart ?? value.startLocation
-                                let end = value.location
-                                interaction.clearDrag()
-                                let dist = hypot(end.x - start.x, end.y - start.y)
-                                if dist >= Self.boxDragThreshold {
-                                    clickCoordinator.cancel()
-                                    guard !atBoxLimit, let mapping else { return }
-                                    if let box = Self.viewportRectToPromptBox(from: start, to: end, mapping: mapping) {
-                                        workspace.addSmartMaskPrompt(box, to: layer.id)
+                            .gesture(
+                                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                                    .onChanged { value in
+                                        interaction.hoverLocation = value.location
+                                        if interaction.dragMode == .none {
+                                            interaction.dragStart = value.startLocation
+                                            interaction.dragCurrent = value.location
+                                            if inputMode == .smartBrush {
+                                                let positive = !NSEvent.modifierFlags.contains(.option)
+                                                interaction.dragMode = .smartBrush(positive: positive)
+                                                interaction.smartBrushViewportPoints = [value.startLocation]
+                                                workspace.clearClickHoverPreview()
+                                            } else if let mapping,
+                                                      let pin = Self.hitTestPointPrompt(
+                                                          at: value.startLocation,
+                                                          in: config.prompts,
+                                                          mapping: mapping
+                                                      ) {
+                                                interaction.dragMode = .movePin(id: pin.id)
+                                                interaction.hoveredPromptID = pin.id
+                                                interaction.draggingPinLocation = value.location
+                                                workspace.clearClickHoverPreview()
+                                            } else {
+                                                interaction.dragMode = .pointOrBox
+                                            }
+                                        } else {
+                                            interaction.dragCurrent = value.location
+                                        }
+
+                                        switch interaction.dragMode {
+                                        case .movePin:
+                                            interaction.draggingPinLocation = value.location
+                                        case .smartBrush:
+                                            if let last = interaction.smartBrushViewportPoints.last {
+                                                let dx = value.location.x - last.x
+                                                let dy = value.location.y - last.y
+                                                if dx * dx + dy * dy >= 4 {
+                                                    interaction.smartBrushViewportPoints.append(value.location)
+                                                }
+                                            } else {
+                                                interaction.smartBrushViewportPoints.append(value.location)
+                                            }
+                                        case .pointOrBox:
+                                            if interaction.activeBoxRect != nil {
+                                                workspace.clearClickHoverPreview()
+                                            }
+                                        case .none:
+                                            break
+                                        }
                                     }
-                                } else {
-                                    let clickCount = NSApp.currentEvent?.clickCount ?? 1
-                                    let exclude = NSEvent.modifierFlags.contains(.option)
-                                    let layerID = layer.id
-                                    let promptPoint: CGPoint? = atPointLimit
-                                        ? nil
-                                        : mapping.flatMap { Self.viewportToPromptPoint(end, mapping: $0) }
-                                    clickCoordinator.handleClick(
-                                        at: end,
-                                        clickCount: clickCount,
-                                        onSingleClick: promptPoint.map { pt in
-                                            {
-                                                guard workspace.clickMaskOverlayActive else { return }
-                                                workspace.addSmartMaskPrompt(
-                                                    .point(x: Double(pt.x), y: Double(pt.y), positive: !exclude),
-                                                    to: layerID
+                                    .onEnded { value in
+                                        let start = interaction.dragStart ?? value.startLocation
+                                        let end = value.location
+                                        let mode = interaction.dragMode
+                                        let scribblePoints = interaction.smartBrushViewportPoints
+                                        interaction.clearDrag()
+                                        let dist = hypot(end.x - start.x, end.y - start.y)
+                                        let clickCount = NSApp.currentEvent?.clickCount ?? 1
+                                        let liveMapping = workspace.smartMaskTransformStack(
+                                            in: proxy.size,
+                                            displayScale: displayScale
+                                        )
+
+                                        switch mode {
+                                        case .movePin(let pinID):
+                                            if dist >= 2 {
+                                                clickCoordinator.cancel()
+                                                guard let liveMapping,
+                                                      let normalized = Self.viewportToPromptPoint(end, mapping: liveMapping) else {
+                                                    return
+                                                }
+                                                workspace.moveSmartMaskPrompt(id: pinID, to: normalized, in: layer.id)
+                                            } else if clickCount >= 2 {
+                                                clickCoordinator.cancel()
+                                                workspace.openInspectorSection("styles.mask")
+                                            } else if NSEvent.modifierFlags.contains(.option) {
+                                                clickCoordinator.cancel()
+                                                workspace.toggleSmartMaskPromptPolarity(id: pinID, in: layer.id)
+                                            }
+
+                                        case .smartBrush(let positive):
+                                            if dist < 4 && clickCount >= 2 {
+                                                clickCoordinator.cancel()
+                                                workspace.openInspectorSection("styles.mask")
+                                                return
+                                            }
+                                            clickCoordinator.cancel()
+                                            guard let liveMapping else { return }
+                                            var pts = scribblePoints
+                                            if let last = pts.last {
+                                                if hypot(end.x - last.x, end.y - last.y) >= 1 {
+                                                    pts.append(end)
+                                                }
+                                            } else {
+                                                pts = [end]
+                                            }
+                                            let normalized = pts.compactMap {
+                                                Self.viewportToPromptPoint($0, mapping: liveMapping)
+                                            }
+                                            if !normalized.isEmpty {
+                                                workspace.commitSmartBrushStroke(
+                                                    normalizedPoints: normalized,
+                                                    positive: positive,
+                                                    to: layer.id
                                                 )
                                             }
-                                        },
-                                        onDoubleClick: {
-                                            workspace.openInspectorSection("styles.mask")
-                                        }
-                                    )
-                                }
-                            }
-                    )
-                    .contextMenu {
-                        StyleMaskQuickActionsMenu(workspace: workspace, layer: layer)
-                    }
-                    .help(atPointLimit
-                          ? "Prompt limit reached (\(SmartMaskPrompt.maximumTokens)/\(SmartMaskPrompt.maximumTokens)). Undo or clear points to add more. Double-click to open Mask settings."
-                          : "Click to add an object, ⌥-click to exclude, drag a box, or double-click to open Mask settings.")
-                    .accessibilityLabel("Click mask selection overlay")
-                    .accessibilityValue(promptAccessibilitySummary(config.prompts, atLimit: atPointLimit))
 
-                    if atPointLimit {
-                        Text("Prompt limit reached (\(tokens)/\(SmartMaskPrompt.maximumTokens)) — Undo or Clear to add more")
-                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(.black.opacity(0.75), in: Capsule())
-                            .overlay(Capsule().strokeBorder(LuttyTheme.warning.opacity(0.8), lineWidth: 1))
-                            .padding(.top, 10)
+                                        case .pointOrBox, .none:
+                                            if dist >= Self.boxDragThreshold {
+                                                clickCoordinator.cancel()
+                                                guard !atBoxLimit, let liveMapping else { return }
+                                                if let box = Self.viewportRectToPromptBox(
+                                                    from: start,
+                                                    to: end,
+                                                    mapping: liveMapping
+                                                ) {
+                                                    workspace.addSmartMaskPrompt(box, to: layer.id)
+                                                }
+                                            } else {
+                                                let exclude = NSEvent.modifierFlags.contains(.option)
+                                                let layerID = layer.id
+                                                let promptPoint: CGPoint? = atPointLimit
+                                                    ? nil
+                                                    : liveMapping.flatMap { Self.viewportToPromptPoint(end, mapping: $0) }
+                                                clickCoordinator.handleClick(
+                                                    at: end,
+                                                    clickCount: clickCount,
+                                                    onSingleClick: promptPoint.map { pt in
+                                                        {
+                                                            guard workspace.clickMaskOverlayActive,
+                                                                  workspace.clickMaskEditing else { return }
+                                                            workspace.addSmartMaskPrompt(
+                                                                .point(x: Double(pt.x), y: Double(pt.y), positive: !exclude),
+                                                                to: layerID
+                                                            )
+                                                        }
+                                                    },
+                                                    onDoubleClick: {
+                                                        workspace.openInspectorSection("styles.mask")
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                            )
+                            .contextMenu {
+                                if let pin = hoveredPin, case let .point(_, _, positive) = pin.kind {
+                                    Button(positive ? "Switch to Exclude" : "Switch to Include") {
+                                        workspace.toggleSmartMaskPromptPolarity(id: pin.id, in: layer.id)
+                                    }
+                                    Button("Remove Point", role: .destructive) {
+                                        workspace.removeSmartMaskPrompt(id: pin.id, from: layer.id)
+                                    }
+                                    Divider()
+                                }
+                                StyleMaskQuickActionsMenu(workspace: workspace, layer: layer)
+                            }
+                            .help(clickOverlayHelpText(
+                                inputMode: inputMode,
+                                atPointLimit: atPointLimit,
+                                hoveredPin: hoveredPin
+                            ))
+                            .accessibilityLabel("Click mask selection overlay")
+                            .accessibilityValue(promptAccessibilitySummary(config.prompts, atLimit: atPointLimit))
+
+                        if atPointLimit && inputMode == .pointOrBox {
+                            Text("Prompt limit reached (\(tokens)/\(SmartMaskPrompt.maximumTokens)) — Undo or Clear to add more")
+                                .font(LuttyTheme.secondaryFont.weight(.medium))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(.black.opacity(0.75), in: Capsule())
+                                .overlay(Capsule().strokeBorder(LuttyTheme.warning.opacity(0.8), lineWidth: 1))
+                                .padding(.top, 10)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    } else {
+                        canvasView
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
                 }
+                .onAppear {
+                    interaction.latestViewSize = proxy.size
+                    if isEditing {
+                        startClickModifierMonitoring()
+                    }
+                }
+                .onChange(of: proxy.size) { _, nextSize in
+                    interaction.latestViewSize = nextSize
+                }
+                .onChange(of: workspace.clickMaskEditing) { _, editing in
+                    interaction.latestViewSize = proxy.size
+                    if editing {
+                        startClickModifierMonitoring()
+                    } else {
+                        interaction.stopModifierMonitoring()
+                        clickCoordinator.cancel()
+                        interaction.clearAll()
+                        workspace.clearClickHoverPreview()
+                    }
+                }
+                .onChange(of: workspace.clickInputMode) { _, mode in
+                    interaction.clearDrag()
+                    if mode == .smartBrush {
+                        workspace.clearClickHoverPreview()
+                    }
+                }
             }
             .onDisappear {
+                interaction.stopModifierMonitoring()
                 clickCoordinator.cancel()
-                interaction.clearDrag()
+                interaction.clearAll()
                 workspace.clearClickHoverPreview()
             }
-        } else if workspace.objectMaskOverlayActive, let layer = workspace.activeObjectMaskLayer {
-            objectOverlay(for: layer)
         }
+    }
+
+    private func startClickModifierMonitoring() {
+        let scale = displayScale
+        interaction.startModifierMonitoring { [weak workspace, weak interaction] optionHeld in
+            guard let workspace, let interaction,
+                  workspace.clickMaskOverlayActive,
+                  workspace.clickMaskEditing,
+                  workspace.clickInputMode == .pointOrBox,
+                  !interaction.isDragging,
+                  interaction.hoveredPromptID == nil,
+                  let config = workspace.activeClickMaskLayer?.smartMask,
+                  config.promptTokenCount + 1 <= SmartMaskPrompt.maximumTokens,
+                  let hover = interaction.hoverLocation,
+                  interaction.latestViewSize.width > 0, interaction.latestViewSize.height > 0,
+                  let liveMapping = workspace.smartMaskTransformStack(
+                      in: interaction.latestViewSize,
+                      displayScale: scale
+                  ),
+                  let normalized = Self.viewportToPromptPoint(hover, mapping: liveMapping) else {
+                return
+            }
+            workspace.updateClickHoverPreview(normalizedPoint: normalized, positive: !optionHeld)
+        }
+    }
+
+    private func clickOverlayHelpText(
+        inputMode: SmartMaskClickInputMode,
+        atPointLimit: Bool,
+        hoveredPin: SmartMaskPrompt?
+    ) -> String {
+        if hoveredPin != nil {
+            return "Drag point to reposition, ⌥-click or right-click to switch Include/Exclude or remove."
+        }
+        if inputMode == .smartBrush {
+            return "Drag to scribble an area to include, or hold ⌥ and drag to exclude. Double-click to open Mask settings."
+        }
+        if atPointLimit {
+            return "Prompt limit reached (\(SmartMaskPrompt.maximumTokens)/\(SmartMaskPrompt.maximumTokens)). Drag or right-click existing pins, or undo/clear points. Double-click to open Mask settings."
+        }
+        return "Click to add an object, ⌥-click to exclude, drag a box, drag a pin to move it, or double-click to open Mask settings."
     }
 
     @ViewBuilder
@@ -416,13 +667,42 @@ struct SmartMaskOverlay: View {
         let clipped = rawRect.intersection(picRect)
         guard !clipped.isNull, clipped.width > 1, clipped.height > 1 else { return nil }
 
-        let corners = [
-            CGPoint(x: clipped.minX, y: clipped.minY),
-            CGPoint(x: clipped.maxX, y: clipped.minY),
-            CGPoint(x: clipped.maxX, y: clipped.maxY),
-            CGPoint(x: clipped.minX, y: clipped.maxY),
-        ]
-        let mapped = corners.compactMap { viewportToPromptPoint($0, mapping: mapping) }
+        var mapped: [CGPoint] = []
+        mapped.reserveCapacity(32)
+        let edgeSamples = 8
+        // Sample all 4 boundary edges (8 points per side, including corners) so rotated, straightened,
+        // or perspective-warped drag boxes never silently drop or truncate.
+        for i in 0..<edgeSamples {
+            let t = CGFloat(i) / CGFloat(edgeSamples)
+            let edgePoints = [
+                CGPoint(x: clipped.minX + clipped.width * t, y: clipped.minY),
+                CGPoint(x: clipped.maxX, y: clipped.minY + clipped.height * t),
+                CGPoint(x: clipped.maxX - clipped.width * t, y: clipped.maxY),
+                CGPoint(x: clipped.minX, y: clipped.maxY - clipped.height * t),
+            ]
+            for pt in edgePoints {
+                if let norm = viewportToPromptPoint(pt, mapping: mapping) {
+                    mapped.append(norm)
+                }
+            }
+        }
+        // Interior grid fallback when rotated/perspective boundaries fall outside the valid source quad.
+        if mapped.count < 4 {
+            let gridSteps = 5
+            for gy in 1...gridSteps {
+                let fy = CGFloat(gy) / CGFloat(gridSteps + 1)
+                for gx in 1...gridSteps {
+                    let fx = CGFloat(gx) / CGFloat(gridSteps + 1)
+                    let pt = CGPoint(
+                        x: clipped.minX + clipped.width * fx,
+                        y: clipped.minY + clipped.height * fy
+                    )
+                    if let norm = viewportToPromptPoint(pt, mapping: mapping) {
+                        mapped.append(norm)
+                    }
+                }
+            }
+        }
         guard mapped.count >= 2 else { return nil }
         let minX = mapped.map(\.x).min() ?? 0
         let maxX = mapped.map(\.x).max() ?? 0
@@ -622,12 +902,56 @@ struct SmartMaskOverlay: View {
         return summary
     }
 
+    /// Hit-tests existing point prompts within `pinHitRadius` (`12 pt`), returning the closest pin.
+    private static func hitTestPointPrompt(
+        at viewPoint: CGPoint,
+        in prompts: [SmartMaskPrompt],
+        mapping: Workspace.SmartMaskViewportMapping
+    ) -> SmartMaskPrompt? {
+        var best: SmartMaskPrompt?
+        var bestDist = pinHitRadius
+        for prompt in prompts {
+            guard case let .point(x, y, _) = prompt.kind,
+                  let center = promptPointToViewport(x: x, y: y, mapping: mapping) else { continue }
+            let dist = hypot(viewPoint.x - center.x, viewPoint.y - center.y)
+            if dist <= bestDist {
+                bestDist = dist
+                best = prompt
+            }
+        }
+        return best
+    }
+
+    private func isPromptOffFrame(_ prompt: SmartMaskPrompt, config: SmartMaskConfig) -> Bool {
+        guard workspace.isVideo,
+              let currentSourceTime = workspace.currentSmartMaskSourceTime,
+              let anchorTime = prompt.sourceTime ?? config.sourceTime,
+              anchorTime.isFinite, currentSourceTime.isFinite else {
+            return false
+        }
+        let frameDur: Double
+        if let fd = workspace.sourceFrameDuration, fd.isNumeric, fd.seconds > 0 {
+            frameDur = fd.seconds
+        } else {
+            frameDur = 1.0 / 30.0
+        }
+        return abs(currentSourceTime - anchorTime) > frameDur * 1.1
+    }
+
     private func drawPrompts(
         _ prompts: [SmartMaskPrompt],
+        config: SmartMaskConfig,
         in canvas: inout GraphicsContext,
-        mapping: Workspace.SmartMaskViewportMapping
+        mapping: Workspace.SmartMaskViewportMapping,
+        interactive: Bool
     ) {
+        let draggingPinID: UUID? = if case let .movePin(id) = interaction.dragMode { id } else { nil }
         for prompt in prompts {
+            let offFrame = isPromptOffFrame(prompt, config: config)
+            var promptCanvas = canvas
+            if offFrame {
+                promptCanvas.opacity *= Self.offFrameOpacity
+            }
             switch prompt.kind {
             case let .box(x, y, width, height):
                 let corners = [
@@ -641,22 +965,50 @@ struct SmartMaskOverlay: View {
                 path.move(to: corners[0])
                 for corner in corners.dropFirst() { path.addLine(to: corner) }
                 path.closeSubpath()
-                canvas.fill(path, with: .color(.cyan.opacity(0.06)))
-                canvas.stroke(path, with: .color(.black.opacity(0.7)), lineWidth: 3)
-                canvas.stroke(path, with: .color(.cyan), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                promptCanvas.fill(path, with: .color(.cyan.opacity(0.06)))
+                promptCanvas.stroke(path, with: .color(.black.opacity(0.7)), lineWidth: 3)
+                promptCanvas.stroke(path, with: .color(.cyan), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
 
             case let .point(x, y, positive):
-                guard let center = Self.promptPointToViewport(x: x, y: y, mapping: mapping) else { continue }
-                drawPin(at: center, positive: positive, in: &canvas)
+                let isDraggingThis = interactive && draggingPinID == prompt.id
+                let isHoveredThis = interactive && interaction.hoveredPromptID == prompt.id
+                let center: CGPoint?
+                if isDraggingThis, let dragPos = interaction.draggingPinLocation {
+                    center = dragPos
+                } else {
+                    center = Self.promptPointToViewport(x: x, y: y, mapping: mapping)
+                }
+                guard let center else { continue }
+                drawPin(
+                    at: center,
+                    positive: positive,
+                    isHovered: isHoveredThis,
+                    isDragging: isDraggingThis,
+                    in: &promptCanvas
+                )
             }
         }
     }
 
-    private func drawPin(at center: CGPoint, positive: Bool, in canvas: inout GraphicsContext) {
-        let r = Self.pinDiameter * 0.5
-        let circleRect = CGRect(x: center.x - r, y: center.y - r, width: Self.pinDiameter, height: Self.pinDiameter)
+    private func drawPin(
+        at center: CGPoint,
+        positive: Bool,
+        isHovered: Bool,
+        isDragging: Bool,
+        in canvas: inout GraphicsContext
+    ) {
+        let emphasized = isHovered || isDragging
+        let diameter = emphasized ? Self.pinDiameter + 2 : Self.pinDiameter
+        let r = diameter * 0.5
+        let circleRect = CGRect(x: center.x - r, y: center.y - r, width: diameter, height: diameter)
         let circle = Path(ellipseIn: circleRect)
         let fill: Color = positive ? .cyan : LuttyTheme.warning
+        if emphasized {
+            let haloRect = circleRect.insetBy(dx: -3, dy: -3)
+            let halo = Path(ellipseIn: haloRect)
+            canvas.stroke(halo, with: .color(.black.opacity(0.7)), lineWidth: 3.5)
+            canvas.stroke(halo, with: .color(.white.opacity(isDragging ? 1.0 : 0.92)), lineWidth: 1.75)
+        }
         canvas.fill(circle, with: .color(fill))
         canvas.stroke(circle, with: .color(.black.opacity(0.85)), lineWidth: 1.5)
 
@@ -670,6 +1022,74 @@ struct SmartMaskOverlay: View {
         }
         canvas.stroke(glyph, with: .color(.black.opacity(0.9)),
                       style: StrokeStyle(lineWidth: 2, lineCap: .round))
+    }
+
+    private func drawHoverReticle(
+        at center: CGPoint,
+        positive: Bool,
+        isSmartBrush: Bool,
+        in canvas: inout GraphicsContext
+    ) {
+        let color: Color = positive ? .cyan : LuttyTheme.warning
+        let radius: CGFloat = isSmartBrush ? 11 : 8
+        let ringRect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        let ring = Path(ellipseIn: ringRect)
+        if isSmartBrush {
+            canvas.fill(ring, with: .color(color.opacity(0.14)))
+        }
+        canvas.stroke(ring, with: .color(.black.opacity(0.75)), lineWidth: 3)
+        canvas.stroke(
+            ring,
+            with: .color(color),
+            style: isSmartBrush ? StrokeStyle(lineWidth: 1.5, dash: [4, 3]) : StrokeStyle(lineWidth: 1.5)
+        )
+
+        var glyph = Path()
+        let arm: CGFloat = 3.5
+        glyph.move(to: CGPoint(x: center.x - arm, y: center.y))
+        glyph.addLine(to: CGPoint(x: center.x + arm, y: center.y))
+        if positive {
+            glyph.move(to: CGPoint(x: center.x, y: center.y - arm))
+            glyph.addLine(to: CGPoint(x: center.x, y: center.y + arm))
+        }
+        canvas.stroke(glyph, with: .color(.black.opacity(0.85)),
+                      style: StrokeStyle(lineWidth: 3.2, lineCap: .round))
+        canvas.stroke(glyph, with: .color(color),
+                      style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+    }
+
+    private func drawSmartBrushTrail(
+        _ points: [CGPoint],
+        positive: Bool,
+        in canvas: inout GraphicsContext
+    ) {
+        guard let first = points.first else { return }
+        let color: Color = positive ? .cyan : LuttyTheme.warning
+        if points.count == 1 {
+            let r: CGFloat = 9
+            let rect = CGRect(x: first.x - r, y: first.y - r, width: r * 2, height: r * 2)
+            canvas.fill(Path(ellipseIn: rect), with: .color(color.opacity(0.32)))
+            canvas.stroke(Path(ellipseIn: rect), with: .color(.black.opacity(0.7)), lineWidth: 3)
+            canvas.stroke(Path(ellipseIn: rect), with: .color(color), lineWidth: 1.75)
+            return
+        }
+        var path = Path()
+        path.addLines(points)
+        canvas.stroke(
+            path,
+            with: .color(color.opacity(0.30)),
+            style: StrokeStyle(lineWidth: 16, lineCap: .round, lineJoin: .round)
+        )
+        canvas.stroke(
+            path,
+            with: .color(.black.opacity(0.70)),
+            style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round)
+        )
+        canvas.stroke(
+            path,
+            with: .color(color),
+            style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+        )
     }
 
     private func drawDragBox(_ rect: CGRect, in canvas: inout GraphicsContext, blocked: Bool) {
@@ -691,13 +1111,31 @@ struct SmartMaskOverlay: View {
 
     @MainActor
     private final class Interaction: ObservableObject {
+        enum DragMode: Equatable {
+            case none
+            case pointOrBox
+            case movePin(id: UUID)
+            case smartBrush(positive: Bool)
+        }
+
         @Published var dragStart: CGPoint?
         @Published var dragCurrent: CGPoint?
+        @Published var dragMode: DragMode = .none
+        @Published var draggingPinLocation: CGPoint?
+        @Published var smartBrushViewportPoints: [CGPoint] = []
+        @Published var hoveredPromptID: UUID?
+        @Published var hoverLocation: CGPoint?
+        @Published var optionHeld: Bool = NSEvent.modifierFlags.contains(.option)
+        @Published var redrawTick: UInt64 = 0
+        var latestViewSize: CGSize = .zero
 
-        var isDragging: Bool { dragStart != nil }
+        private var flagsMonitor: Any?
+
+        var isDragging: Bool { dragMode != .none }
 
         var activeBoxRect: CGRect? {
-            guard let start = dragStart, let current = dragCurrent,
+            guard dragMode == .pointOrBox,
+                  let start = dragStart, let current = dragCurrent,
                   hypot(current.x - start.x, current.y - start.y) >= SmartMaskOverlay.boxDragThreshold else {
                 return nil
             }
@@ -709,9 +1147,41 @@ struct SmartMaskOverlay: View {
             )
         }
 
+        func startModifierMonitoring(onOptionChange: @escaping @MainActor (Bool) -> Void) {
+            stopModifierMonitoring()
+            optionHeld = NSEvent.modifierFlags.contains(.option)
+            flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let next = event.modifierFlags.contains(.option)
+                    if self.optionHeld != next {
+                        self.optionHeld = next
+                        onOptionChange(next)
+                    }
+                }
+                return event
+            }
+        }
+
+        func stopModifierMonitoring() {
+            if let flagsMonitor {
+                NSEvent.removeMonitor(flagsMonitor)
+                self.flagsMonitor = nil
+            }
+        }
+
         func clearDrag() {
             dragStart = nil
             dragCurrent = nil
+            dragMode = .none
+            draggingPinLocation = nil
+            smartBrushViewportPoints.removeAll(keepingCapacity: true)
+        }
+
+        func clearAll() {
+            clearDrag()
+            hoveredPromptID = nil
+            hoverLocation = nil
         }
     }
 }
