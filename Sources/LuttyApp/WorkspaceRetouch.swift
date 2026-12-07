@@ -1385,6 +1385,34 @@ extension Workspace {
         reportRetouch("No other source was found nearby. Drag the dashed circle to choose one.")
     }
 
+    func setRetouchSpotTimeRange(_ id: UUID, start: Double?, end: Double?, coalesce: Bool = true) {
+        guard let index = grade.retouch.firstIndex(where: { $0.id == id }) else { return }
+        let normalizedStart = start.map { max(0, $0) }
+        var normalizedEnd = end.map { max(0, $0) }
+        if let s = normalizedStart, let e = normalizedEnd, e <= s + 0.01 {
+            normalizedEnd = s + 0.05
+        }
+        if let e = normalizedEnd, normalizedStart == nil, e <= 0.01 {
+            normalizedEnd = 0.05
+        }
+        var candidate = grade.retouch[index]
+        candidate.start = normalizedStart
+        candidate.end = normalizedEnd
+        guard candidate != grade.retouch[index], (try? candidate.validate()) != nil else { return }
+        var next = grade
+        next.retouch[index] = candidate
+        if retouchSession.showVideoRangeHint {
+            retouchSession.showVideoRangeHint = false
+            retouchSession.videoRangeHintDismissed = true
+        }
+        if coalesce {
+            grade = next
+        } else {
+            let label = (normalizedStart == nil && normalizedEnd == nil) ? "Set Spot Full Clip" : "Set Spot Time Range"
+            edit(label, scope: .picture, grade: next)
+        }
+    }
+
     func deleteRetouchSpot(_ id: UUID) {
         guard let index = grade.retouch.firstIndex(where: { $0.id == id }) else { return }
         var next = grade
