@@ -28,6 +28,7 @@ public final class VisionSimilarity: Sendable {
     private struct FlightKey: Hashable, Sendable {
         let url: URL
         let fingerprint: SourceFingerprint?
+        let forceRefresh: Bool
     }
 
     private let cache: AnalysisCache?
@@ -107,21 +108,23 @@ public final class VisionSimilarity: Sendable {
     ///
     /// Reads from and writes to `AnalysisCache` when available (degrading transparently when
     /// `AnalysisCache.shared` is `nil`), and coalesces concurrent computations for the same file
-    /// via `SingleFlightGroup`.
-    public func featurePrint(for url: URL) async throws -> Data {
+    /// via `SingleFlightGroup`. Pass `forceRefresh: true` to skip cache reads and recompute
+    /// (still writing the refreshed print back to the cache).
+    public func featurePrint(for url: URL, forceRefresh: Bool = false) async throws -> Data {
         try Task.checkCancellation()
         let standardized = url.standardizedFileURL
         let fingerprint = SourceFingerprint(standardized)
         let key = fingerprint.flatMap { Self.cacheKey(for: $0, longEdge: longEdge) }
 
-        if let cache, let key,
+        if !forceRefresh,
+           let cache, let key,
            let snapshot = try? cache.get([key]),
            let cached = snapshot.hits[key],
            !cached.isEmpty {
             return cached
         }
 
-        let flightKey = FlightKey(url: standardized, fingerprint: fingerprint)
+        let flightKey = FlightKey(url: standardized, fingerprint: fingerprint, forceRefresh: forceRefresh)
         let cache = self.cache
         let longEdge = self.longEdge
 
@@ -130,7 +133,7 @@ public final class VisionSimilarity: Sendable {
 
             let generation: String?
             if let cache, let key {
-                if let snapshot = try? cache.get([key]) {
+                if !forceRefresh, let snapshot = try? cache.get([key]) {
                     generation = snapshot.generation
                     if let cached = snapshot.hits[key], !cached.isEmpty {
                         return cached

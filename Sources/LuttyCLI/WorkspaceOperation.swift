@@ -110,6 +110,12 @@ struct WorkspaceOperation {
             return try await changeMedia()
         case "media list":
             return (try await mediaList(), nil)
+        case "media search":
+            return try mediaSearch()
+        case "media similar":
+            return try await mediaSimilar()
+        case "media index":
+            return try await mediaIndex()
         case "media mark":
             let name = try command.choice(args[0], from: MediaMark.allCases.map(\.rawValue), label: "mark")
             let files = try state.scope(command["scope"] ?? "current")

@@ -277,6 +277,19 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "findSimilar",
+      "where": "Sources/LuttyCore/Shortcuts.swift:119",
+      "cli": [
+        "media similar"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "selectVisible",
       "where": "Sources/LuttyCore/Shortcuts.swift:105",
       "cli": [
@@ -6737,6 +6750,21 @@
     },
     {
       "id": "media filter",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media search",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media similar",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media index",
       "inCapabilities": true,
       "inCLIdoc": true
     },

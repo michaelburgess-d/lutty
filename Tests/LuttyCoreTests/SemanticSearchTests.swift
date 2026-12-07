@@ -244,6 +244,36 @@ struct SemanticSearchTests {
         }
     }
 
+    @Test func visionFeaturePrintForceRefreshRecomputesAndOverwritesCache() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-semantic-force-refresh") { dir in
+            let imageURL = dir.appendingPathComponent("scene.png")
+            try Self.writePNG(Self.makeStripeScene(width: 64, height: 36), to: imageURL)
+
+            let cache = AnalysisCache(directory: dir.appendingPathComponent("analysis-cache", isDirectory: true))
+            let engine = VisionSimilarity(cache: cache, maxConcurrency: 1)
+
+            let fingerprint = try #require(SourceFingerprint(imageURL.standardizedFileURL))
+            let cacheKey = try #require(VisionSimilarity.cacheKey(for: fingerprint))
+            let sentinel = Data("stale-sentinel-feature-print".utf8)
+            try cache.put(sentinel, for: cacheKey)
+
+            // Default read returns the cached sentinel without recomputing.
+            let cachedHit = try await engine.featurePrint(for: imageURL)
+            #expect(cachedHit == sentinel)
+            #expect(try cache.stats(feature: VisionSimilarity.featureID).entries == 1)
+
+            // forceRefresh bypasses cache read, computes a valid Vision print, and replaces the cache entry.
+            let refreshed = try await engine.featurePrint(for: imageURL, forceRefresh: true)
+            #expect(refreshed != sentinel)
+            #expect(CullGrouper.decodeFeaturePrintVector(refreshed)?.isEmpty == false)
+            #expect(try cache.stats(feature: VisionSimilarity.featureID).entries == 1)
+
+            // Subsequent cached read observes the newly persisted print rather than the sentinel.
+            let afterRefresh = try await engine.featurePrint(for: imageURL)
+            #expect(afterRefresh == refreshed)
+        }
+    }
+
     // MARK: - Tiny 64×36 Synthetic Fixture Generators
 
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
