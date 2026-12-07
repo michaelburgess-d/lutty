@@ -2430,7 +2430,10 @@ extension ProductionExport {
             let resolvedFrameProcessing: ExportFrameProcessing?
             let resolvedFrameProcessingEstimate: FrameProcessingEstimate?
             if isVideo {
-                let activeFrameProcessing = frameProcessing.isDefault ? nil : frameProcessing
+                // Quality alone still governs picture-level frame FX (motion blur), so a
+                // non-default quality keeps the settings visible on the plan.
+                let activeFrameProcessing = (frameProcessing.isDefault && frameProcessing.quality == .balanced)
+                    ? nil : frameProcessing
                 let temporalDenoiseActive = grade.picture.temporalNoiseReduction
                     && grade.picture.noiseReduction.isFinite && grade.picture.noiseReduction > 0
                 let motionBlurActive = grade.picture.motionBlur.isFinite && grade.picture.motionBlur > 0

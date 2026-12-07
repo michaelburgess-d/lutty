@@ -1369,6 +1369,7 @@ struct FrameProcessingTests {
         let height: Int
         let centroidX: Double
         let maxLumaColumn: Int
+        let rgba: [UInt8]
     }
 
     private static func readVideoFramesAndStats(
@@ -1418,7 +1419,8 @@ struct FrameProcessingTests {
                         width: width,
                         height: height,
                         centroidX: stats.centroidX,
-                        maxLumaColumn: stats.maxLumaColumn
+                        maxLumaColumn: stats.maxLumaColumn,
+                        rgba: rgba
                     )
                 }
             }
@@ -1573,5 +1575,245 @@ struct FrameProcessingTests {
         #expect(cad0.width == 320 && cad0.height == 180)
         #expect(abs(cad1.centroidX - cad0.centroidX) < 1.0)
         #expect(of1.centroidX - cad1.centroidX >= 3.0)
+    }
+
+    // MARK: - Stage 2 Slice 2b: Export Motion Blur
+
+    private static func writeMovingBarClip(to url: URL) async throws {
+        try await writeTestVideo(
+            to: url,
+            width: 320,
+            height: 180,
+            frameRate: .rate25,
+            frameCount: 25,
+            colorForPixel: { frameIndex, x, _ in
+                let barStart = 20 + frameIndex * 8
+                return (x >= barStart && x < barStart + 20) ? (255, 255, 255) : (0, 0, 0)
+            }
+        )
+    }
+
+    @Test(.tags(.media), .mediaTest) func motionBlurExportSmearsMovingBar() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "frame-fx-blur-bar-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let sourceURL = folder.appending(path: "moving-bar-25fps.mp4")
+        try await Self.writeMovingBarClip(to: sourceURL)
+
+        let dryURL = folder.appending(path: "out-dry.mp4")
+        try await ProductionExport.run(
+            source: sourceURL,
+            grade: Grade(),
+            destination: dryURL,
+            preset: "custom",
+            aspect: "keep",
+            includeLocation: false,
+            settings: [:]
+        )
+
+        var blurGrade = Grade()
+        blurGrade.picture.motionBlur = 0.5
+
+        // Use high quality (.quality prioritization) for directional assertions because
+        // VTMotionBlur at .normal (.balanced) can intermittently pass through extreme synthetic bars unchanged.
+        let highURL = folder.appending(path: "out-blur-high.mp4")
+        try await ProductionExport.run(
+            source: sourceURL,
+            grade: blurGrade,
+            destination: highURL,
+            preset: "custom",
+            aspect: "keep",
+            includeLocation: false,
+            settings: ["frameProcessingQuality": "high"]
+        )
+
+        let balancedURL = folder.appending(path: "out-blur-balanced.mp4")
+        try await ProductionExport.run(
+            source: sourceURL,
+            grade: blurGrade,
+            destination: balancedURL,
+            preset: "custom",
+            aspect: "keep",
+            includeLocation: false,
+            settings: [:]
+        )
+
+        #expect(FileManager.default.fileExists(atPath: dryURL.path))
+        #expect(FileManager.default.fileExists(atPath: highURL.path))
+        #expect(FileManager.default.fileExists(atPath: balancedURL.path))
+
+        let dryResult = try await Self.readVideoFramesAndStats(
+            from: AVURLAsset(url: dryURL),
+            captureIndices: [10]
+        )
+        let highResult = try await Self.readVideoFramesAndStats(
+            from: AVURLAsset(url: highURL),
+            captureIndices: [10]
+        )
+        let balancedResult = try await Self.readVideoFramesAndStats(
+            from: AVURLAsset(url: balancedURL),
+            captureIndices: [10]
+        )
+
+        #expect(dryResult.timestamps.count == 25)
+        #expect(highResult.timestamps.count == 25)
+        #expect(balancedResult.timestamps.count == 25)
+
+        let dryMid = try #require(dryResult.captured[10])
+        let highMid = try #require(highResult.captured[10])
+        let balancedMid = try #require(balancedResult.captured[10])
+        #expect(dryMid.width == 320 && dryMid.height == 180)
+        #expect(highMid.width == 320 && highMid.height == 180)
+        #expect(balancedMid.width == 320 && balancedMid.height == 180)
+
+        let caps = FrameProcessingCapabilities.probe()
+        guard caps.motionBlur.available else {
+            return
+        }
+
+        // Frame 10 bar spans x=100..<120 (prev frame 9: 92..<112, next frame 11: 108..<128; +8 px/frame).
+        // Columns 120..<124 lie immediately past the leading edge; 96..<100 lie immediately past the trailing edge.
+        // Observed on Apple silicon (H.264 320x180 25fps, motionBlur 0.5):
+        //   leading 120..<124: dry ~0.11, high ~20.17 (delta ~20.07), balanced ~22.10
+        //   trailing 96..<100: dry ~0.09, high ~21.03 (delta ~20.94), balanced ~23.21
+        //   static 260..<320 mean abs diff dry vs high: ~0.07
+        // Thresholds set at ~50% of observed delta (>= 10.0) and < 3.0 on the static region.
+        let dryLead = Self.regionMeanLuma(dryMid.rgba, width: 320, xRange: 120..<124, yRange: 0..<180)
+        let highLead = Self.regionMeanLuma(highMid.rgba, width: 320, xRange: 120..<124, yRange: 0..<180)
+        let dryTrail = Self.regionMeanLuma(dryMid.rgba, width: 320, xRange: 96..<100, yRange: 0..<180)
+        let highTrail = Self.regionMeanLuma(highMid.rgba, width: 320, xRange: 96..<100, yRange: 0..<180)
+        let staticDiff = Self.meanAbsoluteByteDiff(
+            dryMid.rgba, highMid.rgba, width: 320, xRange: 260..<320, yRange: 0..<180
+        )
+
+        #expect(highLead - dryLead >= 10.0)
+        #expect(highTrail - dryTrail >= 10.0)
+        #expect(staticDiff < 3.0)
+        // Export C (.balanced) already verified for export success, exact 25 frame count, and 320x180 dims above;
+        // no hard directional assertion at .normal prioritization due to known framework nondeterminism on synthetic bars.
+        _ = balancedMid
+    }
+
+    @Test(.tags(.media), .mediaTest) func motionBlurStaticClipUnchanged() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "frame-fx-blur-static-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let sourceURL = folder.appending(path: "static-pattern-25fps.mp4")
+        try await writeTestVideo(
+            to: sourceURL,
+            width: 320,
+            height: 180,
+            frameRate: .rate25,
+            frameCount: 25,
+            colorForPixel: { _, x, y in
+                let tile: UInt8 = (((x / 16) + (y / 16)) % 2 == 0) ? 210 : 70
+                return (tile, UInt8((x * 2 + y) % 256), 255 - tile)
+            }
+        )
+
+        let dryURL = folder.appending(path: "out-static-dry.mp4")
+        try await ProductionExport.run(
+            source: sourceURL,
+            grade: Grade(),
+            destination: dryURL,
+            preset: "custom",
+            aspect: "keep",
+            includeLocation: false,
+            settings: [:]
+        )
+
+        var blurGrade = Grade()
+        blurGrade.picture.motionBlur = 0.5
+        let blurURL = folder.appending(path: "out-static-blur.mp4")
+        try await ProductionExport.run(
+            source: sourceURL,
+            grade: blurGrade,
+            destination: blurURL,
+            preset: "custom",
+            aspect: "keep",
+            includeLocation: false,
+            settings: ["frameProcessingQuality": "high"]
+        )
+
+        let dryResult = try await Self.readVideoFramesAndStats(
+            from: AVURLAsset(url: dryURL),
+            captureIndices: [10]
+        )
+        let blurResult = try await Self.readVideoFramesAndStats(
+            from: AVURLAsset(url: blurURL),
+            captureIndices: [10]
+        )
+        #expect(dryResult.timestamps.count == 25)
+        #expect(blurResult.timestamps.count == 25)
+
+        let dryMid = try #require(dryResult.captured[10])
+        let blurMid = try #require(blurResult.captured[10])
+        #expect(dryMid.width == 320 && dryMid.height == 180)
+        #expect(blurMid.width == 320 && blurMid.height == 180)
+
+        let caps = FrameProcessingCapabilities.probe()
+        guard caps.motionBlur.available else {
+            return
+        }
+
+        // Observed mean abs byte diff on static checker clip: ~0.30 (H.264 noise only).
+        // Threshold set to ~3.3x observed (< 1.0, well within < 3.0 ceiling).
+        let meanDiff = Self.meanAbsoluteByteDiff(
+            dryMid.rgba, blurMid.rgba, width: 320, xRange: 0..<320, yRange: 0..<180
+        )
+        #expect(meanDiff < 1.0)
+    }
+
+    @Test(.tags(.media), .mediaTest) func motionBlurWithOpticalFlowFRC() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "frame-fx-blur-frc-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let sourceURL = folder.appending(path: "moving-bar-25fps.mp4")
+        try await Self.writeMovingBarClip(to: sourceURL)
+
+        var blurGrade = Grade()
+        blurGrade.picture.motionBlur = 0.5
+        let outURL = folder.appending(path: "out-blur-frc-50fps.mp4")
+        try await ProductionExport.run(
+            source: sourceURL,
+            grade: blurGrade,
+            destination: outURL,
+            preset: "custom",
+            aspect: "keep",
+            includeLocation: false,
+            settings: [
+                "frameRateMode": "optical-flow",
+                "targetFps": "50",
+                "frameProcessingQuality": "high",
+            ]
+        )
+        #expect(FileManager.default.fileExists(atPath: outURL.path))
+
+        let caps = FrameProcessingCapabilities.probe()
+        guard caps.motionBlur.available && caps.frameRateConversion.available else {
+            return
+        }
+
+        let result = try await Self.readVideoFramesAndStats(
+            from: AVURLAsset(url: outURL),
+            captureIndices: [0, 1, 2]
+        )
+        #expect((48...52).contains(result.timestamps.count))
+        let f0 = try #require(result.captured[0])
+        let f1 = try #require(result.captured[1])
+        let f2 = try #require(result.captured[2])
+        #expect(f0.width == 320 && f0.height == 180)
+        #expect(f1.width == 320 && f1.height == 180)
+        #expect(f2.width == 320 && f2.height == 180)
+        #expect(abs(f1.time.seconds - 0.02) < 0.005)
+        // Observed centroids: f0 ~29.77, f1 ~34.34 (+4.57), f2 ~38.29 (+3.95).
+        #expect(f1.centroidX - f0.centroidX >= 2.5)
+        #expect(f2.centroidX - f1.centroidX >= 2.5)
     }
 }
