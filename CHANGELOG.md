@@ -2,6 +2,13 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## v2.0.0-rc1 — 2026-12-07
+
+- **Unified Video Editing Tab & Drill-In Timeline** — Edit video in a dedicated drill-in workspace with live transitions, animated text, keyframed ClipMotion and VideoFX, and a shared NLE timeline adapter so preview and export stay pixel-identical. <!-- whats-new try:page:timeline -->
+- **Media Browser, Cull Deck & Cloud AI Tab** — Browse your whole library from one Media browser with a dedicated Cull deck, and hand off to an opt-in Cloud AI tab with zero-egress safeguards and a clean TouchUp handoff. <!-- whats-new try:page:media -->
+- **Apply Across Files, Cleaner Batch & Workflows, Deliverable-First Export** — Apply edits across many files from one control, run cleaner Batch and Workflows, and export by deliverable with social delivery presets, poster frames, and carousel modes. <!-- whats-new try:page:export -->
+- **App-Wide Styles & Recipes, Unified Activity & Settings** — Share custom styles and recipes across the whole app with Recipe v10 sources and honest AutoBias, watch background jobs in one Activity centre, and find everything faster in reorganised Settings with full CLI parity.
+
 ## v1.3.0 — 2026-12-07
 
 - **Unified Styles Tab (`Look | TouchUp | Frame`)** — Consolidated the separate Styles and Picture rail tabs into one Styles tab with Look, TouchUp, and Frame masthead sub-tabs and a single unified Canvas Mode Bar with inline brush controls. <!-- whats-new try:page:looks -->
