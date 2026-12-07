@@ -88,6 +88,17 @@ public actor LibraryStore {
         try withDatabase { try $0.saveSnapshot(snapshot) }
     }
 
+    public func remapFilePaths(_ mapping: [String: String]) throws -> Int {
+        try withDatabase { try $0.remapFilePaths(mapping) }
+    }
+
+    public func importSlice(
+        _ slice: LibraryFolderSlice,
+        folderDefaults: [String: LibrarySnapshot.FolderSettings] = [:]
+    ) throws {
+        try withDatabase { try $0.importSlice(slice, folderDefaults: folderDefaults) }
+    }
+
     private func withDatabase<T>(_ operation: (LibraryDatabase) throws -> T) throws -> T {
         let db: LibraryDatabase
         if let existing = database {

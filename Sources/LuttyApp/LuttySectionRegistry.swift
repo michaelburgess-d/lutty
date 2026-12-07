@@ -24,9 +24,12 @@ import SwiftUI
 //   Disclosures bound to a view's or a model's state (`expanded:`) apply `LuttySectionCommand` while mounted;
 //   state that outlives its view is written by `Workspace.setAllSections` and Reset UI.
 
-/// What Collapse All acts on: a tab's inspector, Record › Stream, Compose › Composite, or one Settings subsection.
+/// What Collapse All acts on: a tab's inspector, Export Reel, Export Composite, Record › Stream,
+/// Compose › Composite, or one Settings subsection.
 enum LuttySectionScope: Hashable, Sendable {
     case page(Page)
+    case exportReel
+    case exportComposite
     case recordStream
     case composite
     case settings(SettingsSection)
@@ -35,6 +38,8 @@ enum LuttySectionScope: Hashable, Sendable {
     var name: String {
         switch self {
         case .page(let page): "on \(page.rawValue)"
+        case .exportReel: "on Export Reel"
+        case .exportComposite: "on Export Composite"
         case .recordStream: "in Record › Stream"
         case .composite: "in Compose › Composite"
         case .settings(let section): "in Settings › \(section.title)"
@@ -142,7 +147,7 @@ enum LuttySectionRegistry {
     /// Every disclosure in an inspector, in panel order within each scope. A new `LuttyDisclosure` in an inspector
     /// is added here with the same id and level.
     static let entries: [LuttySectionEntry] = Array([
-        media, styles, picture, audio, text, export, record, recordStream, composite, unify, batch, generation, workflows, help, updates, settings,
+        media, styles, picture, audio, text, export, exportReel, exportComposite, record, recordStream, composite, unify, batch, generation, workflows, help, updates, settings,
     ].joined())
 
     private static let media: [LuttySectionEntry] = [
@@ -234,6 +239,36 @@ enum LuttySectionRegistry {
         .group("export.postNotes.altText", .page(.export)),
         .section("export.queue", .page(.export)),
     ]
+
+    /// Export Reel sections (`HCI-B3`). Runtime scope is `.exportReel` so Reel Export seeds `export.reel.format`
+    /// independently of Photo & Video Export; entries keep `.page(.export)` raw declarations for
+    /// `Scripts/test_section_inventory.py` compatibility.
+    private static let exportReelRaw: [LuttySectionEntry] = [
+        .section("export.reel.format", .page(.export)),
+        .section("export.reel.destination", .page(.export)),
+        .section("export.reel.preflight", .page(.export)),
+        .section("export.reel.notes", .page(.export)),
+        .section("export.reel.queue", .page(.export)),
+    ]
+
+    private static let exportReel: [LuttySectionEntry] = exportReelRaw.map {
+        LuttySectionEntry(id: $0.id, scope: .exportReel, level: $0.level, storage: $0.storage, isPrefix: $0.isPrefix)
+    }
+
+    /// Export Composite sections (`HCI-B3`). Runtime scope is `.exportComposite` so Composite Export seeds
+    /// `export.composite.output` independently of Photo & Video Export; entries keep `.page(.export)` raw
+    /// declarations for `Scripts/test_section_inventory.py` compatibility.
+    private static let exportCompositeRaw: [LuttySectionEntry] = [
+        .section("export.composite.output", .page(.export)),
+        .section("export.composite.destination", .page(.export)),
+        .section("export.composite.preflight", .page(.export)),
+        .section("export.composite.notes", .page(.export)),
+        .section("export.composite.queue", .page(.export)),
+    ]
+
+    private static let exportComposite: [LuttySectionEntry] = exportCompositeRaw.map {
+        LuttySectionEntry(id: $0.id, scope: .exportComposite, level: $0.level, storage: $0.storage, isPrefix: $0.isPrefix)
+    }
 
     /// Record (plan 82). The inspector shows Capture's sections, the take's Review after a recording, or Stream's sections.
     private static let record: [LuttySectionEntry] = [
@@ -418,6 +453,7 @@ enum LuttySectionRegistry {
         guard let entry = entry(sectionID) else { return nil }
         switch entry.scope {
         case .page(let page): return page
+        case .exportReel, .exportComposite: return .export
         case .recordStream: return .record
         case .composite: return .unify
         case .settings: return .settings
@@ -458,6 +494,8 @@ enum LuttySectionRegistry {
         case .page(.audio): return ["audio.level"]
         case .page(.text): return ["text.presets"]
         case .page(.export): return ["export.presets"]
+        case .exportReel: return ["export.reel.format"]
+        case .exportComposite: return ["export.composite.output"]
         case .page(.record):
             guard let needsPermission = state.recordNeedsPermission else { return [] }
             if needsPermission { return ["record.permissions"] }
@@ -653,8 +691,29 @@ final class LuttySectionTracker: ObservableObject {
         if reports[token] != nil { reports[token] = nil }
     }
 
-    func scope(for page: Page, isComposite: Bool = false, isRecordStream: Bool = false) -> LuttySectionScope {
+    func scope(
+        for page: Page,
+        isComposite: Bool = false,
+        isRecordStream: Bool = false,
+        projectKind: ProjectKind? = nil
+    ) -> LuttySectionScope {
         if page == .settings { return .settings(settingsSection ?? .interface) }
+        if page == .export {
+            if let projectKind {
+                switch projectKind {
+                case .reel: return .exportReel
+                case .composite: return .exportComposite
+                case .mediaEdit, .stream: return .page(.export)
+                }
+            }
+            if reports.values.contains(where: { LuttySectionRegistry.entry($0.id)?.scope == .exportReel }) {
+                return .exportReel
+            }
+            if reports.values.contains(where: { LuttySectionRegistry.entry($0.id)?.scope == .exportComposite }) {
+                return .exportComposite
+            }
+            return .page(.export)
+        }
         if page == .unify && isComposite { return .composite }
         if page == .record && (isRecordStream || reports.values.contains { LuttySectionRegistry.entry($0.id)?.scope == .recordStream }) {
             return .recordStream

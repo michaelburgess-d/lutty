@@ -125,6 +125,9 @@ struct InfoIdentity: Equatable, Sendable {
     var isEdited = false
     /// True on destination tabs (`Settings`, `Help`) where the open file is secondary context.
     var muted = false
+    /// Prefix prepended in `InfoAreaModel.fullTooltipLines` (`"File: "` by default; `nil` omits the prefix,
+    /// e.g. on the Project Hub so `"No project open"` is never prefixed with `"File: "`, `HCI-A17`).
+    var tooltipPrefix: String? = "File: "
 }
 
 /// What an action will touch, in `UXP-5` / `UXP-3`'s words: selected and shown counts, total library count,
@@ -364,7 +367,12 @@ struct InfoAreaModel: Equatable, Sendable {
             var parts = [identity.fileName]
             if let detail = identity.detail, !detail.isEmpty { parts.append(detail) }
             if identity.isEdited { parts.append("Edited") }
-            lines.append("File: \(parts.joined(separator: " · "))")
+            let joined = parts.joined(separator: " · ")
+            if let prefix = identity.tooltipPrefix, !prefix.isEmpty {
+                lines.append("\(prefix)\(joined)")
+            } else {
+                lines.append(joined)
+            }
         }
         if let scope, !scope.isEmpty {
             lines.append("Scope: \(scope.summary)")
@@ -504,6 +512,8 @@ extension Workspace {
         model.info.recordingMode = currentRecordingInfoMode
 
         let isReferenceTab = page == .settings || page == .help || page == .updates
+        let isReelSurface = (page == .unify || page == .export) && activeProject?.kind == .reel
+        let isCompositeSurface = isCompositeActive || (page == .export && activeProject?.kind == .composite)
         if cullActive {
             model.info.identity = InfoIdentity(
                 fileName: cullReviewProgressSummary,
@@ -511,12 +521,42 @@ extension Workspace {
                 isEdited: false,
                 muted: false
             )
-        } else if isCompositeActive {
+        } else if isReelSurface {
+            let projectName = activeProject?.displayName ?? "Untitled Reel"
+            let detail: String? = {
+                if unifyLoaded, let plan = unify.plan {
+                    let shotsText = UnifyFormat.count(UnifyFormat.shotCount(in: plan), "shot")
+                    return "\(shotsText) · \(UnifyFormat.duration(plan.duration)) · \(plan.width)×\(plan.height)"
+                }
+                if unifyLoaded {
+                    let shotsText = UnifyFormat.count(unify.selection.count, "shot")
+                    let size = unify.options.canvas.size
+                    return "\(shotsText) · \(Int(size.width))×\(Int(size.height))"
+                }
+                return nil
+            }()
             model.info.identity = InfoIdentity(
-                fileName: "Compose · Composite · \(loadedRecord?.composite.project.name ?? "Untitled")",
-                detail: nil,
+                fileName: projectName,
+                detail: detail,
                 isEdited: false,
-                muted: false
+                muted: false,
+                tooltipPrefix: "Reel: "
+            )
+        } else if isCompositeSurface {
+            let comp = loadedRecord?.composite
+            let projectName = activeProject?.displayName ?? comp?.project.name ?? "Untitled Composite"
+            let detail: String? = comp.map { composite in
+                let sceneCount = composite.project.scenes.count
+                let scenesText = "\(sceneCount) \(sceneCount == 1 ? "scene" : "scenes")"
+                let out = composite.project.output
+                return "\(scenesText) · \(CompositeWorkspace.shortTime(composite.duration)) · \(out.width)×\(out.height)"
+            }
+            model.info.identity = InfoIdentity(
+                fileName: projectName,
+                detail: detail,
+                isEdited: false,
+                muted: false,
+                tooltipPrefix: "Composite: "
             )
         } else if page == .record {
             model.info.identity = InfoIdentity(
@@ -547,7 +587,7 @@ extension Workspace {
 
         model.info.recoveryMessages = recovery
 
-        if let selection {
+        if !isReelSurface && !isCompositeSurface, let selection {
             let line = EditSummaryGenerator.editsLine(for: editSummaryInput(for: selection))
             model.info.applied = line.visibleSegments.map {
                 InfoAppliedSegment(title: $0.title, sectionID: $0.sectionID)
@@ -578,24 +618,21 @@ extension Workspace {
     // MARK: Private builders
 
     private var currentLastCommandState: LastCommandState {
-        let activeDoc: HistoryDocument = isCompositeActive ? .composite : historyDocument
+        let activeDoc = historyDocument
+        let undoTitle = formattedHistoryTitle(for: .undo, document: activeDoc)
+        let redoTitle = formattedHistoryTitle(for: .redo, document: activeDoc)
         switch activeDoc {
         case .reel:
-            let undoTitle = unify.canUndo ? (unify.undoTitle ?? "Undo Unify Change") : nil
-            let redoTitle = unify.canRedo ? (unify.redoTitle ?? "Redo Unify Change") : nil
             return LastCommandState(
                 undoTitle: undoTitle,
                 redoTitle: redoTitle,
                 readout: Self.commandReadout(fromUndoTitle: undoTitle, notice: lastCommandNotice),
                 undoDetail: undoTitle.map { "\($0). Grade edits are undone on their own tabs." }
-                    ?? "No Unify change to undo.",
+                    ?? "No Reel change to undo.",
                 redoDetail: redoTitle.map { "\($0). Grade edits are redone on their own tabs." }
-                    ?? "No Unify change to redo."
+                    ?? "No Reel change to redo."
             )
         case .composite:
-            let composite = record.composite
-            let undoTitle = composite.canUndo ? (composite.undoTitle ?? "Undo Composite Change") : nil
-            let redoTitle = composite.canRedo ? (composite.redoTitle ?? "Redo Composite Change") : nil
             return LastCommandState(
                 undoTitle: undoTitle,
                 redoTitle: redoTitle,
@@ -604,18 +641,15 @@ extension Workspace {
                 redoDetail: redoTitle.map { "\($0)." } ?? "No Composite change to redo."
             )
         case .recordCapture:
-            let undoTitle = record.canUndoLayout ? (record.undoLayoutTitle ?? "Undo Layout Change") : nil
-            let redoTitle = record.canRedoLayout ? (record.redoLayoutTitle ?? "Redo Layout Change") : nil
+            let domainName = activeProject?.kind == .stream ? "Stream Layout" : "Capture Layout"
             return LastCommandState(
                 undoTitle: undoTitle,
                 redoTitle: redoTitle,
                 readout: Self.commandReadout(fromUndoTitle: undoTitle, notice: lastCommandNotice),
-                undoDetail: undoTitle.map { "\($0)." } ?? "No Layout change to undo.",
-                redoDetail: redoTitle.map { "\($0)." } ?? "No Layout change to redo."
+                undoDetail: undoTitle.map { "\($0)." } ?? "No \(domainName) change to undo.",
+                redoDetail: redoTitle.map { "\($0)." } ?? "No \(domainName) change to redo."
             )
         case .workflowGraph:
-            let undoTitle = automation.canUndoGraph ? (automation.undoGraphTitle ?? "Undo Graph Change") : nil
-            let redoTitle = automation.canRedoGraph ? (automation.redoGraphTitle ?? "Redo Graph Change") : nil
             return LastCommandState(
                 undoTitle: undoTitle,
                 redoTitle: redoTitle,
@@ -627,34 +661,22 @@ extension Workspace {
             let hasPendingAutoFrameUndo = cropEditing && autoFrameUndo != nil
             let undo = editHistory.availability(.undo)
             let redo = editHistory.availability(.redo)
-            let undoTitle: String? = if hasPendingAutoFrameUndo {
-                "Undo Auto Frame"
-            } else if undo.canApply, let entry = undo.entry {
-                EditHistoryLabelFormatter.title(for: .undo, entry: entry)
-            } else {
-                nil
-            }
-            let redoTitle: String? = if redo.canApply, let entry = redo.entry {
-                EditHistoryLabelFormatter.title(for: .redo, entry: entry)
-            } else {
-                nil
-            }
             let undoDetail: String = if hasPendingAutoFrameUndo {
                 "Restore the crop from before the Auto Frame suggestion."
             } else {
                 undo.reason
-                    ?? undo.entry.map { "\(EditHistoryLabelFormatter.title(for: .undo, entry: $0))." }
+                    ?? undoTitle.map { "\($0)." }
                     ?? "No edits to undo."
             }
             let redoDetail: String = redo.reason
-                ?? redo.entry.map { "\(EditHistoryLabelFormatter.title(for: .redo, entry: $0))." }
+                ?? redoTitle.map { "\($0)." }
                 ?? "No edits to redo."
             let readout: String? = if let notice = lastCommandNotice, !notice.isEmpty {
                 notice
             } else if hasPendingAutoFrameUndo {
-                "Auto Frame"
+                undoTitle.map { Self.strippingHistoryPrefix($0, direction: .undo) } ?? "Auto Frame"
             } else if let entry = undo.entry {
-                Self.editReadout(for: entry)
+                editReadout(for: entry)
             } else {
                 nil
             }
@@ -668,7 +690,7 @@ extension Workspace {
         }
     }
 
-    private static func editReadout(for entry: EditHistoryEntry) -> String? {
+    private func editReadout(for entry: EditHistoryEntry) -> String? {
         let normalized = entry.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if normalized == "reset edits" || normalized == "revert edits" {
             if entry.media.count == 1 {
@@ -676,7 +698,7 @@ extension Workspace {
             }
             return "Reverted edits — Undo restores"
         }
-        return EditHistoryLabelFormatter.lastCommandReadout(for: entry)
+        return formattedEditHistoryAction(for: entry)
     }
 
     private static func commandReadout(fromUndoTitle undoTitle: String?, notice: String?) -> String? {
@@ -774,7 +796,7 @@ extension Workspace {
             let detail: String = if let asset = automation.recordingAsset {
                 "Recording steps for \(asset.lastPathComponent). Click to pause recording."
             } else if automation.recordingUnify {
-                "Recording Unify steps. Click to pause recording."
+                "Recording Reel steps. Click to pause recording."
             } else {
                 "Recording Composite steps. Click to pause recording."
             }

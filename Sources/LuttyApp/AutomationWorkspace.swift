@@ -274,6 +274,31 @@ final class AutomationWorkspace: ObservableObject {
         }
     }
 
+    /// Maps `ProjectTabPolicy.allowedWorkflowRunScopes` to `WorkflowRunScope` values in policy order (Plan 104.2).
+    func allowedRunScopes(for policy: ProjectTabPolicy) -> [WorkflowRunScope] {
+        policy.allowedWorkflowRunScopes.compactMap { name in
+            switch name {
+            case "current": .current
+            case "selected": .selected
+            case "shown": .shown
+            case "unifyReel": .unifyReel
+            case "compositeProject": .compositeProject
+            default: nil
+            }
+        }
+    }
+
+    /// Snaps `runScope` to the active project's first allowed scope whenever it falls outside
+    /// `allowedRunScopes(for: policy)` (e.g. `.current` in `.mediaEdit`, `.unifyReel` in `.reel`,
+    /// `.compositeProject` in `.composite`; Plan 104.2).
+    func clampRunScope(for policy: ProjectTabPolicy) {
+        let allowed = allowedRunScopes(for: policy)
+        guard let fallback = allowed.first else { return }
+        if !allowed.contains(runScope) {
+            runScope = fallback
+        }
+    }
+
     private func normalizeRunScopeForDraft() {
         if runScope == .compositeProject && !draft.hasCompositeSteps {
             runScope = .current
@@ -1090,6 +1115,11 @@ final class AutomationWorkspace: ObservableObject {
         invalidateDraftDryRunIfNeeded()
     }
 
+    /// Clears the workflow graph undo stack and transient graph session state on project teardown (Plan 103 §5.2).
+    func resetGraphUndoStack() {
+        resetGraphSessionState(clearDryRun: true)
+    }
+
     private func resetGraphSessionState(clearDryRun: Bool) {
         graphUndo.clear()
         graphError = nil
@@ -1713,10 +1743,12 @@ enum WorkflowRecordingCommand: Equatable, Sendable {
 
 extension Workspace {
     var workflowRecordingCommand: WorkflowRecordingCommand {
-        .current(
+        let onComposite = isCompositeActive && activeTabPolicy.isVisible(.composite)
+        let onUnify = page == .unify && !isCompositeActive && activeTabPolicy.isVisible(.unify)
+        return .current(
             recording: automation.recordingAsset != nil || automation.recordingUnify || automation.recordingComposite,
-            onUnify: page == .unify,
-            onComposite: isCompositeActive
+            onUnify: onUnify,
+            onComposite: onComposite
         )
     }
 

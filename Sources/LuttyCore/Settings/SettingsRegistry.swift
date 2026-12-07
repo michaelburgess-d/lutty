@@ -35,6 +35,17 @@ public enum SettingsRegistry {
             defaultValue: .string("media")
         ),
         SettingDescriptor(
+            key: "interface.reopenLastProject",
+            section: .general,
+            order: 25,
+            title: "Reopen last project on launch",
+            summary: "Skip the Project Hub at startup and open your most recent saved project automatically.",
+            searchTerms: ["reopen", "last", "project", "launch", "startup", "hub", "recent", "open"],
+            kind: .bool,
+            defaultValue: .bool(false),
+            affectsRendering: false
+        ),
+        SettingDescriptor(
             key: "general.reopenLastFolder",
             section: .general,
             order: 30,
@@ -841,7 +852,7 @@ public enum SettingsRegistry {
         default:
             break
         }
-        if key.hasPrefix("general.") || key.hasPrefix("appearance.") {
+        if key.hasPrefix("general.") || key.hasPrefix("appearance.") || key.hasPrefix("interface.") {
             return "interface"
         }
         if key.hasPrefix("editing.") || key.hasPrefix("export.") || key.hasPrefix("media.placeNames.")

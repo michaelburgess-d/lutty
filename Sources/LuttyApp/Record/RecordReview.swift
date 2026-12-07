@@ -477,6 +477,7 @@ struct RecordReviewCueStrip: View {
 
 /// The inspector's Review section: the take's files, durations, sizes and problems, its marks, and what to do next.
 struct RecordReviewSection: View {
+    @EnvironmentObject private var workspace: Workspace
     @ObservedObject var record: RecordWorkspace
     let review: RecordTakeSummary
 
@@ -587,12 +588,48 @@ struct RecordReviewSection: View {
     }
 
     private var actions: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            LuttyIconButton(title: "Continue in Composite — see them combined in your layout", systemImage: "rectangle.3.group",
-                            detail: "Open this take in Composite with its sync, roles, layout, and cues already set.",
-                            prominent: true, showsTitle: true, action: record.continueInComposite)
+        let isStreamProject = workspace.activeProject?.kind == .stream
+        let canSpawnComposite = review.takeDirectory != nil && !review.files.isEmpty && !workspace.projectSession.isTransitioning
+
+        return VStack(alignment: .leading, spacing: 8) {
+            if isStreamProject {
+                LuttyIconButton(
+                    title: "Create Talk & Composite Project…",
+                    systemImage: "rectangle.split.2x1",
+                    detail: "Open a new Talk & Composite project pre-populated with this take’s synced streams, layout, and cues.",
+                    prominent: true,
+                    showsTitle: true
+                ) {
+                    Task { await workspace.spawnCompositeProjectFromTake(review) }
+                }
+                .disabled(!canSpawnComposite)
+                .accessibilityLabel("Create Talk & Composite Project")
+                .accessibilityIdentifier("lutty.record.review.createCompositeProject")
+            } else {
+                LuttyIconButton(
+                    title: "Continue in Composite",
+                    systemImage: "rectangle.3.group",
+                    detail: "Open this take in Composite to see your streams combined in your layout with sync, roles, and cues already set.",
+                    prominent: true,
+                    showsTitle: true,
+                    action: record.continueInComposite
+                )
                 .disabled(review.takeDirectory == nil || review.files.isEmpty)
                 .accessibilityIdentifier("lutty.record.review.continueComposite")
+
+                LuttyIconButton(
+                    title: "Create Talk & Composite Project…",
+                    systemImage: "rectangle.split.2x1",
+                    detail: "Spawn a separate Talk & Composite project seeded with this take’s synced streams and cues.",
+                    showsTitle: true
+                ) {
+                    Task { await workspace.spawnCompositeProjectFromTake(review) }
+                }
+                .disabled(!canSpawnComposite)
+                .accessibilityLabel("Create Talk & Composite Project")
+                .accessibilityIdentifier("lutty.record.review.createCompositeProject")
+            }
+
             HStack(spacing: 8) {
                 LuttyIconButton(title: "Quick Export…", systemImage: "square.and.arrow.up",
                                 detail: "Export this composed take directly using its layout and cues.",

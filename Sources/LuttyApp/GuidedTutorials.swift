@@ -282,6 +282,22 @@ extension TutorialStep {
     var page: Page? { Page.allCases.first { $0.automationName == requiredPage } }
 }
 
+extension TutorialGuide {
+    /// The `ProjectKind` required so every step of this tutorial has its tabs and surfaces visible (Plan 102 §5.3).
+    var requiredProjectKind: ProjectKind {
+        if self == .unify {
+            return .reel
+        }
+        if steps.contains(where: { $0.requiredPage == "record" }) {
+            return .composite
+        }
+        if steps.contains(where: { $0.requiredPage == "unify" }) {
+            return .reel
+        }
+        return .mediaEdit
+    }
+}
+
 /// The running guided tutorial: which step it expects, the samples it uses, and how it completes.
 ///
 /// Wiring summary for panels:
@@ -363,6 +379,13 @@ final class GuidedTutorials: ObservableObject {
     /// Shown on the coach card in place until dismissed or Next is clicked, while `completion` mirrors to Help › Last Tutorial (`UX-128`).
     @Published private(set) var inPlaceCompletion: Completion?
     @Published private(set) var scrollRequest = 0
+    /// Saved `.luttyproj` package URL open before the current tutorial mounted its disposable scratch project
+    /// (Plan 102 §5.3), allowing completion or exit UI to offer returning to the user's real project.
+    @Published var previousProjectURLBeforeTutorial: URL?
+    /// Display name corresponding to `previousProjectURLBeforeTutorial`.
+    @Published var previousProjectNameBeforeTutorial: String?
+    /// True while the currently mounted active project is a disposable scratch project owned by a tutorial run.
+    @Published private(set) var isUsingTutorialScratchProject = false
     /// The bundled examples that step samples resolve against. `Workspace.examples` keeps it current.
     var examples: [URL] = []
     /// Supplied by `Workspace` so recording-dependent steps only advance while workflow recording is active (`UX-287`).
@@ -468,6 +491,23 @@ final class GuidedTutorials: ObservableObject {
 
     func dismissInPlaceCompletion() {
         inPlaceCompletion = nil
+    }
+
+    /// Remembers the user's saved project before switching into a disposable tutorial scratch project.
+    func recordPreviousProjectBeforeTutorial(url: URL?, displayName: String?) {
+        previousProjectURLBeforeTutorial = url?.standardizedFileURL
+        previousProjectNameBeforeTutorial = displayName
+    }
+
+    /// Clears the remembered pre-tutorial project pointer after returning or starting unrelated work.
+    func clearPreviousProjectBeforeTutorial() {
+        previousProjectURLBeforeTutorial = nil
+        previousProjectNameBeforeTutorial = nil
+    }
+
+    /// Marks whether the currently mounted workspace project is a disposable tutorial scratch project.
+    func markTutorialScratchProjectActive(_ active: Bool) {
+        isUsingTutorialScratchProject = active
     }
 
     /// Advances when `target` is the step the tutorial expects. Pass `source` for an `example` step: the file opened.
@@ -656,5 +696,72 @@ final class GuidedTutorials: ObservableObject {
         let named = Self.resolve(run.step, in: examples).first
         guard let url = named ?? kind.preferred(in: examples) else { return nil }
         return (url, kind)
+    }
+}
+
+// MARK: - Tutorial Project Isolation (Plan 102 §5.3)
+
+@MainActor
+extension Workspace {
+    /// Ensures a disposable scratch project matching `guide.requiredProjectKind` is mounted before a tutorial
+    /// runs, without polluting the user's real `.luttyproj` or `edits.sqlite`.
+    ///
+    /// - If a saved `.luttyproj` is open, its URL and display name are remembered on `tutorials` and it is
+    ///   flushed and closed cleanly.
+    /// - If an unsaved scratch project has user edits, `closeCurrentProject(confirmUnsaved: true)` asks
+    ///   `Save / Don’t Save / Cancel`; returning `false` when cancelled so the tutorial does not start.
+    @discardableResult
+    func prepareTutorialProjectIfNeeded(for guide: TutorialGuide) async -> Bool {
+        let targetKind = guide.requiredProjectKind
+        if tutorials.isUsingTutorialScratchProject,
+           let current = projectSession.activeProject,
+           current.isScratch,
+           current.kind == targetKind {
+            return true
+        }
+        if let current = projectSession.activeProject, !current.isScratch {
+            tutorials.recordPreviousProjectBeforeTutorial(
+                url: current.packageURL,
+                displayName: current.displayName
+            )
+        }
+        guard await closeCurrentProject(confirmUnsaved: true) else { return false }
+        await createProject(kind: targetKind, name: "Tutorial · \(guide.title)")
+        guard projectSession.activeProject?.isScratch == true else { return false }
+        tutorials.markTutorialScratchProjectActive(true)
+        return true
+    }
+
+    /// Tears down the disposable tutorial scratch project (without a save prompt) and optionally reopens the
+    /// saved project that was open before the tutorial started.
+    func teardownTutorialScratchProjectIfNeeded(reopenPrevious: Bool = false) async {
+        let previousURL = tutorials.previousProjectURLBeforeTutorial
+        if tutorials.isUsingTutorialScratchProject {
+            tutorials.markTutorialScratchProjectActive(false)
+            if projectSession.activeProject?.isScratch == true {
+                _ = await closeCurrentProject(confirmUnsaved: false)
+            }
+        }
+        if reopenPrevious, let previousURL, FileManager.default.fileExists(atPath: previousURL.path) {
+            tutorials.clearPreviousProjectBeforeTutorial()
+            await openProject(at: previousURL)
+        }
+    }
+
+    /// Exits any active tutorial scratch project and reopens the saved project remembered before the tutorial.
+    func returnToProjectBeforeTutorial() async {
+        await teardownTutorialScratchProjectIfNeeded(reopenPrevious: true)
+    }
+
+    /// Starts `guide` inside a disposable scratch project of `guide.requiredProjectKind`.
+    func beginIsolatedTutorial(_ guide: TutorialGuide) async {
+        guard await prepareTutorialProjectIfNeeded(for: guide) else { return }
+        beginTutorial(guide)
+    }
+
+    /// Cancels the active tutorial and discards its disposable scratch project without prompting to save.
+    func cancelIsolatedTutorial() async {
+        cancelTutorial()
+        await teardownTutorialScratchProjectIfNeeded(reopenPrevious: false)
     }
 }

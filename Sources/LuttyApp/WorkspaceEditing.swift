@@ -118,33 +118,178 @@ extension Workspace {
         }
     }
 
-    /// What Undo and Redo change on the current tab: the reel on Unify, the Composite project in
-    /// Record › Composite / Stream, the Capture Layout Studio in Record › Capture (while idle), and the selected media's edits elsewhere.
-    /// The rail arrows, the Edit menu and the keyboard shortcuts all route through this.
+    /// What Undo and Redo change on the current tab, scoped to the active project's `ProjectKind` (Plan 103.4):
+    /// - `.mediaEdit`: `.edits` (or `.workflowGraph` in Workflows › Graph). Never `.reel`, `.composite`, or `.recordCapture`.
+    /// - `.reel`: `.reel` on Compose and Export, `.workflowGraph` in Workflows › Graph, and `.edits` on source-clip tabs.
+    /// - `.composite`: `.composite` on Compose and Export, `.recordCapture` on Record › Capture (while idle),
+    ///   `.workflowGraph` in Workflows › Graph, and `.edits` on source-clip tabs.
+    /// - `.stream`: `.recordCapture` whenever on Record, `.edits` elsewhere.
+    /// The rail arrows, the Edit menu, the History popover, and the keyboard shortcuts all route through this.
     var historyDocument: HistoryDocument {
-        if page == .automation, automation.viewMode == .graph {
+        if page == .automation, automation.viewMode == .graph, activeProject?.kind != .stream {
             return .workflowGraph
         }
-        if isCompositeActive {
-            return .composite
+        switch activeProject?.kind {
+        case .mediaEdit:
+            return .edits
+        case .reel:
+            return (page == .unify || page == .export) ? .reel : .edits
+        case .composite:
+            if page == .unify || page == .export || isCompositeActive {
+                return .composite
+            }
+            if page == .record {
+                if loadedRecord?.section == .composite {
+                    return .composite
+                }
+                let phase = loadedRecord?.phase.kind ?? .idle
+                return phase == .idle ? .recordCapture : .edits
+            }
+            return .edits
+        case .stream:
+            return page == .record ? .recordCapture : .edits
+        case nil:
+            if isCompositeActive {
+                return .composite
+            }
+            return WorkspaceSurface.historyDocument(
+                page: page.automationName,
+                recordSection: page == .record ? (loadedRecord?.section ?? .capture) : nil,
+                recordPhase: page == .record ? (loadedRecord?.phase.kind ?? .idle) : nil
+            )
         }
-        return WorkspaceSurface.historyDocument(
-            page: page.automationName,
-            recordSection: page == .record ? (loadedRecord?.section ?? .capture) : nil,
-            recordPhase: page == .record ? (loadedRecord?.phase.kind ?? .idle) : nil
-        )
+    }
+
+    /// Formatted Undo title for the active `historyDocument`, prefixed with the active domain when inside a
+    /// Reel, Talk & Composite, or Live Stream project (Plan 103.4). `nil` when nothing can be undone.
+    var activeUndoTitle: String? {
+        formattedHistoryTitle(for: .undo, document: historyDocument)
+    }
+
+    /// Formatted Redo title for the active `historyDocument`, prefixed with the active domain when inside a
+    /// Reel, Talk & Composite, or Live Stream project (Plan 103.4). `nil` when nothing can be redone.
+    var activeRedoTitle: String? {
+        formattedHistoryTitle(for: .redo, document: historyDocument)
+    }
+
+    /// Formats the next Undo or Redo title for `document`, returning `nil` when that domain has nothing to apply.
+    func formattedHistoryTitle(for direction: EditDirection, document: HistoryDocument) -> String? {
+        switch document {
+        case .reel:
+            guard unifyLoaded else { return nil }
+            let canApply = direction == .undo ? unify.canUndo : unify.canRedo
+            guard canApply else { return nil }
+            let raw = direction == .undo ? unify.undoTitle : unify.redoTitle
+            return formattedDomainHistoryTitle(for: direction, document: .reel, rawTitle: raw)
+        case .composite:
+            guard let composite = loadedRecord?.composite else { return nil }
+            let canApply = direction == .undo ? composite.canUndo : composite.canRedo
+            guard canApply else { return nil }
+            let raw = direction == .undo ? composite.undoTitle : composite.redoTitle
+            return formattedDomainHistoryTitle(for: direction, document: .composite, rawTitle: raw)
+        case .recordCapture:
+            guard let record = loadedRecord else { return nil }
+            let canApply = direction == .undo ? record.canUndoLayout : record.canRedoLayout
+            guard canApply else { return nil }
+            let raw = direction == .undo ? record.undoLayoutTitle : record.redoLayoutTitle
+            return formattedDomainHistoryTitle(for: direction, document: .recordCapture, rawTitle: raw)
+        case .workflowGraph:
+            let canApply = direction == .undo ? automation.canUndoGraph : automation.canRedoGraph
+            guard canApply else { return nil }
+            let raw = direction == .undo ? automation.undoGraphTitle : automation.redoGraphTitle
+            return formattedDomainHistoryTitle(for: direction, document: .workflowGraph, rawTitle: raw)
+        case .edits:
+            if direction == .undo, cropEditing, autoFrameUndo != nil {
+                return formattedPendingAutoFrameUndoTitle()
+            }
+            let availability = editHistory.availability(direction)
+            guard availability.canApply, let entry = availability.entry else { return nil }
+            return formattedEditHistoryTitle(for: direction, entry: entry)
+        }
+    }
+
+    /// Formats a non-`.edits` history title with its unambiguous domain prefix (`Reel`, `Composite`,
+    /// `Capture Layout`, `Stream Layout`, or `Workflow`).
+    func formattedDomainHistoryTitle(for direction: EditDirection, document: HistoryDocument, rawTitle: String?) -> String {
+        let domainLabel: String = switch document {
+        case .reel:
+            "Reel"
+        case .composite:
+            "Composite"
+        case .recordCapture:
+            activeProject?.kind == .stream ? "Stream Layout" : "Capture Layout"
+        case .workflowGraph:
+            "Workflow"
+        case .edits:
+            "Clip"
+        }
+        let fallbackAction: String = switch document {
+        case .reel: "Reel Change"
+        case .composite: "Composite Change"
+        case .recordCapture: "Layout Change"
+        case .workflowGraph: "Graph Change"
+        case .edits: "Edit"
+        }
+        let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? fallbackAction
+        return "\(direction.title) \(domainLabel) · \(action)"
+    }
+
+    /// Formats an `EditHistoryEntry` action summary without the leading `"Undo "`/`"Redo "` verb.
+    /// Inside `.reel` and `.composite` projects, prefixes the clip target (`"Clip (<filename>) · <action>"`)
+    /// so clip edits stay visually distinct from composition edits; in `.mediaEdit` keeps `"<action> · <target>"`.
+    func formattedEditHistoryAction(for entry: EditHistoryEntry) -> String {
+        switch activeProject?.kind {
+        case .reel, .composite:
+            if entry.media.count == 1 {
+                return "Clip (\(entry.media[0].lastPathComponent)) · \(entry.label)"
+            } else if entry.media.count > 1 {
+                return "Clips (\(entry.media.count) files) · \(entry.label)"
+            } else {
+                return "Clip · \(entry.label)"
+            }
+        case .mediaEdit, .stream, nil:
+            return EditHistoryLabelFormatter.actionTitle(for: entry)
+        }
+    }
+
+    /// Formats an `EditHistoryEntry` Undo/Redo label respecting the active project kind (Plan 103.4).
+    func formattedEditHistoryTitle(for direction: EditDirection, entry: EditHistoryEntry) -> String {
+        "\(direction.title) \(formattedEditHistoryAction(for: entry))"
+    }
+
+    /// Formats the History popover's `"Next Undo: ..."` header line respecting the active project kind.
+    func formattedEditHistoryNextHeader(for direction: EditDirection, entry: EditHistoryEntry) -> String {
+        "Next \(direction.title): \(formattedEditHistoryAction(for: entry)) (\(entry.scope.title))"
+    }
+
+    private func formattedPendingAutoFrameUndoTitle() -> String {
+        switch activeProject?.kind {
+        case .reel, .composite:
+            if let filename = selection?.lastPathComponent {
+                return "Undo Clip (\(filename)) · Auto Frame"
+            }
+            return "Undo Clip · Auto Frame"
+        case .mediaEdit, .stream, nil:
+            return "Undo Auto Frame"
+        }
     }
 
     /// Undo or redo on the current tab's history. The labelled history browser still applies edits explicitly.
     func performHistory(_ direction: EditDirection) {
-        switch historyDocument {
+        performHistory(direction, document: historyDocument)
+    }
+
+    /// Undo or redo on a specific `HistoryDocument`, used by `performHistory(_:)` and the History popover's
+    /// domain switcher in `.reel` and `.composite` projects.
+    func performHistory(_ direction: EditDirection, document: HistoryDocument) {
+        switch document {
         case .reel:
             let canApply = direction == .undo ? unify.canUndo : unify.canRedo
             let rawTitle = direction == .undo ? unify.undoTitle : unify.redoTitle
             if direction == .undo { unify.undo() } else { unify.redo() }
             if canApply {
-                let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Unify Change"
-                setHistoryNotice(direction, actionTitle: action)
+                let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Reel Change"
+                setHistoryNotice(direction, actionTitle: "Reel · \(action)")
             }
         case .composite:
             let composite = record.composite
@@ -153,15 +298,16 @@ extension Workspace {
             if direction == .undo { composite.undo() } else { composite.redo() }
             if canApply {
                 let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Composite Change"
-                setHistoryNotice(direction, actionTitle: action)
+                setHistoryNotice(direction, actionTitle: "Composite · \(action)")
             }
         case .recordCapture:
             let canApply = direction == .undo ? record.canUndoLayout : record.canRedoLayout
             let rawTitle = direction == .undo ? record.undoLayoutTitle : record.redoLayoutTitle
             if direction == .undo { record.undoLayout() } else { record.redoLayout() }
             if canApply {
+                let domain = activeProject?.kind == .stream ? "Stream Layout" : "Capture Layout"
                 let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Layout Change"
-                setHistoryNotice(direction, actionTitle: action)
+                setHistoryNotice(direction, actionTitle: "\(domain) · \(action)")
             }
         case .workflowGraph:
             let canApply = direction == .undo ? automation.canUndoGraph : automation.canRedoGraph
@@ -169,14 +315,55 @@ extension Workspace {
             if direction == .undo { automation.undoGraph() } else { automation.redoGraph() }
             if canApply {
                 let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Graph Change"
-                setHistoryNotice(direction, actionTitle: action)
+                setHistoryNotice(direction, actionTitle: "Workflow · \(action)")
             }
         case .edits:
             applyHistory(direction)
         }
     }
 
-    private static func strippingHistoryPrefix(_ title: String, direction: EditDirection) -> String {
+    /// Undo or redo `steps` entries on Reel history (`HCI-B18`).
+    func performReelHistory(_ direction: EditDirection, steps: Int) {
+        guard steps > 0 else { return }
+        var applied = 0
+        var lastAction = "Reel Change"
+        for _ in 0..<steps {
+            let canApply = direction == .undo ? unify.canUndo : unify.canRedo
+            guard canApply else { break }
+            let rawTitle = direction == .undo ? unify.undoTitle : unify.redoTitle
+            lastAction = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Reel Change"
+            if direction == .undo { unify.undo() } else { unify.redo() }
+            applied += 1
+        }
+        if applied == 1 {
+            setHistoryNotice(direction, actionTitle: "Reel · \(lastAction)")
+        } else if applied > 1 {
+            setHistoryNotice(direction, actionTitle: "Reel · \(applied) changes")
+        }
+    }
+
+    /// Undo or redo `steps` entries on Composite history (`HCI-B18`).
+    func performCompositeHistory(_ direction: EditDirection, steps: Int) {
+        guard steps > 0 else { return }
+        let composite = record.composite
+        let available = direction == .undo ? composite.undoLabels.count : composite.redoLabels.count
+        let applied = min(steps, available)
+        guard applied > 0 else { return }
+        let rawTitle = direction == .undo ? composite.undoTitle : composite.redoTitle
+        if direction == .undo {
+            composite.undo(steps: applied)
+        } else {
+            composite.redo(steps: applied)
+        }
+        if applied == 1 {
+            let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Composite Change"
+            setHistoryNotice(direction, actionTitle: "Composite · \(action)")
+        } else {
+            setHistoryNotice(direction, actionTitle: "Composite · \(applied) changes")
+        }
+    }
+
+    static func strippingHistoryPrefix(_ title: String, direction: EditDirection) -> String {
         let prefix = direction == .undo ? "Undo " : "Redo "
         if title.hasPrefix(prefix) {
             let trimmed = String(title.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
@@ -192,7 +379,8 @@ extension Workspace {
 
     func applyHistory(_ direction: EditDirection, scope: EditScope? = nil, through target: UUID? = nil) {
         if direction == .undo, scope == nil, target == nil, revertAutoFrameSuggestion() {
-            setHistoryNotice(.undo, actionTitle: "Auto Frame")
+            let action = Self.strippingHistoryPrefix(formattedPendingAutoFrameUndoTitle(), direction: .undo)
+            setHistoryNotice(.undo, actionTitle: action)
             return
         }
         let resumeCrop = cropEditing
@@ -261,7 +449,7 @@ extension Workspace {
         scheduleLibraryWrite()
         refreshActiveShotMatchStale()
         let actionTitle: String = if application.entries.count == 1 {
-            EditHistoryLabelFormatter.actionTitle(for: application.entries[0])
+            formattedEditHistoryAction(for: application.entries[0])
         } else if application.entries.count > 1 {
             "\(application.entries.count) edits"
         } else {

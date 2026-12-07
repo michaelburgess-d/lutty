@@ -151,7 +151,7 @@ struct UpdatesPanel: View {
                                 let tutorialLabel = "Start tutorial: \(tutorialGuide.title)"
                                 Button("Tutorial") {
                                     OptionTooltips.dismissAll()
-                                    workspace.beginTutorial(tutorialGuide)
+                                    Task { await workspace.beginIsolatedTutorial(tutorialGuide) }
                                 }
                                 .buttonStyle(LuttyLinkButtonStyle(quiet: true))
                                 .optionTooltip(

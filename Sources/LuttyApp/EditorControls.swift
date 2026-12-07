@@ -16,7 +16,8 @@ struct LuttyIconButton: View {
             if showsTitle {
                 Label(title, systemImage: systemImage)
                     .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .fixedSize(horizontal: true, vertical: false)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             } else {
                 Image(systemName: systemImage)
             }

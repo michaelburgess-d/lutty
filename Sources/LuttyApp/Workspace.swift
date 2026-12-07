@@ -81,6 +81,26 @@ struct SearchFocusRequest: Equatable {
 @MainActor
 final class Workspace: ObservableObject {
     let jobs = BackgroundJobs()
+    /// Per-project session state (Plan 101.2): the active `.luttyproj`, its project-scoped library store
+    /// and lock, Project Hub lists, and transient save/error banners. Isolated as an `@Observable` store so
+    /// project bookkeeping never re-renders unrelated workspace views.
+    let projectSession = ProjectSessionStore()
+
+    var activeProject: ActiveProject? { projectSession.activeProject }
+    var hasActiveProject: Bool { projectSession.hasActiveProject }
+    var activeTabPolicy: ProjectTabPolicy { projectSession.activeTabPolicy }
+    /// The `LibraryStore` every library read/write in this window goes through: the active project's
+    /// `edits.sqlite`, or the app-global store while on the Project Hub.
+    var activeLibraryStore: LibraryStore { projectSession.activeLibraryStore ?? LibraryStore.shared }
+    var hasUnsavedScratchProject: Bool { projectSession.hasUnsavedScratchProject }
+    var activeProjectWindowTitle: String { projectSession.windowTitle }
+    var activeProjectWindowSubtitle: String { projectSession.windowSubtitle }
+    var activeProjectRepresentedURL: URL? { projectSession.representedURL }
+    /// Debounced (400 ms) manifest + `export.json` + kind-sidecar writer (see
+    /// `scheduleProjectSidecarSave()` in `WorkspaceProject.swift`).
+    var projectSidecarSaveTask: Task<Void, Never>? {
+        didSet { teardownBag.track("projectSidecarSaveTask", task: projectSidecarSaveTask) }
+    }
     private let generationPreview = GenerationPreviewState()
     /// Set once `generation` exists, so media selection and capture checks never instantiate it early.
     private(set) var generationLoaded = false
@@ -129,6 +149,7 @@ final class Workspace: ObservableObject {
             if self?.lastCommandNotice != nil { self?.lastCommandNotice = nil }
             self?.automation.captureUnify(before: before, after: after, title: label, mergeKey: coalesces ? label : nil)
         }
+        model.onStateChanged = { [weak self] in self?.scheduleProjectSidecarSave() }
         return model
     }()
     /// Set once `unify` exists, so quitting can ask about its work without creating it.
@@ -387,19 +408,32 @@ final class Workspace: ObservableObject {
         }
     }
 
+    /// True while the Export tab is showing a Reel project's deliverable preview and transport (`HCI-A10`, `HCI-B2`).
+    var isReelExportActive: Bool { page == .export && activeProject?.kind == .reel }
+
+    /// True while the Export tab is showing a Talk & Composite project's deliverable preview and transport (`HCI-A10`, `HCI-B2`).
+    var isCompositeExportActive: Bool { page == .export && activeProject?.kind == .composite }
+
     /// Explicit workspace facts fed to the shared Core column-layout resolver (`LuttyCore.PreviewLayout`).
     var columnLayoutInputs: LuttyCore.PreviewLayout.Inputs {
         let media = PreviewMediaKind(url: selection)
         let durationReady = media == .video && isSourceDurationReady
-        let layoutPage = isCompositeActive ? "record" : page.automationName
-        let activeRecordSection: RecordSection? = if isCompositeActive {
+        let compositeTray = isCompositeActive || isCompositeExportActive
+        let layoutPage: String = if compositeTray {
+            "record"
+        } else if isReelExportActive {
+            "unify"
+        } else {
+            page.automationName
+        }
+        let activeRecordSection: RecordSection? = if compositeTray {
             .composite
         } else if page == .record {
             loadedRecord?.section == .stream ? .stream : .capture
         } else {
             nil
         }
-        let activeRecordPhase: RecordPhaseKind? = (page == .record || isCompositeActive)
+        let activeRecordPhase: RecordPhaseKind? = (page == .record || compositeTray)
             ? (loadedRecord?.phase.kind ?? .idle) : nil
         return LuttyCore.PreviewLayout.Inputs(
             page: layoutPage,
@@ -428,15 +462,22 @@ final class Workspace: ObservableObject {
     /// `pictureAnchor`), so `Viewer.draw(in:)` never touches moment lookup. The viewer, the crop, brush, text and
     /// Retouch overlays and the Export frame all read it.
     var pictureAnchor: PictureAnchor {
-        let layoutPage = isCompositeActive ? "record" : page.automationName
-        let activeRecordSection: RecordSection? = if isCompositeActive {
+        let compositeTray = isCompositeActive || isCompositeExportActive
+        let layoutPage: String = if compositeTray {
+            "record"
+        } else if isReelExportActive {
+            "unify"
+        } else {
+            page.automationName
+        }
+        let activeRecordSection: RecordSection? = if compositeTray {
             .composite
         } else if page == .record {
             loadedRecord?.section == .stream ? .stream : .capture
         } else {
             nil
         }
-        let activeRecordPhase: RecordPhaseKind? = (page == .record || isCompositeActive)
+        let activeRecordPhase: RecordPhaseKind? = (page == .record || compositeTray)
             ? (loadedRecord?.phase.kind ?? .idle) : nil
         return LuttyCore.PreviewLayout.resolve(LuttyCore.PreviewLayout.Inputs(
             page: layoutPage,
@@ -452,7 +493,8 @@ final class Workspace: ObservableObject {
 
     /// What a click in the shared media selector does on the current tab.
     var traySelectorRole: TraySelectorRole {
-        if isCompositeActive { return .compositeSources }
+        if isCompositeActive || isCompositeExportActive { return .compositeSources }
+        if isReelExportActive { return .storyboardMembership }
         return TraySelectorRole(
             page: page.automationName,
             recordSection: page == .record ? (loadedRecord?.section == .stream ? .stream : .capture) : nil
@@ -464,11 +506,11 @@ final class Workspace: ObservableObject {
     /// place; a tab whose filters match nothing shows an empty strip. Hidden completely on Record (Capture / Stream).
     var showsTraySelector: Bool {
         if page == .record { return false }
-        if isCompositeActive {
+        if isCompositeActive || isCompositeExportActive {
             return !media.isEmpty || !(loadedRecord?.sessionTakeMediaURLs.isEmpty ?? true)
         }
         if !media.isEmpty { return true }
-        return page == .unify && showExamples && !workflow.visibleMarkedMedia(visibleExamples).isEmpty
+        return (page == .unify || isReelExportActive) && showExamples && !workflow.visibleMarkedMedia(visibleExamples).isEmpty
     }
 
     /// The media the shared selector lists on the current tab, in order: the library filter's files everywhere but
@@ -1799,15 +1841,16 @@ final class Workspace: ObservableObject {
             } else if oldValue == .media {
                 StyleTileHoverController.shared.cancel(in: self)
             }
-            // The tray drives the clip on every tab except Unify and Record; silence hidden clip playback when entering either.
-            if !WorkspaceSurface.keepsPlayback(
+            // The tray drives the clip on every tab except Unify, Record, and Reel/Composite Export;
+            // silence hidden clip playback when entering any of those deliverable surfaces.
+            if (isReelExportActive || isCompositeExportActive || !WorkspaceSurface.keepsPlayback(
                 for: page.automationName,
                 recordSection: page == .record ? loadedRecord?.section : nil
-            ), playing {
+            )), playing {
                 stopTransport()
                 invalidateNavigation()
             }
-            if oldValue == .unify {
+            if oldValue == .unify || oldValue == .export {
                 if unifyLoaded {
                     unify.pausePlayback()
                     unify.clearHoverPreview()
@@ -1822,6 +1865,10 @@ final class Workspace: ObservableObject {
                 } else {
                     unify.refresh()
                 }
+            } else if isReelExportActive {
+                unify.refresh()
+            } else if isCompositeExportActive {
+                loadedRecord?.refreshSessionTakes()
             }
             if oldValue == .record && page != .record {
                 loadedRecord?.composite.pause()

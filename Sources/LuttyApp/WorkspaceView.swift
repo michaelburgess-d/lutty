@@ -54,6 +54,14 @@ struct WorkspaceView: View {
         }
     }
 
+    private var projectSettingsBinding: Binding<Bool> {
+        Binding {
+            workspace.projectSession.showingProjectSettings
+        } set: { presented in
+            workspace.projectSession.showingProjectSettings = presented
+        }
+    }
+
     /// Top clearance above the rail's first icon in windowed left-bias mode so macOS traffic-light buttons stay clear (`UX-134`).
     private static let leftBiasTrafficLightInset: CGFloat = 28
 
@@ -63,9 +71,12 @@ struct WorkspaceView: View {
 
     var body: some View {
         let regions = workspace.columnRegions
+        let showsHub = !workspace.hasActiveProject
+        let isHubUtility = workspace.page == .settings || workspace.page == .help || workspace.page == .updates
+        let effectiveShowsInspector = showsHub ? (isHubUtility && regions.showsInspector) : regions.showsInspector
         let isLeft = regions.side == .left
         let railSide: NavigationRail.Side = isLeft ? .left : .right
-        let railTopInset: CGFloat = (isLeft && !workspace.nativeFullscreen && navigation.usesFullSizeContentView)
+        let railTopInset: CGFloat = (isLeft && !workspace.nativeFullscreen && chromeBleed.contains(.top) && navigation.usesFullSizeContentView)
             ? Self.leftBiasTrafficLightInset : 0
         let recovery = [workspace.libraryRecoveryMessage, workspace.workflow.recoveryMessage,
                         workspace.libraryWriteError].compactMap { $0 }
@@ -75,6 +86,9 @@ struct WorkspaceView: View {
             VStack(alignment: .leading, spacing: 0) {
                 WorkspaceOuterLayout(side: regions.side, railWidth: LuttyTheme.railWidth) {
                     workspaceContent(regions: regions,
+                                     showsHub: showsHub,
+                                     isHubUtility: isHubUtility,
+                                     effectiveShowsInspector: effectiveShowsInspector,
                                      inspectorWidth: inspectorWidth,
                                      windowWidth: geometry.size.width,
                                      windowHeight: geometry.size.height)
@@ -98,6 +112,8 @@ struct WorkspaceView: View {
                 if regions.showsRail {
                     LuttyDivider()
                     bottomTrays(regions: regions,
+                                showsHub: showsHub,
+                                effectiveShowsInspector: effectiveShowsInspector,
                                 statusTray: statusTray,
                                 recovery: recovery,
                                 inspectorWidth: inspectorWidth,
@@ -116,7 +132,7 @@ struct WorkspaceView: View {
                 TutorialCoach(workspace: workspace, anchors: targets)
                 PaletteHighlight(jump: workspace.paletteJump, anchors: targets, page: workspace.page,
                                  selection: workspace.selection,
-                                 inspectorShown: regions.showsInspector)
+                                 inspectorShown: effectiveShowsInspector)
             }
         }
         .overlay { CommandPaletteOverlay(workspace: workspace, palette: workspace.commandPalette) }
@@ -173,6 +189,14 @@ struct WorkspaceView: View {
                 LuttySettings.shared.markRecordUsed()
             }
         }
+        // HCI-A19: hiding the Inspector while on a Hub utility tab (Settings/Help/Updates) returns to Projects
+        // so the rail never shows a dead highlighted Settings tab above the Project Hub.
+        .onChange(of: workspace.layout.inspector) { _, shown in
+            if !shown, !workspace.hasActiveProject,
+               workspace.page == .settings || workspace.page == .help || workspace.page == .updates {
+                workspace.page = .media
+            }
+        }
         .ignoresSafeArea(.container, edges: workspace.nativeFullscreen ? .top : [])
         .onAppear {
             if !workspace.isCaptureSession,
@@ -184,7 +208,10 @@ struct WorkspaceView: View {
         .background(TimelyTipObserver(workspace: workspace))
         .background(PreviewWindowProbe(workspace: workspace) { window in
             navigation.windowNumber = window.windowNumber
+            // HCI-A9: only reserve traffic-light clearance when content actually overlaps a transparent hidden titlebar.
             let fullSize = window.styleMask.contains(.fullSizeContentView)
+                && window.titlebarAppearsTransparent
+                && window.titleVisibility == .hidden
                 && !window.styleMask.contains(.fullScreen)
             if navigation.usesFullSizeContentView != fullSize {
                 navigation.usesFullSizeContentView = fullSize
@@ -194,17 +221,22 @@ struct WorkspaceView: View {
         .sheet(item: pasteSpecialRequest) { request in
             PasteSpecialSheet(workspace: workspace, request: request)
         }
+        .sheet(isPresented: projectSettingsBinding) {
+            ProjectSettingsSheet(workspace: workspace)
+        }
     }
 
     @ViewBuilder
     private func bottomTrays(
         regions: LuttyCore.PreviewLayout.Regions,
+        showsHub: Bool,
+        effectiveShowsInspector: Bool,
         statusTray: StatusTrayModel,
         recovery: [String],
         inspectorWidth: CGFloat,
         windowWidth: CGFloat
     ) -> some View {
-        if regions.showsInspector {
+        if effectiveShowsInspector {
             let safeInspector = inspectorWidth.isFinite ? max(0, inspectorWidth) : 0
             let safeWindow = windowWidth.isFinite ? max(0, windowWidth) : (safeInspector + 1 + LuttyTheme.railWidth)
             let infoColumnWidth = min(max(0, safeWindow - 1), safeInspector + 1 + LuttyTheme.railWidth)
@@ -226,7 +258,8 @@ struct WorkspaceView: View {
                         regions: regions,
                         statusTray: statusTray,
                         foldedInfo: nil,
-                        availableWidth: previewColumnWidth
+                        availableWidth: previewColumnWidth,
+                        isProjectHub: showsHub
                     )
                     .frame(width: previewColumnWidth)
                     .clipped()
@@ -235,7 +268,8 @@ struct WorkspaceView: View {
                         regions: regions,
                         statusTray: statusTray,
                         foldedInfo: nil,
-                        availableWidth: previewColumnWidth
+                        availableWidth: previewColumnWidth,
+                        isProjectHub: showsHub
                     )
                     .frame(width: previewColumnWidth)
                     .clipped()
@@ -254,75 +288,71 @@ struct WorkspaceView: View {
             }
             .frame(width: safeWindow, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
+        } else if showsHub {
+            // Project Hub Home (Decision D-6, HCI-A12): render one unified full-width footer bar spanning
+            // the window with "No project open" leading and the version trailing, inserting JobsStatusItem
+            // right before the version whenever background jobs are active.
+            let safeWindow = windowWidth.isFinite ? max(0, windowWidth) : 0
+            HubFooterHost(
+                workspace: workspace,
+                jobs: workspace.jobs,
+                regions: regions,
+                recovery: recovery,
+                availableWidth: safeWindow,
+                onTapMode: handleInfoModeTap,
+                onTapRecording: handleRecordingTap,
+                onRecoveryAction: handleRecoveryTap,
+                openJobSource: openJobSource
+            )
+            .frame(width: safeWindow, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
         } else {
             // OA-2: when Inspector is hidden, PreviewTray spans full width with folded Identity · Mode / Recovery.
             let safeWindow = windowWidth.isFinite ? max(0, windowWidth) : 0
             previewTrayView(
                 regions: regions,
                 statusTray: statusTray,
-                foldedInfo: statusTray.info.foldedSummary,
-                availableWidth: safeWindow
+                foldedInfo: adjustedFoldedSummary(statusTray.info.foldedSummary),
+                availableWidth: safeWindow,
+                isProjectHub: false
             )
             .frame(width: safeWindow)
             .clipped()
         }
     }
 
+    private func adjustedFoldedSummary(_ summary: InfoAreaModel.FoldedSummary) -> InfoAreaModel.FoldedSummary {
+        guard let project = workspace.activeProject,
+              project.kind == .reel || project.kind == .composite,
+              [.media, .looks, .picture, .audio, .text].contains(workspace.page),
+              !workspace.cullActive,
+              let fileName = summary.identityName, !fileName.isEmpty else {
+            return summary
+        }
+        var adjusted = summary
+        adjusted.identityName = "\(project.displayName) (\(project.kind.displayName)) · Editing source clip: \(fileName)"
+        return adjusted
+    }
+
     private func previewTrayView(
         regions: LuttyCore.PreviewLayout.Regions,
         statusTray: StatusTrayModel,
         foldedInfo: InfoAreaModel.FoldedSummary?,
-        availableWidth: CGFloat
+        availableWidth: CGFloat,
+        isProjectHub: Bool
     ) -> some View {
-        PreviewTray(
+        PreviewTrayHost(
+            workspace: workspace,
+            jobs: workspace.jobs,
+            regions: regions,
             model: statusTray.preview,
             foldedInfo: foldedInfo,
             availableWidth: availableWidth,
-            onToggleTimeline: { workspace.toggleLayoutRegion(.lanes) },
-            onToggleMedia: {
-                if regions.selectorEligible {
-                    workspace.toggleLayoutRegion(.selector)
-                }
-            },
-            onShowInspector: { workspace.toggleLayoutRegion(.inspector) },
-            onUndo: { workspace.performHistory(.undo) },
-            onRedo: { workspace.performHistory(.redo) },
-            onResetUI: workspace.resetUI,
-            onReturnToComposite: workspace.completeReturnToCompositeFromEditor,
-            onDismissCompositeReturn: workspace.dismissCompositeEditorReturnContext,
+            isProjectHub: isProjectHub,
             onTapRecording: handleRecordingTap,
             onRecoveryAction: handleRecoveryTap,
-            jobsItem: { tier in
-                JobsStatusItem(
-                    jobs: workspace.jobs,
-                    compact: tier.compactJobsNote,
-                    openModels: { workspace.perform(.openModels) },
-                    openSource: openJobSource
-                )
-                .devLabel("JobsStatusItem")
-            },
-            historyItem: {
-                HistoryStatusItem(
-                    history: workspace.editHistory,
-                    scope: workspace.currentEditScope,
-                    currentMedia: workspace.selection,
-                    reel: (workspace.historyDocument == .reel && !workspace.isCompositeActive) ? workspace.unify : nil,
-                    composite: (workspace.historyDocument == .composite || workspace.isCompositeActive) ? workspace.record.composite : nil,
-                    recordCapture: workspace.historyDocument == .recordCapture ? workspace.record : nil,
-                    workflowGraph: workspace.historyDocument == .workflowGraph ? workspace.automation : nil,
-                    showHistory: $workspace.showEditHistory,
-                    apply: { direction, scope, target in
-                        if scope == nil, target == nil {
-                            workspace.performHistory(direction)
-                        } else {
-                            workspace.applyHistory(direction, scope: scope, through: target)
-                        }
-                    }
-                )
-                .devLabel("HistoryStatusItem")
-            }
+            openJobSource: openJobSource
         )
-        .devLabel("PreviewTray")
     }
 
     private func handleInfoModeTap() {
@@ -371,7 +401,12 @@ struct WorkspaceView: View {
         case .media, .photos:
             workspace.openInspectorSection("media.library")
         case .exportQueue:
-            workspace.openInspectorSection("export.queue")
+            let queueSectionID: String = switch workspace.activeProject?.kind {
+            case .reel: "export.reel.queue"
+            case .composite: "export.composite.queue"
+            case .mediaEdit, .stream, nil: "export.queue"
+            }
+            workspace.openInspectorSection(queueSectionID)
         case .picture(let file, let section):
             if let file, workspace.selection != file {
                 workspace.chooseMedia(file, modifiers: [])
@@ -423,13 +458,20 @@ struct WorkspaceView: View {
     /// Expand Preview below the preview) gives its width to the column on every tab; the rail stays.
     private func workspaceContent(
         regions: LuttyCore.PreviewLayout.Regions,
+        showsHub: Bool,
+        isHubUtility: Bool,
+        effectiveShowsInspector: Bool,
         inspectorWidth: CGFloat,
         windowWidth: CGFloat,
         windowHeight: CGFloat
     ) -> some View {
         GeometryReader { geometry in
-            let columnWidth = regions.columnWidth(in: geometry.size.width, inspectorWidth: inspectorWidth)
-            let timelineLanesHeight: CGFloat? = if regions.showsLanes {
+            let columnWidth: CGFloat = if showsHub && !effectiveShowsInspector {
+                geometry.size.width
+            } else {
+                regions.columnWidth(in: geometry.size.width, inspectorWidth: inspectorWidth)
+            }
+            let timelineLanesHeight: CGFloat? = if !showsHub && regions.showsLanes {
                 switch regions.transport {
                 case .clip:
                     WorkspaceTray.requiredTimelineLanesHeight(
@@ -445,7 +487,7 @@ struct WorkspaceView: View {
             } else {
                 nil
             }
-            let extraTrayHeight = WorkspaceTray.requiredExtraTrayHeight(
+            let extraTrayHeight: CGFloat = showsHub ? 0 : WorkspaceTray.requiredExtraTrayHeight(
                 for: workspace,
                 showsLanes: regions.showsLanes
             )
@@ -455,10 +497,14 @@ struct WorkspaceView: View {
                 extraTrayHeight: extraTrayHeight
             )
             ZStack(alignment: regions.side == .left ? .bottomTrailing : .bottomLeading) {
-                tabContent(layout: layout, inspectorWidth: inspectorWidth, windowWidth: windowWidth)
-                    .environment(\.workspaceLayoutContext, WorkspaceLayoutContext(layout: layout))
+                tabContent(layout: layout,
+                           showsHub: showsHub,
+                           isHubUtility: isHubUtility,
+                           inspectorWidth: inspectorWidth,
+                           windowWidth: windowWidth)
+                    .environment(\.workspaceLayoutContext, WorkspaceLayoutContext(layout: layout, trayReserved: showsHub))
                     .frame(width: geometry.size.width, height: geometry.size.height)
-                if layout.showsTray {
+                if !showsHub && layout.showsTray {
                     WorkspaceTray(
                         workspace: workspace,
                         layout: layout,
@@ -474,20 +520,31 @@ struct WorkspaceView: View {
 
     private func tabContent(
         layout: LuttyCore.PreviewLayout,
+        showsHub: Bool,
+        isHubUtility: Bool,
         inspectorWidth: CGFloat,
         windowWidth: CGFloat
     ) -> some View {
-        LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page, windowWidth: windowWidth) {
+        LuttyWorkspaceSplit(
+            width: inspectorWidth,
+            page: workspace.page,
+            windowWidth: windowWidth,
+            showsInspector: showsHub ? isHubUtility : nil
+        ) {
             WorkspaceColumnHost(workspace: workspace, automation: workspace.automation, layout: layout)
         } inspector: {
             editorControls
         }
         .background {
-            // Settings, Help, Record, Batch, AI Generation and Workflows may have no live Viewer or MultiPreview to
-            // signal capture readiness (Record's own stage, empty selection, a generation job preview, or Graph view);
-            // mount the probe only in those cases so `--backend window` never finishes before Viewer renders its first frame.
-            let needsCaptureProbe = workspace.page == .record
+            // Project Hub, Settings, Help, Record, Batch, AI Generation, Workflows, and Reel/Composite Export may
+            // have no live Viewer or MultiPreview to signal capture readiness; mount the probe only in those cases
+            // so `--backend window` never finishes before Viewer renders its first frame.
+            let isCompositionExport = workspace.page == .export
+                && (workspace.activeProject?.kind == .reel || workspace.activeProject?.kind == .composite)
+            let needsCaptureProbe = showsHub
+                || workspace.page == .record
                 || workspace.isCompositeActive
+                || isCompositionExport
                 || workspace.isWorkflowGraphCanvasActive
                 || (!workspace.multiPreviewEffective
                     && [.settings, .help, .updates, .batch, .generation, .automation].contains(workspace.page)
@@ -552,6 +609,77 @@ struct WorkspaceView: View {
     }
 }
 
+/// Thin host view for `PreviewTray` that observes `BackgroundJobs` directly so the Project Hub shows or hides
+/// the `Jobs` slot live as downloads or background tasks run without invalidating the whole window shell.
+@MainActor
+private struct PreviewTrayHost: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var jobs: BackgroundJobs
+    let regions: LuttyCore.PreviewLayout.Regions
+    let model: PreviewTrayModel
+    let foldedInfo: InfoAreaModel.FoldedSummary?
+    let availableWidth: CGFloat
+    let isProjectHub: Bool
+    let onTapRecording: () -> Void
+    let onRecoveryAction: () -> Void
+    let openJobSource: (BackgroundJob.SourceDestination) -> Void
+
+    var body: some View {
+        let hasActiveJobs = jobs.activeCount > 0 || jobs.pausedCount > 0 || jobs.failedCount > 0
+        PreviewTray(
+            model: model,
+            foldedInfo: foldedInfo,
+            availableWidth: availableWidth,
+            isProjectHub: isProjectHub,
+            hasActiveJobs: hasActiveJobs,
+            onToggleTimeline: { workspace.toggleLayoutRegion(.lanes) },
+            onToggleMedia: {
+                if regions.selectorEligible {
+                    workspace.toggleLayoutRegion(.selector)
+                }
+            },
+            onShowInspector: { workspace.toggleLayoutRegion(.inspector) },
+            onUndo: { workspace.performHistory(.undo) },
+            onRedo: { workspace.performHistory(.redo) },
+            onResetUI: workspace.resetUI,
+            onReturnToComposite: workspace.completeReturnToCompositeFromEditor,
+            onDismissCompositeReturn: workspace.dismissCompositeEditorReturnContext,
+            onTapRecording: onTapRecording,
+            onRecoveryAction: onRecoveryAction,
+            jobsItem: { tier in
+                JobsStatusItem(
+                    jobs: jobs,
+                    compact: tier.compactJobsNote,
+                    openModels: { workspace.perform(.openModels) },
+                    openSource: openJobSource
+                )
+                .devLabel("JobsStatusItem")
+            },
+            historyItem: {
+                HistoryStatusItem(
+                    history: workspace.editHistory,
+                    scope: workspace.currentEditScope,
+                    currentMedia: workspace.selection,
+                    reel: (workspace.historyDocument == .reel && !workspace.isCompositeActive) ? workspace.unify : nil,
+                    composite: (workspace.historyDocument == .composite || workspace.isCompositeActive) ? workspace.record.composite : nil,
+                    recordCapture: workspace.historyDocument == .recordCapture ? workspace.record : nil,
+                    workflowGraph: workspace.historyDocument == .workflowGraph ? workspace.automation : nil,
+                    showHistory: $workspace.showEditHistory,
+                    apply: { direction, scope, target in
+                        if scope == nil, target == nil {
+                            workspace.performHistory(direction)
+                        } else {
+                            workspace.applyHistory(direction, scope: scope, through: target)
+                        }
+                    }
+                )
+                .devLabel("HistoryStatusItem")
+            }
+        )
+        .devLabel("PreviewTray")
+    }
+}
+
 /// Compact host view for `InfoTray` that observes `DepthSession`, `AutomationWorkspace`, `GuidedTutorials`,
 /// and `LuttySettings` directly so entering depth/cinematic focus picking or workflow graph mode immediately
 /// updates the tray and suppresses active tips without forcing window-wide redraws (`UX-129`, `UX-132`).
@@ -564,6 +692,7 @@ private struct InfoTrayHost: View {
     @ObservedObject private var settings = LuttySettings.shared
     let regions: LuttyCore.PreviewLayout.Regions
     let recovery: [String]
+    let hideHubVersion: Bool
     let onTapMode: () -> Void
     let onTapRecording: () -> Void
     let onRecoveryAction: () -> Void
@@ -572,6 +701,7 @@ private struct InfoTrayHost: View {
         workspace: Workspace,
         regions: LuttyCore.PreviewLayout.Regions,
         recovery: [String],
+        hideHubVersion: Bool = false,
         onTapMode: @escaping () -> Void,
         onTapRecording: @escaping () -> Void,
         onRecoveryAction: @escaping () -> Void
@@ -582,12 +712,28 @@ private struct InfoTrayHost: View {
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
         self.regions = regions
         self.recovery = recovery
+        self.hideHubVersion = hideHubVersion
         self.onTapMode = onTapMode
         self.onTapRecording = onTapRecording
         self.onRecoveryAction = onRecoveryAction
     }
 
     var body: some View {
+        let activeProject = workspace.projectSession.activeProject
+        let isProjectHub = activeProject == nil
+        let isSourceClipTab: Bool = [.media, .looks, .picture, .audio, .text].contains(workspace.page)
+        let projectContext: InfoTrayProjectContext? = if let project = activeProject,
+            project.kind == .reel || project.kind == .composite,
+            isSourceClipTab,
+            !workspace.cullActive,
+            workspace.selection != nil {
+            InfoTrayProjectContext(
+                projectName: project.displayName,
+                kindDisplayName: project.kind.displayName
+            )
+        } else {
+            nil
+        }
         let _ = (
             depthSession.isPickingFocus,
             depthSession.depthMaskPickLayerID,
@@ -598,10 +744,15 @@ private struct InfoTrayHost: View {
             tutorials.run != nil,
             settings.showTimelyTips
         )
-        let info = workspace.statusTrayModel(regions: regions, recovery: recovery).info
+        var info = workspace.statusTrayModel(regions: regions, recovery: recovery).info
+        if isProjectHub && hideHubVersion {
+            info.versionLabel = ""
+        }
         return InfoTray(
             model: info,
-            onTapIdentity: { workspace.openInspectorSection("media.info") },
+            isProjectHub: isProjectHub,
+            projectContext: projectContext,
+            onTapIdentity: isProjectHub ? nil : { workspace.openInspectorSection("media.info") },
             onClearFilters: { workspace.clearLibraryFilters() },
             onOpenSection: { sectionID in workspace.openInspectorSection(sectionID) },
             onTapMode: onTapMode,
@@ -626,18 +777,89 @@ private struct InfoTrayHost: View {
     }
 }
 
+/// Unified full-width Project Hub footer bar (`HCI-A12`): spans the window with `"No project open"` leading
+/// and the version token trailing, placing `JobsStatusItem` right before the version when background jobs run.
+@MainActor
+private struct HubFooterHost: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var jobs: BackgroundJobs
+    let regions: LuttyCore.PreviewLayout.Regions
+    let recovery: [String]
+    let availableWidth: CGFloat
+    let onTapMode: () -> Void
+    let onTapRecording: () -> Void
+    let onRecoveryAction: () -> Void
+    let openJobSource: (BackgroundJob.SourceDestination) -> Void
+
+    var body: some View {
+        let hasActiveJobs = jobs.activeCount > 0 || jobs.pausedCount > 0 || jobs.failedCount > 0
+        let version = AppVersion.current
+        HStack(alignment: .center, spacing: 0) {
+            InfoTrayHost(
+                workspace: workspace,
+                regions: regions,
+                recovery: recovery,
+                hideHubVersion: hasActiveJobs,
+                onTapMode: onTapMode,
+                onTapRecording: onTapRecording,
+                onRecoveryAction: onRecoveryAction
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if hasActiveJobs {
+                HStack(alignment: .center, spacing: LuttyTheme.controlSpacing) {
+                    JobsStatusItem(
+                        jobs: jobs,
+                        compact: availableWidth < 680,
+                        openModels: { workspace.perform(.openModels) },
+                        openSource: openJobSource
+                    )
+                    .devLabel("JobsStatusItem")
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    Button {
+                        workspace.openInspectorSection("updates.whatsNew")
+                    } label: {
+                        Text(version.displayLabel)
+                            .font(LuttyTheme.secondaryFont.monospacedDigit())
+                            .foregroundStyle(LuttyTheme.secondary.opacity(0.85))
+                            .lineLimit(1)
+                            .frame(minHeight: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .optionTooltip(version.displayLabel, detail: version.detailTooltip)
+                    .accessibilityLabel("Lutty \(version.displayLabel)")
+                    .accessibilityIdentifier("lutty.status.version")
+                }
+                .padding(.trailing, LuttyTheme.controlSpacing)
+                .padding(.vertical, 5)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+    }
+}
+
 /// The single owner of the left-hand column above the persistent tray for `.stage` and `.storyboard` surfaces:
-/// primary content (`WorkspaceStage`, `UnifyBrowser`, or `RecordStage`), the optional standalone preview controls
-/// row for stills or empty selection, and the Media tab's photo style shelf.
+/// primary content (`ProjectHubView`, `WorkspaceStage`, `UnifyBrowser`, `CompositeStage`, or `RecordStage`),
+/// the optional standalone preview controls row for stills or empty selection, and the Media tab's photo style shelf.
 @MainActor
 struct WorkspaceColumnHost: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var automation: AutomationWorkspace
     let layout: LuttyCore.PreviewLayout
 
-    private enum PrimarySlot { case stage, storyboard, composite, record, workflowGraph }
+    private enum PrimarySlot { case hub, stage, storyboard, composite, record, workflowGraph }
 
     private var slot: PrimarySlot {
+        if !workspace.hasActiveProject { return .hub }
+        if workspace.page == .export {
+            switch workspace.activeProject?.kind {
+            case .reel: return .storyboard
+            case .composite: return .composite
+            case .mediaEdit, .stream, nil: return .stage
+            }
+        }
         if workspace.isCompositeActive { return .composite }
         if layout.surface == .storyboard { return .storyboard }
         if workspace.page == .record { return .record }
@@ -647,12 +869,32 @@ struct WorkspaceColumnHost: View {
 
     var body: some View {
         switch slot {
+        case .hub:
+            ProjectHubView(workspace: workspace)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    if layout.showsRail && !layout.showsInspector && workspace.page == .settings {
+                        SettingsInspectorRecoveryView(obscuresEmptyStage: false) {
+                            workspace.showLayoutRegion(.inspector)
+                        }
+                    }
+                }
+                .devLabel("ProjectHubView")
         case .storyboard:
-            UnifyBrowser(workspace: workspace, unify: workspace.unify)
-                .devLabel("UnifyBrowser")
+            UnifyBrowser(
+                workspace: workspace,
+                unify: workspace.unify,
+                isExportPreview: workspace.page == .export
+            )
+            .devLabel("UnifyBrowser")
         case .composite:
-            CompositeStage(workspace: workspace, record: workspace.record, composite: workspace.record.composite)
-                .devLabel("CompositeStage")
+            CompositeStage(
+                workspace: workspace,
+                record: workspace.record,
+                composite: workspace.record.composite,
+                isExportPreview: workspace.page == .export
+            )
+            .devLabel("CompositeStage")
         case .record:
             RecordStage(workspace: workspace, record: workspace.record)
                 .onAppear {
@@ -793,6 +1035,7 @@ struct NavigationRail: View {
     @MainActor
     private final class PointerState: ObservableObject {
         @Published var hoveredPage: Page?
+        @Published var hoveredProjects = false
     }
 
     private var tooltipPlacement: TooltipPlacement {
@@ -801,18 +1044,33 @@ struct NavigationRail: View {
     }
 
     var body: some View {
+        let hasProject = workspace.hasActiveProject
+        let policy = workspace.activeTabPolicy
+        let visibleRail = Set(policy.visibleRailPages)
+        let visibleEditTabs = Self.editTabs.filter { visibleRail.contains($0.automationName) }
+        let visibleMakeTabs = Self.makeTabs.filter { visibleRail.contains($0.automationName) }
         VStack(spacing: 0) {
-            // Top-anchored ScrollView holding Edit and Make tabs with a plain spacing gap (no divider line).
+            // Top-anchored ScrollView holding Edit and Make tabs (or the Hub Projects item when no project is open).
             GeometryReader { geometry in
                 ScrollViewReader { scroll in
                     ScrollView {
                         VStack(spacing: 0) {
-                            VStack(spacing: Self.tabSpacing) {
-                                ForEach(Self.editTabs, id: \.self) { railTab($0) }
-                            }
-                            Color.clear.frame(height: Self.groupGap).accessibilityHidden(true)
-                            VStack(spacing: Self.tabSpacing) {
-                                ForEach(Self.makeTabs, id: \.self) { railTab($0) }
+                            if hasProject {
+                                if !visibleEditTabs.isEmpty {
+                                    VStack(spacing: Self.tabSpacing) {
+                                        ForEach(visibleEditTabs, id: \.self) { railTab($0, policy: policy) }
+                                    }
+                                }
+                                if !visibleEditTabs.isEmpty && !visibleMakeTabs.isEmpty {
+                                    Color.clear.frame(height: Self.groupGap).accessibilityHidden(true)
+                                }
+                                if !visibleMakeTabs.isEmpty {
+                                    VStack(spacing: Self.tabSpacing) {
+                                        ForEach(visibleMakeTabs, id: \.self) { railTab($0, policy: policy) }
+                                    }
+                                }
+                            } else {
+                                projectsHubRailTab
                             }
                             Spacer(minLength: Self.tabSpacing)
                         }
@@ -830,31 +1088,94 @@ struct NavigationRail: View {
 
             // Bottom-pinned App group outside the ScrollView (`UX-133`): always reachable at a fixed bottom edge.
             VStack(spacing: Self.tabSpacing) {
-                ForEach(Self.appTabs, id: \.self) { railTab($0) }
+                ForEach(Self.appTabs, id: \.self) { railTab($0, policy: policy) }
             }
             .padding(.top, Self.tabSpacing)
             .padding(.bottom, Self.verticalPadding)
         }
-        // Encompasses both the scroll area and bottom-pinned Settings/Help so TutorialCoach spotlights all 11 tabs.
+        // Encompasses both the scroll area and bottom-pinned Settings/Help so TutorialCoach spotlights all rail tabs.
         .tutorialViewport(.rail)
         .frame(width: LuttyTheme.railWidth)
         // Only the background runs under the top safe area in native full screen; the buttons stay below it.
         .background { LuttyTheme.rail.ignoresSafeArea(.container, edges: chromeBleed) }
-        .onDisappear { pointer.hoveredPage = nil }
+        .onDisappear {
+            pointer.hoveredPage = nil
+            pointer.hoveredProjects = false
+        }
     }
 
-    private func railTab(_ page: Page) -> some View {
-        let active = workspace.page.railPage == page
+    private var projectsHubRailTab: some View {
+        let active = workspace.page != .settings && workspace.page != .help && workspace.page != .updates
         return Button {
-            workspace.page = page
-            workspace.tutorials.perform(.tab(page))
+            if workspace.page != .media {
+                workspace.page = .media
+            }
         } label: {
-            RailIcon(symbol: page.icon,
+            RailIcon(symbol: "square.grid.2x2",
+                     selected: active,
+                     hovered: pointer.hoveredProjects,
+                     edited: false,
+                     tint: LuttyTheme.accent,
+                     label: "Projects")
+        }
+        .buttonStyle(.plain)
+        .onHover { pointer.hoveredProjects = $0 }
+        .optionTooltip("Projects",
+                       detail: "Choose a project type, open a saved project, or browse recent projects.",
+                       placement: tooltipPlacement)
+        .accessibilityLabel("Projects")
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("lutty.rail.projects")
+    }
+
+    private func railTab(_ page: Page, policy: ProjectTabPolicy) -> some View {
+        let isAppTab = Self.appTabs.contains(page)
+        let active = workspace.page.railPage == page
+            && (workspace.hasActiveProject || isAppTab)
+        let label = page.railLabel(for: policy)
+        let tooltipTitle = page.railTooltipTitle(for: policy)
+        let tooltipDetail = page.railDetail(for: policy)
+        return Button {
+            if !workspace.hasActiveProject, isAppTab {
+                workspace.page = page
+                workspace.showLayoutRegion(.inspector)
+                workspace.tutorials.perform(.tab(page))
+                return
+            }
+            switch page {
+            case .unify:
+                if policy.isVisible(.composite) && !policy.isVisible(.unify) {
+                    workspace.openCompositeTab()
+                } else if policy.isVisible(.unify) && !policy.isVisible(.composite) {
+                    workspace.openUnifyTab()
+                } else {
+                    workspace.page = .unify
+                }
+                workspace.tutorials.perform(.tab(.unify))
+            case .record:
+                if policy.isVisible(.recordStream) && !policy.isVisible(.recordCapture) {
+                    workspace.record.section = .stream
+                } else if policy.isVisible(.recordCapture) && !policy.isVisible(.recordStream) {
+                    workspace.record.section = .capture
+                }
+                workspace.page = .record
+                workspace.tutorials.perform(.tab(.record))
+            case .batch:
+                let destination: Page = (!policy.isVisible(.batch) && policy.isVisible(.workflows))
+                    ? .automation : .batch
+                workspace.page = destination
+                workspace.tutorials.perform(.tab(destination))
+            default:
+                workspace.page = page
+                workspace.tutorials.perform(.tab(page))
+            }
+        } label: {
+            RailIcon(symbol: page.railIcon(for: policy),
                      selected: active,
                      hovered: pointer.hoveredPage == page,
-                     edited: workspace.railPageEdited(page),
+                     edited: workspace.hasActiveProject && workspace.railPageEdited(page),
                      tint: page.railAccentColor,
-                     label: page.railLabel)
+                     label: label)
         }
         .buttonStyle(.plain)
         .onHover { inside in
@@ -864,8 +1185,8 @@ struct NavigationRail: View {
                 pointer.hoveredPage = nil
             }
         }
-        .optionTooltip(page.railTooltipTitle, detail: page.railDetail, placement: tooltipPlacement, action: page.shortcut)
-        .accessibilityLabel(page.railLabel)
+        .optionTooltip(tooltipTitle, detail: tooltipDetail, placement: tooltipPlacement, action: page.shortcut)
+        .accessibilityLabel(label)
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("lutty.rail.\(page.automationName)")
         .tutorialRailTarget(page, current: workspace.page, tutorials: workspace.tutorials)
@@ -995,9 +1316,9 @@ extension Workspace {
                 detail: "Open a folder or add media to show the media selector.",
                 shortcut: .toggleMediaSelector) {})
         } else {
-            let mediaDetail: String = if isCompositeActive {
+            let mediaDetail: String = if isCompositeActive || isCompositeExportActive {
                 "Media Selector — click to add sources to Composite."
-            } else if page == .unify {
+            } else if page == .unify || isReelExportActive {
                 "Click to add to the reel; click again to remove."
             } else {
                 "Media Selector — choose the current file; filters apply on every tab."

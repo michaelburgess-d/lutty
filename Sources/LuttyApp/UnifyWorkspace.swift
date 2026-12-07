@@ -215,6 +215,10 @@ final class UnifyWorkspace: ObservableObject {
     /// before and after, its label, and whether it may join the previous change (a slider drag). Undo and redo are
     /// not reported, as editor undo is not recorded either.
     var onCommit: ((_ before: UnifyCommit, _ after: UnifyCommit, _ label: String, _ coalesces: Bool) -> Void)?
+    /// Told after every committed change to the selection or options (including Undo, Redo, and replayed
+    /// recipes), so the active project can debounce-save `unify.json`. Never fired while loading or
+    /// resetting project state (`loadFromProject(_:)`, `resetForProjectSwitch()`).
+    var onStateChanged: (() -> Void)?
     /// Notifies guided tutorials when draft playback or rendering begins from the unified transport.
     var onDraftPlay: (() -> Void)?
 
@@ -653,17 +657,20 @@ final class UnifyWorkspace: ObservableObject {
         let current = commit
         guard let label = history.record(from: previous, to: current, at: ProcessInfo.processInfo.systemUptime) else { return }
         onCommit?(previous, current, label, UnifyHistory.coalescedLabels.contains(label))
+        onStateChanged?()
     }
 
     /// Undo the last change to the Unify selection, order or options. Grade edits are undone on their own tabs.
     func undo() {
         guard let step = history.undo(from: commit) else { return }
         restore(step.state)
+        onStateChanged?()
     }
 
     func redo() {
         guard let step = history.redo(from: commit) else { return }
         restore(step.state)
+        onStateChanged?()
     }
 
     /// Replace the selection and options with `recorded`, such as a reel recipe read with `UnifyCommit.read(from:)`
@@ -673,6 +680,7 @@ final class UnifyWorkspace: ObservableObject {
         guard history.record(from: previous, to: recorded, label: label) else { return }
         restore(recorded)
         onCommit?(previous, recorded, label, false)
+        onStateChanged?()
     }
 
     /// Write the current reel as `files.json` and `options.json`, which
@@ -1769,6 +1777,77 @@ final class UnifyWorkspace: ObservableObject {
         let size = ByteCountFormatter.string(fromByteCount: result.fileSize, countStyle: .file)
         return "\(result.width)×\(result.height) · \(UnifyFormat.duration(result.duration)) · " +
             (result.hasAudio ? "with audio" : "silent") + " · \(size)"
+    }
+}
+
+/// Project mount/teardown hooks (Plan 101.2). In this file so they can reuse `UnifyWorkspace`'s private
+/// history, caches, and draft plumbing without widening their access.
+extension UnifyWorkspace {
+    /// Loads a project's persisted `unify.json` without recording an undo step, an Automation step, or a
+    /// sidecar-save notification. Planning refreshes immediately against the new selection and options.
+    func loadFromProject(_ state: ProjectUnifyState) {
+        pausePlayback()
+        clearHoverPreview()
+        applyingCommit = true
+        defer { applyingCommit = false }
+        history = UnifyHistory()
+        selection = state.commit.files
+        options = state.commit.options
+        issues = [:]
+        soundtrackIssue = nil
+        inspectedSegment = nil
+        inspectTime = 0
+        scheduleRefresh(after: .zero)
+    }
+
+    /// Deterministic project-switch teardown: pauses the draft player, cancels planning, thumbnail, still,
+    /// hover, draft, shuttle, and export work, then clears the selection, storyboard, history, issues, and
+    /// export rows so nothing from the previous project can render or export in the next one.
+    func resetForProjectSwitch() {
+        pausePlayback()
+        for export in exports where export.state.isActive {
+            cancelExport(export.id)
+        }
+        refreshTask?.cancel()
+        refreshTask = nil
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
+        stillTask?.cancel()
+        stillTask = nil
+        hoverPreviewTask?.cancel()
+        hoverPreviewTask = nil
+        draftTask?.cancel()
+        draftTask = nil
+        stopReverseShuttle()
+        discardDraft()
+        applyingCommit = true
+        selection = []
+        options = UnifyOptions()
+        applyingCommit = false
+        history = UnifyHistory()
+        publish(nil)
+        pendingRefresh = false
+        status = .empty
+        inspectedSegment = nil
+        inspectTime = 0
+        still = nil
+        stillError = nil
+        clearHoverPreview()
+        issues = [:]
+        soundtrackIssue = nil
+        isStale = false
+        exports = []
+        items = [:]
+        itemUse = [:]
+        soundtracks = [:]
+        validatedSoundtrack = nil
+        thumbnailCache = [:]
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        // Setting `options` above schedules one last refresh; the next project plans from its own state.
+        refreshTask?.cancel()
+        refreshTask = nil
+        pendingRefresh = false
     }
 }
 

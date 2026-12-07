@@ -5651,6 +5651,34 @@
       "reason": "Proposal: Apple Photos import/save relies on the macOS PhotosPicker and app-bound Photos permission per Plan 95 Exemptions expected."
     },
     {
+      "kind": "project",
+      "id": "projectPackage",
+      "where": "Sources/LuttyCore/Project/ProjectPackageStore.swift:1",
+      "cli": [
+        "project init",
+        "project info",
+        "project rename",
+        "project kind set",
+        "project tabs list",
+        "project tabs set",
+        "project media add",
+        "project media remove",
+        "project media relink",
+        "project media status",
+        "project consolidate",
+        "project save-as",
+        "project spawn",
+        "project export",
+        "project import-legacy",
+        "project validate"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
       "kind": "workspaceMethod",
       "id": "enqueueCarouselSplit",
       "where": "Sources/LuttyApp/WorkspaceCarousel.swift:113",
@@ -8191,6 +8219,86 @@
     },
     {
       "id": "settings import",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project init",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project info",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project rename",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project kind set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project tabs list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project tabs set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project media add",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project media remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project media relink",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project media status",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project consolidate",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project save-as",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project spawn",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project export",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project import-legacy",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "project validate",
       "inCapabilities": true,
       "inCLIdoc": true
     }

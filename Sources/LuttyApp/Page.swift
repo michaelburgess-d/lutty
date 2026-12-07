@@ -54,6 +54,23 @@ enum Page: String, CaseIterable {
         }
     }
 
+    /// Adaptive rail caption for the active project's `ProjectTabPolicy` (Plan 102 decision D-7, HCI-A3).
+    /// Returns `"Stream"` in Stream-only projects for `.record`, `"Reel"` in `.reel` projects and
+    /// `"Composite"` in `.composite` projects for `.unify`, and `"Workflows"` when `.batch` is hidden
+    /// while `.workflows` is enabled; otherwise `railLabel`.
+    func railLabel(for policy: ProjectTabPolicy) -> String {
+        switch self {
+        case .record:
+            policy.recordRailLabel
+        case .unify:
+            policy.composeRailLabel
+        case .batch where !policy.isVisible(.batch) && policy.isVisible(.workflows):
+            Page.automation.rawValue
+        default:
+            railLabel
+        }
+    }
+
     var sectionTitle: String {
         switch self {
         case .generation: "AI"
@@ -90,6 +107,20 @@ enum Page: String, CaseIterable {
         }
     }
 
+    /// Adaptive rail SF Symbol for the active project's `ProjectTabPolicy` (HCI-A3).
+    func railIcon(for policy: ProjectTabPolicy) -> String {
+        switch self {
+        case .record where policy.isVisible(.recordStream) && !policy.isVisible(.recordCapture):
+            "antenna.radiowaves.left.and.right"
+        case .unify where policy.isVisible(.composite) && !policy.isVisible(.unify):
+            "rectangle.split.2x1"
+        case .batch where policy.isVisible(.workflows) && !policy.isVisible(.batch):
+            "flowchart"
+        default:
+            self.icon
+        }
+    }
+
     /// Palette colour matching this tab's masthead artwork SVG (`IDEAS #2`).
     @MainActor
     var railAccentColor: Color {
@@ -101,15 +132,15 @@ enum Page: String, CaseIterable {
         case .media: "Browse, filter, and cull photos and videos in the current folder."
         case .looks: "Import, browse, and apply styles, layers, and colour adjustments to the current file."
         case .picture: "Crop, straighten, retouch, and adjust depth or stabilisation on the current file."
-        case .audio: "Adjust stereo equaliser, levels, loudness normalisation, and voice cleanup on the current clip."
+        case .audio: "Adjust stereo equaliser, levels, loudness normalisation, and voice clean-up on the current clip."
         case .text: "Add and style titles, captions, and watermarks on the current file."
         case .export: "Choose an output preset, framing, and destination to export the current file."
         case .record: "Capture camera, microphone, and screen recordings, or present live on Stream."
-        case .unify: "Combine photos and videos into a Unify reel or arrange multi-source Composite scenes."
+        case .unify: "Combine photos and videos into a Reel or arrange multi-source Composite scenes."
         case .batch: "Apply edits to the selected files and export them together with one preset."
         case .generation: "Generate and clean up images and videos using configured AI models."
         case .automation: "Record edits on one file as a workflow, save it, and run it on other files, the selection, "
-            + "or the Unify reel."
+            + "or the Reel."
         case .settings: "Configure interface, editing tools, on-device models, AI generation, privacy, and keyboard shortcuts."
         case .help: "Learn Lutty with step-by-step guided tutorials on bundled media."
         case .updates: "See what is new in each Lutty release."
@@ -121,10 +152,47 @@ enum Page: String, CaseIterable {
         switch self {
         case .media: "Media, Cull & AI"
         case .record: "Record (Capture & Stream)"
-        case .unify: "Compose (Unify & Composite)"
+        case .unify: "Compose (Reel & Composite)"
         case .batch: "Batch & Workflows"
         case .help: "Help & Updates"
         default: rawValue
+        }
+    }
+
+    /// Adaptive line 1 of the rail tooltip reflecting only the subtabs visible under `policy` (Plan 102 §3).
+    func railTooltipTitle(for policy: ProjectTabPolicy) -> String {
+        switch self {
+        case .media:
+            let names = policy.visibleSubtabs(forRailPage: "media").map(\.displayTitle)
+            switch names.count {
+            case 0: return "Media"
+            case 1: return names[0]
+            case 2: return "\(names[0]) & \(names[1])"
+            default: return names.dropLast().joined(separator: ", ") + " & " + names[names.count - 1]
+            }
+        case .record:
+            let hasCapture = policy.isVisible(.recordCapture)
+            let hasStream = policy.isVisible(.recordStream)
+            if hasCapture && hasStream { return "Record (Capture & Stream)" }
+            if hasCapture { return "Record (Capture)" }
+            if hasStream { return "Stream" }
+            return railTooltipTitle
+        case .unify:
+            let hasUnify = policy.isVisible(.unify)
+            let hasComposite = policy.isVisible(.composite)
+            if hasUnify && hasComposite { return "Compose (Reel & Composite)" }
+            if hasUnify { return "Reel" }
+            if hasComposite { return "Composite" }
+            return railTooltipTitle
+        case .batch:
+            let hasBatch = policy.isVisible(.batch)
+            let hasWorkflows = policy.isVisible(.workflows)
+            if hasBatch && hasWorkflows { return "Batch & Workflows" }
+            if hasBatch { return "Batch" }
+            if hasWorkflows { return "Workflows" }
+            return railTooltipTitle
+        default:
+            return railTooltipTitle
         }
     }
 
@@ -136,12 +204,68 @@ enum Page: String, CaseIterable {
         case .record:
             "Capture camera, microphone, and screen recordings, or present live on Stream."
         case .unify:
-            "Combine photos and videos into a Unify reel or arrange multi-source Composite scenes."
+            "Combine photos and videos into a Reel or arrange multi-source Composite scenes."
         case .batch:
             "Apply edits to the selected files and export them, or switch to Workflows to record and run saved steps."
         case .help:
             "Learn Lutty with step-by-step tutorials, or switch to Updates to see what is new in each release."
         default: detail
+        }
+    }
+
+    /// Adaptive sentence-case body of the rail tooltip reflecting only the subtabs visible under `policy`.
+    func railDetail(for policy: ProjectTabPolicy) -> String {
+        switch self {
+        case .media:
+            let hasCull = policy.isVisible(.cull)
+            let hasAI = policy.isVisible(.generation)
+            if hasCull && hasAI {
+                return "Browse, filter, and cull photos and videos in this project, or switch to AI to generate media."
+            }
+            if hasCull {
+                return "Browse, filter, and cull photos and videos in this project."
+            }
+            if hasAI {
+                return "Browse and filter photos and videos in this project, or switch to AI to generate media."
+            }
+            return "Browse and organise backgrounds, slides, overlays, and takes in this project."
+        case .record:
+            let hasCapture = policy.isVisible(.recordCapture)
+            let hasStream = policy.isVisible(.recordStream)
+            if hasCapture && !hasStream {
+                return "Capture camera, microphone, and screen recordings for this project."
+            }
+            if hasStream && !hasCapture {
+                return "Present a live programme feed to a virtual display (On Air)."
+            }
+            return railDetail
+        case .unify:
+            let hasUnify = policy.isVisible(.unify)
+            let hasComposite = policy.isVisible(.composite)
+            if hasUnify && !hasComposite {
+                return "Combine photos and videos into one finished Reel."
+            }
+            if hasComposite && !hasUnify {
+                return "Arrange camera, screen, and media sources into multi-scene Composite programmes."
+            }
+            return railDetail
+        case .batch:
+            let hasBatch = policy.isVisible(.batch)
+            let hasWorkflows = policy.isVisible(.workflows)
+            if hasBatch && !hasWorkflows { return Page.batch.detail }
+            if hasWorkflows && !hasBatch { return Page.automation.detail }
+            return railDetail
+        case .export:
+            switch policy.kind {
+            case .reel:
+                return "Configure Reel format, destination, and post notes, then export one finished reel."
+            case .composite:
+                return "Configure video resolution, codec, destination, and post notes, then export one Composite video."
+            default:
+                return "Choose an output preset, framing, and destination to export your project's photos or videos."
+            }
+        default:
+            return railDetail
         }
     }
 

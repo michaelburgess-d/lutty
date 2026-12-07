@@ -183,6 +183,13 @@ final class LuttySettings: ObservableObject {
             }
         }
     }
+    /// Whether launching Lutty skips the Project Hub and reopens the most recent saved project (`interface.reopenLastProject`, Plan 101 D-5). Off by default.
+    @Published var reopenLastProject: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(reopenLastProject), for: "interface.reopenLastProject")
+        }
+    }
     /// Whether launching Lutty reopens the last opened folder (`general.reopenLastFolder`, `UX-256`). On by default.
     @Published var reopenLastFolder: Bool {
         didSet {
@@ -789,6 +796,7 @@ final class LuttySettings: ObservableObject {
         showArt = store.bool(for: "appearance.showArt")
         showTimelyTips = store.value(for: "appearance.tips.enabled")?.boolValue ?? true
         startPage = store.string(for: "general.startPage") ?? "media"
+        reopenLastProject = store.value(for: "interface.reopenLastProject")?.boolValue ?? false
         reopenLastFolder = store.value(for: "general.reopenLastFolder")?.boolValue ?? true
         modelsComputeUnits = store.string(for: "models.computeUnits") ?? "automatic"
         modelsPauseOnLowPowerMode = store.value(for: "models.pauseOnLowPowerMode")?.boolValue ?? true
@@ -1064,6 +1072,7 @@ final class LuttySettings: ObservableObject {
     func resetGeneral() {
         _ = try? reset(keys: [
             "general.startPage",
+            "interface.reopenLastProject",
             "general.reopenLastFolder",
             "general.recentFolders.limit",
             "appearance.tips.enabled",
@@ -1160,6 +1169,8 @@ final class LuttySettings: ObservableObject {
         if showTimelyTips != nextShowTips { showTimelyTips = nextShowTips }
         let nextStartPage = store.string(for: "general.startPage") ?? "media"
         if startPage != nextStartPage { startPage = nextStartPage }
+        let nextReopenLastProject = store.value(for: "interface.reopenLastProject")?.boolValue ?? false
+        if reopenLastProject != nextReopenLastProject { reopenLastProject = nextReopenLastProject }
         let nextReopenLast = store.value(for: "general.reopenLastFolder")?.boolValue ?? true
         if reopenLastFolder != nextReopenLast { reopenLastFolder = nextReopenLast }
         let nextComputeUnits = store.string(for: "models.computeUnits") ?? "automatic"

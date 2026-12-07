@@ -6,23 +6,26 @@ import UniformTypeIdentifiers
 // MARK: - Compact Floating / Top Studio Toolbar
 
 /// Flat edge-to-edge Studio top strip mounted above the Capture or Composite canvas:
-/// layout template picker, quick Add Text / Add Image, magnetic Snap & Safe-Margin toggles,
-/// selected-part Lock/Unlock, Undo/Redo, optional Pause Preview, and optional Studio Done button.
+/// layout template picker, quick Add Text / Add Image, magnetic Snap & Safe-Margin toggles
+/// (folding into a compact guides menu below 720 pt), selected-part Lock/Unlock, optional Pause Preview,
+/// and optional Studio Done button. Undo/Redo live once in `PreviewTray` (`HCI-A1`, `HCI-B14`).
 struct RecordLayoutStudioToolbar: View {
     let studio: RecordLayoutStudioAdapter
     var previewPaused: Bool? = nil
     var onTogglePreviewPaused: (() -> Void)? = nil
     var onDoneStudio: (() -> Void)? = nil
 
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            strip(compactTools: false)
-            strip(compactTools: true)
-        }
-    }
+    @StateObject private var widthBox = ValueBox<CGFloat>(720)
 
-    private func strip(compactTools: Bool) -> some View {
-        PreviewTopStripBar {
+    var body: some View {
+        let width = widthBox.value
+        let compactProjectPill = width < 820
+        let foldGuides = width < 720
+        let compactTools = width < 720
+        let hasTrailingStudioControls = (previewPaused != nil && onTogglePreviewPaused != nil) || onDoneStudio != nil
+        let compactActionTitles = width < (hasTrailingStudioControls ? 680 : 580)
+
+        PreviewTopStripBar(compactProjectPill: compactProjectPill) {
             Menu {
                 Section("Built-in Layouts") {
                     ForEach(RecordWorkspace.layoutOptions) { option in
@@ -58,12 +61,14 @@ struct RecordLayoutStudioToolbar: View {
                     Button("Show Layout Section in Inspector", action: revealLayout)
                 }
             } label: {
-                PreviewTopStripMenuLabel(title: studio.layout.name, systemImage: "rectangle.3.group")
+                RecordLayoutMenuLabel(
+                    title: studio.layout.name,
+                    maxTitleWidth: compactTools ? 125 : 165
+                )
             }
             .menuIndicator(.hidden)
             .menuStyle(.button)
             .buttonStyle(.plain)
-            .fixedSize()
             .disabled(!studio.isEditable)
             .accessibilityLabel("Layout")
             .accessibilityValue(studio.layout.name)
@@ -72,7 +77,7 @@ struct RecordLayoutStudioToolbar: View {
             PreviewTopStripDivider()
 
             PreviewTopStripButton(
-                compactTools ? nil : "Text",
+                compactActionTitles ? nil : "Text",
                 systemImage: "text.badge.plus",
                 accessibilityLabel: "Text",
                 action: studio.onAddTextPart
@@ -82,7 +87,7 @@ struct RecordLayoutStudioToolbar: View {
             .help("Add a styled text overlay layer to the canvas.")
 
             PreviewTopStripButton(
-                compactTools ? nil : "Image",
+                compactActionTitles ? nil : "Image",
                 systemImage: "photo.badge.plus",
                 accessibilityLabel: "Image",
                 action: studio.presentAddImagePanel
@@ -93,27 +98,63 @@ struct RecordLayoutStudioToolbar: View {
 
             PreviewTopStripDivider()
 
-            PreviewTopStripButton(
-                compactTools ? nil : "Snap",
-                systemImage: "magnet",
-                isSelected: studio.snapEnabled,
-                accessibilityLabel: "Snap"
-            ) {
-                studio.onSetSnapEnabled(!studio.snapEnabled)
-            }
-            .fixedSize()
-            .help("Toggle magnetic alignment snap guides (hold ⌘ while dragging to bypass).")
+            if foldGuides {
+                Menu {
+                    Button {
+                        studio.onSetSnapEnabled(!studio.snapEnabled)
+                    } label: {
+                        if studio.snapEnabled {
+                            Label("Snap to Guides", systemImage: "checkmark")
+                        } else {
+                            Text("Snap to Guides")
+                        }
+                    }
 
-            PreviewTopStripButton(
-                compactTools ? nil : "Safe",
-                systemImage: "viewfinder",
-                isSelected: studio.showSafeMargins,
-                accessibilityLabel: "Safe"
-            ) {
-                studio.onSetShowSafeMargins(!studio.showSafeMargins)
+                    Button {
+                        studio.onSetShowSafeMargins(!studio.showSafeMargins)
+                    } label: {
+                        if studio.showSafeMargins {
+                            Label("Safe Margins", systemImage: "checkmark")
+                        } else {
+                            Text("Safe Margins")
+                        }
+                    }
+                } label: {
+                    RecordLayoutGuidesMenuLabel(isHighlighted: studio.showSafeMargins)
+                }
+                .menuIndicator(.hidden)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .fixedSize()
+                .accessibilityLabel("Guides and Snapping")
+                .accessibilityIdentifier("lutty.layoutStudio.guidesMenu")
+                .optionTooltip(
+                    "Guides & Snapping",
+                    detail: "Toggle magnetic alignment snap guides (hold ⌘ while dragging to bypass) and 16 px / 32 px safe-margin guides."
+                )
+            } else {
+                PreviewTopStripButton(
+                    "Snap",
+                    systemImage: "magnet",
+                    isSelected: studio.snapEnabled,
+                    accessibilityLabel: "Snap"
+                ) {
+                    studio.onSetSnapEnabled(!studio.snapEnabled)
+                }
+                .fixedSize()
+                .help("Toggle magnetic alignment snap guides (hold ⌘ while dragging to bypass).")
+
+                PreviewTopStripButton(
+                    "Safe",
+                    systemImage: "viewfinder",
+                    isSelected: studio.showSafeMargins,
+                    accessibilityLabel: "Safe"
+                ) {
+                    studio.onSetShowSafeMargins(!studio.showSafeMargins)
+                }
+                .fixedSize()
+                .help("Show 16 px / 32 px safe-margin guides.")
             }
-            .fixedSize()
-            .help("Show 16 px / 32 px safe-margin guides.")
 
             if let selectedID = studio.selectedPartID {
                 PreviewTopStripDivider()
@@ -136,26 +177,7 @@ struct RecordLayoutStudioToolbar: View {
                 .help(studio.isLocked(selectedID) ? "Unlock selected part" : "Lock selected part")
             }
         } trailing: {
-            PreviewTopStripButton(
-                systemImage: "arrow.uturn.backward",
-                accessibilityLabel: studio.undoTitle ?? "Undo Layout Change",
-                action: studio.onUndo
-            )
-            .fixedSize()
-            .disabled(!studio.canUndo || !studio.isEditable)
-            .help(studio.undoTitle ?? "Undo Layout Change")
-
-            PreviewTopStripButton(
-                systemImage: "arrow.uturn.forward",
-                accessibilityLabel: studio.redoTitle ?? "Redo Layout Change",
-                action: studio.onRedo
-            )
-            .fixedSize()
-            .disabled(!studio.canRedo || !studio.isEditable)
-            .help(studio.redoTitle ?? "Redo Layout Change")
-
             if let paused = previewPaused, let toggle = onTogglePreviewPaused {
-                PreviewTopStripDivider()
                 PreviewTopStripButton(
                     paused ? "Resume" : "Pause",
                     systemImage: paused ? "play.fill" : "pause.fill",
@@ -168,12 +190,104 @@ struct RecordLayoutStudioToolbar: View {
             }
 
             if let onDoneStudio {
-                PreviewTopStripDivider()
+                if previewPaused != nil && onTogglePreviewPaused != nil {
+                    PreviewTopStripDivider()
+                }
                 PreviewTopStripButton("Done", systemImage: "checkmark", isSelected: true, action: onDoneStudio)
                     .fixedSize()
                     .help("Leave Layout Studio and keep this layout active.")
             }
         }
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear {
+                        if abs(widthBox.value - proxy.size.width) > 1 {
+                            widthBox.value = proxy.size.width
+                        }
+                    }
+                    .onChange(of: proxy.size.width) { _, next in
+                        if abs(widthBox.value - next) > 1 {
+                            widthBox.value = next
+                        }
+                    }
+            }
+        }
+    }
+}
+
+/// Width-capped, single-AX-node Layout template menu label (`HCI-A1`, `HCI-A6`, `HCI-B14`).
+@MainActor
+private struct RecordLayoutMenuLabel: View {
+    let title: String
+    let maxTitleWidth: CGFloat
+
+    @StateObject private var hover = LuttyHoverBox()
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "rectangle.3.group")
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .foregroundStyle(LuttyTheme.secondary)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(LuttyTheme.secondaryFont.weight(.medium))
+                .foregroundStyle(hover.isHovered && isEnabled ? LuttyTheme.primary : LuttyTheme.primary.opacity(0.88))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: maxTitleWidth, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
+            Image(systemName: "chevron.down")
+                .font(LuttyTheme.microFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.secondary)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 8)
+        .frame(minHeight: 24)
+        .background {
+            if hover.isHovered && isEnabled {
+                RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                    .fill(LuttyTheme.raised.opacity(0.85))
+            }
+        }
+        .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .onHover { hover.isHovered = $0 }
+    }
+}
+
+/// Compact `⋯` overflow trigger for `Snap` and `Safe` guides below 720 pt (`HCI-B14`).
+@MainActor
+private struct RecordLayoutGuidesMenuLabel: View {
+    let isHighlighted: Bool
+
+    @StateObject private var hover = LuttyHoverBox()
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Image(systemName: "ellipsis.circle")
+            .font(LuttyTheme.captionFont.weight(isHighlighted ? .semibold : .medium))
+            .foregroundStyle(
+                isHighlighted ? LuttyTheme.accent
+                : (hover.isHovered && isEnabled ? LuttyTheme.primary : LuttyTheme.primary.opacity(0.88))
+            )
+            .padding(.horizontal, 6)
+            .frame(minWidth: 24, minHeight: 24)
+            .background {
+                if isHighlighted {
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        .fill(LuttyTheme.accent.opacity(0.16))
+                } else if hover.isHovered && isEnabled {
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        .fill(LuttyTheme.raised.opacity(0.85))
+                }
+            }
+            .contentShape(Rectangle())
+            .accessibilityHidden(true)
+            .accessibilityElement(children: .ignore)
+            .onHover { hover.isHovered = $0 }
     }
 }
 
@@ -188,6 +302,9 @@ struct RecordLayoutStudioToolbar: View {
 struct RecordLayoutEditorCanvas: View {
     let studio: RecordLayoutStudioAdapter
     let canvasSize: CGSize
+    /// When `false` (e.g. read-only Export preview in `CompositeStage`), disables slot selection, drag/resize
+    /// handles, drop targets, context menus, and keyboard capture while still rendering passive safe margins (`HCI-B2`).
+    var interactive: Bool = true
     var allowKeyboardCapture: Bool = true
     var suppressTabKey: Bool = false
     /// Invoked when the user double-clicks a slot or overlay part on the canvas to open its inspector config.
@@ -212,9 +329,10 @@ struct RecordLayoutEditorCanvas: View {
             canvasHeight: Double(studio.logicalCanvasSize.height)
         )
         let layers = buildRenderOrder(slots: activeSlots, customParts: studio.layout.customParts ?? [])
+        let effectiveEditable = interactive && studio.isEditable
 
         ZStack(alignment: .topLeading) {
-            if studio.isEditable {
+            if effectiveEditable {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -231,20 +349,22 @@ struct RecordLayoutEditorCanvas: View {
             }
 
             // Interactive hit layers in exact Z-order (front-most wins clicks and right-clicks)
-            ForEach(layers) { layer in
-                if !layer.isHidden {
-                    interactiveLayerBox(layer, allLayers: layers)
+            if interactive {
+                ForEach(layers) { layer in
+                    if !layer.isHidden {
+                        interactiveLayerBox(layer, allLayers: layers)
+                    }
                 }
             }
 
             // Active magnetic snap guides while dragging or resizing
-            if !interaction.activeSnapGuides.isEmpty {
+            if interactive && !interaction.activeSnapGuides.isEmpty {
                 snapGuidesOverlay
                     .allowsHitTesting(false)
             }
 
             // 8-point resize handles on the currently selected unlocked layer
-            if studio.isEditable,
+            if effectiveEditable,
                let selectedID = studio.selectedPartID,
                let selectedLayer = layers.first(where: { $0.id == selectedID && !$0.isHidden }),
                !selectedLayer.isLocked {
@@ -252,7 +372,7 @@ struct RecordLayoutEditorCanvas: View {
             }
 
             // Drop target highlight: slot-specific ring & badge when hovering a slot, or canvas outline otherwise
-            if interaction.isDropTargeted {
+            if interactive && interaction.isDropTargeted {
                 if let hoveredID = interaction.hoveredDropSlotID,
                    let hoveredLayer = layers.first(where: { $0.id == hoveredID && !$0.isHidden }) {
                     ZStack(alignment: .topLeading) {
@@ -280,7 +400,7 @@ struct RecordLayoutEditorCanvas: View {
             }
 
             // Scoped keyboard monitor (Tab/⇧Tab, Arrow/⇧+Arrow, Delete, ⌘D, ⌘Z/⇧⌘Z)
-            if allowKeyboardCapture && studio.isEditable {
+            if allowKeyboardCapture && effectiveEditable {
                 RecordStudioKeyMonitorView(
                     isEnabled: true,
                     onKeyEvent: handleKeyEvent
@@ -289,6 +409,7 @@ struct RecordLayoutEditorCanvas: View {
                 .allowsHitTesting(false)
             }
         }
+        .allowsHitTesting(interactive)
         .frame(width: max(1, canvasSize.width), height: max(1, canvasSize.height))
         .coordinateSpace(name: "recordLayoutEditorCanvas")
         .onDrop(
@@ -298,7 +419,8 @@ struct RecordLayoutEditorCanvas: View {
                 canvasSize: canvasSize,
                 slots: activeSlots,
                 layers: layers,
-                interaction: interaction
+                interaction: interaction,
+                interactive: interactive
             )
         )
     }
@@ -1096,9 +1218,10 @@ struct RecordLayoutEditorCanvas: View {
         let slots: [CompositeSlot]
         let layers: [CanvasLayer]
         let interaction: InteractionState
+        let interactive: Bool
 
         func validateDrop(info: DropInfo) -> Bool {
-            studio.isEditable && info.hasItemsConforming(to: [.fileURL])
+            interactive && studio.isEditable && info.hasItemsConforming(to: [.fileURL])
         }
 
         func dropEntered(info: DropInfo) {

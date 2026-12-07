@@ -3,15 +3,15 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct UnifyPanel: View {
+/// Pinned UXP-2 primary action header for `UnifyPanel`, mounted above the inspector scroll container by
+/// `WorkspaceInspectorHost` so the Export Reel action and consequence line survive every expanded state (`HCI-B7`).
+@MainActor
+struct UnifyPrimaryActionHeader: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var unify: UnifyWorkspace
     @ObservedObject private var tutorials: GuidedTutorials
     @ObservedObject private var automation: AutomationWorkspace
     @StateObject private var workflowNotice = UnifyWorkflowNotice()
-
-    private static let starterTemplates: [UnifyStyle] = UnifyStyle.starterTemplates
-    private static let gridTemplates: [UnifyStyle] = UnifyStyle.gridTemplates
 
     init(workspace: Workspace, unify: UnifyWorkspace) {
         self.workspace = workspace
@@ -20,12 +20,145 @@ struct UnifyPanel: View {
         _automation = ObservedObject(wrappedValue: workspace.automation)
     }
 
+    var body: some View {
+        let plan = workspace.reelExportPlan()
+        let askEachTime = workspace.activeProject?.exportConfiguration.reel.askDestinationEachTime ?? false
+        let buttonTitle = askEachTime ? "\(plan.actionTitle)…" : plan.actionTitle
+        let blocked: PrimaryActionHeader.BlockedReason? = unify.canRender ? nil : PrimaryActionHeader.BlockedReason(
+            message: exportBlockedReason,
+            detail: failed
+                ? "Open Reel status to review or retry the error."
+                : "Open Media to add photos and videos to the reel."
+        ) {
+            if failed {
+                workspace.openInspectorSection("unify.reel")
+            } else if workspace.media.isEmpty && workspace.examples.isEmpty {
+                workspace.page = .media
+            } else {
+                workspace.showLayoutRegion(.selector)
+            }
+        }
+
+        PrimaryActionHeader(
+            title: buttonTitle,
+            systemImage: "square.and.arrow.up",
+            consequence: plan.consequenceLine,
+            blockedReason: blocked,
+            identifier: "lutty.unify.primaryAction",
+            isBusy: unify.hasActiveExport || unify.isUpdating
+        ) {
+            if tutorials.expected == .reelExport {
+                unify.chooseExportDestination(defaultFolder: workspace.projectExportDestinationURL()) { [weak tutorials = workspace.tutorials] export in
+                    if let tutorials { Self.report(export, to: tutorials) }
+                }
+            } else {
+                workspace.exportCurrentProject()
+            }
+        }
+        .trailingActions {
+            HStack(spacing: 4) {
+                LuttyIconButton(
+                    title: "Configure…",
+                    systemImage: "slider.horizontal.3",
+                    detail: "Open Export to configure Reel codec, frame rate, destination, and post notes.",
+                    showsTitle: true
+                ) {
+                    workspace.page = .export
+                    LuttySectionRegistry.open("export.reel.format")
+                }
+                .accessibilityIdentifier("lutty.unify.configureExport")
+
+                UnifyWorkflowControls(workspace: workspace, unify: unify, automation: automation, status: workflowNotice)
+            }
+        }
+        .banner {
+            if automation.recordingUnify || workflowNotice.text != nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    if automation.recordingUnify {
+                        LuttyBanner(
+                            severity: .error,
+                            message: "Recording steps into “\(automation.draft.name)”",
+                            systemImage: "record.circle",
+                            actionTitle: "Pause",
+                            action: automation.pause
+                        )
+                    }
+                    if let notice = workflowNotice.text {
+                        LuttyBanner(
+                            severity: .info,
+                            message: notice,
+                            dismissAction: { workflowNotice.text = nil }
+                        )
+                    }
+                }
+            }
+        }
+        .tutorialTarget(.reelExport)
+    }
+
+    private var exportBlockedReason: String {
+        if unify.isUpdating {
+            if case let .analyzing(done, total) = unify.status {
+                return "Analysing \(min(done + 1, total)) of \(total)…"
+            }
+            return "Updating storyboard…"
+        }
+        switch unify.status {
+        case .empty: return "Add media to export"
+        case let .analyzing(done, total): return "Analysing \(min(done + 1, total)) of \(total)…"
+        case .planning: return "Updating storyboard…"
+        case .failed: return "Fix the error below to export"
+        case .ready: return unify.isStale ? "Waiting for storyboard update" : "Add media to export"
+        }
+    }
+
+    private var failed: Bool {
+        if case .failed = unify.status { return true }
+        return false
+    }
+
+    /// Reports an export started from Export Reel… to the guided tutorial. Only the export the tutorial waits for
+    /// can finish it; a refused export shows its reason in the tutorial's callout.
+    private static func report(_ export: UnifyWorkspace.Export, to tutorials: GuidedTutorials) {
+        let waitingForThis = tutorials.run?.pendingReel == export.destination
+        switch export.state {
+        case .preparing, .rendering:
+            tutorials.reelExportStarted(destination: export.destination)
+        case .completed:
+            if waitingForThis { tutorials.reelExportFinished(success: true, message: nil, savedTo: export.savedTo) }
+        case .cancelled:
+            if waitingForThis {
+                tutorials.reelExportFinished(success: false,
+                                             message: "The export was cancelled. Click Export Reel… to try again.")
+            }
+        case let .failed(message):
+            if waitingForThis {
+                tutorials.reelExportFinished(success: false, message: message)
+            } else if tutorials.expected == .reelExport, tutorials.run?.isWaiting == false {
+                // Refused before it was queued, such as a file that cannot be replaced.
+                tutorials.exportFailed(message)
+            }
+        }
+    }
+}
+
+struct UnifyPanel: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var unify: UnifyWorkspace
+    @ObservedObject private var tutorials: GuidedTutorials
+
+    private static let starterTemplates: [UnifyStyle] = UnifyStyle.starterTemplates
+    private static let gridTemplates: [UnifyStyle] = UnifyStyle.gridTemplates
+
+    init(workspace: Workspace, unify: UnifyWorkspace) {
+        self.workspace = workspace
+        self.unify = unify
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
+
     private var recipe: UnifyRecipe { unify.options.recipe }
 
     var body: some View {
-        // section-inventory: header
-        exportHeader
-
         // Active/recent exports and status details.
         LuttyDisclosure("Reel", id: "unify.reel", systemImage: "film.stack", detail: reelDetail, revealed: revealsReel) {
             actions
@@ -145,67 +278,10 @@ struct UnifyPanel: View {
         return "\(unify.options.canvas.shortDestinationTitle) · \(codec)"
     }
 
-    // MARK: Pinned Export Header & Reel Status (Plan 100 / UX-045)
-
-    private var exportHeader: some View {
-        let blocked: PrimaryActionHeader.BlockedReason? = unify.canRender ? nil : PrimaryActionHeader.BlockedReason(
-            message: exportBlockedReason,
-            detail: failed
-                ? "Open Reel status to review or retry the error."
-                : "Open Media to add photos and videos to the reel."
-        ) {
-            if failed {
-                workspace.openInspectorSection("unify.reel")
-            } else if workspace.media.isEmpty && workspace.examples.isEmpty {
-                workspace.page = .media
-            } else {
-                workspace.showLayoutRegion(.selector)
-            }
-        }
-
-        return PrimaryActionHeader(
-            title: "Export Reel…",
-            systemImage: "square.and.arrow.up",
-            consequence: consequenceSummary,
-            blockedReason: blocked,
-            identifier: "lutty.unify.primaryAction",
-            isBusy: unify.hasActiveExport || unify.isUpdating
-        ) {
-            unify.chooseExportDestination(defaultFolder: workspace.currentFolder) { [weak tutorials = workspace.tutorials] export in
-                if let tutorials { Self.report(export, to: tutorials) }
-            }
-        }
-        .trailingActions {
-            UnifyWorkflowControls(workspace: workspace, unify: unify, automation: automation, status: workflowNotice)
-        }
-        .banner {
-            if automation.recordingUnify {
-                LuttyBanner(
-                    severity: .error,
-                    message: "Recording steps into “\(automation.draft.name)”",
-                    systemImage: "record.circle",
-                    actionTitle: "Pause",
-                    action: automation.pause
-                )
-            }
-        }
-        .padding(.bottom, 8)
-        .overlay(alignment: .bottom) {
-            LuttyDivider()
-        }
-        .tutorialTarget(.reelExport)
-    }
+    // MARK: Reel Status (Plan 100 / UX-045)
 
     @ViewBuilder
     private var actions: some View {
-        if let notice = workflowNotice.text {
-            LuttyBanner(
-                severity: .info,
-                message: notice,
-                dismissAction: { workflowNotice.text = nil }
-            )
-        }
-
         if failed, let message = unify.statusError {
             LuttyBanner(
                 severity: .warning,
@@ -233,68 +309,18 @@ struct UnifyPanel: View {
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                 Button("Format") {
-                    workspace.openInspectorSection("unify.format")
-                    workspace.paletteJump.beginSetting(key: "unify.format", title: "Format")
+                    workspace.page = .export
+                    LuttySectionRegistry.open("export.reel.format")
                 }
                 .buttonStyle(LuttyLinkButtonStyle())
-                .optionTooltip("Format", detail: "Open Format to change resolution, aspect ratio, framing, frame rate or codec.")
+                .optionTooltip("Format", detail: "Open Export › Reel Format to change resolution, aspect ratio, framing, frame rate or codec.")
             }
         }
-    }
-
-    private var exportBlockedReason: String {
-        if unify.isUpdating {
-            if case let .analyzing(done, total) = unify.status {
-                return "Analysing \(min(done + 1, total)) of \(total)…"
-            }
-            return "Updating storyboard…"
-        }
-        switch unify.status {
-        case .empty: return "Add media to export"
-        case let .analyzing(done, total): return "Analysing \(min(done + 1, total)) of \(total)…"
-        case .planning: return "Updating storyboard…"
-        case .failed: return "Fix the error below to export"
-        case .ready: return unify.isStale ? "Waiting for storyboard update" : "Add media to export"
-        }
-    }
-
-    private var consequenceSummary: String {
-        let codec = unify.options.codec == .hevc ? "HEVC" : "H.264"
-        let framing: String = switch unify.options.framing {
-        case .blurFill: "Blurred backdrop"
-        case .fill: "Fill and crop"
-        case .fit: "Black bars"
-        }
-        return "Saves as MP4 (\(codec)) · \(unify.options.canvas.shortDestinationTitle) · \(framing)"
     }
 
     private var failed: Bool {
         if case .failed = unify.status { return true }
         return false
-    }
-
-    /// Reports an export started from Export Reel… to the guided tutorial. Only the export the tutorial waits for
-    /// can finish it; a refused export shows its reason in the tutorial's callout.
-    private static func report(_ export: UnifyWorkspace.Export, to tutorials: GuidedTutorials) {
-        let waitingForThis = tutorials.run?.pendingReel == export.destination
-        switch export.state {
-        case .preparing, .rendering:
-            tutorials.reelExportStarted(destination: export.destination)
-        case .completed:
-            if waitingForThis { tutorials.reelExportFinished(success: true, message: nil, savedTo: export.savedTo) }
-        case .cancelled:
-            if waitingForThis {
-                tutorials.reelExportFinished(success: false,
-                                             message: "The export was cancelled. Click Export Reel… to try again.")
-            }
-        case let .failed(message):
-            if waitingForThis {
-                tutorials.reelExportFinished(success: false, message: message)
-            } else if tutorials.expected == .reelExport, tutorials.run?.isWaiting == false {
-                // Refused before it was queued, such as a file that cannot be replaced.
-                tutorials.exportFailed(message)
-            }
-        }
     }
 
     private func activeExportRow(_ export: UnifyWorkspace.Export) -> some View {
@@ -782,18 +808,40 @@ struct UnifyPanel: View {
 
     @ViewBuilder
     private var format: some View {
+        let plan = workspace.reelExportPlan()
+        let codec = unify.options.codec == .hevc ? "HEVC" : "H.264"
+        let framing: String = switch unify.options.framing {
+        case .blurFill: "Blurred backdrop"
+        case .fill: "Fill and crop"
+        case .fit: "Black bars"
+        }
+
         LuttyPicker("Canvas", selection: $unify.options.canvas,
                     choices: UnifyOptions.Canvas.allCases.map { .init($0, $0.destinationTitle) })
-            .optionTooltip("Canvas", detail: "Choose the output aspect ratio and resolution for the exported reel.")
-        LuttyPicker("Framing", selection: $unify.options.framing, choices: [
-            .init(.blurFill, "Blurred backdrop"), .init(.fill, "Fill and crop"), .init(.fit, "Black bars"),
-        ])
-            .optionTooltip("Framing", detail: "How photos and videos with a different aspect ratio fit the canvas: over a blurred backdrop, cropped to fill, or letterboxed.")
-        LuttyPicker("Frame rate", selection: $unify.options.fps,
-                    choices: UnifyOptions.frameRates.map { .init($0, "\($0) fps") })
-            .optionTooltip("Frame Rate", detail: "Frames per second for motion, transitions and export (24, 25, 30 or 60 fps).")
-        LuttyPicker("Codec", selection: $unify.options.codec, choices: [.init(.h264, "H.264"), .init(.hevc, "HEVC")])
-            .optionTooltip("Codec", detail: "H.264 plays on virtually every device; HEVC produces smaller files with comparable quality.")
+            .optionTooltip("Canvas", detail: "Switch the output aspect ratio and resolution while composing the Reel.")
+            .accessibilityIdentifier("lutty.unify.format.canvas")
+
+        VStack(alignment: .leading, spacing: 4) {
+            LuttyValueRow("Output", value: "\(unify.options.fps) fps · \(codec) · \(framing)")
+            LuttyValueRow("Destination", value: plan.destinationLabel)
+        }
+        .padding(LuttyTheme.rowSpacing)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.unify.format.summary")
+
+        LuttyIconButton(
+            title: "Full Export Settings →",
+            systemImage: "square.and.arrow.up",
+            detail: "Open the Export tab to configure Reel framing, frame rate, codec, destination, and preflight.",
+            showsTitle: true
+        ) {
+            workspace.page = .export
+            LuttySectionRegistry.open("export.reel.format")
+        }
+        .accessibilityIdentifier("lutty.unify.format.fullExportSettings")
+
         if recipe.letterbox { LuttyRowNote("Cinematic adds 2.39:1 widescreen bars on landscape canvases.") }
     }
 

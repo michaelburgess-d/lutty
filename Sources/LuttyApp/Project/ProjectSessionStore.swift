@@ -1,0 +1,132 @@
+import Foundation
+import LuttyCore
+import Observation
+
+/// The one project currently mounted in this window (Plan 101.2).
+///
+/// Deliberately a plain value: the project-scoped `LibraryStore` and the `.project.lock` handle live on
+/// `ProjectSessionStore`, so comparing or copying an `ActiveProject` never touches SQLite or a lock file.
+struct ActiveProject: Equatable {
+    var packageURL: URL
+    var manifest: ProjectManifest
+    var exportConfiguration: ProjectExportConfiguration
+    var isScratch: Bool
+    var hasUserMutations: Bool
+
+    init(
+        packageURL: URL,
+        manifest: ProjectManifest,
+        exportConfiguration: ProjectExportConfiguration,
+        isScratch: Bool,
+        hasUserMutations: Bool = false
+    ) {
+        self.packageURL = packageURL.standardizedFileURL
+        self.manifest = manifest
+        self.exportConfiguration = exportConfiguration
+        self.isScratch = isScratch
+        self.hasUserMutations = hasUserMutations
+    }
+
+    var id: UUID { manifest.id }
+    var name: String { manifest.name }
+    var kind: ProjectKind { manifest.kind }
+    var tabPolicy: ProjectTabPolicy { manifest.tabPolicy }
+
+    /// Trimmed project name, falling back to the kind's untitled name.
+    var displayName: String {
+        let trimmed = manifest.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? manifest.kind.untitledName : trimmed
+    }
+}
+
+/// Per-window project session state (Plan 101.2): the active project, its project-scoped library store and
+/// lock, Project Hub lists, and transient project banners.
+///
+/// Kept as an isolated `@MainActor @Observable` store (mirroring `LayoutStore` and `SearchFilterStore`) so
+/// save banners, recents refreshes, and scratch-mutation flips never fire `Workspace.objectWillChange` and
+/// re-render the media grid, storyboard, or Batch inspector.
+@MainActor @Observable
+final class ProjectSessionStore {
+    var activeProject: ActiveProject? = nil
+    var activeLibraryStore: LibraryStore? = nil
+    var lockHandle: ProjectPackageLockHandle? = nil
+    var recentProjects: [ResolvedRecentProject] = []
+    var recoverableScratchProjects: [ScratchProjectSummary] = []
+    var legacyCompositeProjects: [CompositeProject] = []
+    var selectedHubKind: ProjectKind = .mediaEdit
+    var showingProjectSettings: Bool = false
+    var showingNewProjectSheet: Bool = false
+    var isTransitioning: Bool = false
+    var saveBanner: String? = nil
+    var errorMessage: String? = nil
+    var lastLegacyFolderImportNotice: String? = nil
+
+    @ObservationIgnored private var saveBannerTask: Task<Void, Never>?
+    /// Nesting depth of `withProjectTransition` in `WorkspaceProject.swift`; `isTransitioning` stays
+    /// true until the outermost transition finishes.
+    @ObservationIgnored var transitionDepth = 0
+
+    var activeTabPolicy: ProjectTabPolicy {
+        activeProject?.tabPolicy ?? ProjectTabPolicy(kind: .mediaEdit)
+    }
+
+    var hasActiveProject: Bool { activeProject != nil }
+
+    var hasUnsavedScratchProject: Bool {
+        activeProject.map { $0.isScratch && $0.hasUserMutations } ?? false
+    }
+
+    var windowTitle: String {
+        activeProject?.displayName ?? "Lutty"
+    }
+
+    /// Native window subtitle: empty on the Project Hub; omits repeating the project kind when the
+    /// project still carries its default untitled name (`"Unsaved"` for scratch, `""` for saved);
+    /// otherwise shows the kind name, appending `" · Unsaved"` for a changed scratch project.
+    var windowSubtitle: String {
+        guard let project = activeProject else { return "" }
+        if project.displayName == project.kind.untitledName {
+            return project.isScratch ? "Unsaved" : ""
+        }
+        let kindName = project.kind.displayName
+        if project.isScratch && project.hasUserMutations {
+            return "\(kindName) · Unsaved"
+        }
+        return kindName
+    }
+
+    var representedURL: URL? {
+        activeProject.flatMap { $0.isScratch ? nil : $0.packageURL }
+    }
+
+    /// Records a user-visible change in the active project. Only the first mutation of a scratch project
+    /// publishes a change; later edits leave observation (and the window subtitle) untouched.
+    func markUserMutation() {
+        guard var project = activeProject, !project.hasUserMutations else { return }
+        project.hasUserMutations = true
+        activeProject = project
+    }
+
+    /// Shows the brief `"Saved"` confirmation, clearing itself after a short delay.
+    func showSaved() {
+        saveBannerTask?.cancel()
+        saveBanner = "Saved"
+        saveBannerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, self.saveBanner == "Saved" else { return }
+            self.saveBanner = nil
+            self.saveBannerTask = nil
+        }
+    }
+
+    /// Clears every mounted-project reference. Callers flush, checkpoint, and release the lock first.
+    func clearActiveProject() {
+        saveBannerTask?.cancel()
+        saveBannerTask = nil
+        saveBanner = nil
+        lockHandle?.release()
+        lockHandle = nil
+        activeLibraryStore = nil
+        activeProject = nil
+    }
+}

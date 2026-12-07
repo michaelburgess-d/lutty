@@ -6,14 +6,7 @@ import UniformTypeIdentifiers
 
 extension Workspace {
     func quickExport() {
-        guard let selection else {
-            page = .export
-            return
-        }
-        guard let configuration = workflow.lastExport, enqueueQuickExport(source: selection, configuration: configuration) else {
-            page = .export
-            return
-        }
+        quickExportActiveProject()
     }
 
     /// Makes the selection every file marked Pick, and only those.

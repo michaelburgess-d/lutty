@@ -55,15 +55,607 @@ extension Workspace {
         panel.canCreateDirectories = true
         panel.prompt = "Use Folder"
         panel.directoryURL = exportDirectory ?? currentFolder ?? selection?.deletingLastPathComponent()
-        if panel.runModal() == .OK { exportDirectory = panel.url }
+        if panel.runModal() == .OK, let url = panel.url {
+            exportDirectory = url
+            if let project = activeProject {
+                let ref = ProjectPathResolver.makeFolderRef(for: url, packageURL: project.packageURL)
+                updateActiveProjectExportConfiguration { $0.destination = .customFolder(ref) }
+            } else {
+                persistExportConfigurationChange()
+            }
+        }
     }
 
     func defaultExportDirectory(for source: URL, batch: Bool) -> URL {
+        if !batch, let project = activeProject, !project.isScratch,
+           project.exportConfiguration.destination == .projectExportsFolder {
+            return ProjectExportPlan.resolveDestinationURL(
+                configuration: project.exportConfiguration,
+                projectName: project.displayName,
+                packageURL: project.packageURL,
+                isScratch: false,
+                firstSourceURL: source,
+                isBundledExample: isBundledExampleMedia(source)
+            )
+        }
         let parent = source.deletingLastPathComponent()
         if source.path.hasPrefix((Bundle.main.resourceURL?.path ?? "\u{0}") + "/") {
             return URL.documentsDirectory.appending(path: batch ? "export-batch" : "export", directoryHint: .isDirectory)
         }
         return parent.appending(path: batch ? "export-batch" : "export", directoryHint: .isDirectory)
+    }
+
+    // MARK: - Unified Per-Project Export (Plan 103.1–103.3)
+
+    /// Persists live workspace export choices into the active project's `export.json` sidecar.
+    func persistExportConfigurationChange() {
+        guard !isApplyingSavedExportPreset else { return }
+        syncProjectExportConfigurationFromWorkspace()
+        scheduleProjectSidecarSave()
+    }
+
+    /// Mutates the active project's persisted `ProjectExportConfiguration` in place and schedules a sidecar save.
+    func updateActiveProjectExportConfiguration(_ mutate: (inout ProjectExportConfiguration) -> Void) {
+        guard var project = projectSession.activeProject else { return }
+        var configuration = project.exportConfiguration
+        mutate(&configuration)
+        guard configuration != project.exportConfiguration else { return }
+        project.exportConfiguration = configuration
+        projectSession.activeProject = project
+        scheduleProjectSidecarSave()
+    }
+
+    /// Updates the project-wide export destination (`Project Exports Folder`, `Beside each source`, or custom folder).
+    func setProjectExportDestination(_ destination: ProjectExportDestination) {
+        switch destination {
+        case .projectExportsFolder, .besideSource:
+            exportDirectory = nil
+        case .customFolder(let folderRef):
+            if let packageURL = activeProject?.packageURL,
+               let resolved = ProjectPathResolver.resolve(folderRef: folderRef, packageURL: packageURL).url {
+                exportDirectory = resolved
+            } else {
+                exportDirectory = URL(fileURLWithPath: folderRef.absolutePath, isDirectory: true)
+            }
+        }
+        updateActiveProjectExportConfiguration { $0.destination = destination }
+    }
+
+    /// Current live `ProjectExportConfiguration`, combining persisted project settings with live workspace controls.
+    func liveProjectExportConfiguration(scopeOverride: AppExportScope? = nil) -> ProjectExportConfiguration {
+        let kind = activeProject?.kind ?? .mediaEdit
+        var configuration = activeProject?.exportConfiguration ?? ProjectExportConfiguration.defaultConfiguration(for: kind)
+        let effectiveScope = scopeOverride ?? exportScope
+        configuration.mediaEdit.scope = switch effectiveScope {
+        case .current: .current
+        case .selected: .selected
+        case .filtered: .shown
+        case .picked: .picked
+        }
+        configuration.mediaEdit.mode = switch batchExportMode {
+        case .files: .presets
+        case .carousel: .carousel
+        case .exportSet: .exportSet
+        }
+        configuration.mediaEdit.photoPresetID = effectiveBatchPhotoPresetID
+        configuration.mediaEdit.videoPresetID = effectiveBatchVideoPresetID
+        configuration.mediaEdit.activePresetID = activeExportPresetID
+        configuration.mediaEdit.selectedExportSetID = selectedExportSetID ?? batchExportSetID
+        configuration.mediaEdit.aspect = exportAspect.rawValue
+        configuration.mediaEdit.fillMode = exportFill.rawValue
+        configuration.mediaEdit.includeMetadata = exportIncludeMetadata
+        configuration.mediaEdit.stripGPS = !exportLocation
+        configuration.mediaEdit.dpi = exportDPI
+        configuration.mediaEdit.carouselFrame = batchCarouselOptions.frame.rawValue
+        configuration.mediaEdit.carouselUseGridOrder = batchCarouselUseGridOrder
+        configuration.mediaEdit.writeCaptionSidecar = exportWriteCaptionSidecar
+        configuration.mediaEdit.exportReelCover = exportReelCover
+        if let directory = exportDirectory {
+            configuration.destination = .customFolder(
+                ProjectPathResolver.makeFolderRef(for: directory, packageURL: activeProject?.packageURL, createBookmark: false)
+            )
+        } else if case .customFolder = configuration.destination {
+            configuration.destination = .projectExportsFolder
+        }
+        return configuration
+    }
+
+    /// Resolves the output destination folder (or full file URL when `defaultFilename` is supplied) for the active project.
+    func projectExportDestinationURL(defaultFilename: String? = nil) -> URL {
+        let kind = activeProject?.kind ?? .mediaEdit
+        let configuration = liveProjectExportConfiguration()
+        let projectName = activeProject?.displayName ?? kind.untitledName
+        let packageURL = activeProject?.packageURL
+        let isScratch = activeProject?.isScratch ?? true
+        let firstSource: URL? = switch kind {
+        case .reel:
+            (unifyLoaded ? unify.selection.first : nil) ?? selection ?? media.first
+        case .composite:
+            loadedRecord?.composite.project.sources.first.map { loadedRecord!.composite.resolvedURL(for: $0) }
+                ?? selection ?? media.first
+        case .mediaEdit, .stream:
+            selection ?? media.first
+        }
+        let folder = ProjectExportPlan.resolveDestinationURL(
+            configuration: configuration,
+            projectName: projectName,
+            packageURL: packageURL,
+            isScratch: isScratch,
+            firstSourceURL: firstSource,
+            isBundledExample: isBundledExampleMedia(firstSource)
+        )
+        if let defaultFilename, !defaultFilename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return folder.appending(path: defaultFilename)
+        }
+        return folder
+    }
+
+    /// Unified export plan projection for the active project, shared across Export headers, Compose panels, and Batch.
+    func currentProjectExportPlan() -> ProjectExportPlan {
+        switch activeProject?.kind ?? .mediaEdit {
+        case .mediaEdit:
+            return mediaEditExportPlan()
+        case .reel:
+            return reelExportPlan()
+        case .composite:
+            return compositeExportPlan()
+        case .stream:
+            let projectName = activeProject?.displayName ?? ProjectKind.stream.untitledName
+            let takeCount = loadedRecord?.review != nil ? 1 : 0
+            return ProjectExportPlan.resolveStream(projectName: projectName, recordedTakeCount: takeCount)
+        }
+    }
+
+    /// Export plan projection for `.mediaEdit` delivery (Presets, Carousel, or Export Set).
+    func mediaEditExportPlan(scopeOverride: AppExportScope? = nil) -> ProjectExportPlan {
+        let scope = scopeOverride ?? exportScope
+        let config = liveProjectExportConfiguration(scopeOverride: scope)
+        let projectName = activeProject?.displayName ?? ProjectKind.mediaEdit.untitledName
+        let packageURL = activeProject?.packageURL
+        let isScratch = activeProject?.isScratch ?? true
+        let scoped = exportScopedURLs(for: scope)
+        let scopedFiles = scoped.map { ProjectExportScopedFile(name: $0.lastPathComponent, isVideo: GradeEngine.isVideo($0)) }
+        let set = selectedExportSet
+        let setOutputs = set.map { exportSetCompatibleOutputCount($0, in: scoped) } ?? 0
+        let targetURL = scope == .current ? (selection ?? media.first) : (scoped.first ?? selection ?? media.first)
+        return ProjectExportPlan.resolveMediaEdit(
+            projectName: projectName,
+            packageURL: packageURL,
+            isScratch: isScratch,
+            config: config,
+            scopedFiles: scopedFiles,
+            currentFileName: scope == .current ? selection?.lastPathComponent : scoped.first?.lastPathComponent,
+            exportSetName: set?.name,
+            exportSetOutputCount: setOutputs,
+            photoPresetTitle: exportPresetTitle(for: effectiveBatchPhotoPresetID),
+            videoPresetTitle: exportPresetTitle(for: effectiveBatchVideoPresetID),
+            activePresetTitle: activeExportPresetTitle,
+            isBundledExample: isBundledExampleMedia(targetURL)
+        )
+    }
+
+    /// Export plan projection for a `.reel` (Unify) project.
+    func reelExportPlan() -> ProjectExportPlan {
+        let config = liveProjectExportConfiguration()
+        let projectName = activeProject?.displayName ?? ProjectKind.reel.untitledName
+        let packageURL = activeProject?.packageURL
+        let isScratch = activeProject?.isScratch ?? true
+        let shotCount = unifyLoaded ? (unify.plan.map(UnifyFormat.shotCount(in:)) ?? unify.selection.count) : 0
+        let durationSeconds = unifyLoaded ? (unify.plan?.duration ?? 0) : 0
+        let options = unifyLoaded ? unify.options : UnifyOptions()
+        let canvasSize = options.canvas.size
+        let resolutionLabel = "\(Int(canvasSize.width))×\(Int(canvasSize.height))"
+        let fpsLabel = "\(options.fps) fps"
+        let codecLabel = options.codec == .hevc ? "HEVC" : "H.264"
+        let hasFailedItems = unifyLoaded && (!unify.issues.isEmpty || unify.soundtrackIssue != nil || unify.statusError != nil)
+        let firstReelURL = (unifyLoaded ? unify.selection.first : nil) ?? selection ?? media.first
+        return ProjectExportPlan.resolveReel(
+            projectName: projectName,
+            packageURL: packageURL,
+            isScratch: isScratch,
+            config: config,
+            shotCount: shotCount,
+            durationSeconds: durationSeconds,
+            resolutionLabel: resolutionLabel,
+            fpsLabel: fpsLabel,
+            codecLabel: codecLabel,
+            dynamicRangeLabel: "SDR",
+            hasFailedItems: hasFailedItems,
+            isBundledExample: isBundledExampleMedia(firstReelURL)
+        )
+    }
+
+    /// Export plan projection for a `.composite` (Talk & Composite) project.
+    func compositeExportPlan() -> ProjectExportPlan {
+        let config = liveProjectExportConfiguration()
+        let projectName = activeProject?.displayName ?? loadedRecord?.composite.project.name ?? ProjectKind.composite.untitledName
+        let packageURL = activeProject?.packageURL
+        let isScratch = activeProject?.isScratch ?? true
+        let comp = loadedRecord?.composite
+        let out = comp?.project.output ?? CompositeOutputSettings()
+        let sceneCount = comp?.project.scenes.count ?? 0
+        let sourceCount = comp?.project.sources.count ?? 0
+        let durationSeconds = comp?.duration ?? 0
+        let resolutionLabel = "\(out.width)×\(out.height)"
+        let fpsLabel = "\(out.frameRate.title) fps"
+        let codecLabel: String = switch out.codec {
+        case .h264: "H.264"
+        case .hevc: "HEVC"
+        case .hevc10: "HEVC 10-bit"
+        case .proRes: "ProRes 422"
+        case .proResHQ: "ProRes 422 HQ"
+        }
+        let containerExtension = out.container == .mov ? "mov" : "mp4"
+        let dynamicRangeLabel = out.dynamicRange == .hlg ? "HLG" : "SDR"
+        let missingSourceCount: Int = comp.map { composite in
+            composite.project.sources.count { source in
+                !FileManager.default.fileExists(atPath: composite.resolvedURL(for: source).path)
+            }
+        } ?? 0
+        let firstCompositeURL = comp.flatMap { composite in
+            composite.project.sources.first.map { composite.resolvedURL(for: $0) }
+        } ?? selection ?? media.first
+        return ProjectExportPlan.resolveComposite(
+            projectName: projectName,
+            packageURL: packageURL,
+            isScratch: isScratch,
+            config: config,
+            sceneCount: sceneCount,
+            sourceCount: sourceCount,
+            durationSeconds: durationSeconds,
+            resolutionLabel: resolutionLabel,
+            fpsLabel: fpsLabel,
+            codecLabel: codecLabel,
+            containerExtension: containerExtension,
+            dynamicRangeLabel: dynamicRangeLabel,
+            missingSourceCount: missingSourceCount,
+            isBundledExample: isBundledExampleMedia(firstCompositeURL)
+        )
+    }
+
+    /// Dispatches primary export unambiguously by `activeProject?.kind ?? .mediaEdit` (Plan 103).
+    func exportCurrentProject() {
+        persistExportConfigurationChange()
+        switch activeProject?.kind ?? .mediaEdit {
+        case .mediaEdit:
+            exportMediaEditProject()
+        case .reel:
+            exportReelProject()
+        case .composite:
+            exportCompositeProject()
+        case .stream:
+            status = "Live Stream projects present On Air; use Record too to capture a take."
+        }
+    }
+
+    /// Runs unified export for the Batch selection using the active project's shared export configuration (D-9)
+    /// without mutating `workspace.exportScope`.
+    func exportSelectedFromBatch() {
+        if tutorials.expected == .batchExport {
+            exportBatch()
+            return
+        }
+        persistExportConfigurationChange()
+        exportMediaEditProject(scope: .selected)
+    }
+
+    /// Exports the active project's primary deliverable on Quick Export (`⇧⌘E`, Plan 103 §4.2).
+    func quickExportActiveProject() {
+        switch activeProject?.kind ?? .mediaEdit {
+        case .mediaEdit:
+            guard let selection else {
+                page = .export
+                return
+            }
+            guard let configuration = workflow.lastExport, enqueueQuickExport(source: selection, configuration: configuration) else {
+                page = .export
+                return
+            }
+        case .reel, .composite:
+            exportCurrentProject()
+        case .stream:
+            status = "Live Stream projects present On Air; use Record too to capture a take."
+        }
+    }
+
+    private func exportMediaEditProject(scope overrideScope: AppExportScope? = nil) {
+        let scope = overrideScope ?? exportScope
+        switch batchExportMode {
+        case .files:
+            let scoped = exportScopedURLs(for: scope)
+            let hasPhotos = scoped.contains(where: GradeEngine.isStill)
+            let hasVideos = scoped.contains(where: GradeEngine.isVideo)
+            if scope != .current && hasPhotos && hasVideos {
+                _ = exportMixedMediaEdit(sources: scoped)
+            } else {
+                _ = export(scope: scope)
+            }
+        case .carousel:
+            let scoped = exportScopedURLs(for: scope)
+            guard !scoped.isEmpty else {
+                status = "Select files to export."
+                return
+            }
+            if scope == .current && isCarouselSplitActive, let selection {
+                _ = enqueueCarouselSplit(for: selection, preset: exportTarget, location: exportLocation, directory: exportDirectory)
+            } else {
+                let ordered = orderedBatchCarouselTargets(from: scoped)
+                _ = enqueueBatchCarousel(ordered)
+            }
+        case .exportSet:
+            _ = exportSelectedSet(scope: scope)
+        }
+    }
+
+    /// Exports a mixed Photo + Video scope from the unified Export tab using the synced Photo & Video presets
+    /// and the project's configured destination folder.
+    @discardableResult
+    private func exportMixedMediaEdit(sources: [URL]) -> Bool {
+        if exportPreparation != nil {
+            status = "Already preparing an export."
+            return false
+        }
+        guard !sources.isEmpty else {
+            status = "Select files to export."
+            return false
+        }
+        let preflightReport = modelPreflightReport(for: sources)
+        if preflightReport.isFullyBlocked {
+            status = preflightReport.headerSummary ?? "Missing required ML model."
+            return false
+        }
+        let eligibleSources = preflightReport.isPartiallyBlocked
+            ? sources.filter { !preflightReport.blockedFileIDs.contains($0.standardizedFileURL.path) }
+            : sources
+        guard !eligibleSources.isEmpty else {
+            status = preflightReport.headerSummary ?? "Missing required ML model."
+            return false
+        }
+        guard whenCameraTagsKnown(eligibleSources, { [weak self] in
+            self?.exportMixedMediaEdit(sources: eligibleSources)
+        }) else { return true }
+        guard whenTextTokenMetadataKnown(eligibleSources, { [weak self] in
+            self?.exportMixedMediaEdit(sources: eligibleSources)
+        }) else { return true }
+
+        let photoPresetID = effectiveBatchPhotoPresetID
+        let videoPresetID = effectiveBatchVideoPresetID
+        var pending: [AppExportJob] = []
+        var skipped: [String] = []
+        var names = ExportNames(reserving: reservedExportDestinations)
+        var preparedFolders: Set<URL> = []
+
+        for source in eligibleSources {
+            do {
+                let isVideo = GradeEngine.isVideo(source)
+                let presetID = isVideo ? videoPresetID : photoPresetID
+                let userPreset = presetID.hasPrefix(UserExportPreset.idPrefix)
+                    ? userExportPresets.first(where: { $0.id == presetID })
+                    : nil
+                let target = userPreset.flatMap { ExportTarget(rawValue: $0.basePreset) }
+                    ?? ExportTarget(rawValue: presetID)
+                    ?? (isVideo ? .customVideo : .customPhoto)
+                let aspect = userPreset.flatMap { ExportAspect(rawValue: $0.aspect) } ?? exportAspect
+                let directory = exportDirectory ?? defaultExportDirectory(for: source, batch: false)
+
+                var settings = exportSettings(for: source, includeCarouselSplit: false)
+                settings.removeValue(forKey: "carouselSlides")
+                settings.removeValue(forKey: "carouselAlign")
+                let formats = try ProductionExport.outputExtensions(source: source, preset: presetID, settings: settings)
+                guard !formats.isEmpty else {
+                    skipped.append("\(source.lastPathComponent) is incompatible with \(exportPresetTitle(for: presetID)).")
+                    continue
+                }
+                if !preparedFolders.contains(directory) {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    preparedFolders.insert(directory)
+                }
+                var decision = resolvedGrade(for: source)
+                if source != selection || loadedAutoKey != autoKey { decision.autoAdjustment = nil }
+                if decision.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
+                    decision.textTokenContext = textTokenContext(for: source)
+                }
+                let slug = ProductionExport.presetFilenameSlug(presetID)
+                let includeCover = target == .instagramReel && isVideo && exportReelCover
+                for ext in formats {
+                    let stem = source.deletingPathExtension().lastPathComponent + "__" + slug
+                    let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
+                    pending.append(AppExportJob(
+                        source: source,
+                        destination: destination,
+                        grade: decision,
+                        preset: target,
+                        aspect: aspect,
+                        location: exportLocation,
+                        settings: settings,
+                        exportCover: includeCover,
+                        writeCaptionSidecar: exportWriteCaptionSidecar,
+                        userPresetID: userPreset?.id,
+                        userPresetTitle: userPreset?.name
+                    ))
+                }
+            } catch {
+                skipped.append("\(source.lastPathComponent) · \(error.localizedDescription)")
+            }
+        }
+
+        guard !pending.isEmpty else {
+            status = skipped.first ?? "Select files to export."
+            return false
+        }
+        exportJobs += pending
+        trackQueuedExports(pending)
+        scheduleExports()
+        if let first = skipped.first {
+            status = "Queued \(pending.count) exports. Skipped \(skipped.count). \(first)"
+        } else {
+            let summary = batchMixedSummary(for: eligibleSources)
+            let photoWord = summary.photoCount == 1 ? "photo" : "photos"
+            let videoWord = summary.videoCount == 1 ? "video" : "videos"
+            status = "Queued \(pending.count) exports (\(summary.photoCount) \(photoWord) → \(summary.photoPresetTitle), \(summary.videoCount) \(videoWord) → \(summary.videoPresetTitle))."
+        }
+        return true
+    }
+
+    private func exportReelProject() {
+        let plan = reelExportPlan()
+        guard unify.canRender else {
+            status = plan.blockedReason ?? "Reel is not ready to export."
+            return
+        }
+        let reelSettings = activeProject?.exportConfiguration.reel ?? ReelExportSettings()
+        let folder = projectExportDestinationURL()
+        if reelSettings.askDestinationEachTime {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            unify.chooseExportDestination(defaultFolder: folder)
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        } catch {
+            status = error.localizedDescription
+            return
+        }
+        let filename = plan.exampleFilename ?? "\(Self.sanitisedExportStem(reelSettings.filenameStem, fallback: activeProject?.displayName ?? "Reel")).mp4"
+        let activeUnifyTargets = unify.exports.filter { $0.state.isActive }.map(\.destination)
+        var names = ExportNames(reserving: reservedExportDestinations + activeUnifyTargets)
+        let destination = names.allocate(folder.appending(path: filename))
+        unify.export(to: destination)
+        if reelSettings.writeCaptionSidecar {
+            let notes = PostNotes(caption: reelSettings.postCaption, altText: reelSettings.postAltText)
+            _ = try? PostNotes.writeSidecar(notes, beside: destination)
+        }
+        status = "Exporting reel to \(destination.lastPathComponent)…"
+    }
+
+    private func exportCompositeProject() {
+        let comp = record.composite
+        guard !comp.isExporting else {
+            status = "A Composite export is already running."
+            return
+        }
+        let plan = compositeExportPlan()
+        guard comp.plan != nil, comp.duration > 0 else {
+            status = plan.blockedReason ?? "Add sources before exporting."
+            return
+        }
+        let compSettings = activeProject?.exportConfiguration.composite ?? CompositeExportSettings()
+        let folder = projectExportDestinationURL()
+        let ext = comp.project.output.container == .mov ? "mov" : "mp4"
+        let defaultFilename = plan.exampleFilename ?? "\(Self.sanitisedExportStem(compSettings.filenameStem, fallback: activeProject?.displayName ?? comp.project.name)).\(ext)"
+        let destination: URL
+        if compSettings.askDestinationEachTime {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            guard let chosen = FileDialogService.chooseSaveURL(
+                title: "Export Composite",
+                message: "Export composed video using Lutty’s exact Composite renderer.",
+                prompt: "Export",
+                defaultFileName: defaultFilename,
+                allowedContentTypes: comp.project.output.container == .mov ? [.quickTimeMovie] : [.mpeg4Movie],
+                directoryURL: folder
+            ) else { return }
+            destination = chosen
+        } else {
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            } catch {
+                status = error.localizedDescription
+                return
+            }
+            var names = ExportNames(reserving: reservedExportDestinations)
+            destination = names.allocate(folder.appending(path: defaultFilename))
+        }
+        comp.exportVideo(to: destination)
+        if compSettings.writeCaptionSidecar {
+            let text = compositePostNotesExportText(for: comp.project, settings: compSettings)
+            if !text.isEmpty {
+                _ = try? PostNotes.writeSidecar(text: text, beside: destination)
+            }
+        }
+        status = "Exporting composite to \(destination.lastPathComponent)…"
+    }
+
+    private static func sanitisedExportStem(_ customStem: String?, fallback: String) -> String {
+        let candidate = customStem?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = (candidate?.isEmpty == false) ? candidate! : fallback.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = raw.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "Untitled" : cleaned
+    }
+
+    /// Formats scene timestamps (`0:00 Intro`) for Composite video descriptions and caption sidecars.
+    func compositeChapterTimestampsText(for project: CompositeProject) -> String {
+        let ordered = project.scenes.sorted { $0.startSeconds < $1.startSeconds }
+        guard !ordered.isEmpty else { return "" }
+        return ordered.enumerated().map { index, scene in
+            let time = CompositeWorkspace.shortTime(max(0, scene.startSeconds))
+            let rawTitle = scene.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let layoutName = project.layout(forID: scene.layoutID)?.name ?? "Scene \(index + 1)"
+            let title = (rawTitle?.isEmpty == false) ? rawTitle! : layoutName
+            return "\(time) \(title)"
+        }.joined(separator: "\n")
+    }
+
+    /// Combined description and optional chapter markers for a Composite project's Post Notes.
+    func compositePostNotesExportText(for project: CompositeProject, settings: CompositeExportSettings) -> String {
+        let description = settings.postDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let chapters = settings.includeChapterMarkers ? compositeChapterTimestampsText(for: project) : ""
+        switch (description.isEmpty, chapters.isEmpty) {
+        case (false, false): return "\(description)\n\nChapters:\n\(chapters)"
+        case (false, true): return description
+        case (true, false): return "Chapters:\n\(chapters)"
+        case (true, true): return ""
+        }
+    }
+
+    /// Copies the active project's Reel or Composite Post Notes text to the clipboard.
+    @discardableResult
+    func copyProjectPostNotesToPasteboard(for kind: ProjectKind? = nil) -> Bool {
+        let resolvedKind = kind ?? activeProject?.kind ?? .mediaEdit
+        let text: String
+        switch resolvedKind {
+        case .reel:
+            text = (activeProject?.exportConfiguration.reel.postCaption ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        case .composite:
+            let settings = activeProject?.exportConfiguration.composite ?? CompositeExportSettings()
+            if let project = loadedRecord?.composite.project {
+                text = compositePostNotesExportText(for: project, settings: settings)
+            } else {
+                text = settings.postDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        case .mediaEdit:
+            return copyCaptionToPasteboard()
+        case .stream:
+            text = ""
+        }
+        guard !text.isEmpty else { return false }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        status = resolvedKind == .composite ? "Description copied to clipboard." : "Caption copied to clipboard."
+        return true
+    }
+
+    /// Total count of active and finished items scoped to the active project kind (plus any single-clip `exportJobs`).
+    var unifiedExportQueueCount: Int {
+        switch activeProject?.kind ?? .mediaEdit {
+        case .mediaEdit:
+            return exportJobs.count
+        case .reel:
+            let unifyCount = unifyLoaded ? unify.exports.count : 0
+            return unifyCount + exportJobs.count
+        case .composite:
+            let compositeCount: Int = {
+                guard let comp = loadedRecord?.composite else { return 0 }
+                return (comp.isExporting || comp.lastExportURL != nil || comp.exportError != nil) ? 1 : 0
+            }()
+            return compositeCount + exportJobs.count
+        case .stream:
+            return exportJobs.count
+        }
+    }
+
+    var hasUnifiedExportQueueItems: Bool {
+        unifiedExportQueueCount > 0
     }
 
     func exportUnavailableReason(
@@ -809,6 +1401,7 @@ extension Workspace {
     var hasPendingExports: Bool {
         !exportTasks.isEmpty || exportPreparation != nil || exportJobs.contains { $0.status == .waiting }
             || (unifyLoaded && unify.hasActiveWork)
+            || (loadedRecord?.composite.isExporting == true)
     }
 
     /// Wait for every pending export, including its final status update, before replying to a quit request.
@@ -822,6 +1415,7 @@ extension Workspace {
         let pending = exportJobs.filter { [.waiting, .rendering].contains($0.status) }.map(\.id)
         for id in pending { cancelExport(id) }
         if unifyLoaded { await unify.cancelAllWork() }
+        loadedRecord?.composite.cancelExport()
         await preparation?.task.value
         for task in active { await task.value }
     }
@@ -1040,6 +1634,25 @@ extension Workspace {
                 : "Folder: \(folderName)"
             return (label, directory.path)
         }
+        if !batch, let project = activeProject, !project.isScratch,
+           project.exportConfiguration.destination == .projectExportsFolder {
+            let label = ProjectExportPlan.resolveDestinationLabel(
+                configuration: project.exportConfiguration,
+                projectName: project.displayName,
+                packageURL: project.packageURL,
+                isScratch: false,
+                isBundledExample: isBundledExampleMedia(probeURL)
+            )
+            let resolved = ProjectExportPlan.resolveDestinationURL(
+                configuration: project.exportConfiguration,
+                projectName: project.displayName,
+                packageURL: project.packageURL,
+                isScratch: false,
+                firstSourceURL: probeURL,
+                isBundledExample: isBundledExampleMedia(probeURL)
+            ).path
+            return ("Project Exports folder (\(label))", resolved)
+        }
         if isBundledExampleMedia(probeURL) {
             let folder = batch ? "Documents/export-batch/" : "Documents/export/"
             let resolved = probeURL.map { defaultExportDirectory(for: $0, batch: batch).path }
@@ -1147,21 +1760,55 @@ extension Workspace {
         }
     }
 
-    /// Live Export pinned header consequence line derived directly from `export plan` inputs (`UX-096`, `UX-098`).
+    /// Live Export pinned header consequence line derived directly from `ProjectExportPlan` (`UX-096`, `UX-098`, Plan 103).
     var exportHeaderConsequenceLine: String {
-        let presetTitle = activeExportPresetTitle
-        let scopeLabel = FileScopeLabel.label(for: exportScope.fileScope, counts: fileScopeCounts)
-        let destination = exportDestinationPhrase(directory: exportDirectory, scope: exportScope, batch: false).label
-        var parts = ["Export", presetTitle, scopeLabel, destination]
-        if let warning = exportPreviewPlan?.preflight.first(where: { $0.severity == .warning }) {
-            parts.append(warning.message)
+        let plan = currentProjectExportPlan()
+        if (activeProject?.kind ?? .mediaEdit) == .mediaEdit,
+           batchExportMode == .files,
+           exportScope == .current,
+           let warning = exportPreviewPlan?.preflight.first(where: { $0.severity == .warning }) {
+            return "\(plan.consequenceLine) · \(warning.message)"
         }
-        return parts.joined(separator: " · ")
+        return plan.consequenceLine
     }
 
-    /// Structured blocking reason + fixing section ID for Export's pinned UXP-2 header (`UX-096`, `UX-215`).
+    /// Structured blocking reason + fixing section ID for Export's pinned UXP-2 header (`UX-096`, `UX-215`, Plan 103).
     var exportHeaderBlockedReason: (message: String, detail: String, sectionID: String)? {
-        if let unavailable = exportUnavailableReason(preset: exportTarget, scope: exportScope) {
+        if batchExportMode == .exportSet {
+            if let reason = exportSetUnavailableReason(selectedExportSet, scope: exportScope) {
+                return ("\(reason) — Export Sets", reason, "export.sets")
+            }
+            let modelReport = exportModelPreflightReport
+            if modelReport.isFullyBlocked, let summary = modelReport.headerSummary {
+                return (summary, "Download the required ML model in Settings › Plugins before exporting.", "settings.models.available")
+            }
+            return nil
+        }
+        if batchExportMode == .carousel {
+            let scoped = exportScopedURLs(for: exportScope)
+            if scoped.isEmpty {
+                return ("Select files first — Media", "Select at least one photo or clip for the carousel.", "media.library")
+            }
+            let ordered = orderedBatchCarouselTargets(from: scoped)
+            let plan = CarouselBatchPlan.resolve(
+                sources: ordered,
+                directory: URL(fileURLWithPath: "/carousel-preview", isDirectory: true),
+                options: batchCarouselOptions
+            )
+            if plan.slides.isEmpty {
+                return ("No files fit \(batchCarouselOptions.frame.title) — Export Presets", "Choose a compatible Carousel frame.", "export.presets")
+            }
+            let modelReport = exportModelPreflightReport
+            if modelReport.isFullyBlocked, let summary = modelReport.headerSummary {
+                return (summary, "Download the required ML model in Settings › Plugins before exporting.", "settings.models.available")
+            }
+            return nil
+        }
+        let scoped = exportScopedURLs(for: exportScope)
+        let isMixedScope = exportScope != .current
+            && scoped.contains(where: GradeEngine.isStill)
+            && scoped.contains(where: GradeEngine.isVideo)
+        if !isMixedScope, let unavailable = exportUnavailableReason(preset: exportTarget, scope: exportScope) {
             if selection == nil {
                 return ("Open or select a file first — Media", unavailable, "media.library")
             }
@@ -1189,17 +1836,37 @@ extension Workspace {
         return nil
     }
 
-    /// Payload-labelled Quick Export title (`UX-105`), nil before the first export.
+    /// Payload-labelled Quick Export title (`UX-105`, Plan 103 §4.2), matching the active project's primary deliverable.
     var quickExportPayloadTitle: String? {
-        guard let last = workflow.lastExport else { return nil }
-        let name = last.isExportSet ? last.displayTitle : exportPresetTitle(for: last.preset)
-        return "Quick Export: \(name)"
+        switch activeProject?.kind ?? .mediaEdit {
+        case .mediaEdit:
+            guard let last = workflow.lastExport else { return nil }
+            let name = last.isExportSet ? last.displayTitle : exportPresetTitle(for: last.preset)
+            return "Quick Export: \(name)"
+        case .reel:
+            let name = activeProject?.displayName ?? "Reel"
+            let size = unifyLoaded ? unify.options.canvas.size : UnifyOptions.Canvas.landscape1080.size
+            return "Quick Export: Reel (\(name) · \(Int(size.width))×\(Int(size.height)))"
+        case .composite:
+            let name = activeProject?.displayName ?? "Composite"
+            let out = loadedRecord?.composite.project.output ?? CompositeOutputSettings()
+            return "Quick Export: Composite (\(name) · \(out.width)×\(out.height))"
+        case .stream:
+            return nil
+        }
     }
 
-    /// Standardised destination caption for Quick Export (`UX-102`, `UX-105`).
+    /// Standardised destination caption for Quick Export (`UX-102`, `UX-105`, Plan 103 §4.2).
     var quickExportDestinationLabel: String {
-        guard let last = workflow.lastExport else { return "" }
-        return exportDestinationPhrase(directory: last.destination, scope: .current, batch: false).label
+        switch activeProject?.kind ?? .mediaEdit {
+        case .mediaEdit:
+            guard let last = workflow.lastExport else { return "" }
+            return exportDestinationPhrase(directory: last.destination, scope: .current, batch: false).label
+        case .reel, .composite:
+            return currentProjectExportPlan().destinationLabel
+        case .stream:
+            return "Virtual display (On Air)"
+        }
     }
 
     /// Concise warning shown when the visible Export settings diverge from `lastExport` (`UX-105`).
@@ -1264,21 +1931,16 @@ extension Workspace {
         guard batchExportPreviewActive, let selection else { return }
         let isVideo = GradeEngine.isVideo(selection)
         let presetID = isVideo ? effectiveBatchVideoPresetID : effectiveBatchPhotoPresetID
-        var settings: [String: String] = [:]
-        if presetID == ExportTarget.customVideo.rawValue || presetID == ExportTarget.customPhoto.rawValue || presetID == ExportTarget.custom.rawValue {
-            settings = batchCustomExport.settings(video: isVideo)
-        } else if !isVideo {
-            if let dpi = batchPhotoDPI { settings["dpi"] = String(dpi) }
-            if BatchApplySessionStore.shared.batchStillAutoFit8MB && InstagramPreflight.isInstagramPreset(presetID) {
-                settings["targetBytes"] = String(InstagramPreflight.stillAutoFitTargetBytes)
-            }
-        }
+        let userPreset = presetID.hasPrefix(UserExportPreset.idPrefix)
+            ? userExportPresets.first(where: { $0.id == presetID })
+            : nil
+        let aspect = userPreset.flatMap { ExportAspect(rawValue: $0.aspect) } ?? exportAspect
+        var settings = exportSettings(for: selection, includeCarouselSplit: false)
         if isVideo && presetID != ExportTarget.posterFrame.rawValue {
-            for (key, value) in batchFrameProcessing.exportSettingsDictionary(includeTargetFps: false) where settings[key] == nil {
-                settings[key] = value
-            }
             settings["autoTrackMasks"] = exportAutoTrackMasks ? "true" : "false"
         }
+        settings.removeValue(forKey: "carouselSlides")
+        settings.removeValue(forKey: "carouselAlign")
         do {
             let options = try ProductionExport.outputExtensions(source: selection, preset: presetID, settings: settings)
             guard let ext = options.first else { return }
@@ -1287,7 +1949,7 @@ extension Workspace {
                 grade: grade,
                 destination: URL(fileURLWithPath: "/batch-preview").appendingPathExtension(ext),
                 preset: presetID,
-                aspect: ExportAspect.keep.rawValue,
+                aspect: aspect.rawValue,
                 settings: settings
             )
             if !Task.isCancelled, batchExportPreviewActive, self.selection == selection {

@@ -1,0 +1,1682 @@
+import AppKit
+import Foundation
+import ImageIO
+import LuttyCore
+import UniformTypeIdentifiers
+
+/// Per-project lifecycle for this window (Plan 101.2): Project Hub state, creating and opening
+/// `.luttyproj` packages (including scratch projects and legacy imports), mounting a package into the
+/// live workspace, saving and spawning projects, deterministic close/teardown, and debounced sidecar
+/// persistence (`project.json`, `export.json`, `unify.json`, `composite.json`, `record.json`, `batch.json`).
+@MainActor
+extension Workspace {
+    /// Runs a project transition with `isTransitioning` held for the whole (possibly nested) operation:
+    /// closing a changed scratch project can save it first, which mounts the saved package, all inside
+    /// the outer create/open transition. Modal panels presented along the way block further commands.
+    private func withProjectTransition(_ operation: @MainActor () async -> Void) async {
+        projectSession.transitionDepth += 1
+        projectSession.isTransitioning = true
+        defer {
+            projectSession.transitionDepth = max(0, projectSession.transitionDepth - 1)
+            if projectSession.transitionDepth == 0 {
+                projectSession.isTransitioning = false
+            }
+        }
+        await operation()
+    }
+
+    /// Refreshes Project Hub lists: recent projects, recoverable scratch projects, and legacy
+    /// Composite projects still living in the app-global library.
+    func refreshProjectHubState() async {
+        async let recents = RecentProjectsStore.shared.resolvedEntries()
+        async let legacies = LegacyLibraryImporter.discoverLegacyCompositeProjects()
+        projectSession.recentProjects = await recents
+        projectSession.recoverableScratchProjects = ScratchProjectManager.discoverRecoverableScratchProjects()
+        projectSession.legacyCompositeProjects = await legacies
+    }
+
+    // MARK: - Startup routing
+
+    /// Launch routing (Plan 101.2, Decision D-5), called once from `loadStartup()` after global library
+    /// assets load: `--project` opens that package, `--capture-hub` stays on the Project Hub, any
+    /// capture/CLI/tutorial flag starts a scratch project so existing capture scripts keep working, the
+    /// opt-in reopen-last-project setting reopens the most recent available project, and every other
+    /// launch stays cleanly on the Project Hub with no active project.
+    func routeStartupProject(loadBundledExampleMedia: Bool) async {
+        await refreshProjectHubState()
+        let arguments = CommandLine.arguments
+        func value(_ name: String) -> String? {
+            guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else { return nil }
+            return arguments[index + 1]
+        }
+        if let projectPath = value("--project") {
+            await openProject(at: URL(fileURLWithPath: projectPath).standardizedFileURL)
+            return
+        }
+        if arguments.contains("--capture-hub") {
+            return
+        }
+        let needsScratchProject = captureReceipt != nil
+            || value("--capture-file") != nil
+            || value("--capture-page") != nil
+            || value("--capture-tutorial") != nil
+            || value("--tutorial") != nil
+            || arguments.contains("--examples")
+            || arguments.contains("--samples")
+            || value("--project-kind") != nil
+        if needsScratchProject {
+            let kind: ProjectKind
+            if let kindName = value("--project-kind"), let parsed = ProjectKind(cliName: kindName) {
+                kind = parsed
+            } else if value("--capture-page") == "unify" {
+                kind = .reel
+            } else if value("--capture-section") == "composite" {
+                kind = .composite
+            } else if value("--capture-section") == "stream" {
+                kind = .stream
+            } else {
+                kind = .mediaEdit
+            }
+            projectSession.selectedHubKind = kind
+            await createProject(kind: kind, loadExamples: loadBundledExampleMedia)
+            return
+        }
+        if SettingsStore.shared.bool(for: "interface.reopenLastProject"),
+           let recent = projectSession.recentProjects.first(where: { $0.isAvailable }),
+           let packageURL = recent.resolvedURL {
+            await openProject(at: packageURL)
+            return
+        }
+        // Otherwise: the Project Hub. `activeProject` stays nil.
+    }
+
+    // MARK: - Create
+
+    /// Creates a project of `kind` and mounts it, closing any current project first. Without a
+    /// `destinationURL` the project starts as a scratch package; with one it is created in place.
+    /// `folder` becomes the linked folder (legacy folder edits are imported non-destructively),
+    /// `mediaURLs` are added explicitly, and `loadExamples` brings in the bundled samples.
+    func createProject(
+        kind: ProjectKind,
+        name: String? = nil,
+        at destinationURL: URL? = nil,
+        folder: URL? = nil,
+        mediaURLs: [URL] = [],
+        loadExamples: Bool = false,
+        consolidateMedia: Bool = false
+    ) async {
+        await withProjectTransition {
+            guard await closeCurrentProject(confirmUnsaved: true) else { return }
+            do {
+                let opened: OpenedProjectPackage
+                var isScratch = false
+                if let destinationURL {
+                    let standardizedDestination = standardizedProjectURL(destinationURL)
+                    let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let resolvedName = (trimmedName?.isEmpty == false)
+                        ? trimmedName!
+                        : standardizedDestination.deletingPathExtension().lastPathComponent
+                    let manifest = ProjectManifest(
+                        name: resolvedName.isEmpty ? kind.untitledName : resolvedName,
+                        kind: kind,
+                        mediaStorageMode: consolidateMedia ? .managed : .referenced)
+                    let overwrite = FileManager.default.fileExists(atPath: standardizedDestination.path)
+                    opened = try await ProjectPackageStore.create(
+                        at: standardizedDestination,
+                        manifest: manifest,
+                        exportConfiguration: ProjectExportConfiguration.defaultConfiguration(for: kind),
+                        overwrite: overwrite)
+                } else {
+                    opened = try await ScratchProjectManager.createScratch(kind: kind, name: name)
+                    isScratch = true
+                }
+                let lock = try? ProjectPackageStore.acquireLock(for: opened.packageURL, exclusive: true)
+                await mountOpenedProject(opened, isScratch: isScratch, lock: lock)
+                configureWorkspaceForKind(kind)
+                if let folder {
+                    await openProjectFolder(folder)
+                }
+                if !mediaURLs.isEmpty {
+                    await addAndWait(mediaURLs.map(\.standardizedFileURL))
+                    projectSession.markUserMutation()
+                }
+                if loadExamples {
+                    await loadProjectExamples(for: kind)
+                }
+                if consolidateMedia, !isScratch, !media.isEmpty {
+                    syncManifestFromWorkspace()
+                    syncProjectExportConfigurationFromWorkspace()
+                    if let current = projectSession.activeProject {
+                        try? ProjectPackageStore.saveManifest(current.manifest, in: current.packageURL)
+                        let result = try? await ProjectPackageStore.consolidateMedia(
+                            in: current.packageURL,
+                            libraryStore: activeLibraryStore)
+                        if let result, var updated = projectSession.activeProject {
+                            updated.manifest = result.updatedManifest
+                            projectSession.activeProject = updated
+                        }
+                    }
+                }
+                if folder != nil || !mediaURLs.isEmpty || loadExamples {
+                    scheduleProjectSidecarSave()
+                }
+                if !isScratch, let current = projectSession.activeProject {
+                    _ = try? await RecentProjectsStore.shared.recordOpen(
+                        manifest: current.manifest,
+                        packageURL: current.packageURL)
+                    await refreshProjectHubState()
+                }
+            } catch {
+                presentProjectError(error)
+            }
+        }
+    }
+
+    /// Bundled examples inside a fresh project. Reel projects also seed the storyboard so Compose
+    /// lights up straight away.
+    private func loadProjectExamples(for kind: ProjectKind) async {
+        if loadedExamples {
+            await loadExamples()
+        } else {
+            ensureBundledExampleSamplesLoaded()
+            let missing = examples.filter { !media.contains($0) }
+            if !missing.isEmpty {
+                await addAndWait(missing)
+            }
+            if selection == nil, let first = examples.first(where: { media.contains($0) }) {
+                select(first)
+            }
+        }
+        if let current = projectSession.activeProject, !examples.isEmpty {
+            var updated = current
+            updated.manifest.includesExamples = true
+            projectSession.activeProject = updated
+        }
+        if kind == .reel {
+            let exampleMedia = media.filter { examples.contains($0) }
+            let seed = Array((exampleMedia.filter(GradeEngine.isVideo) + exampleMedia.filter(GradeEngine.isStill)).prefix(8))
+            if !seed.isEmpty {
+                unify.add(seed)
+            }
+        }
+    }
+
+    /// Opens `folder` as the active project's linked folder, importing any legacy global-library edits
+    /// for its files into the project's `edits.sqlite` first (the legacy library is never modified).
+    private func openProjectFolder(_ folder: URL) async {
+        let standardized = folder.standardizedFileURL
+        if let discovery = await LegacyLibraryImporter.discoverLegacyEdits(
+            forFolder: standardized,
+            recursive: includeSubfolders) {
+            do {
+                let result = try await LegacyLibraryImporter.importFolderEdits(
+                    forFolder: standardized,
+                    recursive: includeSubfolders,
+                    into: activeLibraryStore)
+                if result.importedFileCount > 0 || result.importedFolderDefaultsCount > 0 {
+                    let fileWord = result.importedFileCount == 1 ? "file" : "files"
+                    let notice = "Imported existing Lutty edits for \(result.importedFileCount) \(fileWord) into this project."
+                    projectSession.lastLegacyFolderImportNotice = notice
+                    status = notice
+                }
+                _ = discovery
+            } catch {
+                projectSession.errorMessage = error.localizedDescription
+            }
+        }
+        openFolder(standardized)
+        projectSession.markUserMutation()
+        scheduleProjectSidecarSave()
+    }
+
+    /// `Open Folder as Project…` with a folder picker (defaults to the Hub's selected kind).
+    func openFolderAsProject(kind: ProjectKind? = nil) {
+        guard let folder = FileDialogService.chooseFolder(
+            title: "Open Folder as Project",
+            message: "Choose a folder of photos and videos to start a project.",
+            prompt: "Open")
+        else { return }
+        let resolvedKind = kind ?? projectSession.selectedHubKind
+        Task { @MainActor [weak self] in
+            await self?.openFolderAsProject(folder, kind: resolvedKind)
+        }
+    }
+
+    /// Starts a scratch project of `kind` backed by `folder`.
+    func openFolderAsProject(_ folder: URL, kind: ProjectKind) async {
+        let standardized = folder.standardizedFileURL
+        let folderName = standardized.lastPathComponent
+        await createProject(
+            kind: kind,
+            name: folderName.isEmpty ? nil : folderName,
+            folder: standardized)
+    }
+
+    // MARK: - Open
+
+    /// Opens a `.luttyproj` package, a legacy `.composite.json` file, a legacy Unify recipe folder
+    /// (`files.json` + `options.json`), or a plain media folder (as a new scratch project), closing any
+    /// current project first. Legacy files are imported non-destructively into scratch projects.
+    func openProject(at url: URL) async {
+        let standardized = url.standardizedFileURL
+        var isDirectory: ObjCBool = false
+        let existsAsDirectory = FileManager.default.fileExists(atPath: standardized.path, isDirectory: &isDirectory)
+            && isDirectory.boolValue
+        let isPackage = standardized.pathExtension.caseInsensitiveCompare(
+            ProjectPackageLayout.fileExtension) == .orderedSame
+        let isRecipeFolder = existsAsDirectory && !isPackage
+            && FileManager.default.fileExists(atPath: standardized.appending(path: "files.json").path)
+            && FileManager.default.fileExists(atPath: standardized.appending(path: "options.json").path)
+        if existsAsDirectory && !isPackage && !isRecipeFolder {
+            await openFolderAsProject(standardized, kind: projectSession.selectedHubKind)
+            return
+        }
+        await withProjectTransition {
+            if projectSession.activeProject?.packageURL == standardized { return }
+            guard await closeCurrentProject(confirmUnsaved: true) else { return }
+            do {
+                if standardized.lastPathComponent.lowercased().hasSuffix(".composite.json")
+                    || (!existsAsDirectory && standardized.pathExtension.lowercased() == "json") {
+                    let opened = try await LegacyLibraryImporter.importLegacyCompositeJSON(
+                        from: standardized,
+                        to: makeScratchPackageURL())
+                    let lock = try? ProjectPackageStore.acquireLock(for: opened.packageURL, exclusive: true)
+                    await mountOpenedProject(opened, isScratch: true, lock: lock, hasUserMutations: true)
+                    status = "Imported ‘\(opened.manifest.name)’ as an unsaved Talk & Composite project. "
+                        + "Use Save Project to keep it as a .luttyproj package."
+                    return
+                }
+                if isRecipeFolder {
+                    let opened = try await LegacyLibraryImporter.importLegacyUnifyRecipeFolder(
+                        from: standardized,
+                        to: makeScratchPackageURL())
+                    let lock = try? ProjectPackageStore.acquireLock(for: opened.packageURL, exclusive: true)
+                    await mountOpenedProject(opened, isScratch: true, lock: lock, hasUserMutations: true)
+                    status = "Imported ‘\(opened.manifest.name)’ as an unsaved Reel project. "
+                        + "Use Save Project to keep it as a .luttyproj package."
+                    return
+                }
+                var readOnly = false
+                var lock: ProjectPackageLockHandle?
+                do {
+                    lock = try ProjectPackageStore.acquireLock(for: standardized, exclusive: true)
+                } catch ProjectError.projectLocked(_) {
+                    guard presentLockedProjectAlert(packageURL: standardized) else { return }
+                    readOnly = true
+                    lock = try? ProjectPackageStore.acquireLock(for: standardized, exclusive: false)
+                }
+                let opened: OpenedProjectPackage
+                do {
+                    opened = try await ProjectPackageStore.open(at: standardized, readOnly: readOnly)
+                } catch {
+                    lock?.release()
+                    throw error
+                }
+                let scratch = isScratchPackage(standardized)
+                await mountOpenedProject(
+                    opened, isScratch: scratch, lock: lock, hasUserMutations: scratch)
+                if opened.remappedEditCount > 0 {
+                    let editWord = opened.remappedEditCount == 1 ? "edit" : "edits"
+                    status = "Relinked \(opened.remappedEditCount) saved \(editWord) to media in its new location."
+                }
+                if !scratch && !readOnly, let current = projectSession.activeProject {
+                    _ = try? await RecentProjectsStore.shared.recordOpen(
+                        manifest: current.manifest,
+                        packageURL: current.packageURL)
+                    await refreshProjectHubState()
+                }
+            } catch {
+                presentProjectError(error)
+            }
+        }
+    }
+
+    /// `Open Project…` panel: `.luttyproj` packages, legacy Composite JSON, and Unify recipe folders.
+    func openProjectPanel() {
+        let projectType = UTType(filenameExtension: "luttyproj") ?? .package
+        guard let urls = FileDialogService.chooseFiles(
+            allowedContentTypes: [projectType, .json],
+            allowsMultipleSelection: false,
+            canChooseDirectories: true,
+            title: "Open Project",
+            message: "Choose a Lutty project (.luttyproj), a legacy Composite JSON file, or a Unify recipe folder.",
+            prompt: "Open"),
+              let url = urls.first
+        else { return }
+        Task { @MainActor [weak self] in
+            await self?.openProject(at: url)
+        }
+    }
+
+    private func presentLockedProjectAlert(packageURL: URL) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "‘\(packageURL.deletingPathExtension().lastPathComponent)’ is already open."
+        alert.informativeText = "This project is open in another Lutty window or process. "
+            + "You can open it read-only here; changes will not be saved."
+        alert.addButton(withTitle: "Open Read-Only")
+        let cancelButton = alert.addButton(withTitle: "Cancel")
+        cancelButton.keyEquivalent = "\u{1b}"
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    // MARK: - Mount
+
+    /// Mounts an opened package into the live workspace: swaps the active library store and lock,
+    /// resets slice state, applies `export.json`, loads linked-folder/explicit media, then applies the
+    /// `unify.json`, `composite.json`, `record.json`, and `batch.json` sidecars and the saved view state.
+    private func mountOpenedProject(
+        _ opened: OpenedProjectPackage,
+        isScratch: Bool,
+        lock: ProjectPackageLockHandle?,
+        hasUserMutations: Bool = false
+    ) async {
+        projectSidecarSaveTask?.cancel()
+        projectSidecarSaveTask = nil
+        writeLibraryTask?.cancel()
+        writeLibraryTask = nil
+        if projectSession.lockHandle !== lock {
+            projectSession.lockHandle?.release()
+        }
+        projectSession.activeLibraryStore = opened.libraryStore
+        projectSession.lockHandle = lock
+        projectSession.activeProject = ActiveProject(
+            packageURL: opened.packageURL,
+            manifest: opened.manifest,
+            exportConfiguration: opened.exportConfiguration,
+            isScratch: isScratch,
+            hasUserMutations: hasUserMutations)
+        projectSession.selectedHubKind = opened.manifest.kind
+        projectSession.errorMessage = nil
+
+        librarySlice = LibraryFolderSlice()
+        pendingLibraryMutations = LibraryMutationBatch()
+        inFlightLibraryMutations = nil
+        loadedLibraryFiles = []
+        flushingLibrary = false
+        libraryRevision = 0
+        savedLibraryRevision = 0
+        libraryWriteError = nil
+        libraryRecoveryMessage = nil
+        saveEnabled = !opened.isReadOnly && !isCaptureSession
+        libraryMarksLoaded = true
+        workflow.replaceMarks(nil)
+
+        applyProjectExportConfigurationToWorkspace(opened.exportConfiguration)
+
+        let manifest = opened.manifest
+        let viewState = manifest.viewState
+        let resolved = opened.resolvedMedia
+        includeSubfolders = manifest.linkedFolder?.includeSubfolders ?? includeSubfolders
+        let explicitURLs = resolved.compactMap(\.resolvedURL)
+        let missingURLs = resolved
+            .filter { $0.tier == .missing }
+            .map { URL(fileURLWithPath: $0.ref.absolutePath).standardizedFileURL }
+        if !missingURLs.isEmpty {
+            missingFiles = missingURLs
+        }
+        if let linkedFolder = opened.resolvedLinkedFolder {
+            openFolder(linkedFolder) { [weak self] in
+                guard let self else { return }
+                let extras = explicitURLs.filter { !self.media.contains($0) }
+                if !extras.isEmpty {
+                    self.add(extras, preservingOrder: true)
+                }
+                self.restoreProjectSelection(viewState: viewState, manifest: manifest, resolved: resolved)
+            }
+        } else if !explicitURLs.isEmpty {
+            currentFolder = nil
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                add(explicitURLs, replaceMedia: true, preservingOrder: true, completion: {
+                    continuation.resume()
+                })
+            }
+            restoreProjectSelection(viewState: viewState, manifest: manifest, resolved: resolved)
+        } else {
+            currentFolder = nil
+        }
+
+        var sliceURLs = explicitURLs
+        if let unifyState = opened.unifyState {
+            sliceURLs += unifyState.commit.files
+        }
+        if let composite = opened.compositeProject {
+            sliceURLs += compositeSourceURLs(from: [composite])
+        }
+        if !sliceURLs.isEmpty {
+            await loadLibrarySlice(forFiles: sliceURLs)
+        }
+
+        if let unifyState = opened.unifyState {
+            unify.loadFromProject(unifyState)
+        }
+        let needsRecord = manifest.kind == .composite || manifest.kind == .stream
+            || opened.compositeProject != nil || opened.recordState != nil
+        let activeDisplayName = projectSession.activeProject?.displayName ?? manifest.name
+        if needsRecord {
+            let recordWorkspace = record
+            recordWorkspace.setProjectTakesDirectory(
+                isScratch
+                    ? nil
+                    : opened.packageURL.appending(
+                        path: ProjectPackageLayout.takesDirectoryName, directoryHint: .isDirectory))
+            if var composite = opened.compositeProject {
+                composite.name = activeDisplayName
+                recordWorkspace.composite.loadSavedProject(composite)
+            } else if manifest.kind == .composite,
+                      recordWorkspace.composite.project.name != activeDisplayName {
+                var synced = recordWorkspace.composite.project
+                synced.name = activeDisplayName
+                recordWorkspace.composite.loadSavedProject(synced)
+            }
+            if let recordState = opened.recordState {
+                recordWorkspace.applyProjectRecordState(recordState)
+            }
+        } else if let recordWorkspace = loadedRecord,
+                  recordWorkspace.composite.project.name != activeDisplayName {
+            var synced = recordWorkspace.composite.project
+            synced.name = activeDisplayName
+            recordWorkspace.composite.loadSavedProject(synced)
+        }
+        if let batchState = opened.batchState {
+            applyProjectBatchState(batchState, manifest: manifest, resolved: resolved)
+        }
+        applyProjectViewState(viewState, kind: manifest.kind)
+        automation.clampRunScope(for: activeTabPolicy)
+    }
+
+    /// Starting page and subtabs for a freshly created project of `kind`.
+    private func configureWorkspaceForKind(_ kind: ProjectKind) {
+        switch kind {
+        case .mediaEdit:
+            page = .media
+        case .reel:
+            openUnifyTab()
+        case .composite:
+            openCompositeTab()
+        case .stream:
+            record.section = .stream
+            page = .record
+        }
+    }
+
+    private func restoreProjectSelection(
+        viewState: ProjectViewState,
+        manifest: ProjectManifest,
+        resolved: [ResolvedMediaRef]
+    ) {
+        guard let selectedID = viewState.selectedMediaID else { return }
+        let url = resolved.first(where: { $0.ref.id == selectedID })?.resolvedURL
+            ?? manifest.mediaItems.first(where: { $0.id == selectedID })
+                .map { URL(fileURLWithPath: $0.absolutePath).standardizedFileURL }
+        guard let url, media.contains(url) else { return }
+        select(url)
+    }
+
+    /// Restores sort/group/kind/search, the Compose and Record subtabs, and the last page, clamped to
+    /// the tabs this project's kind actually shows.
+    private func applyProjectViewState(_ viewState: ProjectViewState, kind: ProjectKind) {
+        if let raw = viewState.mediaSort, let parsed = MediaSort(rawValue: raw) {
+            mediaSort = parsed
+        }
+        if let raw = viewState.mediaGroup, let parsed = MediaGroup(rawValue: raw) {
+            mediaGroup = parsed
+        }
+        if let raw = viewState.mediaKind, let parsed = MediaKind(rawValue: raw) {
+            mediaKind = parsed
+        }
+        if let search = viewState.mediaSearch {
+            mediaSearch = search
+        }
+        if let section = viewState.composeSection {
+            composeSection = section == "composite" ? .composite : .unify
+        }
+        switch kind {
+        case .reel:
+            if composeSection != .unify { composeSection = .unify }
+        case .composite:
+            if composeSection != .composite { composeSection = .composite }
+        case .mediaEdit, .stream:
+            break
+        }
+        let requestedPageName = viewState.lastPage ?? kind.startingPageName
+        let clampedName = activeTabPolicy.fallbackPage(for: requestedPageName)
+        if let target = Page.allCases.first(where: {
+            $0.automationName == clampedName || $0.rawValue.lowercased() == clampedName
+        }), target != page {
+            page = target
+        }
+        if let recordWorkspace = loadedRecord {
+            if kind == .stream {
+                recordWorkspace.section = .stream
+            } else if let raw = viewState.recordSection, let section = RecordSection(rawValue: raw) {
+                recordWorkspace.section = kind == .composite && section == .stream ? .capture : section
+            } else if let fallback = kind.defaultRecordSection {
+                recordWorkspace.section = fallback
+            }
+        }
+    }
+
+    private func applyProjectBatchState(
+        _ state: ProjectBatchState,
+        manifest: ProjectManifest,
+        resolved: [ResolvedMediaRef]
+    ) {
+        var urlByID: [UUID: URL] = [:]
+        for item in resolved {
+            urlByID[item.ref.id] = item.resolvedURL
+                ?? URL(fileURLWithPath: item.ref.absolutePath).standardizedFileURL
+        }
+        for ref in manifest.mediaItems where urlByID[ref.id] == nil {
+            urlByID[ref.id] = URL(fileURLWithPath: ref.absolutePath).standardizedFileURL
+        }
+        batchSelection = Set(state.selectedMediaIDs.compactMap { urlByID[$0] })
+        batchApplyKind = batchApplyKind(fromProjectValue: state.applyKind)
+        workflow.selectedBatchRecipeID = state.selectedRecipeID
+        automation.batchWorkflowID = state.selectedWorkflowID
+        workflow.batchAutoFocusDepth = state.autoFocusDepth
+    }
+
+    private func batchApplyKind(fromProjectValue value: String) -> BatchApplyKind {
+        if let parsed = BatchApplyKind(rawValue: value) { return parsed }
+        switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "enhance": return .enhance
+        case "copiededits", "copied edits", "copied-edits": return .copiedEdits
+        case "recipe": return .recipe
+        case "workflow": return .workflow
+        default: return .enhance
+        }
+    }
+
+    private func projectValue(for kind: BatchApplyKind) -> String {
+        switch kind {
+        case .enhance: "enhance"
+        case .copiedEdits: "copiedEdits"
+        case .recipe: "recipe"
+        case .workflow: "workflow"
+        }
+    }
+
+    // MARK: - Save, Save As, Duplicate, Consolidate
+
+    /// `Save Project`: named projects flush and checkpoint in place; scratch projects are promoted
+    /// through a save panel (Decision D-2).
+    func saveProject() async {
+        guard let project = projectSession.activeProject else { return }
+        if project.isScratch {
+            saveProjectAsPanel(promotingScratch: true)
+            return
+        }
+        await withProjectTransition {
+            if await flushProject() {
+                projectSession.showSaved()
+                if let current = projectSession.activeProject {
+                    status = "Saved ‘\(current.displayName)’."
+                }
+            }
+        }
+    }
+
+    /// Flushes the library, writes `project.json`, `export.json`, the active kind sidecar and
+    /// `thumbnail.jpg`, then checkpoints the WAL. Returns `false` when a write fails.
+    func flushProject() async -> Bool {
+        guard projectSession.activeProject != nil else { return true }
+        guard !isCaptureSession else { return true }
+        projectSidecarSaveTask?.cancel()
+        projectSidecarSaveTask = nil
+        updateSavedDecision()
+        guard await flushLibrary() else { return false }
+        syncManifestFromWorkspace()
+        syncProjectExportConfigurationFromWorkspace()
+        do {
+            try persistProjectSidecarsNow()
+        } catch {
+            projectSession.errorMessage = error.localizedDescription
+            return false
+        }
+        saveProjectThumbnail()
+        if saveEnabled {
+            await activeLibraryStore.checkpointAndClose()
+        }
+        return true
+    }
+
+    /// Save panel for promoting a scratch project or saving a named project to a new package.
+    func saveProjectAsPanel(promotingScratch: Bool = false) {
+        guard let project = projectSession.activeProject else { return }
+        guard let destination = chooseProjectSaveDestination(
+            title: promotingScratch ? "Save Project" : "Save Project As",
+            suggestedName: project.displayName,
+            directory: defaultProjectSaveDirectory())
+        else { return }
+        Task { @MainActor [weak self] in
+            _ = await self?.saveProjectAs(to: destination, consolidateMedia: false)
+        }
+    }
+
+    /// Clones the active project to a new package without switching to it.
+    func duplicateProjectPanel() {
+        guard let project = projectSession.activeProject else { return }
+        let directory = project.isScratch
+            ? defaultProjectSaveDirectory()
+            : project.packageURL.deletingLastPathComponent()
+        guard let destination = chooseProjectSaveDestination(
+            title: "Duplicate Project",
+            suggestedName: "\(project.displayName) Copy",
+            directory: directory)
+        else { return }
+        Task { @MainActor [weak self] in
+            await self?.duplicateProject(to: destination)
+        }
+    }
+
+    private func duplicateProject(to destinationURL: URL) async {
+        let destination = standardizedProjectURL(destinationURL)
+        await withProjectTransition {
+            guard let project = projectSession.activeProject else { return }
+            guard destination != project.packageURL else {
+                projectSession.errorMessage = "Choose a different location for the duplicate project."
+                return
+            }
+            updateSavedDecision()
+            _ = await flushLibrary()
+            syncManifestFromWorkspace()
+            syncProjectExportConfigurationFromWorkspace()
+            do {
+                try persistProjectSidecarsNow()
+            } catch {
+                presentProjectError(error)
+                return
+            }
+            saveProjectThumbnail()
+            do {
+                let newName = destination.deletingPathExtension().lastPathComponent
+                let opened = try await ProjectPackageStore.saveAs(
+                    from: project.packageURL,
+                    sourceLibraryStore: activeLibraryStore,
+                    to: destination,
+                    newName: newName.isEmpty ? nil : newName,
+                    overwrite: FileManager.default.fileExists(atPath: destination.path))
+                await opened.libraryStore.checkpointAndClose()
+                status = "Duplicated project to ‘\(opened.manifest.name)’."
+            } catch {
+                presentProjectError(error)
+            }
+        }
+    }
+
+    /// True when the active project references any media file outside its `.luttyproj` package (`HCI-A11`).
+    var hasExternalMediaOutsideProjectPackage: Bool {
+        guard let project = activeProject else { return false }
+        let packageURL = project.packageURL.standardizedFileURL
+        let packagePrefix = packageURL.path.hasSuffix("/") ? packageURL.path : packageURL.path + "/"
+        if media.contains(where: { !$0.standardizedFileURL.path.hasPrefix(packagePrefix) }) {
+            return true
+        }
+        return project.manifest.mediaItems.contains { ref in
+            guard let rel = ref.packageRelativePath, ProjectPathResolver.isSafePackageRelativePath(rel) else {
+                return true
+            }
+            return false
+        }
+    }
+
+    /// Single shared availability reason for `Consolidate Media into Project…` across the File menu,
+    /// Command Palette, Project Top Strip menu, and Project Settings (`HCI-A11`).
+    var consolidateProjectMediaDisabledReason: String? {
+        guard let project = activeProject else {
+            return "Open or create a project first."
+        }
+        if project.isScratch {
+            return "Save this project first."
+        }
+        if project.manifest.mediaStorageMode == .managed && !hasExternalMediaOutsideProjectPackage {
+            return "All media is already inside this project."
+        }
+        return nil
+    }
+
+    /// Whether `Consolidate Media into Project…` can currently run on the active project (`HCI-A11`).
+    var canConsolidateProjectMedia: Bool {
+        consolidateProjectMediaDisabledReason == nil
+    }
+
+    /// Copies referenced media (and imported styles) into the package. Scratch projects are saved
+    /// managed through a save panel; named projects consolidate in place after confirmation.
+    func consolidateProjectMediaPanel() {
+        guard let project = projectSession.activeProject else { return }
+        if project.isScratch {
+            guard let destination = chooseProjectSaveDestination(
+                title: "Save Project with Media Copied In",
+                suggestedName: project.displayName,
+                directory: defaultProjectSaveDirectory())
+            else { return }
+            Task { @MainActor [weak self] in
+                _ = await self?.saveProjectAs(to: destination, consolidateMedia: true)
+            }
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Copy media into ‘\(project.displayName)’?"
+        alert.informativeText = "Lutty will copy every referenced photo, clip, and imported style into "
+            + "the project package so it can be moved on its own. Original files are left untouched."
+        alert.addButton(withTitle: "Copy Media In")
+        let cancelButton = alert.addButton(withTitle: "Cancel")
+        cancelButton.keyEquivalent = "\u{1b}"
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task { @MainActor [weak self] in
+            await self?.consolidateCurrentProjectMedia()
+        }
+    }
+
+    private func consolidateCurrentProjectMedia() async {
+        await withProjectTransition {
+            guard let project = projectSession.activeProject, !project.isScratch else { return }
+            updateSavedDecision()
+            _ = await flushLibrary()
+            syncManifestFromWorkspace()
+            syncProjectExportConfigurationFromWorkspace()
+            do {
+                try persistProjectSidecarsNow()
+            } catch {
+                presentProjectError(error)
+                return
+            }
+            do {
+                let result = try await ProjectPackageStore.consolidateMedia(
+                    in: project.packageURL,
+                    libraryStore: activeLibraryStore,
+                    stylePaths: Array(styleFiles.values),
+                    includeStyles: true)
+                let reopened = try await ProjectPackageStore.open(at: project.packageURL)
+                await mountOpenedProject(reopened, isScratch: false, lock: projectSession.lockHandle)
+                let fileWord = result.copiedMediaCount == 1 ? "file" : "files"
+                status = "Copied \(result.copiedMediaCount) media \(fileWord) into the project."
+            } catch {
+                presentProjectError(error)
+            }
+        }
+    }
+
+    /// Shared Save-As/promote worker. Returns `true` once the new package is mounted.
+    @discardableResult
+    private func saveProjectAs(to destinationURL: URL, consolidateMedia: Bool) async -> Bool {
+        let destination = standardizedProjectURL(destinationURL)
+        guard let project = projectSession.activeProject else { return false }
+        guard destination != project.packageURL else {
+            projectSession.errorMessage = "Choose a different location to save this project."
+            return false
+        }
+        var succeeded = false
+        await withProjectTransition {
+            guard let current = projectSession.activeProject else { return }
+            let sourceURL = current.packageURL
+            let wasScratch = current.isScratch
+            let newName = destination.deletingPathExtension().lastPathComponent
+            updateSavedDecision()
+            _ = await flushLibrary()
+            syncManifestFromWorkspace()
+            syncProjectExportConfigurationFromWorkspace()
+            do {
+                try persistProjectSidecarsNow()
+            } catch {
+                presentProjectError(error)
+                return
+            }
+            saveProjectThumbnail()
+            let store = activeLibraryStore
+            projectSession.lockHandle?.release()
+            projectSession.lockHandle = nil
+            do {
+                let overwrite = FileManager.default.fileExists(atPath: destination.path)
+                let opened: OpenedProjectPackage
+                if wasScratch {
+                    opened = try await ScratchProjectManager.promoteScratch(
+                        at: sourceURL,
+                        libraryStore: store,
+                        to: destination,
+                        newName: newName.isEmpty ? nil : newName,
+                        consolidateMedia: consolidateMedia,
+                        overwrite: overwrite)
+                } else {
+                    opened = try await ProjectPackageStore.saveAs(
+                        from: sourceURL,
+                        sourceLibraryStore: store,
+                        to: destination,
+                        newName: newName.isEmpty ? nil : newName,
+                        consolidateMedia: consolidateMedia,
+                        overwrite: overwrite)
+                }
+                let lock = try? ProjectPackageStore.acquireLock(for: opened.packageURL, exclusive: true)
+                await mountOpenedProject(opened, isScratch: false, lock: lock)
+                _ = try? await RecentProjectsStore.shared.recordOpen(
+                    manifest: opened.manifest,
+                    packageURL: opened.packageURL)
+                await refreshProjectHubState()
+                projectSession.showSaved()
+                status = "Saved ‘\(opened.manifest.name)’."
+                succeeded = true
+            } catch {
+                projectSession.lockHandle = try? ProjectPackageStore.acquireLock(
+                    for: sourceURL, exclusive: true)
+                presentProjectError(error)
+            }
+        }
+        return succeeded
+    }
+
+    private func chooseProjectSaveDestination(
+        title: String,
+        suggestedName: String,
+        directory: URL
+    ) -> URL? {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let projectType = UTType(filenameExtension: "luttyproj") ?? .package
+        guard let chosen = FileDialogService.chooseSaveURL(
+            title: title,
+            message: "Projects are saved as .luttyproj packages.",
+            prompt: "Save",
+            defaultFileName: "\(sanitizedProjectFileName(suggestedName)).luttyproj",
+            allowedContentTypes: [projectType],
+            directoryURL: directory)
+        else { return nil }
+        return standardizedProjectURL(chosen)
+    }
+
+    private func standardizedProjectURL(_ url: URL) -> URL {
+        let standardized = url.standardizedFileURL
+        if standardized.pathExtension.caseInsensitiveCompare(ProjectPackageLayout.fileExtension) == .orderedSame {
+            return standardized
+        }
+        return standardized.appendingPathExtension(ProjectPackageLayout.fileExtension)
+    }
+
+    private func sanitizedProjectFileName(_ name: String) -> String {
+        let cleaned = name
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "Untitled Project" : cleaned
+    }
+
+    /// Decision D-2: beside the linked media folder when folder-backed, otherwise
+    /// `~/Documents/Lutty Projects/`.
+    private func defaultProjectSaveDirectory() -> URL {
+        if let folder = currentFolder {
+            return folder.deletingLastPathComponent()
+        }
+        if let linked = projectSession.activeProject?.manifest.linkedFolder {
+            return URL(fileURLWithPath: linked.absolutePath, isDirectory: true)
+                .deletingLastPathComponent()
+        }
+        if let firstMedia = media.first {
+            return firstMedia.deletingLastPathComponent().deletingLastPathComponent()
+        }
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+                .appending(path: "Documents", directoryHint: .isDirectory)
+        return documents.appending(path: "Lutty Projects", directoryHint: .isDirectory)
+    }
+
+    private func makeScratchPackageURL() -> URL {
+        ScratchProjectManager.defaultScratchRoot.appending(
+            path: "\(UUID().uuidString).\(ProjectPackageLayout.fileExtension)",
+            directoryHint: .isDirectory).standardizedFileURL
+    }
+
+    private func isScratchPackage(_ packageURL: URL) -> Bool {
+        packageURL.standardizedFileURL.deletingLastPathComponent()
+            == ScratchProjectManager.defaultScratchRoot.standardizedFileURL
+    }
+
+    // MARK: - Project settings: kind, tabs, rename
+
+    /// Converts the active project to `newKind` in place, keeping every existing sidecar file on disk.
+    func changeProjectKind(to newKind: ProjectKind) async {
+        await withProjectTransition {
+            guard var project = projectSession.activeProject, project.kind != newKind else { return }
+            syncManifestFromWorkspace()
+            guard var updated = projectSession.activeProject else { return }
+            project = updated
+            var manifest = project.manifest
+            manifest.kind = newKind
+            let allowed = Set(ProjectTabPolicy.toggleableOptionalTabs(for: newKind))
+            manifest.tabOverrides = ProjectTabOverrides(
+                enabled: manifest.tabOverrides.enabled.intersection(allowed),
+                disabled: manifest.tabOverrides.disabled.intersection(allowed))
+            manifest.viewState.lastPage = newKind.startingPageName
+            manifest.viewState.composeSection = newKind.defaultComposeSectionName
+            manifest.viewState.recordSection = newKind.defaultRecordSection?.rawValue
+            manifest.modifiedAt = Date()
+            updated.manifest = manifest
+            projectSession.activeProject = updated
+            projectSession.markUserMutation()
+            if newKind != .stream {
+                loadedRecord?.stream.goOffAirSynchronously()
+            }
+            if newKind == .mediaEdit || newKind == .reel {
+                loadedRecord?.composite.pause()
+            }
+            if newKind != .reel, unifyLoaded {
+                unify.pausePlayback()
+            }
+            configureWorkspaceForKind(newKind)
+            automation.clampRunScope(for: activeTabPolicy)
+            if newKind == .composite || newKind == .stream {
+                record.setProjectTakesDirectory(
+                    updated.isScratch
+                        ? nil
+                        : updated.packageURL.appending(
+                            path: ProjectPackageLayout.takesDirectoryName, directoryHint: .isDirectory))
+                if newKind == .composite, record.composite.project.name != updated.displayName {
+                    if record.composite.project.sources.isEmpty && !record.composite.canUndo {
+                        var synced = record.composite.project
+                        synced.name = updated.displayName
+                        record.composite.loadSavedProject(synced)
+                    } else {
+                        record.composite.setProjectName(updated.displayName)
+                    }
+                }
+            }
+            do {
+                try ProjectPackageStore.saveManifest(manifest, in: updated.packageURL)
+            } catch {
+                presentProjectError(error)
+                return
+            }
+            scheduleProjectSidecarSave()
+            status = "Project type changed to \(newKind.displayName). Existing sidecar files are kept."
+        }
+    }
+
+    /// Saves optional-tab show/hide choices, keeping only tabs the project's kind allows to toggle.
+    func updateProjectTabOverrides(_ overrides: ProjectTabOverrides) async {
+        guard var project = projectSession.activeProject else { return }
+        let allowed = Set(ProjectTabPolicy.toggleableOptionalTabs(for: project.kind))
+        let sanitized = ProjectTabOverrides(
+            enabled: overrides.enabled.intersection(allowed),
+            disabled: overrides.disabled.intersection(allowed))
+        guard sanitized != project.manifest.tabOverrides else { return }
+        project.manifest.tabOverrides = sanitized
+        project.manifest.modifiedAt = Date()
+        projectSession.activeProject = project
+        projectSession.markUserMutation()
+        if !project.tabPolicy.isPageAllowed(page.automationName) {
+            let fallback = project.tabPolicy.fallbackPage(for: page.automationName)
+            if let target = Page.allCases.first(where: {
+                $0.automationName == fallback || $0.rawValue.lowercased() == fallback
+            }) {
+                page = target
+            }
+        }
+        automation.clampRunScope(for: activeTabPolicy)
+        do {
+            try ProjectPackageStore.saveManifest(project.manifest, in: project.packageURL)
+        } catch {
+            presentProjectError(error)
+            return
+        }
+        scheduleProjectSidecarSave()
+    }
+
+    /// Renames the active project. With `renameOnDisk`, a saved package is cloned to the new name
+    /// beside the original, which is then removed; scratch projects only change their display name.
+    func renameProject(to newName: String, renameOnDisk: Bool = false) async {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let project = projectSession.activeProject else { return }
+        if renameOnDisk && !project.isScratch {
+            let originalURL = project.packageURL.standardizedFileURL
+            let destination = originalURL
+                .deletingLastPathComponent()
+                .appending(
+                    path: "\(sanitizedProjectFileName(trimmed)).\(ProjectPackageLayout.fileExtension)",
+                    directoryHint: .isDirectory)
+                .standardizedFileURL
+            guard destination != originalURL else {
+                await applyProjectRename(trimmed)
+                return
+            }
+            if FileManager.default.fileExists(atPath: destination.path) {
+                projectSession.errorMessage = "A project named ‘\(trimmed)’ already exists in this folder."
+                status = projectSession.errorMessage ?? status
+                return
+            }
+            let originalID = project.id
+            if await saveProjectAs(to: destination, consolidateMedia: false) {
+                try? FileManager.default.removeItem(at: originalURL)
+                _ = try? await RecentProjectsStore.shared.remove(id: originalID)
+                await refreshProjectHubState()
+            }
+            return
+        }
+        await applyProjectRename(trimmed)
+    }
+
+    private func applyProjectRename(_ trimmedName: String) async {
+        guard var project = projectSession.activeProject, project.manifest.name != trimmedName else { return }
+        project.manifest.name = trimmedName
+        project.manifest.modifiedAt = Date()
+        projectSession.activeProject = project
+        projectSession.markUserMutation()
+        if let recordWorkspace = loadedRecord {
+            recordWorkspace.composite.setProjectName(project.displayName)
+        } else if project.kind == .composite {
+            record.composite.setProjectName(project.displayName)
+        }
+        do {
+            try ProjectPackageStore.saveManifest(project.manifest, in: project.packageURL)
+        } catch {
+            presentProjectError(error)
+            return
+        }
+        if !project.isScratch {
+            _ = try? await RecentProjectsStore.shared.recordOpen(
+                manifest: project.manifest,
+                packageURL: project.packageURL)
+            await refreshProjectHubState()
+        }
+        scheduleProjectSidecarSave()
+    }
+
+    // MARK: - Spawn
+
+    /// Creates a new project of `kind` from the current Batch selection (or current file), copying
+    /// their saved edits, then opens it.
+    func spawnProjectFromSelection(kind: ProjectKind) async {
+        guard !projectSession.isTransitioning, let project = projectSession.activeProject else { return }
+        let selectedURLs = !batchSelection.isEmpty
+            ? media.filter { batchSelection.contains($0) }
+            : (selection.map { [$0] } ?? [])
+        guard !selectedURLs.isEmpty else {
+            status = "Select files first, then create a project from the selection."
+            return
+        }
+        let directory = project.isScratch
+            ? defaultProjectSaveDirectory()
+            : project.packageURL.deletingLastPathComponent()
+        guard let destination = chooseProjectSaveDestination(
+            title: "Create \(kind.displayName) Project from Selection",
+            suggestedName: "\(project.displayName) \(kind.displayName)",
+            directory: directory)
+        else { return }
+        updateSavedDecision()
+        _ = await flushLibrary()
+        do {
+            let newName = destination.deletingPathExtension().lastPathComponent
+            let opened = try await ProjectPackageStore.spawn(
+                from: project.packageURL,
+                sourceLibraryStore: activeLibraryStore,
+                to: destination,
+                kind: kind,
+                name: newName.isEmpty ? kind.untitledName : newName,
+                selectedURLs: selectedURLs,
+                overwrite: FileManager.default.fileExists(atPath: destination.path))
+            await opened.libraryStore.checkpointAndClose()
+            await openProject(at: opened.packageURL)
+        } catch {
+            presentProjectError(error)
+        }
+    }
+
+    /// Creates a new unsaved Talk & Composite scratch project seeded with a finished Capture take.
+    func spawnCompositeProjectFromTake(_ take: RecordTakeSummary) async {
+        guard !projectSession.isTransitioning else { return }
+        guard let takeDirectory = take.takeDirectory else {
+            status = "This take has no saved folder to open in Composite."
+            return
+        }
+        do {
+            let composite = try await CompositeProject.fromSession(at: takeDirectory)
+            let opened = try await LegacyLibraryImporter.importLegacyCompositeProject(
+                composite,
+                to: makeScratchPackageURL(),
+                legacyStore: activeLibraryStore)
+            await opened.libraryStore.checkpointAndClose()
+            await openProject(at: opened.packageURL)
+            if projectSession.activeProject?.packageURL == opened.packageURL {
+                status = "Created an unsaved Talk & Composite project from \(take.title)."
+            }
+        } catch {
+            presentProjectError(error)
+        }
+    }
+
+    // MARK: - Close & quit
+
+    /// Closes the active project and returns to the Project Hub. Active recording, an On Air stream, or
+    /// running exports ask first; a changed scratch project asks to save. Returns `false` when the
+    /// person cancels, leaving the project fully mounted.
+    func closeCurrentProject(confirmUnsaved: Bool = true) async -> Bool {
+        guard let project = projectSession.activeProject else { return true }
+        if let blocker = projectCloseBlocker() {
+            guard presentProjectCloseBlockerAlert(blocker) else { return false }
+            await stopProjectCloseBlocker(blocker)
+        }
+        var discardScratch = false
+        if confirmUnsaved && !isCaptureSession && projectSession.hasUnsavedScratchProject {
+            switch presentUnsavedScratchAlert(displayName: project.displayName) {
+            case .save:
+                guard let destination = chooseProjectSaveDestination(
+                    title: "Save Project",
+                    suggestedName: project.displayName,
+                    directory: defaultProjectSaveDirectory()),
+                      await saveProjectAs(to: destination, consolidateMedia: false)
+                else { return false }
+            case .dontSave:
+                discardScratch = true
+            case .cancel:
+                return false
+            }
+        } else if project.isScratch && (!project.hasUserMutations || isCaptureSession) {
+            discardScratch = true
+        }
+        guard let current = projectSession.activeProject else { return true }
+        let shouldDiscard = discardScratch && current.isScratch
+        if !shouldDiscard {
+            _ = await flushProject()
+        }
+        await teardownProjectWorkspace(discardScratch: shouldDiscard)
+        return true
+    }
+
+    /// Quit-time close used by `ExportAppDelegate` after its own scratch/export prompts: flushes and
+    /// checkpoints, releases the lock, and clears the session without Hub presentation work. Scratch
+    /// bundles are kept on disk so an unsaved project can be recovered on the next launch.
+    func closeProjectForQuit() async {
+        guard projectSession.activeProject != nil else { return }
+        _ = await flushProject()
+        projectSidecarSaveTask?.cancel()
+        projectSidecarSaveTask = nil
+        if saveEnabled {
+            await activeLibraryStore.checkpointAndClose()
+        }
+        projectSession.clearActiveProject()
+    }
+
+    private enum ProjectCloseBlocker {
+        case recording
+        case onAir
+        case exports
+    }
+
+    private func projectCloseBlocker() -> ProjectCloseBlocker? {
+        if let recordWorkspace = loadedRecord {
+            if recordWorkspace.blocksQuit || recordWorkspace.isRecording {
+                return .recording
+            }
+            if recordWorkspace.stream.isOnAir {
+                return .onAir
+            }
+            if recordWorkspace.composite.isExporting {
+                return .exports
+            }
+        }
+        if hasPendingExports {
+            return .exports
+        }
+        return nil
+    }
+
+    private func presentProjectCloseBlockerAlert(_ blocker: ProjectCloseBlocker) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        let stopTitle: String
+        switch blocker {
+        case .recording:
+            alert.messageText = "Stop recording and close this project?"
+            alert.informativeText = "Lutty will stop the recording and finish writing this take’s files "
+                + "before closing. Nothing recorded so far is lost."
+            stopTitle = "Stop Recording and Close"
+        case .onAir:
+            alert.messageText = "Go Off Air and close this project?"
+            alert.informativeText = "The live programme feed will stop and the virtual display will be removed."
+            stopTitle = "Go Off Air and Close"
+        case .exports:
+            alert.messageText = "Cancel exports and close this project?"
+            alert.informativeText = "Exports that are still running will be cancelled. "
+                + "Finished files are kept."
+            stopTitle = "Cancel Exports and Close"
+        }
+        alert.addButton(withTitle: "Keep Project Open")
+        alert.addButton(withTitle: stopTitle)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private func stopProjectCloseBlocker(_ blocker: ProjectCloseBlocker) async {
+        switch blocker {
+        case .recording:
+            await loadedRecord?.finishForQuit()
+        case .onAir:
+            loadedRecord?.stream.goOffAir()
+        case .exports:
+            await cancelAllExports()
+            if loadedRecord?.composite.isExporting == true {
+                loadedRecord?.composite.cancelExport()
+            }
+        }
+    }
+
+    private enum UnsavedScratchChoice {
+        case save
+        case dontSave
+        case cancel
+    }
+
+    private func presentUnsavedScratchAlert(displayName: String) -> UnsavedScratchChoice {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Do you want to save changes to ‘\(displayName)’?"
+        alert.informativeText = "Your changes will be lost if you don’t save them."
+        alert.addButton(withTitle: "Save…")
+        let dontSaveButton = alert.addButton(withTitle: "Don’t Save")
+        dontSaveButton.hasDestructiveAction = true
+        let cancelButton = alert.addButton(withTitle: "Cancel")
+        cancelButton.keyEquivalent = "\u{1b}"
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .save
+        case .alertSecondButtonReturn: return .dontSave
+        default: return .cancel
+        }
+    }
+
+    /// Deterministic teardown after the final flush: cancels folder, missing-media, Enhance/Analyse,
+    /// library-write, and sidecar tasks; pauses every player and stops the folder watcher, Capture
+    /// previews, and the Stream virtual display (via Record reset); checkpoints or discards the package;
+    /// releases the lock; then clears all in-memory project state and refreshes the Hub.
+    private func teardownProjectWorkspace(discardScratch: Bool) async {
+        guard let closing = projectSession.activeProject else { return }
+        let store = projectSession.activeLibraryStore
+        projectSidecarSaveTask?.cancel()
+        projectSidecarSaveTask = nil
+        folderScan?.cancel()
+        folderScan = nil
+        folderScanRequest += 1
+        requestedFolder = nil
+        missingReconcileTask?.cancel()
+        missingReconcileTask = nil
+        cancelFolderEnhance()
+        cancelFolderAnalyze(stopWatcher: true)
+        writeLibraryTask?.cancel()
+        writeLibraryTask = nil
+        stopTransport()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        if unifyLoaded {
+            unify.resetForProjectSwitch()
+        }
+        if let recordWorkspace = loadedRecord {
+            recordWorkspace.composite.pause()
+            recordWorkspace.resetForProjectSwitch()
+        }
+        projectSession.lockHandle?.release()
+        projectSession.lockHandle = nil
+        if discardScratch {
+            await ScratchProjectManager.discardScratch(at: closing.packageURL, libraryStore: store)
+        } else if saveEnabled, let store {
+            await store.checkpointAndClose()
+        } else if let store {
+            await store.close()
+        }
+        projectSession.clearActiveProject()
+        select(nil)
+        media = []
+        clearSelection()
+        decisions = [:]
+        grade = Grade()
+        editHistory = EditHistory(
+            limit: LuttySettings.shared.historyMaxEntries,
+            coalesceWindow: .milliseconds(LuttySettings.shared.historyCoalesceMs))
+        automation.resetGraphUndoStack()
+        workflow.lastExport = nil
+        lastCommandNotice = nil
+        currentFolder = nil
+        mediaDates = [:]
+        missingFiles = sampleMissingFiles
+        librarySlice = LibraryFolderSlice()
+        pendingLibraryMutations = LibraryMutationBatch()
+        inFlightLibraryMutations = nil
+        loadedLibraryFiles = []
+        libraryRevision = 0
+        savedLibraryRevision = 0
+        workflow.replaceMarks(nil)
+        posterCache.clearEntries()
+        posters.reset()
+        provisionalPosters.removeAll()
+        pendingPosters.removeAll()
+        resetTextTokenMetadata()
+        exportJobs = []
+        lastCompletedExportOutputs = []
+        status = "Open a folder or drop files to start."
+        page = .media
+        await refreshProjectHubState()
+    }
+
+    // MARK: - Sidecar persistence
+
+    /// Debounced (400 ms) save of `project.json`, `export.json`, and the active kind sidecar.
+    /// Also marks the project as user-mutated, so Unify, Composite, Record, and Batch edits all count
+    /// towards the scratch save prompt.
+    func scheduleProjectSidecarSave() {
+        guard projectSession.activeProject != nil, !isCaptureSession else { return }
+        projectSession.markUserMutation()
+        projectSidecarSaveTask?.cancel()
+        projectSidecarSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self, self.projectSession.activeProject != nil else { return }
+            self.syncManifestFromWorkspace()
+            self.syncProjectExportConfigurationFromWorkspace()
+            do {
+                try self.persistProjectSidecarsNow()
+            } catch {
+                self.projectSession.errorMessage = error.localizedDescription
+            }
+            if self.projectSidecarSaveTask != nil, !Task.isCancelled {
+                self.projectSidecarSaveTask = nil
+            }
+        }
+    }
+
+    /// Writes the manifest, export configuration, and the active kind's sidecar immediately.
+    /// Callers sync the manifest and export configuration from workspace state first.
+    private func persistProjectSidecarsNow() throws {
+        guard let project = projectSession.activeProject else { return }
+        let packageURL = project.packageURL
+        try ProjectPackageStore.saveManifest(project.manifest, in: packageURL)
+        try ProjectPackageStore.saveExportConfiguration(project.exportConfiguration, in: packageURL)
+        switch project.kind {
+        case .reel:
+            if unifyLoaded {
+                try ProjectPackageStore.saveUnifyState(
+                    ProjectUnifyState(commit: unify.commit), in: packageURL)
+            }
+        case .composite:
+            if let recordWorkspace = loadedRecord {
+                try ProjectPackageStore.saveCompositeProject(
+                    recordWorkspace.composite.project, in: packageURL)
+                try ProjectPackageStore.saveRecordState(
+                    recordWorkspace.snapshotProjectRecordState(), in: packageURL)
+            }
+        case .stream:
+            if let recordWorkspace = loadedRecord {
+                try ProjectPackageStore.saveRecordState(
+                    recordWorkspace.snapshotProjectRecordState(), in: packageURL)
+            }
+        case .mediaEdit:
+            try ProjectPackageStore.saveBatchState(currentProjectBatchState(), in: packageURL)
+        }
+    }
+
+    private func currentProjectBatchState() -> ProjectBatchState {
+        guard let project = projectSession.activeProject else { return ProjectBatchState() }
+        var idByPath: [String: UUID] = [:]
+        for ref in project.manifest.mediaItems {
+            idByPath[LibraryPathKey.normalizedFilePath(ref.absolutePath)] = ref.id
+        }
+        let selectedIDs = batchSelection.compactMap {
+            idByPath[LibraryPathKey.normalizedFilePath($0.standardizedFileURL.path)]
+        }
+        return ProjectBatchState(
+            selectedMediaIDs: selectedIDs,
+            applyKind: projectValue(for: batchApplyKind),
+            selectedRecipeID: workflow.selectedBatchRecipeID,
+            selectedWorkflowID: automation.batchWorkflowID,
+            autoFocusDepth: workflow.batchAutoFocusDepth)
+    }
+
+    /// Folds live workspace state (linked folder, media list, view state) back into the manifest,
+    /// preserving stable media IDs by normalised path.
+    private func syncManifestFromWorkspace() {
+        guard var project = projectSession.activeProject else { return }
+        var manifest = project.manifest
+        manifest.modifiedAt = Date()
+        if let folder = currentFolder {
+            manifest.linkedFolder = ProjectPathResolver.makeFolderRef(
+                for: folder,
+                packageURL: project.packageURL,
+                includeSubfolders: includeSubfolders)
+        }
+        let existingByPath = Dictionary(
+            manifest.mediaItems.map { (LibraryPathKey.normalizedFilePath($0.absolutePath), $0) },
+            uniquingKeysWith: { first, _ in first })
+        var seenPaths: Set<String> = []
+        var items: [ProjectMediaRef] = []
+        for url in media {
+            let standardized = url.standardizedFileURL
+            let key = LibraryPathKey.normalizedFilePath(standardized.path)
+            guard seenPaths.insert(key).inserted else { continue }
+            if let existing = existingByPath[key] {
+                items.append(existing)
+            } else {
+                items.append(ProjectPathResolver.makeMediaRef(
+                    for: standardized, packageURL: project.packageURL))
+            }
+        }
+        manifest.mediaItems = items
+        if !examples.isEmpty {
+            manifest.includesExamples = media.contains(where: { examples.contains($0) })
+        }
+        var viewState = manifest.viewState
+        viewState.lastPage = page.automationName
+        viewState.selectedMediaID = selection.flatMap { selected in
+            let key = LibraryPathKey.normalizedFilePath(selected.standardizedFileURL.path)
+            return items.first(where: { LibraryPathKey.normalizedFilePath($0.absolutePath) == key })?.id
+        }
+        viewState.mediaSort = mediaSort.rawValue
+        viewState.mediaGroup = mediaGroup.rawValue
+        viewState.mediaKind = mediaKind.rawValue
+        viewState.mediaSearch = mediaSearch.isEmpty ? nil : mediaSearch
+        viewState.composeSection = composeSection == .composite ? "composite" : "unify"
+        viewState.recordSection = loadedRecord?.section.rawValue
+        manifest.viewState = viewState
+        project.manifest = manifest
+        projectSession.activeProject = project
+    }
+
+    /// Writes a ≤480 px poster of the current file (or first media item with one) as `thumbnail.jpg`.
+    private func saveProjectThumbnail() {
+        guard let project = projectSession.activeProject else { return }
+        let candidates = ([selection].compactMap { $0 } + media)
+        let posterImages = posters.images
+        guard let image = candidates.lazy.compactMap({ posterImages[$0] }).first else { return }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            data, UTType.jpeg.identifier as CFString, 1, nil)
+        else { return }
+        let encoding: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.8]
+        CGImageDestinationAddImage(destination, image, encoding as CFDictionary)
+        guard CGImageDestinationFinalize(destination), !data.isEmpty else { return }
+        try? ProjectPackageStore.saveThumbnail(data as Data, in: project.packageURL)
+    }
+
+    // MARK: - Export configuration sync
+
+    /// Applies a project's `export.json` to the live Export/Batch controls (basic Wave 2 wiring;
+    /// Wave 3 expands the unified Export UI around the same model).
+    func applyProjectExportConfigurationToWorkspace(_ configuration: ProjectExportConfiguration) {
+        let settings = configuration.mediaEdit
+        isApplyingSavedExportPreset = true
+        defer { isApplyingSavedExportPreset = false }
+        exportScope = switch settings.scope {
+        case .current: .current
+        case .selected: .selected
+        case .shown: .filtered
+        case .picked: .picked
+        }
+        batchExportMode = switch settings.mode {
+        case .presets: .files
+        case .carousel: .carousel
+        case .exportSet: .exportSet
+        }
+        if let photo = ExportTarget(rawValue: settings.photoPresetID) {
+            lastPhotoExportTarget = photo
+        }
+        if let video = ExportTarget(rawValue: settings.videoPresetID) {
+            lastVideoExportTarget = video
+        }
+        batchPhotoPresetID = settings.photoPresetID
+        batchVideoPresetID = settings.videoPresetID
+        if settings.activePresetID.hasPrefix(UserExportPreset.idPrefix) {
+            selectedUserExportPresetID = settings.activePresetID
+            if let base = selectedUserExportPreset.flatMap({ ExportTarget(rawValue: $0.basePreset) }) {
+                exportTarget = base
+            }
+        } else if let active = ExportTarget(rawValue: settings.activePresetID) {
+            selectedUserExportPresetID = nil
+            exportTarget = active
+        }
+        selectedExportSetID = settings.selectedExportSetID
+        batchExportSetID = settings.selectedExportSetID
+        exportAspect = ExportAspect(rawValue: settings.aspect) ?? .keep
+        exportFill = ProductionExport.FillMode(rawValue: settings.fillMode) ?? .color
+        exportIncludeMetadata = settings.includeMetadata
+        batchPhotoIncludeMetadata = settings.includeMetadata
+        batchPhotoStripGPS = settings.stripGPS
+        exportLocation = !settings.stripGPS
+        exportDPI = settings.dpi
+        batchPhotoDPI = settings.dpi
+        if let frame = CarouselFrame(rawValue: settings.carouselFrame) {
+            batchCarouselOptions.frame = frame
+        } else if settings.carouselFrame == "Feed 4:5" {
+            batchCarouselOptions.frame = .feed4x5
+        }
+        batchCarouselUseGridOrder = settings.carouselUseGridOrder
+        exportWriteCaptionSidecar = settings.writeCaptionSidecar
+        exportReelCover = settings.exportReelCover
+        switch configuration.destination {
+        case .projectExportsFolder, .besideSource:
+            exportDirectory = nil
+        case .customFolder(let folderRef):
+            if let packageURL = projectSession.activeProject?.packageURL,
+               let resolved = ProjectPathResolver.resolve(folderRef: folderRef, packageURL: packageURL).url {
+                exportDirectory = resolved
+            } else {
+                exportDirectory = URL(fileURLWithPath: folderRef.absolutePath, isDirectory: true)
+            }
+        }
+    }
+
+    /// Folds the live Export/Batch controls back into the active project's `export.json` model.
+    func syncProjectExportConfigurationFromWorkspace() {
+        guard var project = projectSession.activeProject else { return }
+        var configuration = project.exportConfiguration
+        configuration.mediaEdit.scope = switch exportScope {
+        case .current: .current
+        case .selected: .selected
+        case .filtered: .shown
+        case .picked: .picked
+        }
+        configuration.mediaEdit.mode = switch batchExportMode {
+        case .files: .presets
+        case .exportSet: .exportSet
+        case .carousel: .carousel
+        }
+        configuration.mediaEdit.photoPresetID = batchPhotoPresetID
+        configuration.mediaEdit.videoPresetID = batchVideoPresetID
+        configuration.mediaEdit.activePresetID = activeExportPresetID
+        configuration.mediaEdit.selectedExportSetID = selectedExportSetID ?? batchExportSetID
+        configuration.mediaEdit.aspect = exportAspect.rawValue
+        configuration.mediaEdit.fillMode = exportFill.rawValue
+        configuration.mediaEdit.includeMetadata = exportIncludeMetadata
+        configuration.mediaEdit.stripGPS = batchPhotoStripGPS
+        configuration.mediaEdit.dpi = exportDPI ?? batchPhotoDPI
+        configuration.mediaEdit.carouselFrame = batchCarouselOptions.frame.rawValue
+        configuration.mediaEdit.carouselUseGridOrder = batchCarouselUseGridOrder
+        configuration.mediaEdit.writeCaptionSidecar = exportWriteCaptionSidecar
+        configuration.mediaEdit.exportReelCover = exportReelCover
+        if let directory = exportDirectory {
+            configuration.destination = .customFolder(ProjectPathResolver.makeFolderRef(
+                for: directory, packageURL: project.packageURL))
+        } else if case .customFolder = configuration.destination {
+            configuration.destination = .projectExportsFolder
+        }
+        project.exportConfiguration = configuration
+        projectSession.activeProject = project
+    }
+
+    /// Primary Export action for the active project's kind, delegating to the unified project export pipeline.
+    func exportProject() {
+        guard let project = projectSession.activeProject else {
+            status = "Open or create a project before exporting."
+            return
+        }
+        if project.kind == .stream {
+            page = .record
+            record.section = .stream
+            if !record.stream.isOnAir {
+                record.stream.goOnAir()
+            }
+            return
+        }
+        exportCurrentProject()
+    }
+
+    // MARK: - Hub actions
+
+    /// Reopens a recoverable scratch project from the Project Hub.
+    func restoreScratchProject(_ summary: ScratchProjectSummary) async {
+        await openProject(at: summary.packageURL)
+    }
+
+    /// Deletes a recoverable scratch project from the Project Hub.
+    func discardScratchProject(_ summary: ScratchProjectSummary) async {
+        guard !projectSession.isTransitioning else { return }
+        if projectSession.activeProject?.packageURL == summary.packageURL {
+            projectSession.errorMessage = "Close this project before discarding it."
+            return
+        }
+        let store = LibraryStore(
+            file: summary.packageURL.appending(path: ProjectPackageLayout.editsDatabaseFileName))
+        await ScratchProjectManager.discardScratch(at: summary.packageURL, libraryStore: store)
+        await refreshProjectHubState()
+    }
+
+    /// Imports a legacy global-library Composite project as an unsaved scratch project and opens it.
+    func importLegacyCompositeProject(_ composite: CompositeProject) async {
+        guard !projectSession.isTransitioning else { return }
+        do {
+            let opened = try await LegacyLibraryImporter.importLegacyCompositeProject(
+                composite,
+                to: makeScratchPackageURL())
+            await opened.libraryStore.checkpointAndClose()
+            await openProject(at: opened.packageURL)
+            if projectSession.activeProject?.packageURL == opened.packageURL {
+                status = "Imported ‘\(composite.name)’ as an unsaved Talk & Composite project. "
+                    + "Use Save Project to keep it as a .luttyproj package."
+            }
+        } catch {
+            presentProjectError(error)
+        }
+    }
+
+    /// Shows Project Settings for the active project (Wave 3 provides the sheet UI).
+    func presentProjectSettings() {
+        guard projectSession.hasActiveProject else { return }
+        projectSession.showingProjectSettings = true
+    }
+
+    /// `New Project…`: closes the current project (asking about unsaved scratch work) back to the Hub.
+    func presentNewProjectHub() {
+        Task { @MainActor [weak self] in
+            _ = await self?.closeCurrentProject(confirmUnsaved: true)
+        }
+    }
+
+    /// Clears the recent projects list.
+    func clearRecentProjects() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await RecentProjectsStore.shared.clear()
+                await refreshProjectHubState()
+            } catch {
+                projectSession.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func presentProjectError(_ error: Error) {
+        let message = error.localizedDescription
+        projectSession.errorMessage = message
+        status = message
+    }
+}

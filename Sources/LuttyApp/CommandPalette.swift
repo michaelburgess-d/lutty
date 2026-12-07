@@ -62,9 +62,70 @@ enum ShellLayoutCommand: String, CaseIterable, Sendable {
     var suggestedAction: String { "Run" }
 }
 
+/// Project lifecycle commands surfaced in the Command Palette (`⌘K`, Plan 102 §5.2).
+enum ProjectPaletteCommand: String, CaseIterable, Sendable {
+    case newProject
+    case openProject
+    case saveProject
+    case saveProjectAs
+    case projectSettings
+    case consolidateMedia
+    case closeProject
+    case createReelFromSelection
+    case createCompositeFromSelection
+
+    var entryID: String { "project.\(rawValue)" }
+
+    var title: String {
+        switch self {
+        case .newProject: "New Project…"
+        case .openProject: "Open Project…"
+        case .saveProject: "Save Project"
+        case .saveProjectAs: "Save Project As…"
+        case .projectSettings: "Project Settings…"
+        case .consolidateMedia: "Consolidate Media into Project…"
+        case .closeProject: "Close Project"
+        case .createReelFromSelection: "Create Reel Project from Selection…"
+        case .createCompositeFromSelection: "Create Composite Project from Selection…"
+        }
+    }
+
+    var shortcutText: String? {
+        switch self {
+        case .newProject: "⇧⌘N"
+        case .openProject: "⇧⌘O"
+        case .saveProject: "⌘S"
+        case .saveProjectAs: "⇧⌘S"
+        case .projectSettings: "⌥⌘,"
+        case .closeProject: "⌘W"
+        case .consolidateMedia, .createReelFromSelection, .createCompositeFromSelection: nil
+        }
+    }
+
+    var keywords: [String] {
+        switch self {
+        case .newProject: ["project", "hub", "home", "switch project", "create project", "new"]
+        case .openProject: ["project", "luttyproj", "open", "import", "composite json"]
+        case .saveProject: ["project", "save", "luttyproj", "flush"]
+        case .saveProjectAs: ["project", "save as", "duplicate", "luttyproj"]
+        case .projectSettings: ["project", "settings", "rename", "customise tabs", "project type", "change type", "storage"]
+        case .consolidateMedia: ["project", "consolidate", "copy media", "managed", "self-contained", "package"]
+        case .closeProject: ["project", "close", "return to hub", "hub", "home"]
+        case .createReelFromSelection: ["project", "spawn", "reel", "unify", "selection", "new reel"]
+        case .createCompositeFromSelection: ["project", "spawn", "composite", "talk", "selection", "new composite"]
+        }
+    }
+
+    var suggestedAction: String { "Run" }
+}
+
 /// What a palette row does when it runs. Each case calls an entry point the app already uses for the same
 /// command, so undo, Automation recording and enablement need no palette-specific handling.
 enum PaletteCommand: Sendable {
+    /// Runs a Project Hub / project lifecycle command (Plan 102 §5.2).
+    case project(ProjectPaletteCommand)
+    /// Opens a recent saved `.luttyproj` package directly from the palette (Plan 102 §5.2).
+    case recentProject(URL)
     /// `performShortcut`, the handler behind the action's keyboard shortcut.
     case action(ShortcutAction)
     /// Sets the page, as a click on the tab's title or rail icon does.
@@ -430,6 +491,8 @@ extension Workspace {
     /// Commands that open a panel or sheet, or move keyboard focus, close the palette even with ⌘Return.
     private func paletteCommandLeavesPalette(_ command: PaletteCommand) -> Bool {
         switch command {
+        case .project, .recentProject:
+            return true
         case .action(let action):
             return [.openFolder, .importMedia, .importStyles, .grabFrame, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels].contains(action)
@@ -445,11 +508,66 @@ extension Workspace {
 
     private func performPaletteCommand(_ command: PaletteCommand) -> String? {
         switch command {
+        case .project(let projectCommand):
+            switch projectCommand {
+            case .newProject:
+                presentNewProjectHub()
+            case .openProject:
+                openProjectPanel()
+            case .saveProject:
+                Task { @MainActor [weak self] in await self?.saveProject() }
+            case .saveProjectAs:
+                saveProjectAsPanel()
+            case .projectSettings:
+                presentProjectSettings()
+            case .consolidateMedia:
+                consolidateProjectMediaPanel()
+            case .closeProject:
+                Task { @MainActor [weak self] in _ = await self?.closeCurrentProject(confirmUnsaved: true) }
+            case .createReelFromSelection:
+                Task { @MainActor [weak self] in await self?.spawnProjectFromSelection(kind: .reel) }
+            case .createCompositeFromSelection:
+                Task { @MainActor [weak self] in await self?.spawnProjectFromSelection(kind: .composite) }
+            }
+        case .recentProject(let url):
+            Task { @MainActor [weak self] in await self?.openProject(at: url) }
         case .action(let action):
             return performPaletteAction(action)
-        case .tab(let page):
-            self.page = page
-            tutorials.perform(.tab(page))
+        case .tab(let target):
+            if !hasActiveProject, [.settings, .help, .updates].contains(target) {
+                self.page = target
+                showLayoutRegion(.inspector)
+                tutorials.perform(.tab(target))
+                return nil
+            }
+            let policy = activeTabPolicy
+            switch target {
+            case .unify:
+                if policy.isVisible(.composite) && !policy.isVisible(.unify) {
+                    openCompositeTab()
+                } else if policy.isVisible(.unify) && !policy.isVisible(.composite) {
+                    openUnifyTab()
+                } else {
+                    self.page = .unify
+                }
+                tutorials.perform(.tab(.unify))
+            case .record:
+                if policy.isVisible(.recordStream) && !policy.isVisible(.recordCapture) {
+                    record.section = .stream
+                } else if policy.isVisible(.recordCapture) && !policy.isVisible(.recordStream) {
+                    record.section = .capture
+                }
+                self.page = .record
+                tutorials.perform(.tab(.record))
+            case .batch:
+                let destination: Page = (!policy.isVisible(.batch) && policy.isVisible(.workflows))
+                    ? .automation : .batch
+                self.page = destination
+                tutorials.perform(.tab(destination))
+            default:
+                self.page = target
+                tutorials.perform(.tab(target))
+            }
         case .style(let look):
             // Styles change the selected media; show it on a tab whose stage displays that media.
             if page.surface != .stage || showingGenerationJobPreview { page = .looks }
@@ -521,15 +639,20 @@ extension Workspace {
             if tutorials.run != nil {
                 openInspectorSection("help.tutorials")
             } else {
-                page = .help
-                showLayoutRegion(.inspector)
-                beginTutorial(guide)
+                Task { @MainActor [weak self] in
+                    await self?.beginIsolatedTutorial(guide)
+                }
             }
         case .resumeTutorial(let guide, let stepIndex):
             if tutorials.run != nil {
                 openInspectorSection("help.tutorials")
             } else {
-                resumeTutorial(guide, at: stepIndex)
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if await self.prepareTutorialProjectIfNeeded(for: guide) {
+                        self.resumeTutorial(guide, at: stepIndex)
+                    }
+                }
             }
         case .helpTopic(let topicID):
             if previewFullscreen { leavePreviewFullscreen() }
@@ -671,20 +794,147 @@ extension Workspace {
         .from(disabledReason: paletteUnavailableReason(command))
     }
 
+    /// Returns a concise palette availability reason when `target` is disallowed by the active project's
+    /// `ProjectTabPolicy`, or when on the Project Hub with no active project (Plan 102 §5.2).
+    func projectNavigationUnavailableReason(for target: Page) -> String? {
+        if target == .settings || target == .help || target == .updates { return nil }
+        guard let project = activeProject else { return "Open or start a project first" }
+        if project.tabPolicy.isPageAllowed(target.automationName) { return nil }
+        if let tab = Self.primaryProjectTab(for: target),
+           ProjectTabPolicy.toggleableOptionalTabs(for: project.kind).contains(tab) {
+            return "Hidden in Project Settings — enable \(tab.displayTitle) in Project Settings"
+        }
+        let kinds = ProjectKind.allCases.filter { ProjectTabPolicy(kind: $0).isPageAllowed(target.automationName) }
+        return Self.availableInProjectsMessage(kinds)
+    }
+
+    /// Returns a concise palette availability reason when a specific `ProjectTab` (e.g. `.recordStream`,
+    /// `.composite`, `.cull`) is not visible in the active project.
+    func projectNavigationUnavailableReason(forTab tab: ProjectTab) -> String? {
+        if tab == .settings || tab == .help || tab == .updates { return nil }
+        guard let project = activeProject else { return "Open or start a project first" }
+        if project.tabPolicy.isVisible(tab) { return nil }
+        if ProjectTabPolicy.toggleableOptionalTabs(for: project.kind).contains(tab) {
+            return "Hidden in Project Settings — enable \(tab.displayTitle) in Project Settings"
+        }
+        let kinds = ProjectKind.allCases.filter { ProjectTabPolicy.defaultTabs(for: $0).contains(tab) }
+        return Self.availableInProjectsMessage(kinds)
+    }
+
+    /// Project-level availability check for shortcut actions shown in the Command Palette.
+    func projectShortcutPaletteUnavailableReason(for action: ShortcutAction) -> String? {
+        switch action {
+        case .settingsTab, .helpTab, .updatesTab, .openModels, .openFolder, .importMedia:
+            return nil
+        case .recordCaptureTab:
+            return projectNavigationUnavailableReason(forTab: .recordCapture)
+        case .recordStreamTab:
+            return projectNavigationUnavailableReason(forTab: .recordStream)
+        case .recordCompositeTab, .addSelectionToComposite, .returnToComposite, .switchTrayToTakes,
+             .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
+             .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
+             .compositeNextFocus, .compositeCutScene:
+            return projectNavigationUnavailableReason(forTab: .composite)
+        case .startRecording:
+            return projectNavigationUnavailableReason(forTab: .recordCapture)
+        case .openInPicture:
+            return projectNavigationUnavailableReason(forTab: .picture)
+        case .toggleCullMode, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
+             .previousInGroup, .nextInGroup:
+            return projectNavigationUnavailableReason(forTab: .cull)
+        case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration:
+            return projectNavigationUnavailableReason(forTab: .generation)
+        case .quickExport:
+            return projectNavigationUnavailableReason(forTab: .export)
+        case .exportBatch:
+            return projectNavigationUnavailableReason(forTab: .batch)
+        case .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
+             .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab, .recordTab:
+            guard let targetPage = ShortcutContext.shortcutPages[action],
+                  let destination = Page.allCases.first(where: { $0.automationName == targetPage }) else {
+                return nil
+            }
+            return projectNavigationUnavailableReason(for: destination)
+        default:
+            return nil
+        }
+    }
+
+    private static func primaryProjectTab(for page: Page) -> ProjectTab? {
+        switch page {
+        case .media: .media
+        case .looks: .styles
+        case .picture: .picture
+        case .audio: .audio
+        case .text: .text
+        case .export: .export
+        case .record: .recordCapture
+        case .unify: .unify
+        case .batch: .batch
+        case .generation: .generation
+        case .automation: .workflows
+        case .settings: .settings
+        case .help: .help
+        case .updates: .updates
+        }
+    }
+
+    private static func availableInProjectsMessage(_ kinds: [ProjectKind]) -> String {
+        switch kinds.count {
+        case 0:
+            return "Not available in this project"
+        case 1:
+            return "Available in \(kinds[0].displayName) projects"
+        case 2:
+            return "Available in \(kinds[0].displayName) and \(kinds[1].displayName) projects"
+        default:
+            let head = kinds.dropLast().map(\.displayName).joined(separator: ", ")
+            return "Available in \(head), and \(kinds[kinds.count - 1].displayName) projects"
+        }
+    }
+
     private func paletteUnavailableReason(_ command: PaletteCommand) -> String? {
         switch command {
+        case .project(let projectCommand):
+            if projectSession.isTransitioning {
+                return "Wait for the current project transition to finish"
+            }
+            switch projectCommand {
+            case .newProject, .openProject:
+                return nil
+            case .saveProject, .saveProjectAs, .projectSettings:
+                return hasActiveProject ? nil : "Open or start a project first"
+            case .consolidateMedia:
+                return consolidateProjectMediaDisabledReason
+            case .closeProject:
+                return hasActiveProject ? nil : "No project open"
+            case .createReelFromSelection, .createCompositeFromSelection:
+                guard let project = activeProject else { return "Open or start a project first" }
+                guard project.kind == .mediaEdit else { return "Available in Photo & Video projects" }
+                return (!batchSelection.isEmpty || selection != nil) ? nil : "Select photos or videos first"
+            }
+        case .recentProject(let url):
+            if projectSession.isTransitioning {
+                return "Wait for the current project transition to finish"
+            }
+            if activeProject?.packageURL == url.standardizedFileURL { return "Open now" }
+            return FileManager.default.fileExists(atPath: url.path) ? nil : "The project cannot be found"
         case .action(let action):
             return paletteUnavailableReason(action)
         case .tab(let target):
+            if let reason = projectNavigationUnavailableReason(for: target) { return reason }
             return page == target ? "Open now" : nil
         case .style(let look):
+            if let reason = projectNavigationUnavailableReason(for: .looks) { return reason }
             if selection == nil { return "Needs a selected file" }
             return styleToken(look) == nil ? "The style file is unavailable" : nil
         case .recipe(let id):
+            if let reason = projectNavigationUnavailableReason(for: .looks) { return reason }
             guard let recipe = workflow.recipes.first(where: { $0.id == id }) else { return "The recipe was removed" }
             if recipe.groups.isEmpty { return "The recipe has no edits to apply" }
             return selection == nil ? "Needs a selected file" : nil
         case .exportPreset(let target):
+            if let reason = projectNavigationUnavailableReason(for: .export) { return reason }
             if let reason = exportUnavailableReason(preset: target, scope: .current, ignoreSelectedUserPreset: true) { return reason }
             if tutorials.run?.pendingExport != nil { return "Wait for the tutorial export to finish" }
             guard let selection else { return "Needs a selected file" }
@@ -692,6 +942,7 @@ extension Workspace {
                   !extensions.isEmpty else { return "This preset needs a different media type" }
             return nil
         case .userExportPreset(let saved):
+            if let reason = projectNavigationUnavailableReason(for: .export) { return reason }
             if tutorials.run?.pendingExport != nil { return "Wait for the tutorial export to finish" }
             guard let selection else { return "Needs a selected file" }
             guard saved.mediaKind == (GradeEngine.isVideo(selection) ? .video : .photo) else {
@@ -701,18 +952,41 @@ extension Workspace {
                   !extensions.isEmpty else { return "This preset needs a different media type" }
             return nil
         case .textPreset:
+            if let reason = projectNavigationUnavailableReason(for: .text) { return reason }
             return selection == nil ? "Needs a selected file" : nil
         case .unifyStyle:
-            return nil
+            return projectNavigationUnavailableReason(forTab: .unify)
         case .media(let url):
+            if !hasActiveProject { return "Open or start a project first" }
             if selection == url { return "Selected now" }
             return media.contains(url) || examples.contains(url) ? nil : "No longer in this folder"
         case .recentFolder(let url):
-            if currentFolder?.standardizedFileURL == url.standardizedFileURL { return "Open now" }
+            if hasActiveProject, currentFolder?.standardizedFileURL == url.standardizedFileURL { return "Open now" }
             return FileManager.default.fileExists(atPath: url.path) ? nil : "The folder cannot be found"
         case .control(let destination):
+            if destination == .compositeRegions,
+               let reason = projectNavigationUnavailableReason(forTab: .composite) {
+                return reason
+            }
+            if destination == .recordStream,
+               let reason = projectNavigationUnavailableReason(forTab: .recordStream) {
+                return reason
+            }
+            if let targetPage = destination.page,
+               let reason = projectNavigationUnavailableReason(for: targetPage) {
+                return reason
+            }
             return paletteControlUnavailableReason(destination)
         case .inspectorSection(let sectionID):
+            if sectionID.hasPrefix("styles."), let reason = projectNavigationUnavailableReason(for: .looks) {
+                return reason
+            }
+            if sectionID.hasPrefix("audio."), let reason = projectNavigationUnavailableReason(for: .audio) {
+                return reason
+            }
+            if sectionID.hasPrefix("export."), let reason = projectNavigationUnavailableReason(for: .export) {
+                return reason
+            }
             if sectionID == "audio.cleanup" {
                 return paletteControlUnavailableReason(.audioDenoise)
             }
@@ -780,8 +1054,10 @@ extension Workspace {
                 return externalViewer.activeDisplayID == nil ? "Active now" : nil
             }
         case .recordSteps:
+            if let reason = projectNavigationUnavailableReason(forTab: .workflows) { return reason }
             return workflowRecordingUnavailableReason
         case .selectPicks:
+            if let reason = projectNavigationUnavailableReason(forTab: .cull) { return reason }
             return fileScopeCounts.picked == 0 ? "Mark files as Pick in Media › Cull first" : nil
         }
     }
@@ -885,6 +1161,42 @@ extension Workspace {
     private func paletteEntries() -> [(PaletteEntry, PaletteCommand)] {
         var entries: [(PaletteEntry, PaletteCommand)] = []
         let profile = LuttySettings.shared.shortcuts
+        let policy = activeTabPolicy
+
+        // Project lifecycle command group (Plan 102 §5.2).
+        for projectCmd in ProjectPaletteCommand.allCases {
+            let entry = PaletteEntry(
+                id: projectCmd.entryID,
+                kind: .action,
+                title: projectCmd.title,
+                keywords: projectCmd.keywords,
+                shortcutText: projectCmd.shortcutText,
+                suggestedAction: projectCmd.suggestedAction,
+                disabledReason: paletteUnavailableReason(.project(projectCmd)),
+                subtitle: "Project"
+            )
+            entries.append((entry, .project(projectCmd)))
+        }
+        for recent in projectSession.recentProjects where recent.isAvailable {
+            guard let packageURL = recent.resolvedURL else { continue }
+            let parentFolder = packageURL.deletingLastPathComponent().lastPathComponent
+            let subtitle = parentFolder.isEmpty
+                ? recent.entry.kind.displayName
+                : "\(recent.entry.kind.displayName) · \(parentFolder)"
+            let entry = PaletteEntry(
+                id: "project.recent:\(recent.entry.id.uuidString)",
+                kind: .action,
+                title: "Open Recent: \(recent.entry.name)",
+                keywords: [
+                    "open recent", "recent project", "project", recent.entry.name,
+                    recent.entry.kind.displayName, parentFolder, packageURL.path,
+                ],
+                suggestedAction: "Open Project",
+                disabledReason: paletteUnavailableReason(.recentProject(packageURL)),
+                subtitle: subtitle
+            )
+            entries.append((entry, .recentProject(packageURL)))
+        }
 
         for entry in PaletteCatalog.shortcutEntries(
             profile: profile,
@@ -968,10 +1280,11 @@ extension Workspace {
         let tabPages = Page.allCases
         let tabEntries = PaletteCatalog.tabEntries(tabPages.map { target in
             let keys = target.shortcut.map { profile.bindings(for: $0).map(\.display) } ?? []
+            let displayTitle = target == .unify ? target.railLabel(for: policy) : target.rawValue
             return PaletteCatalog.TabDescriptor(
                 pageName: target.automationName,
-                title: target.rawValue,
-                keywords: [target.sectionTitle, "tab", "page"] + target.paletteKeywords,
+                title: displayTitle,
+                keywords: [target.rawValue, target.railLabel, target.sectionTitle, "tab", "page"] + target.paletteKeywords,
                 shortcutText: keys.isEmpty ? nil : keys.joined(separator: ", "),
                 disabledReason: paletteUnavailableReason(.tab(target))
             )

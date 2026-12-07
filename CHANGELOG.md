@@ -2,10 +2,17 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
-## v1.1.5 — 2026-12-07
+## v1.2.1 — 2026-12-07
 
 - **Reliable Frame-0 Auto-Tracking & Live Preview Progress** — Fixed auto-tracking bailing out if playback/scrubbing moved before initial mask resolution finished, added anchor-relative luminance appearance gating so tracking follows objects that leap between stalks (like the bee on frame 0 of Lavender-Rec709), prevented background refreshes from overwriting tracked video masks, auto-started tracking when applying a style to an untracked object, and added a live tracking progress pill directly on the video preview.
 - **Streamlined Object Tracking UI** — Simplified Styles › Object Tracking to a clean 4-row workspace (adaptive status/progress bar, Style picker with 4 quick chips, Strength, and Object vs Background toggle), tucked advanced edge/selection tools under More, and hid duplicate Layer, Mask, and target header bars while editing a tracked object.
+
+## v1.2.0 — 2026-12-07
+
+- **Per-Project Workspace & `.luttyproj` Packages** — Organise every shoot, reel, composite programme, or live stream inside its own portable `.luttyproj` project package with Continuous Auto-Save, `⌘S` checkpoints, Finder/Dock opening, safe rename, media consolidation, and untitled Scratch sessions that only prompt when modified. <!-- whats-new try:page:media -->
+- **Opening Project Hub & Adaptive Navigation** — Start from a calm opening Project Hub with four project types (Photo & Video, Reel, Talk & Composite, and Live Stream), Load Examples, and Recent Projects, showing only the tabs relevant to your project alongside optional helper toggles in Project Settings (`⌥⌘,`) and an opt-in reopen-last-project setting. <!-- whats-new try:setting:interface.reopenLastProject -->
+- **Unified Project-Aware Export & Coherent History** — Configure and export your active project's deliverable (edited photos/clips, carousels, export sets, one finished Reel, or one Composite video) from a single pinned Export tab and unified Export Queue with read-only deliverable previews, matching timelines, and coherent domain-prefixed Undo/Redo and History across every tab. <!-- whats-new try:page:export -->
+- **Full CLI `--project` & Automation Parity** — Create, inspect, rename, re-type, consolidate, spawn, validate, and export `.luttyproj` packages directly from `lutty-cli --project PATH.luttyproj` (`project init|info|rename|kind set|tabs|media|consolidate|save-as|spawn|export|import-legacy|validate`) with project-scoped Workflows and strict 296-command parity.
 
 ## v1.1.4 — 2026-12-07
 

@@ -216,8 +216,9 @@ struct BatchCarouselExportControls: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            let destinationLabel = workspace.mediaEditExportPlan().destinationLabel
             VStack(alignment: .leading, spacing: 3) {
-                Text("Destination: export-carousel/ beside source (fixed for Carousel)")
+                Text("Destination: \(destinationLabel)")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)

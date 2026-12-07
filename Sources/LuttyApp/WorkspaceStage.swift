@@ -45,16 +45,18 @@ struct WorkspaceStage: View {
                 Viewer(workspace: workspace)
                     .devLabel("Viewer", row: 1)
             } else {
-                GeometryReader { geometry in
-                    if settings.showArt, let artwork = Self.backdrop {
-                        Image(nsImage: artwork)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: geometry.size.width, height: geometry.size.height)
-                            .clipped()
-                            .accessibilityHidden(true)
+                LuttyTheme.canvas
+                    .overlay {
+                        if settings.showArt, let artwork = Self.backdrop {
+                            Image(nsImage: artwork)
+                                .resizable()
+                                .scaledToFill()
+                                .accessibilityHidden(true)
+                        }
                     }
-                }
+                    .clipped()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 emptyStage
             }
             if !hideSingleOverlays, generationJob == nil, workspace.matchReferenceSession != nil { ViewerReferenceOverlay(workspace: workspace) }
@@ -107,28 +109,64 @@ struct WorkspaceStage: View {
             if !hideSingleOverlays, generationJob == nil, (workspace.page == .picture || workspace.page == .looks), workspace.selection != nil {
                 DepthFocusOverlay(workspace: workspace)
             }
+            if !hideSingleOverlays, generationJob == nil,
+               workspace.page == .export,
+               workspace.activeProject?.kind == .mediaEdit,
+               workspace.selection != nil,
+               !workspace.cropEditing,
+               !workspace.previewFullscreen,
+               workspace.compareMode == nil,
+               workspace.canvasModeBarModel == nil,
+               !(workspace.exportPreviewSource == workspace.selection && workspace.exportPreviewStageLabel != nil) {
+                VStack(spacing: 0) {
+                    CanvasModeBar(model: .passive(
+                        "Export preview · \(workspace.activeExportPresetTitle)",
+                        systemImage: Page.export.icon
+                    ))
+                    .padding(.top, 12)
+                    Spacer(minLength: 0)
+                }
+                .allowsHitTesting(false)
+            }
         }
         // The Info overlay, at the anchor the person chose. It hides while cropping, so it never covers the crop's
         // corner handles. The preview's controls are below the canvas, not over it.
         .previewOverlays(workspace)
     }
 
-    /// The canvas before anything is selected, the same on every stage tab and Batch: what to do, and labelled
-    /// buttons that do it. With nothing open it offers the same Open Folder and Add Media Files as the Media
-    /// inspector and the File menu, plus Go to Media away from Media, matching Unify's empty library. With media
-    /// open but none selected it points at the selector in the tray instead.
+    /// The canvas before anything is selected inside an active project, the same on every stage tab and Batch:
+    /// what to do, and labelled buttons that do it. With no media in the project it offers Open Folder, Add Media
+    /// Files, Load Examples and Switch Project… (plus Show Media Selector / Go to Media). With media open but none
+    /// selected it points at the selector in the tray instead.
     private var emptyStage: some View {
         let nothingOpen = workspace.media.isEmpty
         let batch = workspace.page == .batch
-        let message = switch (nothingOpen, batch) {
-        case (true, false): "Open a folder or add photos and videos. You can also drop files, folders or style files here."
-        case (true, true): "Open a folder or add photos and videos, then select the files to apply edits to and export."
-        case (false, false): "Choose a photo or video in the media selector below."
-        case (false, true): "Click a file in the media selector below to preview it. Command-click or its check adds it "
-            + "to the selection that Batch applies edits to and exports."
+        let project = workspace.activeProject
+        let isStreamProject = project?.kind == .stream
+        let message: String = switch (nothingOpen, batch) {
+        case (true, false):
+            if let project, isStreamProject {
+                "Add backgrounds, slides, or overlays for ‘\(project.displayName)’, or open Stream to go On Air."
+            } else if let project {
+                "Open a folder or add photos and videos to ‘\(project.displayName)’. You can also drop files, folders or style files here."
+            } else {
+                "Open a folder or add photos and videos. You can also drop files, folders or style files here."
+            }
+        case (true, true):
+            if let project {
+                "Open a folder or add photos and videos to ‘\(project.displayName)’, then select the files to apply edits to and export."
+            } else {
+                "Open a folder or add photos and videos, then select the files to apply edits to and export."
+            }
+        case (false, false):
+            "Choose a photo or video in the media selector below."
+        case (false, true):
+            "Click a file in the media selector below to preview it. Command-click or its check adds it "
+                + "to the selection that Batch applies edits to and exports."
         }
+        let emptySymbol = batch ? Page.batch.icon : (project?.kind.symbolName ?? "photo.on.rectangle.angled")
         return VStack(spacing: LuttyTheme.controlSpacing) {
-            Image(systemName: batch ? Page.batch.icon : "photo.on.rectangle.angled").font(LuttyTheme.emptyStateGlyphFont)
+            Image(systemName: emptySymbol).font(LuttyTheme.emptyStateGlyphFont)
                 .accessibilityHidden(true)
             Text(message)
                 .foregroundStyle(.secondary)
@@ -137,15 +175,28 @@ struct WorkspaceStage: View {
                 .frame(maxWidth: 420)
             LuttyFlowLayout(spacing: LuttyTheme.rowSpacing, rowSpacing: LuttyTheme.rowSpacing, alignment: .center) {
                 if nothingOpen {
+                    if isStreamProject {
+                        LuttyIconButton(
+                            title: "Open Stream",
+                            systemImage: ProjectKind.stream.symbolName,
+                            detail: "Switch to the Stream tab to configure your layout and go On Air.",
+                            prominent: true,
+                            showsTitle: true
+                        ) {
+                            workspace.record.section = .stream
+                            workspace.page = .record
+                        }
+                        .accessibilityIdentifier("lutty.stage.empty.openStream")
+                    }
                     LuttyIconButton(
-                        title: "Open Folder",
+                        title: "Open Folder…",
                         systemImage: "folder",
                         detail: "Open a folder of photos or videos from disk.",
                         shortcut: .openFolder,
                         showsTitle: true,
                         action: workspace.openFolder
                     )
-                    if workspace.hasBundledExamples && workspace.examples.isEmpty {
+                    if !isStreamProject && workspace.hasBundledExamples && workspace.examples.isEmpty {
                         LuttyIconButton(
                             title: "Load Examples",
                             systemImage: "sparkles.rectangle.stack",
@@ -156,7 +207,7 @@ struct WorkspaceStage: View {
                         }
                     }
                     LuttyIconButton(
-                        title: "Add Media Files",
+                        title: "Add Media Files…",
                         systemImage: "plus",
                         detail: "Choose photos or videos from disk.",
                         shortcut: .importMedia,
@@ -186,6 +237,17 @@ struct WorkspaceStage: View {
                     ) {
                         workspace.page = .media
                     }
+                }
+                if nothingOpen && project != nil {
+                    LuttyIconButton(
+                        title: "Switch Project…",
+                        systemImage: "square.grid.2x2",
+                        detail: "Return to the Project Hub to start or open another project.",
+                        showsTitle: true
+                    ) {
+                        workspace.presentNewProjectHub()
+                    }
+                    .accessibilityIdentifier("lutty.stage.empty.switchProject")
                 }
             }
         }

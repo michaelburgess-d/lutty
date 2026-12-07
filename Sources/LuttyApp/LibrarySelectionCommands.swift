@@ -24,18 +24,32 @@ extension Workspace {
         selectionAnchor = nil
     }
 
-    /// Appends the selection to the Unify reel in library order and opens Unify. Files already in the reel keep
-    /// their place.
+    /// Project-aware button title for handing off the current selection to a Reel.
+    var reelSelectionHandoffTitle: String {
+        activeTabPolicy.isVisible(.unify) ? "Add to Reel" : "New Reel Project from Selection…"
+    }
+
+    /// Project-aware button title for handing off the current selection to Talk & Composite.
+    var compositeSelectionHandoffTitle: String {
+        activeTabPolicy.isVisible(.composite) ? "Add to Composite" : "New Talk & Composite Project from Selection…"
+    }
+
+    /// Appends the selection to the Reel in library order and opens Reel, or spawns a new Reel project
+    /// from the selection when the active project does not include a Reel tab.
     func makeReelFromSelection() {
         let ordered = LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
         guard !ordered.isEmpty else {
             status = "Select files to make a reel."
             return
         }
+        guard activeTabPolicy.isVisible(.unify) else {
+            Task { await spawnProjectFromSelection(kind: .reel) }
+            return
+        }
         let before = unify.selection.count
         unify.add(ordered)
         let added = unify.selection.count - before
-        page = .unify
+        openUnifyTab()
         let skipped = ordered.count - added
         let files = "\(added) selected file\(added == 1 ? "" : "s")"
         status = if added == 0 {

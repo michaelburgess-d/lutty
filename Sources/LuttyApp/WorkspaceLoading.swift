@@ -29,9 +29,11 @@ extension Workspace {
             || fm.fileExists(atPath: samples.appending(path: "Extra").path)
     }
 
-    /// Initial app launch bootstrap: restores library state and bundled looks without auto-populating
-    /// bundled sample media on normal interactive launch (`IDEAS #3`). Explicit capture, CLI, tutorial,
-    /// `--examples`, and `--samples` launch paths still load examples automatically.
+    /// Initial app launch bootstrap: restores library state and bundled looks, then routes to a project
+    /// (`routeStartupProject` in `WorkspaceProject.swift`: `--project`, `--capture-hub`, an automatic
+    /// scratch project for capture/CLI/tutorial launches, the opt-in reopen-last-project, or the clean
+    /// Project Hub) without auto-populating bundled sample media on normal interactive launch (`IDEAS #3`).
+    /// Explicit capture, CLI, tutorial, `--examples`, and `--samples` launch paths still load examples.
     func loadStartup() async {
         let arguments = CommandLine.arguments
         let autoLoadExamples = arguments.contains("--capture-receipt")
@@ -175,6 +177,7 @@ extension Workspace {
            let section = RecordSection(rawValue: sectionName.lowercased()) {
             record.section = section
         }
+        await routeStartupProject(loadBundledExampleMedia: loadBundledExampleMedia)
         if let samples, FileManager.default.fileExists(atPath: samples.path) {
             let looksDirectory = samples.appending(path: "Looks")
             let hasLooks = FileManager.default.fileExists(atPath: looksDirectory.path)
@@ -218,50 +221,18 @@ extension Workspace {
             if value("--capture-file") != nil { generation.clearJobPreview() }
         }
         let explicitURLs = Self.explicitLaunchURLs(from: arguments)
-        let isTutorialLaunch = value("--capture-tutorial") != nil || value("--tutorial") != nil
-        let isCleanInteractiveLaunch = captureReceipt == nil
-            && value("--capture-page") == nil
-            && !isTutorialLaunch
-            && explicitURLs.isEmpty
-
+        // HCI-A2: `routeStartupProject` already routed any active project's starting page
+        // (`configureWorkspaceForKind` / `applyProjectViewState`) and linked folder, so legacy
+        // `general.startPage` and `general.reopenLastFolder` overrides are skipped here.
         if !explicitURLs.isEmpty {
             _ = dropFiles(explicitURLs)
-        } else if isCleanInteractiveLaunch {
-            let configuredStartPage = SettingsStore.shared.string(for: "general.startPage") ?? "media"
-            let startupResolution = Self.resolveStartupPage(
-                configured: configuredStartPage,
-                lastSavedPage: libraryGlobal.page
-            )
-            if startupResolution.page != page {
-                page = startupResolution.page
-            }
-            let reopenLastFolder = SettingsStore.shared.value(for: "general.reopenLastFolder")?.boolValue ?? true
-            if reopenLastFolder, !loadBundledExampleMedia, media.isEmpty, currentFolder == nil,
-               let lastFolder = recentFolders.first,
-               !VolumeSpace.isUnmountedVolumePath(lastFolder) {
-                var isDirectory: ObjCBool = false
-                if FileManager.default.fileExists(atPath: lastFolder.path, isDirectory: &isDirectory),
-                   isDirectory.boolValue {
-                    let hint = startupResolution.hint
-                    openFolder(lastFolder) { [weak self] in
-                        if let hint {
-                            self?.lastCommandNotice = hint
-                            self?.status = hint
-                        }
-                    }
-                }
-            } else if !reopenLastFolder, !loadBundledExampleMedia, media.isEmpty, startupResolution.hint == nil {
-                status = "Open a folder or drop files to start."
-            }
-            if let hint = startupResolution.hint {
-                lastCommandNotice = hint
-                status = hint
-            }
         }
 
         if let name = value("--capture-tutorial") ?? value("--tutorial"), let guide = TutorialGuide(rawValue: name) {
-            page = .help
-            beginTutorial(guide)
+            await beginIsolatedTutorial(guide)
+            if tutorials.run != nil {
+                page = .help
+            }
         }
     }
 
@@ -320,7 +291,7 @@ extension Workspace {
             "--samples", "--capture-receipt", "--capture-content", "--capture-time", "--capture-page",
             "--capture-section", "--capture-file", "--capture-look", "--capture-text-preset",
             "--capture-generation-mode", "--capture-tutorial", "--tutorial", "--capture-side",
-            "--profile", "--profile-out",
+            "--profile", "--profile-out", "--project", "--project-kind",
         ]
         var urls: [URL] = []
         var index = 1
@@ -390,10 +361,22 @@ extension Workspace {
     }
 
     func openFolder() {
+        if !hasActiveProject {
+            openFolderAsProject(kind: projectSession.selectedHubKind)
+            return
+        }
         if let url = FileDialogService.chooseFolder() { openFolder(url) }
     }
 
     func openFolder(_ url: URL, completion: (() -> Void)? = nil) {
+        if !hasActiveProject {
+            let kind = projectSession.selectedHubKind
+            Task { @MainActor [weak self] in
+                await self?.openFolderAsProject(url, kind: kind)
+                completion?()
+            }
+            return
+        }
         if cropDraftNeedsConfirmation {
             leaveCropOrConfirm { [weak self] in
                 self?.openFolder(url, completion: completion)
@@ -524,6 +507,26 @@ extension Workspace {
 
     func dropFiles(_ urls: [URL]) -> Bool {
         guard !urls.isEmpty else { return false }
+        if let projectURL = urls.first(where: {
+            $0.pathExtension.caseInsensitiveCompare("luttyproj") == .orderedSame
+        }) {
+            let standardized = projectURL.standardizedFileURL
+            Task { @MainActor [weak self] in
+                await self?.openProject(at: standardized)
+            }
+            return true
+        }
+        if !hasActiveProject {
+            let kind = projectSession.selectedHubKind
+            let droppedFolder = urls.first {
+                (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            }
+            let droppedFiles = urls.filter { $0 != droppedFolder }
+            Task { @MainActor [weak self] in
+                await self?.createProject(kind: kind, folder: droppedFolder, mediaURLs: droppedFiles)
+            }
+            return true
+        }
         let dropSelection = selection
         let folder = urls.first { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
         let importDroppedFiles = { [self] in
@@ -706,6 +709,13 @@ extension Workspace {
         }
         let files = urls.filter(MediaFiles.isMedia)
         guard !files.isEmpty else { return }
+        if !hasActiveProject {
+            let kind = projectSession.selectedHubKind
+            Task { @MainActor [weak self] in
+                await self?.createProject(kind: kind, mediaURLs: files)
+            }
+            return
+        }
         page = .media
         let firstFile = files[0].standardizedFileURL
         add(files, completion: { [weak self] in

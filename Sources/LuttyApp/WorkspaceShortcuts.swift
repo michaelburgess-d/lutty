@@ -104,7 +104,9 @@ extension Workspace {
            event.window?.isSheet != true, event.window?.attachedSheet == nil {
             if previewFullscreen { leavePreviewFullscreen(); return true }
             if tutorials.expected != nil, NSApp.modalWindow == nil {
-                cancelTutorial()
+                Task { @MainActor [weak self] in
+                    await self?.cancelIsolatedTutorial()
+                }
                 return true
             }
         }
@@ -313,6 +315,41 @@ extension Workspace {
                 return true
             }
         }
+        // Project Hub (HCI-A13): unmodified 1–4 and ← / → select or cycle the project type immediately on launch,
+        // without requiring manual focus inside ProjectHubView.
+        if event.type == .keyDown, !hasActiveProject,
+           !(page == .settings || page == .help || page == .updates),
+           !projectSession.isTransitioning,
+           !LuttySettings.shared.isRecordingShortcut,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
+           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
+            let textual = window.firstResponder as? NSTextView
+            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
+                || textual?.hasMarkedText() == true
+            if !editingText {
+                let kinds = ProjectKind.allCases
+                if event.keyCode == 123,
+                   let current = kinds.firstIndex(of: projectSession.selectedHubKind) {
+                    projectSession.selectedHubKind = kinds[(current - 1 + kinds.count) % kinds.count]
+                    return true
+                }
+                if event.keyCode == 124,
+                   let current = kinds.firstIndex(of: projectSession.selectedHubKind) {
+                    projectSession.selectedHubKind = kinds[(current + 1) % kinds.count]
+                    return true
+                }
+                if !event.isARepeat, let chars = event.charactersIgnoringModifiers {
+                    switch chars {
+                    case "1": projectSession.selectedHubKind = .mediaEdit; return true
+                    case "2": projectSession.selectedHubKind = .reel; return true
+                    case "3": projectSession.selectedHubKind = .composite; return true
+                    case "4": projectSession.selectedHubKind = .stream; return true
+                    default: break
+                    }
+                }
+            }
+        }
         if let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) {
             if match.phase == .suppressedRepeat { return true }
             if match.phase == .released {
@@ -482,23 +519,118 @@ extension Workspace {
         performShortcut(action)
     }
 
+    /// Returns a calm status explanation when a tab or subtab shortcut cannot switch in the current project
+    /// state (Project Hub with no open project, or hidden by the active project's `ProjectTabPolicy`).
+    func tabShortcutBlockedReason(for action: ShortcutAction) -> String? {
+        switch action {
+        case .settingsTab, .helpTab, .updatesTab:
+            return nil
+        case .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
+             .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab,
+             .recordTab, .recordCaptureTab, .recordCompositeTab, .recordStreamTab, .openInPicture:
+            break
+        default:
+            return nil
+        }
+        guard let project = activeProject else {
+            return "Open or start a project first."
+        }
+        let policy = project.tabPolicy
+        let kind = project.kind
+        func blockedMessage(_ targetLabel: String) -> String {
+            "\(targetLabel) is not part of a \(kind.displayName) project — customise tabs in Project Settings or start another project."
+        }
+        switch action {
+        case .recordCaptureTab:
+            return policy.isVisible(.recordCapture) ? nil : blockedMessage("Capture")
+        case .recordStreamTab:
+            return policy.isVisible(.recordStream) ? nil : blockedMessage("Stream")
+        case .recordCompositeTab:
+            return policy.isVisible(.composite) ? nil : blockedMessage("Composite")
+        case .openInPicture:
+            return policy.isVisible(.picture) ? nil : blockedMessage("Picture")
+        default:
+            guard let targetPage = ShortcutContext.shortcutPages[action],
+                  let destination = Page.allCases.first(where: { $0.automationName == targetPage }) else {
+                return nil
+            }
+            if policy.isPageAllowed(destination.automationName) {
+                return nil
+            }
+            let targetLabel = destination == .unify ? "Compose" : destination.rawValue
+            return blockedMessage(targetLabel)
+        }
+    }
+
     private func performShortcut(_ action: ShortcutAction) {
         switch action {
         case .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
              .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab,
              .settingsTab, .helpTab, .updatesTab, .recordTab:
+            if let blocked = tabShortcutBlockedReason(for: action) {
+                status = blocked
+                return
+            }
             if let targetPage = ShortcutContext.shortcutPages[action],
                let destination = Page.allCases.first(where: { $0.automationName == targetPage }) {
-                page = destination
+                if !hasActiveProject, [.settings, .help, .updates].contains(destination) {
+                    page = destination
+                    showLayoutRegion(.inspector)
+                    return
+                }
+                let policy = activeTabPolicy
+                switch destination {
+                case .unify:
+                    if policy.isVisible(.composite) && !policy.isVisible(.unify) {
+                        openCompositeTab()
+                    } else if policy.isVisible(.unify) && !policy.isVisible(.composite) {
+                        openUnifyTab()
+                    } else {
+                        page = .unify
+                    }
+                case .record:
+                    if policy.isVisible(.recordStream) && !policy.isVisible(.recordCapture) {
+                        record.section = .stream
+                    } else if policy.isVisible(.recordCapture) && !policy.isVisible(.recordStream) {
+                        record.section = .capture
+                    }
+                    page = .record
+                case .batch:
+                    page = (!policy.isVisible(.batch) && policy.isVisible(.workflows)) ? .automation : .batch
+                default:
+                    page = destination
+                }
             }
         case .openFolder: openFolder()
         case .importMedia: importMedia()
         case .importStyles: importLooks()
-        case .openInPicture: page = .picture
+        case .openInPicture:
+            if let blocked = tabShortcutBlockedReason(for: .openInPicture) {
+                status = blocked
+                return
+            }
+            page = .picture
         case .startRecording: record.toggleRecording()
-        case .recordCaptureTab: record.section = .capture
-        case .recordCompositeTab: openCompositeTab()
-        case .recordStreamTab: record.section = .stream
+        case .recordCaptureTab:
+            if let blocked = tabShortcutBlockedReason(for: .recordCaptureTab) {
+                status = blocked
+                return
+            }
+            record.section = .capture
+            if page != .record { page = .record }
+        case .recordCompositeTab:
+            if let blocked = tabShortcutBlockedReason(for: .recordCompositeTab) {
+                status = blocked
+                return
+            }
+            openCompositeTab()
+        case .recordStreamTab:
+            if let blocked = tabShortcutBlockedReason(for: .recordStreamTab) {
+                status = blocked
+                return
+            }
+            record.section = .stream
+            if page != .record { page = .record }
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
              .compositeNextFocus, .compositeCutScene:
@@ -767,6 +899,9 @@ extension Workspace {
                 : "Hold \(keys.joined(separator: " or ")) to compare; it ends when you let go."
         }
         if action == .commandPalette { return "Open now" }
+        if let projectReason = projectShortcutPaletteUnavailableReason(for: action) {
+            return projectReason
+        }
         if brushEditing,
            action == .smallerRetouchBrush || action == .largerRetouchBrush
                || action == .retouchSofterBrush || action == .retouchHarderBrush {

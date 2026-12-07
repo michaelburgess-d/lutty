@@ -173,6 +173,11 @@ struct TutorialPanel: View {
             resumeBanner(guide: guide, stepIndex: settings.resumeTutorialStepIndex)
         }
 
+        // section-inventory: header
+        if let previousURL = tutorials.previousProjectURLBeforeTutorial, tutorials.run == nil {
+            returnToProjectBanner(previousURL: previousURL)
+        }
+
         // Shelf 1: Start Here (`UX-127`, `UX-129`)
         LuttyDisclosure("Start Here", id: "help.startHere", systemImage: "sparkles") {
             firstRunChecklist
@@ -240,13 +245,36 @@ struct TutorialPanel: View {
             actionTitle: "Resume",
             action: {
                 OptionTooltips.dismissAll()
-                workspace.resumeTutorial(guide, at: clampedStep)
+                Task {
+                    if await workspace.prepareTutorialProjectIfNeeded(for: guide) {
+                        workspace.resumeTutorial(guide, at: clampedStep)
+                    }
+                }
             },
             dismissAction: {
                 settings.clearResumeTutorial()
             }
         )
         .accessibilityIdentifier("lutty.help.resumeBanner")
+    }
+
+    private func returnToProjectBanner(previousURL: URL) -> some View {
+        let name = tutorials.previousProjectNameBeforeTutorial
+            ?? previousURL.deletingPathExtension().lastPathComponent
+        return LuttyBanner(
+            severity: .info,
+            message: "Practising in a temporary tutorial project.",
+            systemImage: "arrow.uturn.backward.circle.fill",
+            actionTitle: "Return to ‘\(name)’",
+            action: {
+                OptionTooltips.dismissAll()
+                Task { await workspace.returnToProjectBeforeTutorial() }
+            },
+            dismissAction: {
+                tutorials.clearPreviousProjectBeforeTutorial()
+            }
+        )
+        .accessibilityIdentifier("lutty.help.returnToProjectBanner")
     }
 
     // MARK: - First-Run Checklist (`UX-129`)
@@ -370,7 +398,7 @@ struct TutorialPanel: View {
             iconTint: LuttyTheme.accent,
             action: {
                 OptionTooltips.dismissAll()
-                workspace.beginTutorial(guide)
+                Task { await workspace.beginIsolatedTutorial(guide) }
             },
             icon: {
                 ZStack(alignment: .topTrailing) {
@@ -537,7 +565,7 @@ struct TutorialPanel: View {
         case .tutorial:
             let raw = String(entry.id.dropFirst("tutorial:".count))
             if let guide = TutorialGuide(rawValue: raw) {
-                workspace.beginTutorial(guide)
+                Task { await workspace.beginIsolatedTutorial(guide) }
             }
         case .helpTopic:
             guard let topicID else { return }
@@ -659,8 +687,22 @@ struct TutorialPanel: View {
                 showsTitle: true
             ) {
                 OptionTooltips.dismissAll()
-                workspace.beginTutorial(next)
+                Task { await workspace.beginIsolatedTutorial(next) }
             }
+        }
+        if let previousURL = tutorials.previousProjectURLBeforeTutorial {
+            let name = tutorials.previousProjectNameBeforeTutorial
+                ?? previousURL.deletingPathExtension().lastPathComponent
+            LuttyIconButton(
+                title: "Return to ‘\(name)’",
+                systemImage: "arrow.uturn.backward",
+                detail: "Close the temporary tutorial project and reopen ‘\(name)’.",
+                showsTitle: true
+            ) {
+                OptionTooltips.dismissAll()
+                Task { await workspace.returnToProjectBeforeTutorial() }
+            }
+            .accessibilityIdentifier("lutty.help.feedback.returnToProject")
         }
     }
 }
@@ -831,7 +873,9 @@ struct TutorialCoach: View {
                     .accessibilityLabel("Skip Step")
                     .optionTooltip("Skip Step", detail: "Skip this step and move on.")
                 }
-                Button(action: workspace.cancelTutorial) {
+                Button {
+                    Task { await workspace.cancelIsolatedTutorial() }
+                } label: {
                     Image(systemName: "xmark")
                         .font(LuttyTheme.secondaryFont.weight(.semibold))
                         .frame(width: 23, height: 23)
@@ -1052,12 +1096,27 @@ struct TutorialCoach: View {
             Button("Next: \(next.title)") {
                 OptionTooltips.dismissAll()
                 tutorials.dismissInPlaceCompletion()
-                workspace.beginTutorial(next)
+                Task { await workspace.beginIsolatedTutorial(next) }
             }
             .font(LuttyTheme.secondaryFont.weight(.semibold))
             .buttonStyle(LuttyButtonStyle(prominent: true))
             .fixedSize(horizontal: true, vertical: false)
             .optionTooltip("Next Tutorial", detail: "Start \(next.title) (\(next.durationAndStepLabel)).")
+        }
+        if let previousURL = tutorials.previousProjectURLBeforeTutorial {
+            let name = tutorials.previousProjectNameBeforeTutorial
+                ?? previousURL.deletingPathExtension().lastPathComponent
+            Button("Return to ‘\(name)’") {
+                OptionTooltips.dismissAll()
+                tutorials.dismissInPlaceCompletion()
+                Task { await workspace.returnToProjectBeforeTutorial() }
+            }
+            .font(LuttyTheme.secondaryFont.weight(.medium))
+            .buttonStyle(LuttyButtonStyle())
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .optionTooltip("Return to ‘\(name)’", detail: "Close the temporary tutorial project and reopen ‘\(name)’.")
+            .accessibilityIdentifier("lutty.tutorial.inPlaceCompletion.returnToProject")
         }
         Button("Done") {
             tutorials.dismissInPlaceCompletion()

@@ -103,6 +103,10 @@ struct AutomationPanel: View {
                     ws?.lastCommandNotice = nil
                 }
             }
+            automation.clampRunScope(for: workspace.activeTabPolicy)
+        }
+        .onChange(of: workspace.activeTabPolicy) { _, policy in
+            automation.clampRunScope(for: policy)
         }
         .task {
             await models.refreshIfNeeded()
@@ -183,7 +187,8 @@ struct AutomationPanel: View {
     }
 
     private var pinnedRunHeader: some View {
-        let scopeChoices = workspace.availableWorkflowRunScopes.map { scope in
+        let allowedScopes = automation.allowedRunScopes(for: workspace.activeTabPolicy)
+        let scopeChoices = allowedScopes.map { scope in
             LuttyChoice(scope, workspace.workflowScopeLabel(scope))
         }
         let blocker = currentRunBlocker
@@ -237,7 +242,7 @@ struct AutomationPanel: View {
                         choices: scopeChoices,
                         showsTitle: true
                     )
-                    .disabled(automation.running)
+                    .disabled(automation.running || scopeChoices.isEmpty)
                     .accessibilityIdentifier("lutty.workflows.runScope")
                 }
                 .trailingActions {
@@ -333,9 +338,16 @@ struct AutomationPanel: View {
                 return fileScopeOnlySetStepsBlocker
             }
             if workspace.batchSelection.isEmpty {
-                return RunBlocker(label: "Select files first — Batch › Selection") {
-                    workspace.page = .batch
-                    LuttySectionRegistry.open("batch.selection")
+                if workspace.activeTabPolicy.isVisible(.batch) {
+                    return RunBlocker(label: "Select files first — Batch › Selection") {
+                        workspace.page = .batch
+                        LuttySectionRegistry.open("batch.selection")
+                    }
+                } else {
+                    return RunBlocker(label: "Select files first — Media › Selection") {
+                        workspace.page = .media
+                        LuttySectionRegistry.open("media.selection")
+                    }
                 }
             }
         case .shown:
@@ -350,7 +362,7 @@ struct AutomationPanel: View {
             }
         case .unifyReel:
             if !automation.draft.hasUnifySteps {
-                return RunBlocker(label: "No Unify steps — Record Unify Steps") {
+                return RunBlocker(label: "No Reel steps — Record Reel Steps") {
                     LuttySectionRegistry.open("workflows.record")
                 }
             }
@@ -365,12 +377,13 @@ struct AutomationPanel: View {
     }
 
     private var fileScopeOnlySetStepsBlocker: RunBlocker {
-        if automation.draft.hasUnifySteps {
-            return RunBlocker(label: "Only Unify steps — switch to Unify reel") {
+        let allowedScopes = automation.allowedRunScopes(for: workspace.activeTabPolicy)
+        if automation.draft.hasUnifySteps, allowedScopes.contains(.unifyReel) {
+            return RunBlocker(label: "Only Reel steps — switch to Reel") {
                 automation.runScope = .unifyReel
             }
         }
-        if automation.draft.hasCompositeSteps {
+        if automation.draft.hasCompositeSteps, allowedScopes.contains(.compositeProject) {
             return RunBlocker(label: "Only Composite steps — switch to Composite project") {
                 automation.runScope = .compositeProject
             }
@@ -467,13 +480,15 @@ struct AutomationPanel: View {
             parts.append("\(draft.audioMatch.count) Match Audio \(draft.audioMatch.count == 1 ? "step" : "steps")")
         }
         if !draft.unify.isEmpty {
-            parts.append("\(draft.unify.count) Unify \(draft.unify.count == 1 ? "step" : "steps")")
+            parts.append("\(draft.unify.count) Reel \(draft.unify.count == 1 ? "step" : "steps")")
         }
         if !draft.composite.isEmpty {
             parts.append("\(draft.composite.count) Composite \(draft.composite.count == 1 ? "step" : "steps")")
         }
         if draft.requiresVideo { parts.append("needs video") }
-        if let id = savedDraftID, automation.batchWorkflowID == id { parts.append("chosen in Batch") }
+        if workspace.activeTabPolicy.isVisible(.batch), let id = savedDraftID, automation.batchWorkflowID == id {
+            parts.append("chosen in Batch")
+        }
         return parts.joined(separator: ", ")
     }
 
@@ -485,7 +500,7 @@ struct AutomationPanel: View {
                 .foregroundStyle(LuttyTheme.live)
                 .lineLimit(1)
         } else if automation.recordingUnify {
-            Label("Recording Unify Steps", systemImage: "record.circle")
+            Label("Recording Reel Steps", systemImage: "record.circle")
                 .font(LuttyTheme.bodyFont)
                 .foregroundStyle(LuttyTheme.live)
                 .lineLimit(1)
@@ -625,11 +640,11 @@ struct AutomationPanel: View {
         }
     }
 
-    /// Unify steps replay on the Unify reel after the grade steps apply to each file.
+    /// Reel steps replay on the Reel after the grade steps apply to each file.
     @ViewBuilder private var unifySteps: some View {
         let steps = automation.draft.unify
         if !steps.isEmpty {
-            LuttyDisclosure("Unify Reel", id: "workflows.steps.unify", detail: "\(steps.count)", level: .group) {
+            LuttyDisclosure("Reel", id: "workflows.steps.unify", detail: "\(steps.count)", level: .group) {
                 ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
                     stepRow(index: index, title: step.title, markers: {
                         if step.namesFiles { recordedMediaMarker }
@@ -638,7 +653,7 @@ struct AutomationPanel: View {
                             title: step.title,
                             index: index,
                             count: steps.count,
-                            canRecordAfter: !automation.running,
+                            canRecordAfter: !automation.running && workspace.activeTabPolicy.isVisible(.unify),
                             onRecordAfter: { beginUnifyRecording(at: index + 1) },
                             onMoveUp: { automation.move(step.id, by: -1) },
                             onMoveDown: { automation.move(step.id, by: 1) },
@@ -661,7 +676,7 @@ struct AutomationPanel: View {
                             title: step.title,
                             index: index,
                             count: steps.count,
-                            canRecordAfter: !automation.running,
+                            canRecordAfter: !automation.running && workspace.activeTabPolicy.isVisible(.composite),
                             onRecordAfter: { beginCompositeRecording(at: index + 1) },
                             onMoveUp: { automation.move(step.id, by: -1) },
                             onMoveDown: { automation.move(step.id, by: 1) },
@@ -875,8 +890,10 @@ struct AutomationPanel: View {
                              ?? "Could not read the workflow library. Changes cannot be saved.")
             }
             if automation.saved.isEmpty {
-                LuttyRowNote("No saved workflows yet. Record edits on one file, save them, then run them on other files "
-                             + "or use them in Batch.")
+                LuttyRowNote(workspace.activeTabPolicy.isVisible(.batch)
+                             ? "No saved workflows yet. Record edits on one file, save them, then run them on other files "
+                                 + "or use them in Batch."
+                             : "No saved workflows yet. Record edits on one file, save them, then run them on other files.")
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(automation.saved) { savedRow($0) }
@@ -960,14 +977,16 @@ struct AutomationPanel: View {
         }
         if workflow.requiresVideo { parts.append("Needs video") }
         if workflow.hasAudioMatchSteps { parts.append("Match Audio") }
-        if workflow.hasUnifySteps { parts.append("Unify reel") }
+        if workflow.hasUnifySteps { parts.append("Reel") }
         if workflow.hasCompositeSteps { parts.append("Composite") }
-        if automation.batchWorkflowID == workflow.id { parts.append("Chosen in Batch") }
+        if workspace.activeTabPolicy.isVisible(.batch), automation.batchWorkflowID == workflow.id {
+            parts.append("Chosen in Batch")
+        }
         if automation.draft.id == workflow.id { parts.append(automation.unsaved ? "Open, edited" : "Open") }
         return parts
     }
 
-    // Record Steps: on the current file, at start, on the Unify reel, or on Composite; and Pause (`O-19`).
+    // Record Steps: on the current file, at start, on the Reel, or on Composite; and Pause (`O-19`).
 
     private var canRecordFile: Bool { workspace.selection != nil && automation.canEdit && !automation.running }
 
@@ -978,8 +997,8 @@ struct AutomationPanel: View {
                                 detail: "Stop recording edits into this workflow.",
                                 prominent: true, showsTitle: true, action: workspace.pauseWorkflowRecording)
                 if automation.recordingUnify {
-                    LuttyIconButton(title: "Open Unify", systemImage: Page.unify.icon,
-                                    detail: "Switch to Unify to record reel edits.",
+                    LuttyIconButton(title: "Open Reel", systemImage: Page.unify.icon,
+                                    detail: "Switch to Reel to record reel edits.",
                                     showsTitle: true) {
                         workspace.openUnifyTab()
                     }
@@ -1011,26 +1030,32 @@ struct AutomationPanel: View {
             }
             if let reason { LuttyRowNote(reason) }
 
-            VStack(alignment: .leading, spacing: 4) {
-                LuttyIconButton(title: "Record Unify Steps", systemImage: Page.unify.icon,
-                                detail: busyReason ?? "Open Unify and record changes to the reel’s media, order, style "
-                                    + "and options as steps.",
-                                showsTitle: true) {
-                    beginUnifyRecording()
+            if workspace.activeTabPolicy.isVisible(.unify) {
+                VStack(alignment: .leading, spacing: 4) {
+                    LuttyIconButton(title: "Record Reel Steps", systemImage: Page.unify.icon,
+                                    detail: busyReason ?? "Open Reel and record changes to the reel’s media, order, style "
+                                        + "and options as steps.",
+                                    showsTitle: true) {
+                        beginUnifyRecording()
+                    }
+                    .disabled(!automation.canEdit || automation.running)
+                    .accessibilityIdentifier("lutty.workflows.recordUnifySteps")
+                    Text("For reel order and style changes in Reel")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .disabled(!automation.canEdit || automation.running)
-                Text("For reel order and style changes in Unify")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            LuttyIconButton(title: "Record Composite Steps", systemImage: Page.record.icon,
-                            detail: busyReason ?? "Open Record › Composite and record layout, audio and title changes as steps.",
-                            showsTitle: true) {
-                beginCompositeRecording()
+            if workspace.activeTabPolicy.isVisible(.composite) {
+                LuttyIconButton(title: "Record Composite Steps", systemImage: Page.record.icon,
+                                detail: busyReason ?? "Open Composite and record layout, audio and title changes as steps.",
+                                showsTitle: true) {
+                    beginCompositeRecording()
+                }
+                .disabled(!automation.canEdit || automation.running)
+                .accessibilityIdentifier("lutty.workflows.recordCompositeSteps")
             }
-            .disabled(!automation.canEdit || automation.running)
         }
     }
 
@@ -1068,20 +1093,24 @@ struct AutomationPanel: View {
             }
         }
 
-        Toggle(
-            "Also offer it in Batch › Apply",
-            isOn: Binding(
-                get: { automation.offerDraftInBatchOnSave },
-                set: { automation.setOfferDraftInBatch($0) }
+        if workspace.activeTabPolicy.isVisible(.batch) {
+            Toggle(
+                "Also offer it in Batch › Apply",
+                isOn: Binding(
+                    get: { automation.offerDraftInBatchOnSave },
+                    set: { automation.setOfferDraftInBatch($0) }
+                )
             )
-        )
-        .toggleStyle(.checkbox)
-        .font(LuttyTheme.secondaryFont)
-        .disabled(!automation.canEdit || automation.running || batchOfferUnavailable)
-        .accessibilityIdentifier("lutty.workflows.offerInBatch")
+            .toggleStyle(.checkbox)
+            .font(LuttyTheme.secondaryFont)
+            .disabled(!automation.canEdit || automation.running || batchOfferUnavailable)
+            .accessibilityIdentifier("lutty.workflows.offerInBatch")
 
-        if batchOfferUnavailable {
-            LuttyRowNote("Batch applies file steps. This workflow only changes Unify or Composite.")
+            if batchOfferUnavailable {
+                LuttyRowNote("Batch applies file steps. This workflow only changes Reel or Composite.")
+            } else if let reason = saveReason {
+                LuttyRowNote(reason)
+            }
         } else if let reason = saveReason {
             LuttyRowNote(reason)
         }
@@ -1097,14 +1126,25 @@ struct AutomationPanel: View {
     // Run: consequence line + quick navigation links (primary Preview & Apply live in the pinned UXP-2 header).
 
     @ViewBuilder private var runControls: some View {
+        let hasBatch = workspace.activeTabPolicy.isVisible(.batch)
         LuttyRowNote(runConsequenceLine)
         HStack(spacing: LuttyTheme.controlSpacing) {
             Button("Adjust selection") {
-                workspace.page = .batch
-                LuttySectionRegistry.open("batch.selection")
+                if hasBatch {
+                    workspace.page = .batch
+                    LuttySectionRegistry.open("batch.selection")
+                } else {
+                    workspace.page = .media
+                    LuttySectionRegistry.open("media.selection")
+                }
             }
             .buttonStyle(LuttyLinkButtonStyle())
-            .optionTooltip("Adjust Selection", detail: "Open Batch › Selection to choose files for Selected files scope.")
+            .optionTooltip(
+                "Adjust Selection",
+                detail: hasBatch
+                    ? "Open Batch › Selection to choose files for Selected files scope."
+                    : "Open Media › Selection to choose files for Selected files scope."
+            )
 
             if automation.draft.actionableCount > 0 && automation.viewMode == .list {
                 Button("Open Graph") {

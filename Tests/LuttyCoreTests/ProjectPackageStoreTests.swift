@@ -1,0 +1,672 @@
+import Darwin
+import Foundation
+import LuttyCore
+import LuttyFoundation
+import LuttyTestSupport
+import Testing
+
+@Suite(.fastTest, .timeLimit(.minutes(1)))
+struct ProjectPackageStoreTests {
+    // MARK: - Helpers
+
+    private static func writeTinyPNG(at url: URL, rgba: (UInt8, UInt8, UInt8, UInt8) = (120, 160, 200, 255)) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try ImageTestFixture.writeSolidPNG(to: url, width: 16, height: 12, rgba: rgba)
+    }
+
+    // MARK: - Round-trip & Validation
+
+    @Test func createOpenAndRoundTripManifestExportAndSidecars() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-proj-roundtrip") { root in
+            let footageDir = root.appending(path: "Footage", directoryHint: .isDirectory)
+            let photoURL = footageDir.appending(path: "shot01.png")
+            try Self.writeTinyPNG(at: photoURL)
+
+            let packageURL = root.appending(path: "SummerShoot.luttyproj", directoryHint: .isDirectory)
+            let createdAt = Date(timeIntervalSince1970: 1_765_000_000)
+            let modifiedAt = Date(timeIntervalSince1970: 1_765_000_120)
+
+            let mediaRef = ProjectPathResolver.makeMediaRef(for: photoURL, packageURL: packageURL, roleHint: "hero")
+            let folderRef = ProjectPathResolver.makeFolderRef(for: footageDir, packageURL: packageURL, includeSubfolders: true)
+            let manifest = ProjectManifest(
+                name: "Summer Shoot",
+                kind: .mediaEdit,
+                createdAt: createdAt,
+                modifiedAt: modifiedAt,
+                mediaStorageMode: .referenced,
+                linkedFolder: folderRef,
+                mediaItems: [mediaRef],
+                includesExamples: false,
+                unknownFields: ["futureFlag": .bool(true), "futureCount": .int(7)]
+            )
+
+            var exportConfig = ProjectExportConfiguration.defaultConfiguration(for: .mediaEdit)
+            exportConfig.mediaEdit.photoPresetID = "print-300dpi"
+            exportConfig.mediaEdit.dpi = 300
+
+            let unifyState = ProjectUnifyState(
+                commit: UnifyCommit(files: [photoURL], options: UnifyOptions())
+            )
+            let compositeProject = CompositeProject(
+                name: "Summer Talk",
+                sources: [
+                    CompositeSource(
+                        id: "cam-1",
+                        path: photoURL.path,
+                        role: .content,
+                        label: "Shot 01",
+                        isStillImage: true,
+                        hasAudio: false
+                    ),
+                ]
+            )
+            let recordState = ProjectRecordState(
+                layoutID: "presenter",
+                streamDisplayPreset: "1080p",
+                streamRecordToo: true
+            )
+            let batchState = ProjectBatchState(
+                selectedMediaIDs: [mediaRef.id],
+                applyKind: "recipe",
+                autoFocusDepth: true
+            )
+
+            let created = try await ProjectPackageStore.create(
+                at: packageURL,
+                manifest: manifest,
+                exportConfiguration: exportConfig,
+                unifyState: unifyState,
+                compositeProject: compositeProject,
+                recordState: recordState,
+                batchState: batchState
+            )
+            try ProjectPackageStore.saveThumbnail(Data([0xFF, 0xD8, 0xFF, 0xD9]), in: packageURL)
+            await created.libraryStore.checkpointAndClose()
+
+            let opened = try await ProjectPackageStore.open(at: packageURL)
+
+            #expect(opened.manifest.id == manifest.id)
+            #expect(opened.manifest.name == "Summer Shoot")
+            #expect(opened.manifest.kind == .mediaEdit)
+            #expect(opened.manifest.createdAt == createdAt)
+            #expect(opened.manifest.modifiedAt == modifiedAt)
+            #expect(opened.manifest.unknownFields == ["futureFlag": .bool(true), "futureCount": .int(7)])
+            #expect(opened.exportConfiguration == exportConfig)
+            #expect(opened.unifyState == unifyState)
+            #expect(opened.compositeProject == compositeProject)
+            #expect(opened.recordState == recordState)
+            #expect(opened.batchState == batchState)
+            #expect(opened.resolvedMedia.count == 1)
+            #expect(opened.resolvedMedia[0].tier == .siblingRelative)
+            #expect(opened.resolvedMedia[0].didRelocate == false)
+            #expect(opened.resolvedLinkedFolder?.standardizedFileURL.path == footageDir.standardizedFileURL.path)
+            #expect(opened.remappedEditCount == 0)
+
+            let report = await ProjectPackageStore.validate(at: packageURL)
+            #expect(report.isValid == true)
+            #expect(report.schemaVersion == ProjectManifest.currentSchemaVersion)
+            #expect(report.kind == .mediaEdit)
+            #expect(report.name == "Summer Shoot")
+            #expect(report.mediaCount == 1)
+            #expect(report.resolvedCount == 1)
+            #expect(report.missingCount == 0)
+            #expect(report.issues.isEmpty)
+            #expect(report.diskUsageBytes > 0)
+
+            await opened.libraryStore.close()
+        }
+    }
+
+    // MARK: - Per-Project Isolation
+
+    @Test func projectIsolationKeepsEditsSeparatePerProject() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-proj-isolation") { root in
+            let sharedPhoto = root.appending(path: "shared.png")
+            try Self.writeTinyPNG(at: sharedPhoto)
+
+            let projectAURL = root.appending(path: "ProjectA.luttyproj", directoryHint: .isDirectory)
+            let projectBURL = root.appending(path: "ProjectB.luttyproj", directoryHint: .isDirectory)
+
+            let refA = ProjectPathResolver.makeMediaRef(for: sharedPhoto, packageURL: projectAURL)
+            let refB = ProjectPathResolver.makeMediaRef(for: sharedPhoto, packageURL: projectBURL)
+
+            let openedA = try await ProjectPackageStore.create(
+                at: projectAURL,
+                manifest: ProjectManifest(name: "Project A", kind: .mediaEdit, mediaItems: [refA])
+            )
+            let openedB = try await ProjectPackageStore.create(
+                at: projectBURL,
+                manifest: ProjectManifest(name: "Project B", kind: .mediaEdit, mediaItems: [refB])
+            )
+
+            var batchA = LibraryMutationBatch()
+            batchA.setEdit(LibrarySnapshot.Edit(look: "warm-sunset", strength: 0.8), forFilePath: sharedPhoto.path)
+            batchA.setMark(.pick, forFilePath: sharedPhoto.path)
+            batchA.setPostNotes(PostNotes(caption: "Warm version", altText: "Sunset"), forFilePath: sharedPhoto.path)
+            try await openedA.libraryStore.saveMutations(batchA)
+            await openedA.libraryStore.checkpointAndClose()
+
+            var batchB = LibraryMutationBatch()
+            batchB.setEdit(LibrarySnapshot.Edit(look: "cool-mono", strength: 0.35), forFilePath: sharedPhoto.path)
+            batchB.setMark(.reject, forFilePath: sharedPhoto.path)
+            batchB.setPostNotes(PostNotes(caption: "Mono version", altText: "Black and white"), forFilePath: sharedPhoto.path)
+            try await openedB.libraryStore.saveMutations(batchB)
+            await openedB.libraryStore.checkpointAndClose()
+
+            let reopenedA = try await ProjectPackageStore.open(at: projectAURL)
+            let reopenedB = try await ProjectPackageStore.open(at: projectBURL)
+
+            let key = LibraryPathKey.normalizedFilePath(sharedPhoto.path)
+            let sliceA = try await reopenedA.libraryStore.loadFiles([key])
+            let sliceB = try await reopenedB.libraryStore.loadFiles([key])
+
+            #expect(sliceA.edits[key]?.look == "warm-sunset")
+            #expect(sliceA.edits[key]?.strength == 0.8)
+            #expect(sliceA.marks[key] == .pick)
+            #expect(sliceA.postNotes[key]?.caption == "Warm version")
+
+            #expect(sliceB.edits[key]?.look == "cool-mono")
+            #expect(sliceB.edits[key]?.strength == 0.35)
+            #expect(sliceB.marks[key] == .reject)
+            #expect(sliceB.postNotes[key]?.caption == "Mono version")
+
+            await reopenedA.libraryStore.close()
+            await reopenedB.libraryStore.close()
+        }
+    }
+
+    // MARK: - Moved-Folder Resilience
+
+    @Test func movedFolderResilienceResolvesSiblingRelativeAndRemapsSQLite() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-proj-moved") { root in
+            let parentDir = root.appending(path: "Parent", directoryHint: .isDirectory)
+            let footageDir = parentDir.appending(path: "Footage", directoryHint: .isDirectory)
+            let photoURL = footageDir.appending(path: "a.png")
+            try Self.writeTinyPNG(at: photoURL)
+
+            let packageURL = parentDir.appending(path: "Edit.luttyproj", directoryHint: .isDirectory)
+            let mediaRef = ProjectPathResolver.makeMediaRef(
+                for: photoURL,
+                packageURL: packageURL,
+                createBookmark: false
+            )
+            #expect(mediaRef.siblingRelativePath == "Footage/a.png")
+
+            let folderRef = ProjectPathResolver.makeFolderRef(
+                for: footageDir,
+                packageURL: packageURL,
+                createBookmark: false
+            )
+            let manifest = ProjectManifest(
+                name: "Moved Folder Test",
+                kind: .mediaEdit,
+                linkedFolder: folderRef,
+                mediaItems: [mediaRef]
+            )
+
+            let created = try await ProjectPackageStore.create(at: packageURL, manifest: manifest)
+            var batch = LibraryMutationBatch()
+            batch.setEdit(LibrarySnapshot.Edit(look: "kodak-portra", strength: 0.65), forFilePath: photoURL.path)
+            batch.setMark(.pick, forFilePath: photoURL.path)
+            batch.setPostNotes(PostNotes(caption: "Golden hour"), forFilePath: photoURL.path)
+            try await created.libraryStore.saveMutations(batch)
+            await created.libraryStore.checkpointAndClose()
+
+            // Move Parent/ -> MovedParent/
+            let movedParent = root.appending(path: "MovedParent", directoryHint: .isDirectory)
+            try FileManager.default.moveItem(at: parentDir, to: movedParent)
+
+            let movedPackageURL = movedParent.appending(path: "Edit.luttyproj", directoryHint: .isDirectory)
+            let movedPhotoURL = movedParent.appending(path: "Footage/a.png")
+
+            let opened = try await ProjectPackageStore.open(at: movedPackageURL)
+            #expect(opened.resolvedMedia.count == 1)
+            #expect(opened.resolvedMedia[0].tier == .siblingRelative)
+            #expect(opened.resolvedMedia[0].didRelocate == true)
+            #expect(opened.resolvedMedia[0].resolvedURL?.standardizedFileURL.path == movedPhotoURL.standardizedFileURL.path)
+            #expect(opened.resolvedLinkedFolder?.standardizedFileURL.path == movedParent.appending(path: "Footage").standardizedFileURL.path)
+            #expect(opened.remappedEditCount == 1)
+
+            let newKey = LibraryPathKey.normalizedFilePath(movedPhotoURL.path)
+            let oldKey = LibraryPathKey.normalizedFilePath(photoURL.path)
+            let slice = try await opened.libraryStore.loadFiles([newKey, oldKey])
+            #expect(slice.edits[oldKey] == nil)
+            #expect(slice.edits[newKey]?.look == "kodak-portra")
+            #expect(slice.edits[newKey]?.strength == 0.65)
+            #expect(slice.marks[newKey] == .pick)
+            #expect(slice.postNotes[newKey]?.caption == "Golden hour")
+
+            await opened.libraryStore.close()
+        }
+    }
+
+    // MARK: - Consolidate Media
+
+    @Test func consolidateMediaCopiesIntoPackageAndSurvivesOriginalDeletion() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-proj-consolidate") { root in
+            let externalDir = root.appending(path: "External", directoryHint: .isDirectory)
+            let photo1 = externalDir.appending(path: "clip.png")
+            let subDir = externalDir.appending(path: "Second", directoryHint: .isDirectory)
+            let photo2 = subDir.appending(path: "clip.png") // Deliberate basename collision!
+            let styleURL = externalDir.appending(path: "MyLook.cube")
+
+            try Self.writeTinyPNG(at: photo1, rgba: (200, 80, 60, 255))
+            try Self.writeTinyPNG(at: photo2, rgba: (60, 120, 220, 255))
+            try "TITLE \"Test\"\nLUT_3D_SIZE 2\n".write(to: styleURL, atomically: true, encoding: .utf8)
+
+            let packageURL = root.appending(path: "Archive.luttyproj", directoryHint: .isDirectory)
+            let refs = [
+                ProjectPathResolver.makeMediaRef(for: photo1, packageURL: packageURL),
+                ProjectPathResolver.makeMediaRef(for: photo2, packageURL: packageURL),
+            ]
+            let manifest = ProjectManifest(name: "Archive", kind: .mediaEdit, mediaItems: refs)
+            let opened = try await ProjectPackageStore.create(at: packageURL, manifest: manifest)
+
+            var batch = LibraryMutationBatch()
+            batch.setEdit(LibrarySnapshot.Edit(look: "editorial-film", strength: 0.9), forFilePath: photo1.path)
+            try await opened.libraryStore.saveMutations(batch)
+
+            // Dry run must not create media/ or styles/ or mutate disk.
+            let dryRun = try await ProjectPackageStore.consolidateMedia(
+                in: packageURL,
+                libraryStore: opened.libraryStore,
+                stylePaths: [styleURL],
+                includeStyles: true,
+                dryRun: true
+            )
+            #expect(dryRun.dryRun == true)
+            #expect(dryRun.copiedMediaCount == 2)
+            #expect(dryRun.copiedStyleCount == 1)
+            #expect(dryRun.bytesCopied > 0)
+            #expect(!FileManager.default.fileExists(atPath: packageURL.appending(path: "media").path))
+
+            // Real consolidation copies both colliding filenames safely and remaps edits.sqlite.
+            let result = try await ProjectPackageStore.consolidateMedia(
+                in: packageURL,
+                libraryStore: opened.libraryStore,
+                stylePaths: [styleURL],
+                includeStyles: true,
+                dryRun: false
+            )
+            #expect(result.dryRun == false)
+            #expect(result.copiedMediaCount == 2)
+            #expect(result.copiedStyleCount == 1)
+            #expect(result.updatedManifest.mediaStorageMode == .managed)
+            #expect(result.updatedManifest.mediaItems[0].packageRelativePath == "media/clip.png")
+            #expect(result.updatedManifest.mediaItems[1].packageRelativePath == "media/clip-2.png")
+            #expect(FileManager.default.fileExists(atPath: packageURL.appending(path: "styles/MyLook.cube").path))
+
+            await opened.libraryStore.checkpointAndClose()
+
+            // Remove the original external directory completely.
+            try FileManager.default.removeItem(at: externalDir)
+
+            let reopened = try await ProjectPackageStore.open(at: packageURL)
+            #expect(reopened.resolvedMedia.count == 2)
+            #expect(reopened.resolvedMedia.allSatisfy { $0.tier == .packageRelative })
+
+            let consolidatedKey = LibraryPathKey.normalizedFilePath(
+                packageURL.appending(path: "media/clip.png").standardizedFileURL.path
+            )
+            let slice = try await reopened.libraryStore.loadFiles([consolidatedKey])
+            #expect(slice.edits[consolidatedKey]?.look == "editorial-film")
+            #expect(slice.edits[consolidatedKey]?.strength == 0.9)
+
+            await reopened.libraryStore.close()
+        }
+    }
+
+    // MARK: - Spawn & Save As
+
+    @Test func spawnReelProjectCopiesSelectedEditsAndSeedsUnifyState() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-proj-spawn") { root in
+            let mediaDir = root.appending(path: "Shoot", directoryHint: .isDirectory)
+            let fileA = mediaDir.appending(path: "a.png")
+            let fileB = mediaDir.appending(path: "b.png")
+            let fileC = mediaDir.appending(path: "c.png")
+            try Self.writeTinyPNG(at: fileA)
+            try Self.writeTinyPNG(at: fileB)
+            try Self.writeTinyPNG(at: fileC)
+
+            let sourceURL = root.appending(path: "Source.luttyproj", directoryHint: .isDirectory)
+            let sourceManifest = ProjectManifest(
+                name: "Full Shoot",
+                kind: .mediaEdit,
+                mediaItems: [fileA, fileB, fileC].map {
+                    ProjectPathResolver.makeMediaRef(for: $0, packageURL: sourceURL)
+                }
+            )
+            let source = try await ProjectPackageStore.create(at: sourceURL, manifest: sourceManifest)
+
+            var batch = LibraryMutationBatch()
+            batch.setEdit(LibrarySnapshot.Edit(look: "look-a", strength: 0.7), forFilePath: fileA.path)
+            batch.setEdit(LibrarySnapshot.Edit(look: "look-b", strength: 0.5), forFilePath: fileB.path)
+            batch.setEdit(LibrarySnapshot.Edit(look: "look-c", strength: 0.3), forFilePath: fileC.path)
+            batch.setMark(.pick, forFilePath: fileA.path)
+            try await source.libraryStore.saveMutations(batch)
+
+            let reelURL = root.appending(path: "Highlights.luttyproj", directoryHint: .isDirectory)
+            let spawned = try await ProjectPackageStore.spawn(
+                from: sourceURL,
+                sourceLibraryStore: source.libraryStore,
+                to: reelURL,
+                kind: .reel,
+                name: "Highlights Reel",
+                selectedURLs: [fileA, fileB]
+            )
+
+            #expect(spawned.manifest.kind == .reel)
+            #expect(spawned.manifest.name == "Highlights Reel")
+            #expect(spawned.manifest.mediaItems.count == 2)
+            #expect(spawned.unifyState?.commit.files.map(\.path) == [
+                LibraryPathKey.normalizedFilePath(fileA.path),
+                LibraryPathKey.normalizedFilePath(fileB.path),
+            ])
+
+            let keyA = LibraryPathKey.normalizedFilePath(fileA.path)
+            let keyB = LibraryPathKey.normalizedFilePath(fileB.path)
+            let keyC = LibraryPathKey.normalizedFilePath(fileC.path)
+            let spawnedSlice = try await spawned.libraryStore.loadFiles([keyA, keyB, keyC])
+            #expect(spawnedSlice.edits[keyA]?.look == "look-a")
+            #expect(spawnedSlice.marks[keyA] == .pick)
+            #expect(spawnedSlice.edits[keyB]?.look == "look-b")
+            #expect(spawnedSlice.edits[keyC] == nil)
+
+            // Also verify Save As clones cleanly with a new ID and excludes lock/WAL files.
+            let lock = try ProjectPackageStore.acquireLock(for: reelURL, exclusive: false)
+            let copyURL = root.appending(path: "HighlightsCopy.luttyproj", directoryHint: .isDirectory)
+            let copied = try await ProjectPackageStore.saveAs(
+                from: reelURL,
+                sourceLibraryStore: spawned.libraryStore,
+                to: copyURL,
+                newName: "Highlights Copy"
+            )
+            lock.release()
+
+            #expect(copied.manifest.id != spawned.manifest.id)
+            #expect(copied.manifest.name == "Highlights Copy")
+            #expect(!FileManager.default.fileExists(atPath: copyURL.appending(path: ProjectPackageLayout.lockFileName).path))
+            let copiedSlice = try await copied.libraryStore.loadFiles([keyA])
+            #expect(copiedSlice.edits[keyA]?.look == "look-a")
+
+            await source.libraryStore.close()
+            await copied.libraryStore.close()
+        }
+    }
+
+    // MARK: - Security, Validation & Locking
+
+    @Test func securityAndErrorPaths() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-proj-security") { root in
+            // 1. Package-relative path validation
+            #expect(ProjectPathResolver.isSafePackageRelativePath("media/IMG_001.ARW") == true)
+            #expect(ProjectPathResolver.isSafePackageRelativePath("../outside.png") == false)
+            #expect(ProjectPathResolver.isSafePackageRelativePath("media/../../outside.png") == false)
+            #expect(ProjectPathResolver.isSafePackageRelativePath("/etc/passwd") == false)
+            #expect(ProjectPathResolver.isSafePackageRelativePath("media/bad\0name.png") == false)
+            #expect(ProjectPathResolver.isSafePackageRelativePath("") == false)
+            #expect(ProjectPathResolver.isSafePackageRelativePath(".") == false)
+
+            // 2. Real project for symlink, schema, capability, and lock tests
+            let realPackageURL = root.appending(path: "Valid.luttyproj", directoryHint: .isDirectory)
+            let opened = try await ProjectPackageStore.create(
+                at: realPackageURL,
+                manifest: ProjectManifest(name: "Valid", kind: .mediaEdit)
+            )
+            await opened.libraryStore.checkpointAndClose()
+
+            // Symlink package directory rejected
+            let symlinkPackageURL = root.appending(path: "Link.luttyproj")
+            try FileManager.default.createSymbolicLink(at: symlinkPackageURL, withDestinationURL: realPackageURL)
+            do {
+                _ = try await ProjectPackageStore.open(at: symlinkPackageURL)
+                Issue.record("Expected symlink package to be rejected.")
+            } catch let error as ProjectError {
+                #expect(error == .symlinkRejected(symlinkPackageURL.standardizedFileURL.path))
+            }
+
+            // Symlink project.json inside package rejected via O_NOFOLLOW
+            let symlinkManifestPackageURL = root.appending(path: "LinkManifest.luttyproj", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: symlinkManifestPackageURL, withIntermediateDirectories: true)
+            let linkedManifest = symlinkManifestPackageURL.appending(path: ProjectPackageLayout.manifestFileName)
+            try FileManager.default.createSymbolicLink(
+                at: linkedManifest,
+                withDestinationURL: realPackageURL.appending(path: ProjectPackageLayout.manifestFileName)
+            )
+            do {
+                _ = try await ProjectPackageStore.open(at: symlinkManifestPackageURL)
+                Issue.record("Expected symlink project.json to be rejected.")
+            } catch let error as ProjectError {
+                #expect(error == .symlinkRejected(linkedManifest.standardizedFileURL.path))
+            }
+
+            // Symlink escape inside media/ rejected by resolver and validator
+            let outsideSecret = root.appending(path: "outside.png")
+            try Self.writeTinyPNG(at: outsideSecret)
+            let mediaDir = realPackageURL.appending(path: ProjectPackageLayout.mediaDirectoryName, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: mediaDir, withIntermediateDirectories: true)
+            let escapingLink = mediaDir.appending(path: "escape.png")
+            try FileManager.default.createSymbolicLink(at: escapingLink, withDestinationURL: outsideSecret)
+
+            let escapingRef = ProjectMediaRef(
+                packageRelativePath: "media/escape.png",
+                absolutePath: escapingLink.standardizedFileURL.path
+            )
+            let resolvedEscape = ProjectPathResolver.resolve(
+                mediaRef: escapingRef,
+                packageURL: realPackageURL,
+                checkSymlinkEscape: true
+            )
+            #expect(resolvedEscape.tier == .missing)
+            #expect(resolvedEscape.resolvedURL == nil)
+
+            var manifestWithEscape = opened.manifest
+            manifestWithEscape.mediaItems = [escapingRef]
+            try ProjectPackageStore.saveManifest(manifestWithEscape, in: realPackageURL)
+            let escapeReport = await ProjectPackageStore.validate(at: realPackageURL)
+            #expect(escapeReport.isValid == false)
+            #expect(escapeReport.issues.contains(where: { $0.localizedCaseInsensitiveContains("symbolic link") }))
+
+            // Restore clean manifest before lock test
+            try ProjectPackageStore.saveManifest(opened.manifest, in: realPackageURL)
+
+            // 3. Exclusive lock contention
+            let lockHandle = try ProjectPackageStore.acquireLock(for: realPackageURL, exclusive: true, timeout: .milliseconds(50))
+            #expect(ProjectPackageStore.isLockedExclusively(at: realPackageURL) == true)
+            do {
+                _ = try ProjectPackageStore.acquireLock(for: realPackageURL, exclusive: true, timeout: .milliseconds(30))
+                Issue.record("Expected exclusive lock contention to throw projectLocked.")
+            } catch let error as ProjectError {
+                #expect(error == .projectLocked(realPackageURL.lastPathComponent))
+            }
+            lockHandle.release()
+            #expect(ProjectPackageStore.isLockedExclusively(at: realPackageURL) == false)
+
+            // 4. Unsupported schema version & capability rejection
+            let futureSchemaURL = root.appending(path: "FutureSchema.luttyproj", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: futureSchemaURL, withIntermediateDirectories: true)
+            let futureSchemaJSON = """
+            {
+              "schemaVersion": 99,
+              "id": "\(UUID().uuidString)",
+              "name": "Future",
+              "kind": "mediaEdit",
+              "createdAt": "2026-12-07T09:00:00Z",
+              "modifiedAt": "2026-12-07T09:00:00Z",
+              "mediaStorageMode": "referenced",
+              "mediaItems": [],
+              "includesExamples": false,
+              "tabOverrides": {},
+              "viewState": {},
+              "requiredCapabilities": ["project.v1"]
+            }
+            """
+            try futureSchemaJSON.write(
+                to: futureSchemaURL.appending(path: ProjectPackageLayout.manifestFileName),
+                atomically: true,
+                encoding: .utf8
+            )
+            do {
+                _ = try await ProjectPackageStore.open(at: futureSchemaURL)
+                Issue.record("Expected unsupported schema version error.")
+            } catch let error as ProjectError {
+                #expect(error == .unsupportedSchemaVersion(found: 99, maxSupported: ProjectManifest.currentSchemaVersion))
+            }
+
+            let futureCapURL = root.appending(path: "FutureCap.luttyproj", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: futureCapURL, withIntermediateDirectories: true)
+            let futureCapJSON = """
+            {
+              "schemaVersion": 1,
+              "id": "\(UUID().uuidString)",
+              "name": "Future Cap",
+              "kind": "reel",
+              "createdAt": "2026-12-07T09:00:00Z",
+              "modifiedAt": "2026-12-07T09:00:00Z",
+              "mediaStorageMode": "referenced",
+              "mediaItems": [],
+              "includesExamples": false,
+              "tabOverrides": {},
+              "viewState": {},
+              "requiredCapabilities": ["project.v1", "future.feature.v9"]
+            }
+            """
+            try futureCapJSON.write(
+                to: futureCapURL.appending(path: ProjectPackageLayout.manifestFileName),
+                atomically: true,
+                encoding: .utf8
+            )
+            do {
+                _ = try await ProjectPackageStore.open(at: futureCapURL)
+                Issue.record("Expected unsupported capabilities error.")
+            } catch let error as ProjectError {
+                #expect(error == .unsupportedCapabilities(["future.feature.v9"]))
+            }
+
+            // 5. Unsafe `..` path inside project.json rejected on open
+            let traversalURL = root.appending(path: "Traversal.luttyproj", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: traversalURL, withIntermediateDirectories: true)
+            let traversalJSON = """
+            {
+              "schemaVersion": 1,
+              "id": "\(UUID().uuidString)",
+              "name": "Bad Path",
+              "kind": "mediaEdit",
+              "createdAt": "2026-12-07T09:00:00Z",
+              "modifiedAt": "2026-12-07T09:00:00Z",
+              "mediaStorageMode": "managed",
+              "mediaItems": [{
+                "id": "\(UUID().uuidString)",
+                "packageRelativePath": "../outside.png",
+                "absolutePath": "\(outsideSecret.path)",
+                "addedAt": "2026-12-07T09:00:00Z"
+              }],
+              "includesExamples": false,
+              "tabOverrides": {},
+              "viewState": {},
+              "requiredCapabilities": ["project.v1"]
+            }
+            """
+            try traversalJSON.write(
+                to: traversalURL.appending(path: ProjectPackageLayout.manifestFileName),
+                atomically: true,
+                encoding: .utf8
+            )
+            do {
+                _ = try await ProjectPackageStore.open(at: traversalURL)
+                Issue.record("Expected unsafe packageRelativePath to fail open.")
+            } catch let error as ProjectError {
+                if case .invalidPackage = error {
+                    // Expected
+                } else {
+                    Issue.record("Expected ProjectError.invalidPackage, got \(error).")
+                }
+            }
+        }
+    }
+
+    // MARK: - Scratch Lifecycle
+
+    @Test func scratchProjectLifecycle() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-proj-scratch") { root in
+            let scratchRoot = root.appending(path: "Scratch", directoryHint: .isDirectory)
+            let photoURL = root.appending(path: "sample.png")
+            try Self.writeTinyPNG(at: photoURL)
+
+            // Untouched scratch project should not show up as recoverable.
+            let untouched = try await ScratchProjectManager.createScratch(kind: .mediaEdit, root: scratchRoot)
+            await untouched.libraryStore.checkpointAndClose()
+            #expect(ScratchProjectManager.discoverRecoverableScratchProjects(in: scratchRoot).isEmpty)
+
+            // Mutated scratch project 1 (older)
+            var scratch1 = try await ScratchProjectManager.createScratch(
+                kind: .reel,
+                name: "Draft Reel",
+                root: scratchRoot
+            )
+            scratch1.manifest.mediaItems = [ProjectPathResolver.makeMediaRef(for: photoURL, packageURL: scratch1.packageURL)]
+            scratch1.manifest.modifiedAt = Date(timeIntervalSince1970: 1_765_001_000)
+            try ProjectPackageStore.saveManifest(scratch1.manifest, in: scratch1.packageURL)
+
+            var batch = LibraryMutationBatch()
+            batch.setEdit(LibrarySnapshot.Edit(look: "scratch-grade", strength: 0.6), forFilePath: photoURL.path)
+            try await scratch1.libraryStore.saveMutations(batch)
+
+            // While locked exclusively, discovery must ignore scratch1.
+            let activeLock = try ProjectPackageStore.acquireLock(for: scratch1.packageURL, exclusive: true)
+            #expect(ScratchProjectManager.discoverRecoverableScratchProjects(in: scratchRoot).isEmpty)
+            activeLock.release()
+
+            // Mutated scratch project 2 (newer)
+            var scratch2 = try await ScratchProjectManager.createScratch(
+                kind: .composite,
+                name: "Draft Talk",
+                root: scratchRoot
+            )
+            scratch2.manifest.mediaItems = [ProjectPathResolver.makeMediaRef(for: photoURL, packageURL: scratch2.packageURL)]
+            scratch2.manifest.modifiedAt = Date(timeIntervalSince1970: 1_765_002_000)
+            try ProjectPackageStore.saveManifest(scratch2.manifest, in: scratch2.packageURL)
+
+            let discovered = ScratchProjectManager.discoverRecoverableScratchProjects(in: scratchRoot)
+            #expect(discovered.count == 2)
+            #expect(discovered[0].id == scratch2.manifest.id)
+            #expect(discovered[0].name == "Draft Talk")
+            #expect(discovered[1].id == scratch1.manifest.id)
+            #expect(discovered[1].name == "Draft Reel")
+            #expect(discovered[1].mediaCount == 1)
+
+            // Promote scratch1 to a named project
+            let promotedURL = root.appending(path: "FinalReel.luttyproj", directoryHint: .isDirectory)
+            let promoted = try await ScratchProjectManager.promoteScratch(
+                at: scratch1.packageURL,
+                libraryStore: scratch1.libraryStore,
+                to: promotedURL,
+                newName: "Final Reel"
+            )
+            #expect(promoted.manifest.name == "Final Reel")
+            #expect(!FileManager.default.fileExists(atPath: scratch1.packageURL.path))
+            let key = LibraryPathKey.normalizedFilePath(photoURL.path)
+            let promotedSlice = try await promoted.libraryStore.loadFiles([key])
+            #expect(promotedSlice.edits[key]?.look == "scratch-grade")
+
+            // Discard scratch2 inside scratchRoot removes it; discarding outside scratchRoot is a safe no-op.
+            await ScratchProjectManager.discardScratch(
+                at: scratch2.packageURL,
+                libraryStore: scratch2.libraryStore,
+                root: scratchRoot
+            )
+            #expect(!FileManager.default.fileExists(atPath: scratch2.packageURL.path))
+
+            await ScratchProjectManager.discardScratch(
+                at: promotedURL,
+                libraryStore: promoted.libraryStore,
+                root: scratchRoot
+            )
+            #expect(FileManager.default.fileExists(atPath: promotedURL.path))
+            await promoted.libraryStore.close()
+        }
+    }
+}

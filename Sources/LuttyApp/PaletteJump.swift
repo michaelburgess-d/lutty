@@ -514,8 +514,28 @@ extension Workspace {
     /// (such as `"picture.depth"` or `"picture.retouch"`), leaving full screen and revealing the inspector if needed.
     /// `"timeline"` (`EditSummarySection.timeline`) is not an inspector disclosure: it reveals the shared
     /// tray's timeline lanes instead, on an editing (stage) tab.
-    func openInspectorSection(_ sectionID: String) {
+    func openInspectorSection(_ rawSectionID: String) {
         OptionTooltips.dismissAll()
+        let sectionID: String = {
+            switch activeProject?.kind {
+            case .reel:
+                switch rawSectionID {
+                case "export.queue": return "export.reel.queue"
+                case "export.notes": return "export.reel.notes"
+                case "export.presets": return "export.reel.format"
+                default: return rawSectionID
+                }
+            case .composite:
+                switch rawSectionID {
+                case "export.queue": return "export.composite.queue"
+                case "export.notes": return "export.composite.notes"
+                case "export.presets": return "export.composite.output"
+                default: return rawSectionID
+                }
+            default:
+                return rawSectionID
+            }
+        }()
         if sectionID == "timeline" {
             if !WorkspaceSurface.stagePages.contains(page.automationName) {
                 // Switching tabs leaves full screen through `page`'s didSet, as switching does for a palette jump.

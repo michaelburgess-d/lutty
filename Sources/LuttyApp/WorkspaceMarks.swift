@@ -18,7 +18,7 @@ extension Workspace {
             }
             return
         }
-        guard let result = try? await LibraryStore.shared.migrateLegacyMarks(
+        guard let result = try? await activeLibraryStore.migrateLegacyMarks(
             legacyMarks,
             legacyAlreadyMigrated: legacyMigrated,
             pendingRelinks: pendingRelinks

@@ -16,6 +16,7 @@ struct LuttyCLI {
         var args = CommandLine.arguments.dropFirst()
         var forceJSON = false
         var workspace: String?
+        var project: String?
         var human = false
         do {
             if args.count == 2, args.first == "--export-worker", let workspace = args.last {
@@ -32,7 +33,16 @@ struct LuttyCLI {
                         throw CLIError.usage("--workspace takes one file path.")
                     }
                     workspace = path
+                } else if argument == "--project" {
+                    args.removeFirst()
+                    guard let path = args.popFirst(), project == nil, !path.hasPrefix("--") else {
+                        throw CLIError.usage("--project takes one package path.")
+                    }
+                    project = path
                 } else { break }
+            }
+            if workspace != nil && project != nil {
+                throw CLIError.usage("Use either --project or --workspace, not both.")
             }
             if args.isEmpty || args == ["--help"] || args == ["help"] {
                 print(help())
@@ -52,7 +62,7 @@ struct LuttyCLI {
                 if operands == ["--help"] { print(spec.usage); return }
                 let invocation = try Invocation(spec, tokens: operands)
                 if spec.status == "planned" { throw CLIError.pending(spec.id.replacingOccurrences(of: " ", with: ".")) }
-                let result = try await run(invocation, workspace: workspace)
+                let result = try await run(invocation, workspace: workspace, project: project)
                 try emit(["ok": true, "result": result])
                 return
             }
@@ -67,7 +77,7 @@ struct LuttyCLI {
             }
             throw CLIError.usage("Unknown command. Run lutty-cli help.")
         } catch {
-            let cliError = error as? CLIError ?? .failed("E_OPERATION", error.localizedDescription)
+            let cliError = ProjectWorkspaceBridge.mapProjectError(error)
             let details = cliError.details
             if human {
                 FileHandle.standardError.write(Data("lutty-cli: \(details.1)\n".utf8))
@@ -96,9 +106,9 @@ struct LuttyCLI {
     static func help() -> String {
         let commands = Command.all.map { "  \($0.usage)  [\($0.status)]" }.joined(separator: "\n")
         return """
-        Usage: lutty-cli [--json] [--workspace FILE] COMMAND
+        Usage: lutty-cli [--json] [--project PATH.luttyproj | --workspace FILE] COMMAND
         Use capabilities for the versioned command and preset inventory.
-        State commands require an explicit workspace initialized with workspace init.
+        State commands require --project PATH.luttyproj or an explicit --workspace FILE.
 
         \(commands)
 
@@ -161,7 +171,25 @@ struct LuttyCLI {
         catch { throw CLIError.usage("Invalid shortcut profile: \(error.localizedDescription)") }
     }
 
-    static func run(_ command: Invocation, workspace: String?) async throws -> Any {
+    static func run(_ command: Invocation, workspace: String?, project: String? = nil) async throws -> Any {
+        if command.command.id.hasPrefix("project ") {
+            if ProjectCommands.directCommandIDs.contains(command.command.id) {
+                guard project == nil, workspace == nil else {
+                    throw CLIError.usage("\(command.command.id) does not take --project or --workspace.")
+                }
+                return try await ProjectCommands.runDirect(command)
+            }
+            guard let project else {
+                throw CLIError.usage("Provide --project PATH.luttyproj before \(command.command.id).")
+            }
+            return try await ProjectCommands.runWithProject(command, projectPath: project)
+        }
+        if let project {
+            let id = command.command.id
+            if !isGlobalOnlyCommand(id) {
+                return try await ProjectWorkspaceBridge.run(command, projectPath: project)
+            }
+        }
         if command.command.id.hasPrefix("generate ") {
             return try await GenerationCommands.run(command, workspace: workspace)
         }
@@ -440,7 +468,25 @@ struct LuttyCLI {
         "media moments keep-only",
     ]
 
-    private static func isReadOnlySnapshot(_ command: Invocation) -> Bool {
+    private static func isGlobalOnlyCommand(_ id: String) -> Bool {
+        if id.hasPrefix("settings ") || id.hasPrefix("export sets ") || id.hasPrefix("export presets ")
+            || id.hasPrefix("models ") || id.hasPrefix("analysis ") || id.hasPrefix("shortcuts ")
+            || id.hasPrefix("tutorial ") || id.hasPrefix("updates ") {
+            return true
+        }
+        switch id {
+        case "text presets", "audio presets", "shots detect", "export formats",
+             "auto bias list", "auto bias set", "auto bias remove", "style methods",
+             "automation list", "automation inspect", "automation export", "automation validate",
+             "automation graph inspect", "automation graph templates", "automation graph set",
+             "export presets", "export preset", "docs generate", "ui screenshot":
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func isReadOnlySnapshot(_ command: Invocation) -> Bool {
         let id = command.command.id
         if readOnlySnapshotCommands.contains(id) { return true }
         if command["dry-run"] != nil, dryRunSnapshotCommands.contains(id) { return true }
@@ -460,7 +506,7 @@ struct LuttyCLI {
         }
     }
 
-    private static func finalizeExportHandoff(
+    static func finalizeExportHandoff(
         command: Invocation,
         id: String,
         workspacePath: String,

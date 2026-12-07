@@ -137,7 +137,7 @@ extension Workspace {
                 guard let self, (self.page == .record || self.isCompositeActive), self.columnRegions.selectorCollapsed else { return }
                 self.objectWillChange.send()
             }
-        if let saved = libraryGlobal.compositeProjects?.first {
+        if !hasActiveProject, let saved = libraryGlobal.compositeProjects?.first {
             let sourceURLs = compositeSourceURLs(from: [saved])
             if !sourceURLs.isEmpty {
                 prefetchLibraryFiles(sourceURLs) { [weak composite] in
@@ -174,9 +174,11 @@ extension Workspace {
         reportWorkflowStatus(message)
     }
 
-    /// Loads persisted Composite projects from `libraryGlobal` once `loadLibrary()` finishes.
+    /// Loads persisted Composite projects from `libraryGlobal` once `loadLibrary()` finishes. Never runs
+    /// with a project mounted: that project's `composite.json` is the live Composite state (Plan 101.2).
     func restoreCompositeProjectsFromLibrary() {
-        guard let saved = libraryGlobal.compositeProjects?.first,
+        guard !hasActiveProject,
+              let saved = libraryGlobal.compositeProjects?.first,
               let record = RecordWorkspace.loaded else { return }
         let composite = record.composite
         let sourceURLs = compositeSourceURLs(from: [saved])
@@ -191,8 +193,19 @@ extension Workspace {
         }
     }
 
-    /// Persists the active `CompositeProject` into `libraryGlobal.compositeProjects`.
+    /// Persists the active `CompositeProject`: into the active project's `composite.json` sidecar while a
+    /// project is mounted, otherwise into the legacy `libraryGlobal.compositeProjects` list (Project Hub).
     func persistCompositeProject(_ project: CompositeProject) {
+        if hasActiveProject {
+            let sourceURLs = compositeSourceURLs(from: [project])
+            if !sourceURLs.isEmpty {
+                prefetchLibraryFiles(sourceURLs) {
+                    RecordWorkspace.loaded?.composite.replan(notifyPersistence: false)
+                }
+            }
+            scheduleProjectSidecarSave()
+            return
+        }
         var list = libraryGlobal.compositeProjects ?? []
         if let idx = list.firstIndex(where: { $0.id == project.id }) {
             list[idx] = project
