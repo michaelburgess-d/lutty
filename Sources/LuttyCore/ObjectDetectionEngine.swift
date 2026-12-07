@@ -11,6 +11,17 @@ package actor ObjectDetectionEngine {
     package static let fallbackModelID = "apple.vision.foreground-instance-mask"
     package static let maximumDetections = 32
     package static let matchIoUThreshold = 0.5
+    /// Lower Vision foreground-instance IoU threshold for sticky-stroke fallback: a sticky
+    /// scribble often marks only part of an object, so its 25%-grown bounding box can overlap
+    /// the whole-object Vision instance with lower IoU than a full detected box (`0.5`).
+    package static let stickyMatchIoUThreshold = 0.3
+
+    private static let stickyMaxPositivePrompts = 8
+    private static let stickyMaxNegativePrompts = 4
+    private static let stickyBoxGrowthFraction = 0.25
+    private static let stickyMinimumBoxExtent = 0.02
+    private static let stickyPointDedupeDistance = 0.01
+    private static let stickyNegativeRingOffset = 0.03
 
     /// Ranking-hint confidence constants for Vision instance-mask requests, which do not expose
     /// per-instance scores. These serve only as merge/ordering hints until a labelled detector is
@@ -231,7 +242,362 @@ package actor ObjectDetectionEngine {
         return try SmartMatteResult.empty(width: width, height: height, instanceCount: 0)
     }
 
+    /// Vision-only fallback segmentation for sticky brush strokes (Plan 15 Stage 2).
+    /// Derives the 25%-grown bounding box via `stickyPrompts(strokes:eraseStrokes:)` and returns
+    /// the best-matching Vision foreground instance matte with box IoU `>= stickyMatchIoUThreshold`
+    /// (`0.3`), or `SmartMatteResult.empty` when no instance matches or no finite positive stroke
+    /// points are supplied. Deliberately does not run full-frame `detect()` or SAM (owned by
+    /// `SmartMaskResolver`).
+    package func segmentSticky(
+        strokes: [StyleBrushStroke],
+        eraseStrokes: [StyleBrushStroke],
+        in image: CGImage
+    ) throws -> SmartMatteResult {
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else {
+            throw LuttyError.message("Sticky object segmentation input image has zero dimensions.")
+        }
+        try Task.checkCancellation()
+        guard let derived = Self.stickyPrompts(strokes: strokes, eraseStrokes: eraseStrokes),
+              derived.box.isValid else {
+            return try SmartMatteResult.empty(width: width, height: height, instanceCount: 0)
+        }
+
+        let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+        let foregroundRequest = VNGenerateForegroundInstanceMaskRequest()
+        if Self.performQuietly(foregroundRequest, on: handler),
+           let observation = foregroundRequest.results?.first,
+           let matched = try Self.bestMatchingInstanceMatte(
+               in: observation,
+               handler: handler,
+               targetBox: derived.box,
+               targetWidth: width,
+               targetHeight: height,
+               iouThreshold: Self.stickyMatchIoUThreshold
+           ) {
+            return matched
+        }
+        try Task.checkCancellation()
+
+        return try SmartMatteResult.empty(width: width, height: height, instanceCount: 0)
+    }
+
     // MARK: - Pure Geometry Helpers
+
+    /// Pure, deterministic prompt derivation for Sticky Object strokes in normalized `[0, 1]^2`
+    /// oriented source space (top-left origin, matching `SmartMaskPrompt` and `ObjectBox`).
+    ///
+    /// Rules:
+    /// - Non-finite points (`NaN`, `±infinity`) are ignored; finite coordinates are clamped to `0...1`.
+    ///   Returns `nil` when `strokes` contains no finite points.
+    /// - `box` is the union bounding box of all finite positive stroke points grown by 25% of its
+    ///   width/height on each side, clamped to `0...1`. Any zero-extent axis (e.g. single-point or
+    ///   axis-aligned stroke) receives a minimum `0.02` extent around that coordinate so `box.isValid`
+    ///   always holds.
+    /// - Positives: up to 8 points sampled along positive stroke centrelines spread by combined arc
+    ///   length (including first and last; points closer than `0.01` are deduplicated).
+    /// - Negatives: up to 4 points — erase-stroke centreline samples first (arc-length spread, `0.01`
+    ///   dedupe), then ring points at the 4 side midpoints of the grown box pushed `0.03` outward and
+    ///   clamped to `0...1`, skipping any that land inside the un-grown positive stroke bounding box
+    ///   or within `0.01` of an existing negative point.
+    /// - Final prompt list is `[box] + positives + negatives`, hard-capped to
+    ///   `SmartMaskPrompt.maximumTokens` (box = 2 tokens; trims negatives from the end first, then
+    ///   positives from the end). Every returned prompt satisfies `isValid`.
+    package static func stickyPrompts(
+        strokes: [StyleBrushStroke],
+        eraseStrokes: [StyleBrushStroke]
+    ) -> (prompts: [SmartMaskPrompt], box: ObjectBox)? {
+        let positivePolylines = sanitizedPolylines(from: strokes)
+        guard !positivePolylines.isEmpty else { return nil }
+
+        var rawMinX = Double.infinity
+        var rawMinY = Double.infinity
+        var rawMaxX = -Double.infinity
+        var rawMaxY = -Double.infinity
+        for polyline in positivePolylines {
+            for point in polyline {
+                if point.x < rawMinX { rawMinX = point.x }
+                if point.y < rawMinY { rawMinY = point.y }
+                if point.x > rawMaxX { rawMaxX = point.x }
+                if point.y > rawMaxY { rawMaxY = point.y }
+            }
+        }
+        guard rawMinX.isFinite, rawMinY.isFinite, rawMaxX.isFinite, rawMaxY.isFinite else {
+            return nil
+        }
+
+        let grownX = grownRange(
+            minValue: rawMinX,
+            maxValue: rawMaxX,
+            growthFraction: stickyBoxGrowthFraction,
+            minimumSpan: stickyMinimumBoxExtent
+        )
+        let grownY = grownRange(
+            minValue: rawMinY,
+            maxValue: rawMaxY,
+            growthFraction: stickyBoxGrowthFraction,
+            minimumSpan: stickyMinimumBoxExtent
+        )
+        let grownBox = ObjectBox(
+            x: grownX.min,
+            y: grownY.min,
+            width: min(1.0 - grownX.min, grownX.max - grownX.min),
+            height: min(1.0 - grownY.min, grownY.max - grownY.min)
+        )
+        let boxPrompt = SmartMaskPrompt(
+            kind: .box(x: grownBox.x, y: grownBox.y, width: grownBox.width, height: grownBox.height)
+        )
+        guard grownBox.isValid, boxPrompt.isValid else { return nil }
+
+        let positivePoints = sampleCenterlinePoints(
+            from: positivePolylines,
+            maxCount: stickyMaxPositivePrompts,
+            minDistance: stickyPointDedupeDistance
+        )
+
+        let erasePolylines = sanitizedPolylines(from: eraseStrokes)
+        var negativePoints = sampleCenterlinePoints(
+            from: erasePolylines,
+            maxCount: stickyMaxNegativePrompts,
+            minDistance: stickyPointDedupeDistance
+        )
+
+        if negativePoints.count < stickyMaxNegativePrompts {
+            let midX = min(1.0, max(0.0, grownBox.x + grownBox.width * 0.5))
+            let midY = min(1.0, max(0.0, grownBox.y + grownBox.height * 0.5))
+            let ringCandidates: [(x: Double, y: Double)] = [
+                (midX, max(0.0, grownBox.minY - stickyNegativeRingOffset)),
+                (midX, min(1.0, grownBox.maxY + stickyNegativeRingOffset)),
+                (max(0.0, grownBox.minX - stickyNegativeRingOffset), midY),
+                (min(1.0, grownBox.maxX + stickyNegativeRingOffset), midY),
+            ]
+            for candidate in ringCandidates {
+                guard negativePoints.count < stickyMaxNegativePrompts else { break }
+                let insideRawBBox =
+                    candidate.x >= rawMinX && candidate.x <= rawMaxX &&
+                    candidate.y >= rawMinY && candidate.y <= rawMaxY
+                guard !insideRawBBox else { continue }
+                guard isFarEnough(candidate, from: negativePoints, minDistance: stickyPointDedupeDistance) else {
+                    continue
+                }
+                negativePoints.append(candidate)
+            }
+        }
+
+        var positivePrompts = positivePoints.compactMap { point -> SmartMaskPrompt? in
+            let prompt = SmartMaskPrompt(kind: .point(x: point.x, y: point.y, positive: true))
+            return prompt.isValid ? prompt : nil
+        }
+        var negativePrompts = negativePoints.compactMap { point -> SmartMaskPrompt? in
+            let prompt = SmartMaskPrompt(kind: .point(x: point.x, y: point.y, positive: false))
+            return prompt.isValid ? prompt : nil
+        }
+
+        // Hard-cap to SmartMaskPrompt.maximumTokens (box = 2 tokens): trim negatives first,
+        // then positives from the end.
+        let pointTokenBudget = max(0, SmartMaskPrompt.maximumTokens - boxPrompt.tokenCount)
+        while positivePrompts.count + negativePrompts.count > pointTokenBudget {
+            if !negativePrompts.isEmpty {
+                negativePrompts.removeLast()
+            } else if !positivePrompts.isEmpty {
+                positivePrompts.removeLast()
+            } else {
+                break
+            }
+        }
+
+        var prompts: [SmartMaskPrompt] = [boxPrompt]
+        prompts.reserveCapacity(1 + positivePrompts.count + negativePrompts.count)
+        prompts.append(contentsOf: positivePrompts)
+        prompts.append(contentsOf: negativePrompts)
+        return (prompts, grownBox)
+    }
+
+    private static func sanitizedPolylines(from strokes: [StyleBrushStroke]) -> [[(x: Double, y: Double)]] {
+        strokes.compactMap { stroke in
+            let finite: [(x: Double, y: Double)] = stroke.points.compactMap { point in
+                guard point.x.isFinite, point.y.isFinite else { return nil }
+                return (
+                    x: min(1.0, max(0.0, point.x)),
+                    y: min(1.0, max(0.0, point.y))
+                )
+            }
+            return finite.isEmpty ? nil : finite
+        }
+    }
+
+    private static func grownRange(
+        minValue: Double,
+        maxValue: Double,
+        growthFraction: Double,
+        minimumSpan: Double
+    ) -> (min: Double, max: Double) {
+        let span = max(0.0, maxValue - minValue)
+        var lower: Double
+        var upper: Double
+        if span > 0 {
+            let pad = span * growthFraction
+            lower = minValue - pad
+            upper = maxValue + pad
+        } else {
+            let half = minimumSpan * 0.5
+            lower = minValue - half
+            upper = minValue + half
+        }
+        lower = min(1.0, max(0.0, lower))
+        upper = min(1.0, max(0.0, upper))
+        if span == 0, upper - lower < minimumSpan {
+            if lower <= 0.0 {
+                lower = 0.0
+                upper = min(1.0, minimumSpan)
+            } else if upper >= 1.0 {
+                upper = 1.0
+                lower = max(0.0, 1.0 - minimumSpan)
+            }
+        }
+        if upper <= lower {
+            if lower >= 1.0 - minimumSpan {
+                upper = 1.0
+                lower = max(0.0, 1.0 - minimumSpan)
+            } else {
+                upper = min(1.0, lower + minimumSpan)
+            }
+        }
+        return (lower, upper)
+    }
+
+    private static func sampleCenterlinePoints(
+        from polylines: [[(x: Double, y: Double)]],
+        maxCount: Int,
+        minDistance: Double
+    ) -> [(x: Double, y: Double)] {
+        guard maxCount > 0, !polylines.isEmpty else { return [] }
+        let lengths = polylines.map(polylineLength)
+        let totalLength = lengths.reduce(0.0, +)
+
+        if totalLength <= 0 {
+            var distinct: [(x: Double, y: Double)] = []
+            for polyline in polylines {
+                guard let first = polyline.first else { continue }
+                if isFarEnough(first, from: distinct, minDistance: minDistance) {
+                    distinct.append(first)
+                }
+            }
+            guard distinct.count > maxCount else { return distinct }
+            guard maxCount > 1 else { return [distinct[0]] }
+            var selected: [(x: Double, y: Double)] = []
+            selected.reserveCapacity(maxCount)
+            for i in 0..<maxCount {
+                let idx = Int((Double(i) * Double(distinct.count - 1) / Double(maxCount - 1)).rounded())
+                selected.append(distinct[idx])
+            }
+            return selected
+        }
+
+        let first = polylines[0][0]
+        let last = polylines[polylines.count - 1][polylines[polylines.count - 1].count - 1]
+        guard maxCount > 1 else { return [first] }
+
+        let maxSpacingCount = max(2, Int(floor(totalLength / minDistance)) + 1)
+        let sampleCount = min(maxCount, maxSpacingCount)
+        let keepLast = hypot(last.x - first.x, last.y - first.y) >= minDistance
+
+        var kept: [(x: Double, y: Double)] = [first]
+        var reserved: [(x: Double, y: Double)] = keepLast ? [first, last] : [first]
+
+        if sampleCount > 2 {
+            for i in 1..<(sampleCount - 1) {
+                let distance = totalLength * Double(i) / Double(sampleCount - 1)
+                let candidate = point(
+                    atArcLength: distance,
+                    along: polylines,
+                    lengths: lengths,
+                    totalLength: totalLength
+                )
+                if isFarEnough(candidate, from: reserved, minDistance: minDistance) {
+                    kept.append(candidate)
+                    reserved.append(candidate)
+                }
+            }
+        }
+
+        if keepLast {
+            kept.append(last)
+        }
+        return kept
+    }
+
+    private static func polylineLength(_ polyline: [(x: Double, y: Double)]) -> Double {
+        guard polyline.count >= 2 else { return 0.0 }
+        var total = 0.0
+        for i in 1..<polyline.count {
+            total += hypot(polyline[i].x - polyline[i - 1].x, polyline[i].y - polyline[i - 1].y)
+        }
+        return total
+    }
+
+    private static func point(
+        atArcLength distance: Double,
+        along polylines: [[(x: Double, y: Double)]],
+        lengths: [Double],
+        totalLength: Double
+    ) -> (x: Double, y: Double) {
+        if distance <= 0 {
+            return polylines[0][0]
+        }
+        if distance >= totalLength {
+            let lastPoly = polylines[polylines.count - 1]
+            return lastPoly[lastPoly.count - 1]
+        }
+        var remaining = distance
+        for i in 0..<polylines.count {
+            let length = lengths[i]
+            if length > 0 && remaining <= length {
+                return point(atArcLength: remaining, alongPolyline: polylines[i])
+            }
+            remaining -= length
+        }
+        let lastPoly = polylines[polylines.count - 1]
+        return lastPoly[lastPoly.count - 1]
+    }
+
+    private static func point(
+        atArcLength distance: Double,
+        alongPolyline polyline: [(x: Double, y: Double)]
+    ) -> (x: Double, y: Double) {
+        guard polyline.count >= 2, distance > 0 else {
+            return polyline[0]
+        }
+        var remaining = distance
+        for i in 1..<polyline.count {
+            let start = polyline[i - 1]
+            let end = polyline[i]
+            let segLength = hypot(end.x - start.x, end.y - start.y)
+            if segLength > 0 && remaining <= segLength {
+                let t = remaining / segLength
+                return (
+                    x: start.x + (end.x - start.x) * t,
+                    y: start.y + (end.y - start.y) * t
+                )
+            }
+            remaining -= segLength
+        }
+        return polyline[polyline.count - 1]
+    }
+
+    private static func isFarEnough(
+        _ candidate: (x: Double, y: Double),
+        from existing: [(x: Double, y: Double)],
+        minDistance: Double
+    ) -> Bool {
+        for other in existing {
+            if hypot(candidate.x - other.x, candidate.y - other.y) < minDistance {
+                return false
+            }
+        }
+        return true
+    }
 
     /// Computes the tight normalized bounding box (`[0, 1]^2`, top-left origin) of all pixels in
     /// `pixels` (`width × height` 8-bit grayscale) with value `>= max(1, threshold)`.
@@ -369,7 +735,8 @@ package actor ObjectDetectionEngine {
         handler: VNImageRequestHandler,
         targetBox: ObjectBox,
         targetWidth: Int,
-        targetHeight: Int
+        targetHeight: Int,
+        iouThreshold: Double = matchIoUThreshold
     ) throws -> SmartMatteResult? {
         var bestIoU = 0.0
         var bestGray: (pixels: [UInt8], width: Int, height: Int)?
@@ -385,7 +752,7 @@ package actor ObjectDetectionEngine {
                 continue
             }
             let overlap = ObjectDetectionMerge.iou(box, targetBox)
-            if overlap >= matchIoUThreshold, overlap > bestIoU {
+            if overlap >= iouThreshold, overlap > bestIoU {
                 bestIoU = overlap
                 bestGray = gray
             }

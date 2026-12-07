@@ -168,6 +168,9 @@ public struct ObjectKeyframe: Codable, Hashable, Sendable {
         public let box: ObjectBox.Canonical
         public let stickyStrokeCount: Int
         public let stickyStrokeBounds: ObjectBox.Canonical?
+        /// Deterministic FNV-1a 64-bit fingerprint of sticky stroke point counts, erase flags,
+        /// and quantized coordinates so distinct scribbles with identical bounds never collide.
+        public let stickyStrokeSignature: UInt64
 
         public init(
             sourceTimeMilliseconds: Int64,
@@ -175,7 +178,8 @@ public struct ObjectKeyframe: Codable, Hashable, Sendable {
             prompts: [SmartMaskPrompt.Canonical],
             box: ObjectBox.Canonical,
             stickyStrokeCount: Int,
-            stickyStrokeBounds: ObjectBox.Canonical?
+            stickyStrokeBounds: ObjectBox.Canonical?,
+            stickyStrokeSignature: UInt64 = 0
         ) {
             self.sourceTimeMilliseconds = sourceTimeMilliseconds
             self.seed = seed
@@ -183,6 +187,7 @@ public struct ObjectKeyframe: Codable, Hashable, Sendable {
             self.box = box
             self.stickyStrokeCount = stickyStrokeCount
             self.stickyStrokeBounds = stickyStrokeBounds
+            self.stickyStrokeSignature = stickyStrokeSignature
         }
     }
 
@@ -298,7 +303,8 @@ public struct ObjectKeyframe: Codable, Hashable, Sendable {
             prompts: prompts.map(\.canonical),
             box: bounds.canonical,
             stickyStrokeCount: stickyStrokes.count,
-            stickyStrokeBounds: Self.stickyStrokeBounds(for: stickyStrokes)
+            stickyStrokeBounds: Self.stickyStrokeBounds(for: stickyStrokes),
+            stickyStrokeSignature: Self.stickyStrokeSignature(for: stickyStrokes)
         )
     }
 
@@ -348,6 +354,37 @@ public struct ObjectKeyframe: Codable, Hashable, Sendable {
             width: max(0.0, maxX - minX),
             height: max(0.0, maxY - minY)
         ))
+    }
+
+    private static func stickyStrokeSignature(for strokes: [StyleBrushStroke]) -> UInt64 {
+        guard !strokes.isEmpty else { return 0 }
+        var hash: UInt64 = 0xcbf29ce484222325
+        let prime: UInt64 = 0x00000100000001b3
+        @inline(__always)
+        func mix(_ value: UInt64) {
+            var v = value
+            for _ in 0..<8 {
+                hash ^= (v & 0xff)
+                hash &*= prime
+                v >>= 8
+            }
+        }
+        mix(UInt64(strokes.count))
+        for stroke in strokes {
+            mix(stroke.erases ? 1 : 0)
+            mix(UInt64(stroke.points.count))
+            for point in stroke.points {
+                if point.x.isFinite && point.y.isFinite {
+                    let qx = Int64((min(1.0, max(0.0, point.x)) * 1_000_000.0).rounded())
+                    let qy = Int64((min(1.0, max(0.0, point.y)) * 1_000_000.0).rounded())
+                    mix(UInt64(bitPattern: qx))
+                    mix(UInt64(bitPattern: qy))
+                } else {
+                    mix(0xffff_ffff_ffff_ffff)
+                }
+            }
+        }
+        return hash
     }
 }
 

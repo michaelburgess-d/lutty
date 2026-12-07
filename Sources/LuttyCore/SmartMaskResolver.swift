@@ -303,6 +303,15 @@ public actor SmartMaskResolver {
                 ) else {
                     throw LuttyError.message("Object mask requires an objectTrack with at least one keyframe.")
                 }
+                let stickySplit: (positives: [StyleBrushStroke], erases: [StyleBrushStroke])? =
+                    if keyframe.seed == .stickyStroke && !keyframe.stickyStrokes.isEmpty {
+                        (
+                            positives: keyframe.stickyStrokes.filter { !$0.erases },
+                            erases: keyframe.stickyStrokes.filter { $0.erases }
+                        )
+                    } else {
+                        nil
+                    }
                 let objectPrompts = Self.objectPrompts(for: keyframe)
                 let timeTag = input.frameTime.map { String(Int64(($0 * 1000.0).rounded())) } ?? "still"
                 let imageKey = "\(fingerprintDesc)|\(inputProfile.rawValue)|\(lensCorrection ? 1 : 0)|\(timeTag)"
@@ -328,17 +337,25 @@ public actor SmartMaskResolver {
                     throw CancellationError()
                 } catch {
                     try Task.checkCancellation()
-                    let validFrameTime = input.frameTime.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
-                    let reconstructed = DetectedObject(
-                        label: objectTrack.label,
-                        confidence: ObjectDetectionEngine.foregroundInstanceConfidenceHint,
-                        bounds: keyframe.bounds,
-                        sourceTime: validFrameTime,
-                        instanceIndex: nil
-                    )
                     resolvedModelID = ObjectDetectionEngine.fallbackModelID
                     do {
-                        result = try await objectDetectionEngine.segment(object: reconstructed, in: input.image)
+                        if let stickySplit {
+                            result = try await objectDetectionEngine.segmentSticky(
+                                strokes: stickySplit.positives,
+                                eraseStrokes: stickySplit.erases,
+                                in: input.image
+                            )
+                        } else {
+                            let validFrameTime = input.frameTime.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+                            let reconstructed = DetectedObject(
+                                label: objectTrack.label,
+                                confidence: ObjectDetectionEngine.foregroundInstanceConfidenceHint,
+                                bounds: keyframe.bounds,
+                                sourceTime: validFrameTime,
+                                instanceIndex: nil
+                            )
+                            result = try await objectDetectionEngine.segment(object: reconstructed, in: input.image)
+                        }
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
@@ -697,9 +714,22 @@ public actor SmartMaskResolver {
     }
 
     /// Builds SAM prompts (capped to `SmartMaskPrompt.maximumTokens`) from a keyframe:
-    /// uses `keyframe.prompts` when non-empty, otherwise a `.box` prompt from `keyframe.bounds`
-    /// plus a positive centre `.point` prompt when within the 14-token budget.
+    /// - When `keyframe.seed == .stickyStroke` and `keyframe.stickyStrokes` is non-empty, derives
+    ///   prompts from `ObjectDetectionEngine.stickyPrompts(strokes:eraseStrokes:)` (splitting
+    ///   strokes by `erases`) instead of `keyframe.prompts` whenever derivation succeeds.
+    /// - Otherwise uses `keyframe.prompts` when non-empty, or falls back to a `.box` prompt from
+    ///   `keyframe.bounds` plus a positive centre `.point` prompt when within the 14-token budget.
     package static func objectPrompts(for keyframe: ObjectKeyframe) -> [SmartMaskPrompt] {
+        if keyframe.seed == .stickyStroke && !keyframe.stickyStrokes.isEmpty {
+            let positiveStrokes = keyframe.stickyStrokes.filter { !$0.erases }
+            let eraseStrokes = keyframe.stickyStrokes.filter { $0.erases }
+            if let derived = ObjectDetectionEngine.stickyPrompts(
+                strokes: positiveStrokes,
+                eraseStrokes: eraseStrokes
+            ), !derived.prompts.isEmpty {
+                return derived.prompts
+            }
+        }
         if !keyframe.prompts.isEmpty {
             var kept: [SmartMaskPrompt] = []
             var tokens = 0
@@ -743,7 +773,8 @@ public actor SmartMaskResolver {
             let sticky = kf.stickyStrokeBounds.map {
                 "\($0.x),\($0.y),\($0.width),\($0.height)"
             } ?? "none"
-            return "\(kf.sourceTimeMilliseconds)|\(kf.seed.rawValue)|\(box)|[\(prompts)]|\(kf.stickyStrokeCount)|\(sticky)"
+            let stickySig = kf.stickyStrokeCount > 0 ? "|\(kf.stickyStrokeSignature)" : ""
+            return "\(kf.sourceTimeMilliseconds)|\(kf.seed.rawValue)|\(box)|[\(prompts)]|\(kf.stickyStrokeCount)|\(sticky)\(stickySig)"
         }.joined(separator: ";")
         return "obj:v1:\(identity.trackID.uuidString):[\(keyframesDesc)]"
     }

@@ -732,6 +732,349 @@ struct ObjectTrackTests {
         #expect(high.count >= aboveOne.count)
     }
 
+    // MARK: (k) ObjectDetectionEngine.stickyPrompts pure derivation
+
+    @Test func stickyPromptsDerivationBoxGrowthSamplingCapsAndEdgeCases() throws {
+        // 1. Horizontal 3-point stroke: x in [0.3, 0.7] (w = 0.4), y = 0.5 (zero height).
+        //    Grown 25% each side on X -> [0.2, 0.8] (w = 0.6); minimum 0.02 height on Y -> [0.49, 0.51].
+        let horizontalStroke = StyleBrushStroke(
+            points: [
+                StyleMaskPoint(x: 0.3, y: 0.5),
+                StyleMaskPoint(x: 0.5, y: 0.5),
+                StyleMaskPoint(x: 0.7, y: 0.5),
+            ],
+            radius: 0.04
+        )
+        let horizontal = try #require(
+            ObjectDetectionEngine.stickyPrompts(strokes: [horizontalStroke], eraseStrokes: [])
+        )
+        #expect(horizontal.box.isValid)
+        #expect(abs(horizontal.box.x - 0.2) < 1e-12)
+        #expect(abs(horizontal.box.width - 0.6) < 1e-12)
+        #expect(abs(horizontal.box.y - 0.49) < 1e-12)
+        #expect(abs(horizontal.box.height - 0.02) < 1e-12)
+
+        #expect(horizontal.prompts.allSatisfy { $0.isValid })
+        #expect(horizontal.prompts.reduce(0) { $0 + $1.tokenCount } <= SmartMaskPrompt.maximumTokens)
+        if case let .box(bx, by, bw, bh) = horizontal.prompts.first?.kind {
+            #expect(abs(bx - horizontal.box.x) < 1e-12)
+            #expect(abs(by - horizontal.box.y) < 1e-12)
+            #expect(abs(bw - horizontal.box.width) < 1e-12)
+            #expect(abs(bh - horizontal.box.height) < 1e-12)
+        } else {
+            Issue.record("Expected first sticky prompt to be a .box prompt.")
+        }
+
+        let horizontalPositives: [(x: Double, y: Double)] = horizontal.prompts.compactMap { prompt in
+            if case let .point(x, y, positive) = prompt.kind, positive { return (x, y) }
+            return nil
+        }
+        let horizontalNegatives: [(x: Double, y: Double)] = horizontal.prompts.compactMap { prompt in
+            if case let .point(x, y, positive) = prompt.kind, !positive { return (x, y) }
+            return nil
+        }
+        #expect(!horizontalPositives.isEmpty && horizontalPositives.count <= 8)
+        #expect(horizontalPositives.allSatisfy { $0.x >= 0.3 - 1e-12 && $0.x <= 0.7 + 1e-12 && abs($0.y - 0.5) < 1e-12 })
+        // First and last endpoints are included.
+        #expect(horizontalPositives.contains { abs($0.x - 0.3) < 1e-12 && abs($0.y - 0.5) < 1e-12 })
+        #expect(horizontalPositives.contains { abs($0.x - 0.7) < 1e-12 && abs($0.y - 0.5) < 1e-12 })
+        // Dedupe invariant: no two positive points closer than 0.01.
+        for i in 0..<horizontalPositives.count {
+            for j in (i + 1)..<horizontalPositives.count {
+                let d = hypot(
+                    horizontalPositives[i].x - horizontalPositives[j].x,
+                    horizontalPositives[i].y - horizontalPositives[j].y
+                )
+                #expect(d >= 0.01 - 1e-12)
+            }
+        }
+        // Without erase strokes, all 4 ring negatives lie strictly outside the grown box.
+        #expect(horizontalNegatives.count == 4)
+        #expect(horizontalNegatives.allSatisfy { pt in
+            pt.x < horizontal.box.minX || pt.x > horizontal.box.maxX ||
+                pt.y < horizontal.box.minY || pt.y > horizontal.box.maxY
+        })
+
+        // 2. 2D 3-point stroke: both width and height grow by exact 25% on each side.
+        //    x in [0.2, 0.6] (w = 0.4) -> [0.1, 0.7] (w = 0.6); y in [0.3, 0.5] (h = 0.2) -> [0.25, 0.55] (h = 0.3).
+        let twoDStroke = StyleBrushStroke(
+            points: [
+                StyleMaskPoint(x: 0.2, y: 0.3),
+                StyleMaskPoint(x: 0.4, y: 0.5),
+                StyleMaskPoint(x: 0.6, y: 0.3),
+            ],
+            radius: 0.04
+        )
+        let twoD = try #require(
+            ObjectDetectionEngine.stickyPrompts(strokes: [twoDStroke], eraseStrokes: [])
+        )
+        #expect(abs(twoD.box.x - 0.1) < 1e-12)
+        #expect(abs(twoD.box.y - 0.25) < 1e-12)
+        #expect(abs(twoD.box.width - 0.6) < 1e-12)
+        #expect(abs(twoD.box.height - 0.3) < 1e-12)
+
+        // 3. Erase stroke contributes negative points first, ahead of ring points.
+        let eraseStroke = StyleBrushStroke(
+            points: [
+                StyleMaskPoint(x: 0.12, y: 0.15),
+                StyleMaskPoint(x: 0.22, y: 0.15),
+                StyleMaskPoint(x: 0.32, y: 0.15),
+            ],
+            radius: 0.03,
+            erases: true
+        )
+        let withErase = try #require(
+            ObjectDetectionEngine.stickyPrompts(strokes: [horizontalStroke], eraseStrokes: [eraseStroke])
+        )
+        let eraseNegatives: [(x: Double, y: Double)] = withErase.prompts.compactMap { prompt in
+            if case let .point(x, y, positive) = prompt.kind, !positive { return (x, y) }
+            return nil
+        }
+        #expect(eraseNegatives.count == 4)
+        #expect(eraseNegatives.allSatisfy { $0.x >= 0.12 - 1e-12 && $0.x <= 0.32 + 1e-12 && abs($0.y - 0.15) < 1e-12 })
+
+        // 4. Many-stroke input stays hard-capped at <= 14 tokens with every prompt valid.
+        let manyPositives = (0..<10).map { s in
+            StyleBrushStroke(
+                points: (0..<12).map { p in
+                    StyleMaskPoint(
+                        x: 0.15 + Double(p) * 0.05,
+                        y: 0.15 + Double(s) * 0.06
+                    )
+                },
+                radius: 0.03
+            )
+        }
+        let manyErases = (0..<6).map { s in
+            StyleBrushStroke(
+                points: (0..<10).map { p in
+                    StyleMaskPoint(
+                        x: 0.8 + Double(p) * 0.015,
+                        y: 0.1 + Double(s) * 0.12
+                    )
+                },
+                radius: 0.03,
+                erases: true
+            )
+        }
+        let manyResult = try #require(
+            ObjectDetectionEngine.stickyPrompts(strokes: manyPositives, eraseStrokes: manyErases)
+        )
+        let manyPosCount = manyResult.prompts.filter {
+            if case .point(_, _, true) = $0.kind { return true }
+            return false
+        }.count
+        let manyNegCount = manyResult.prompts.filter {
+            if case .point(_, _, false) = $0.kind { return true }
+            return false
+        }.count
+        #expect(manyPosCount <= 8)
+        #expect(manyNegCount <= 4)
+        #expect(manyResult.prompts.reduce(0) { $0 + $1.tokenCount } <= SmartMaskPrompt.maximumTokens)
+        #expect(manyResult.prompts.allSatisfy { $0.isValid })
+
+        // 5. Single-point strokes (interior and frame corner) produce a valid minimum 0.02 box containing the point.
+        for pt in [StyleMaskPoint(x: 0.5, y: 0.5), StyleMaskPoint(x: 0.0, y: 0.0), StyleMaskPoint(x: 1.0, y: 1.0)] {
+            let single = try #require(
+                ObjectDetectionEngine.stickyPrompts(
+                    strokes: [StyleBrushStroke(points: [pt], radius: 0.04)],
+                    eraseStrokes: []
+                )
+            )
+            #expect(single.box.isValid)
+            #expect(single.box.width >= 0.02 - 1e-12)
+            #expect(single.box.height >= 0.02 - 1e-12)
+            #expect(pt.x >= single.box.minX - 1e-12 && pt.x <= single.box.maxX + 1e-12)
+            #expect(pt.y >= single.box.minY - 1e-12 && pt.y <= single.box.maxY + 1e-12)
+            #expect(single.prompts.allSatisfy { $0.isValid })
+            #expect(single.prompts.reduce(0) { $0 + $1.tokenCount } <= SmartMaskPrompt.maximumTokens)
+        }
+
+        // 6. Empty strokes and strokes with no finite points return nil.
+        #expect(ObjectDetectionEngine.stickyPrompts(strokes: [], eraseStrokes: [])?.prompts == nil)
+        #expect(ObjectDetectionEngine.stickyPrompts(
+            strokes: [StyleBrushStroke(points: [], radius: 0.04)],
+            eraseStrokes: []
+        )?.prompts == nil)
+        #expect(ObjectDetectionEngine.stickyPrompts(
+            strokes: [StyleBrushStroke(points: [StyleMaskPoint(x: .nan, y: 0.5), StyleMaskPoint(x: 0.5, y: .infinity)], radius: 0.04)],
+            eraseStrokes: []
+        )?.prompts == nil)
+
+        // 7. Mixed NaN + finite points: NaN points are ignored, finite points derive valid prompts/box.
+        let mixedNaNStroke = StyleBrushStroke(
+            points: [
+                StyleMaskPoint(x: .nan, y: 0.5),
+                StyleMaskPoint(x: 0.3, y: 0.4),
+                StyleMaskPoint(x: 0.5, y: .infinity),
+                StyleMaskPoint(x: 0.7, y: 0.6),
+            ],
+            radius: 0.04
+        )
+        let mixedResult = try #require(
+            ObjectDetectionEngine.stickyPrompts(strokes: [mixedNaNStroke], eraseStrokes: [])
+        )
+        #expect(mixedResult.box.isValid)
+        #expect(abs(mixedResult.box.x - 0.2) < 1e-12)
+        #expect(abs(mixedResult.box.width - 0.6) < 1e-12)
+        #expect(abs(mixedResult.box.y - 0.35) < 1e-12)
+        #expect(abs(mixedResult.box.height - 0.3) < 1e-12)
+        #expect(mixedResult.prompts.allSatisfy { $0.isValid })
+    }
+
+    // MARK: (l) segmentSticky on synthetic 64x36 image & resolver sticky-stroke branch
+
+    @Test func segmentStickyOnSyntheticImageAndResolverStickyPath() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-sticky-resolver-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let image = try Self.makeSyntheticImage(width: 64, height: 36)
+        let fileURL = dir.appending(path: "still.png")
+        try SmartMaskResolver.encodePNG(image).write(to: fileURL)
+
+        let posStroke = StyleBrushStroke(
+            points: [
+                StyleMaskPoint(x: 0.3, y: 0.4),
+                StyleMaskPoint(x: 0.5, y: 0.5),
+                StyleMaskPoint(x: 0.7, y: 0.6),
+            ],
+            radius: 0.04
+        )
+        let eraseStroke = StyleBrushStroke(
+            points: [StyleMaskPoint(x: 0.1, y: 0.1)],
+            radius: 0.03,
+            erases: true
+        )
+
+        // Direct Vision-only segmentSticky on synthetic 64x36 image returns valid/empty without throwing.
+        let engine = ObjectDetectionEngine()
+        let stickyMatte = try await engine.segmentSticky(
+            strokes: [posStroke],
+            eraseStrokes: [eraseStroke],
+            in: image
+        )
+        #expect(stickyMatte.image.width == 64)
+        #expect(stickyMatte.image.height == 36)
+
+        let emptyStickyMatte = try await engine.segmentSticky(strokes: [], eraseStrokes: [], in: image)
+        #expect(emptyStickyMatte.isEmpty)
+        #expect(emptyStickyMatte.image.width == 64)
+        #expect(emptyStickyMatte.image.height == 36)
+
+        // Resolver uses derived stickyPrompts (ignoring decoy keyframe.prompts) for .stickyStroke keyframes.
+        let decoyPrompt = SmartMaskPrompt(kind: .point(x: 0.05, y: 0.05, positive: true))
+        let stickyTrack = Self.makeMinimalTrack(
+            name: "Sticky Object",
+            label: "Object 1",
+            seed: .stickyStroke,
+            prompts: [decoyPrompt],
+            stickyStrokes: [posStroke, eraseStroke],
+            box: ObjectBox(x: 0.2, y: 0.35, width: 0.6, height: 0.3)
+        )
+        let stickyConfig = SmartMaskConfig(kind: .object, objectTrack: stickyTrack)
+        let derivedForResolver = SmartMaskResolver.objectPrompts(for: stickyTrack.keyframes[0])
+        let expectedSticky = try #require(
+            ObjectDetectionEngine.stickyPrompts(strokes: [posStroke], eraseStrokes: [eraseStroke])
+        )
+        #expect(derivedForResolver.map { $0.canonical } == expectedSticky.prompts.map { $0.canonical })
+
+        let stubBackend = StubObjectSAM2Backend(modelID: "stub.sam2.1", shouldThrow: false)
+        let resolver = SmartMaskResolver(
+            samProvider: SAM2MatteProvider(backend: stubBackend),
+            cache: nil
+        )
+        let resolved = try await resolver.matteStatus(for: stickyConfig, source: fileURL, grade: Grade())
+        #expect(resolved.matte.modelID == "stub.sam2.1")
+        let stats = await stubBackend.stats()
+        #expect(stats.decodes == 1)
+        #expect(stats.lastTokens.count == expectedSticky.prompts.reduce(0) { $0 + $1.tokenCount })
+        #expect(stats.lastTokens.first?.label == Float(2.0)) // derived box top-left, not decoy point
+
+        // SAM failure on a sticky keyframe falls back cleanly to segmentSticky.
+        let failingResolver = SmartMaskResolver(
+            samProvider: SAM2MatteProvider(backend: StubObjectSAM2Backend(modelID: "stub.sam2.1", shouldThrow: true)),
+            cache: nil
+        )
+        let fallback = try await failingResolver.matteStatus(for: stickyConfig, source: fileURL, grade: Grade())
+        #expect(fallback.matte.modelID == ObjectDetectionEngine.fallbackModelID)
+        #expect(fallback.matte.image.width == 64)
+        #expect(fallback.matte.image.height == 36)
+    }
+
+    // MARK: (m) Canonical & cache digest distinguish sticky keyframes with same bounds but different interior points
+
+    @Test func canonicalAndCacheDigestDistinguishStickyKeyframesWithSameBoundsAndDifferentInteriorPoints() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-sticky-canonical-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let image = try Self.makeSyntheticImage(width: 64, height: 36)
+        let fileURL = dir.appending(path: "still.png")
+        try SmartMaskResolver.encodePNG(image).write(to: fileURL)
+
+        let sharedTrackID = UUID()
+        let sharedBounds = ObjectBox(x: 0.1, y: 0.1, width: 0.6, height: 0.6)
+        let strokeA = StyleBrushStroke(
+            points: [
+                StyleMaskPoint(x: 0.2, y: 0.2),
+                StyleMaskPoint(x: 0.3, y: 0.45),
+                StyleMaskPoint(x: 0.6, y: 0.6),
+            ],
+            radius: 0.04
+        )
+        let strokeB = StyleBrushStroke(
+            points: [
+                StyleMaskPoint(x: 0.2, y: 0.2),
+                StyleMaskPoint(x: 0.5, y: 0.25),
+                StyleMaskPoint(x: 0.6, y: 0.6),
+            ],
+            radius: 0.04
+        )
+        let trackA = Self.makeMinimalTrack(
+            trackID: sharedTrackID,
+            seed: .stickyStroke,
+            stickyStrokes: [strokeA],
+            box: sharedBounds
+        )
+        let trackB = Self.makeMinimalTrack(
+            trackID: sharedTrackID,
+            seed: .stickyStroke,
+            stickyStrokes: [strokeB],
+            box: sharedBounds
+        )
+
+        let canonA = trackA.keyframes[0].canonical
+        let canonB = trackB.keyframes[0].canonical
+        #expect(canonA.stickyStrokeCount == canonB.stickyStrokeCount)
+        #expect(canonA.stickyStrokeBounds == canonB.stickyStrokeBounds)
+        #expect(canonA != canonB)
+
+        let configA = SmartMaskConfig(kind: .object, objectTrack: trackA)
+        let configB = SmartMaskConfig(kind: .object, objectTrack: trackB)
+        #expect(configA.identity != configB.identity)
+
+        let resolver = SmartMaskResolver(
+            samProvider: SAM2MatteProvider(backend: StubObjectSAM2Backend(modelID: "stub.sam2.1")),
+            cache: nil
+        )
+        let (digestA, digestB) = try await SmartMaskResolver.$override.withValue(resolver) {
+            let a = try await SmartMaskResolver.cacheKeyDigest(for: configA, source: fileURL, grade: Grade())
+            let b = try await SmartMaskResolver.cacheKeyDigest(for: configB, source: fileURL, grade: Grade())
+            return (a, b)
+        }
+        #expect(digestA != digestB)
+
+        // Codable JSON of ObjectKeyframe remains unchanged (Canonical is not persisted).
+        let encoded = try JSONEncoder().encode(trackA.keyframes[0])
+        let json = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(!json.keys.contains("stickyStrokeSignature"))
+        let decoded = try JSONDecoder().decode(ObjectKeyframe.self, from: encoded)
+        #expect(decoded == trackA.keyframes[0])
+    }
+
     // MARK: - Synthetic Test Fixtures
 
     private static func makeSyntheticImage(width: Int = 64, height: Int = 36) throws -> CGImage {
