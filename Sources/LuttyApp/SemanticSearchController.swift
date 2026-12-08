@@ -164,6 +164,7 @@ final class SemanticSearchController: ObservableObject {
         similarAnchor = url
         rankedMatches = []
         isFinding = true
+        if url == workspace.tutorials.run?.source { workspace.tutorials.perform(.findSimilar) }
 
         if workspace.mediaSort != .relevance {
             workspace.mediaSort = .relevance

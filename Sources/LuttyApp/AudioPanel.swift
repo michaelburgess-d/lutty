@@ -10,6 +10,7 @@ struct AudioPanel: View {
     @StateObject private var loudnessProbe = LoudnessProbe()
     @StateObject private var matchTo = AudioMatchToController()
     @StateObject private var batchMatch = BatchAudioMatchController()
+    @ObservedObject private var tutorials: GuidedTutorials
 
     @MainActor
     private final class Controls: ObservableObject {
@@ -127,6 +128,7 @@ struct AudioPanel: View {
 
     init(workspace: Workspace) {
         self.workspace = workspace
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
     }
 
     var body: some View {
@@ -258,10 +260,12 @@ struct AudioPanel: View {
         let normaliseOn = workspace.grade.audio.normalizeLoudness
         let automatic = ProductionExport.defaultLoudnessTarget(forPreset: workspace.activeExportPresetID)
         let gainLabel = normaliseOn ? "Trim after normalising" : "Gain"
-        return LuttyDisclosure("Loudness", id: "audio.level", detail: loudnessHeaderDetail) {
+        return LuttyDisclosure("Loudness", id: "audio.level", detail: loudnessHeaderDetail,
+                               revealed: tutorials.expected == .audioNormalize) {
             VStack(alignment: .leading, spacing: 4) {
                 Toggle("Normalise Loudness", isOn: $workspace.grade.audio.normalizeLoudness)
                     .paletteTarget(.normalizeLoudness)
+                    .tutorialTarget(.audioNormalize)
                     .optionTooltip("Normalise Loudness",
                                    detail: "Makes this clip as loud as the target platform expects. Turn off to return to the source level.")
                 if workspace.enhanceEnabledLoudness {
@@ -385,10 +389,12 @@ struct AudioPanel: View {
     private var cleanup: some View {
         let denoiseEngineNote = engines.map { " Engine: \($0.denoiseTitle)." } ?? ""
         let voiceEngineNote = engines.map { " Engine: \($0.voiceTitle)." } ?? ""
-        return LuttyDisclosure("Cleanup", id: "audio.cleanup", detail: cleanupHeaderDetail) {
+        return LuttyDisclosure("Cleanup", id: "audio.cleanup", detail: cleanupHeaderDetail,
+                               revealed: [.audioDenoise, .audioRumble].contains(tutorials.expected)) {
             VStack(alignment: .leading, spacing: 3) {
                 adjustment("Denoise", value: $workspace.grade.audio.noiseReduction, range: AudioEdits.noiseRange, percent: true)
                     .paletteTarget(.audioDenoise)
+                    .tutorialTarget(.audioDenoise)
                     .optionTooltip("Denoise", detail: "Reduces steady background noise. Start around 50%; higher can make speech sound watery.\(denoiseEngineNote)")
                 if workspace.grade.audio.noiseReduction > 0 {
                     denoiseReferenceAnchors
@@ -511,6 +517,7 @@ struct AudioPanel: View {
                     .optionTooltip("Reduce Rumble",
                                    detail: "Cuts wind, handling and traffic rumble below the cutoff. Turn off or ⌘Z to restore.")
                     .accessibilityIdentifier("lutty.audio.reduceRumble")
+                    .tutorialTarget(.audioRumble)
                 Spacer(minLength: 4)
                 if setByMatch {
                     Text("Set by Match")

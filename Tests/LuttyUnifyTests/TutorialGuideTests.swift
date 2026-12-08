@@ -166,7 +166,7 @@ struct TutorialGuideTests {
         #expect(withSkips.ignoredEvents == 0)
         #expect(withSkips.nextStepIndex == nil)
 
-        let partial = try TutorialGuide.depth.verify(events: ["tab:media", "skipped", "tab:picture"])
+        let partial = try TutorialGuide.depth.verify(events: ["tab:media", "skipped", "tab:touchup"])
         #expect(!partial.complete)
         #expect(partial.completedSteps == 3)
         #expect(partial.skippedSteps == 1)
@@ -196,5 +196,327 @@ struct TutorialGuideTests {
         #expect(resume.kind == .tutorial)
         #expect(resume.title.contains(TutorialGuide.video.title) && resume.title.contains("4"))
         #expect(!(resume.subtitle ?? "").isEmpty)
+    }
+
+    // MARK: STYLES & TOUCHUP tutorials
+
+    @Test func stylesAndTouchUpGuidesVerifyAndStayListedInHelp() throws {
+        let expected: [(TutorialGuide, String, TutorialGroup, [String])] = [
+            (.touchUp, "touch-up", .fixPart, [
+                "tab:media", "example:photo", "tab:touchup", "start-retouch", "retouch-heal", "section-compare",
+                "tab:export", "preset:instagram-feed", "export-scope", "export",
+            ]),
+            (.localBrush, "local-brush", .fixPart, [
+                "tab:media", "example:photo", "tab:looks", "add-brush-mask", "brush-stroke", "local-adjust",
+                "tab:export", "preset:instagram-feed", "export-scope", "export",
+            ]),
+            (.stackLooks, "stack-looks", .photos, [
+                "tab:media", "example:photo", "tab:looks", "style:warm", "stack-look:rich-contrast", "look-strength",
+                "tab:export", "preset:instagram-feed", "export-scope", "export",
+            ]),
+        ]
+        for (guide, id, group, actionIDs) in expected {
+            #expect(guide.rawValue == id)
+            #expect(guide.group == group)
+            #expect(TutorialGuide(rawValue: id) == guide)
+            #expect(TutorialGuide.checkIntegrity(guides: [guide]).isEmpty, "\(guide)")
+            #expect(guide.steps.map(\.action.id) == actionIDs, "\(guide)")
+            #expect((4...11).contains(guide.steps.count), "\(guide)")
+            #expect(guide.steps[1].samples == ["Sony-RX100V-Flower"], "\(guide)")
+            #expect(guide.steps.last?.action.kind == .export, "\(guide)")
+
+            let verified = try guide.verify(events: actionIDs)
+            #expect(verified.complete && verified.ignoredEvents == 0, "\(guide)")
+            // Out-of-order events are ignored rather than advancing the guide.
+            let shuffled = try guide.verify(events: [actionIDs[4], actionIDs[0]])
+            #expect(shuffled.completedSteps == 1 && shuffled.ignoredEvents == 1, "\(guide)")
+
+            let entry = PaletteIndex.tutorialEntries(guides: [guide]).first
+            #expect(entry?.id == "tutorial:\(id)")
+        }
+
+        // TouchUp is a page of its own: its steps validate against the known page names.
+        #expect(TutorialGuide.knownPageNames.contains("touchup"))
+        #expect(TutorialGuide.touchUp.steps.contains { $0.requiredPage == "touchup" })
+
+        // `stack-look` carries a stock look; an unknown one is flagged.
+        let badStack: [TutorialStep] = [.init(.init(.stackLook, "no-such-look"), on: "looks", "Stack", "Detail")]
+        let problems = TutorialGuide.checkGuideIntegrity(
+            guideID: "bad-stack", title: "T", subtitle: "S", recap: "R", steps: badStack
+        )
+        #expect(problems.contains { $0.step == 1 && $0.message.contains("Unknown stock look") })
+
+        let index = PaletteIndex(entries: PaletteIndex.tutorialEntries())
+        #expect(index.search("retouch").contains { $0.id == "tutorial:touch-up" })
+        #expect(index.search("brush mask").contains { $0.id == "tutorial:local-brush" })
+        #expect(index.search("stack looks").contains { $0.id == "tutorial:stack-looks" })
+    }
+}
+
+// VIDEO, AUDIO & TEXT tutorials
+extension TutorialGuideTests {
+    private static let videoAudioTextGuides: [TutorialGuide] = [.audioCleanup, .addTitle, .videoFX]
+
+    @Test func videoAudioTextGuidesAreIntactAndVerifyFromTheirActionIDs() throws {
+        #expect(TutorialGuide.checkIntegrity(guides: Self.videoAudioTextGuides).isEmpty)
+        #expect(Self.videoAudioTextGuides.map(\.rawValue) == ["audio-cleanup", "add-title", "video-fx"])
+        for guide in Self.videoAudioTextGuides {
+            #expect(guide.group == .video, "\(guide)")
+            #expect((4...11).contains(guide.steps.count), "\(guide)")
+            #expect(guide.steps.first?.action == TutorialAction(.tab, "media"), "\(guide)")
+            #expect(guide.steps.last?.action == TutorialAction(.export), "\(guide)")
+            #expect(TutorialGuide.guides(in: .video).contains(guide), "\(guide) must be listed in Help › Tutorials")
+            let result = try guide.verify(events: guide.steps.map(\.action.id))
+            #expect(result.complete && result.ignoredEvents == 0 && result.skippedSteps == 0, "\(guide)")
+        }
+
+        #expect(TutorialGuide.audioCleanup.steps.map(\.action.id) == [
+            "tab:media", "example:video", "tab:audio", "audio-denoise", "audio-rumble", "audio-normalize",
+            "tab:export", "preset:whatsapp-480p", "export-scope", "export",
+        ])
+        #expect(TutorialGuide.audioCleanup.steps[1].samples == ["Pacific-Arena-Cove-Stereo"])
+        #expect(TutorialGuide.addTitle.steps.map(\.action.id) == [
+            "tab:media", "example:video", "tab:text", "add-text:opening-title", "edit-text", "move-text",
+            "text-timing", "tab:export", "preset:whatsapp-480p", "export-scope", "export",
+        ])
+        #expect(TutorialGuide.videoFX.steps.map(\.action.id) == [
+            "tab:media", "example:video", "tab:video-effects", "add-video-fx:lightLeak", "video-fx-intensity",
+            "tab:export", "preset:whatsapp-480p", "export-scope", "export",
+        ])
+
+        // Steps advance strictly in order: an out-of-order Normalise is ignored until Denoise and Rumble are done.
+        let partial = try TutorialGuide.audioCleanup.verify(events: ["tab:media", "example:video", "tab:audio", "audio-normalize"])
+        #expect(!partial.complete && partial.completedSteps == 3 && partial.ignoredEvents == 1 && partial.nextStepIndex == 3)
+        // A different preset or effect does not complete a valued step.
+        #expect(TutorialGuide.addTitle.index(after: 3, event: .init(.addText, TextPreset.lowerThird.rawValue)) == 3)
+        #expect(TutorialGuide.videoFX.index(after: 3, event: .init(.addVideoFX, VideoFXKind.glitch.rawValue)) == 3)
+    }
+
+    @Test func videoAudioTextIntegrityFlagsUnknownTextPresetsAndVideoFX() {
+        let problems = TutorialGuide.checkGuideIntegrity(
+            guideID: "broken-video",
+            title: "Title",
+            subtitle: "Sub",
+            recap: "Recap",
+            steps: [
+                .init(.init(.addText, "no-such-preset"), on: "text", "Bad preset", "Detail"),
+                .init(.init(.addVideoFX), on: "video-effects", "Missing effect", "Detail"),
+                .init(.init(.audioDenoise), on: "audio", "Denoise", "Detail"),
+            ]
+        )
+        #expect(problems.count == 2)
+        #expect(problems.contains { $0.step == 1 && $0.message.contains("Unknown text preset") })
+        #expect(problems.contains { $0.step == 2 && $0.message.contains("Unknown video FX") })
+    }
+
+    @Test func videoAudioTextGuidesAreFoundInThePalette() {
+        let index = PaletteIndex(entries: PaletteIndex.tutorialEntries())
+        #expect(index.search("denoise").contains { $0.id == "tutorial:audio-cleanup" })
+        #expect(index.search("lower third").contains { $0.id == "tutorial:add-title" })
+        #expect(index.search("light leak").contains { $0.id == "tutorial:video-fx" })
+    }
+}
+
+// MEDIA, PROJECTS & EXPORT tutorials
+extension TutorialGuideTests {
+    private static let mediaProjectsExportGuides: [(TutorialGuide, String, TutorialGroup, [String])] = [
+        (.projects, "projects", .startHere, [
+            "close-project", "new-project", "example:photo", "tab:looks", "style:rich-contrast", "save-project",
+            "close-project", "open-project",
+        ]),
+        (.copyEdits, "copy-edits", .manyFiles, [
+            "tab:media", "example:video", "tab:looks", "style:warm", "tab:media", "copy-edits", "select:3",
+            "paste-edits",
+        ]),
+        (.findSimilar, "find-similar", .manyFiles, ["tab:media", "example:video", "find-similar", "clear-similar"]),
+        (.enhance, "enhance", .photos, [
+            "tab:media", "example:photo", "enhance", "enhance-result", "tab:export", "preset:instagram-feed",
+            "export-scope", "export",
+        ]),
+        (.exportSets, "export-sets", .video, [
+            "tab:media", "example:video", "tab:export", "export-sets", "export-scope", "export",
+        ]),
+    ]
+
+    @Test func mediaProjectsExportGuidesAreIntactListedAndVerify() throws {
+        let guides = Self.mediaProjectsExportGuides.map(\.0)
+        #expect(TutorialGuide.checkIntegrity(guides: guides).isEmpty)
+        for (guide, id, group, actionIDs) in Self.mediaProjectsExportGuides {
+            #expect(guide.rawValue == id)
+            #expect(TutorialGuide(rawValue: id) == guide)
+            #expect(guide.group == group, "\(guide)")
+            #expect(TutorialGuide.guides(in: group).contains(guide), "\(guide) must be listed in Help › Tutorials")
+            #expect((4...11).contains(guide.steps.count), "\(guide)")
+            #expect(guide.steps.map(\.action.id) == actionIDs, "\(guide)")
+            let verified = try guide.verify(events: actionIDs)
+            #expect(verified.complete && verified.ignoredEvents == 0 && verified.skippedSteps == 0, "\(guide)")
+            // An out-of-order final action is ignored rather than finishing the guide.
+            let early = try guide.verify(events: [actionIDs[0], actionIDs[actionIDs.count - 1]])
+            #expect(!early.complete && early.completedSteps == 1 && early.ignoredEvents == 1, "\(guide)")
+            #expect(PaletteIndex.tutorialEntries(guides: [guide]).first?.id == "tutorial:\(id)")
+        }
+
+        // The Project Hub tour closes twice; each close advances one step, so saving is still required.
+        let projects = try TutorialGuide.projects.verify(events: ["close-project", "close-project", "new-project"])
+        #expect(projects.completedSteps == 2 && projects.ignoredEvents == 1 && projects.nextStepIndex == 2)
+        // Pasting needs the source and both other clips selected first.
+        #expect(TutorialGuide.copyEdits.index(after: 6, event: .init(.select, "2")) == 6)
+        #expect(TutorialGuide.copyEdits.steps[6].samples
+            == ["Lavender-Rec709", "Lavender-Stereo-Demo", "Pacific-Arena-Cove-Stereo"])
+        // Find Similar names the other samples, so they are in the library to be ranked.
+        #expect(TutorialGuide.findSimilar.steps[2].samples.count == 4)
+        #expect(!TutorialGuide.findSimilar.steps[2].samples.contains("Lavender-Rec709"))
+
+        // Action IDs stay unique across every guide's kinds.
+        let kinds = TutorialAction.Kind.allCases.map(\.rawValue)
+        #expect(Set(kinds).count == kinds.count)
+    }
+
+    @Test func mediaProjectsExportGuidesAreFoundInThePalette() {
+        let index = PaletteIndex(entries: PaletteIndex.tutorialEntries())
+        #expect(index.search("luttyproj").contains { $0.id == "tutorial:projects" })
+        #expect(index.search("paste edits").contains { $0.id == "tutorial:copy-edits" })
+        #expect(index.search("find similar").contains { $0.id == "tutorial:find-similar" })
+        #expect(index.search("enhance").contains { $0.id == "tutorial:enhance" })
+        #expect(index.search("export set").contains { $0.id == "tutorial:export-sets" })
+    }
+}
+
+// VIDEO tutorials (round 2)
+extension TutorialGuideTests {
+    private static let videoRound2Guides: [(TutorialGuide, String, [String])] = [
+        (.transitions, "transitions", [
+            "tab:media", "example:video", "tab:video", "split", "add-transition:dissolve", "transition-duration",
+            "tab:export", "preset:whatsapp-480p", "export-scope", "export",
+        ]),
+        (.clipMotion, "clip-motion", [
+            "tab:media", "example:video", "tab:video-effects", "clip-motion-preset:kenBurnsIn", "clip-motion-keyframe",
+            "tab:export", "preset:whatsapp-480p", "export-scope", "export",
+        ]),
+        (.moments, "moments", [
+            "tab:media", "example:video", "tab:video", "add-moment", "keep-only-moments",
+            "tab:export", "preset:whatsapp-480p", "export-scope", "export",
+        ]),
+    ]
+
+    @Test func videoRound2GuidesAreIntactListedInHelpAndVerify() throws {
+        #expect(TutorialGuide.checkIntegrity(guides: Self.videoRound2Guides.map(\.0)).isEmpty)
+        #expect(TutorialGuide.knownPageNames.contains("video"))
+        for (guide, id, actionIDs) in Self.videoRound2Guides {
+            #expect(guide.rawValue == id)
+            #expect(TutorialGuide(rawValue: id) == guide)
+            #expect(guide.group == .video, "\(guide)")
+            #expect(TutorialGuide.guides(in: .video).contains(guide), "\(guide) must be listed in Help › Tutorials")
+            #expect((4...11).contains(guide.steps.count), "\(guide)")
+            #expect(guide.steps.map(\.action.id) == actionIDs, "\(guide)")
+            let verified = try guide.verify(events: actionIDs)
+            #expect(verified.complete && verified.ignoredEvents == 0 && verified.skippedSteps == 0, "\(guide)")
+            // An out-of-order final action is ignored rather than finishing the guide.
+            let early = try guide.verify(events: [actionIDs[0], actionIDs[actionIDs.count - 1]])
+            #expect(!early.complete && early.completedSteps == 1 && early.ignoredEvents == 1, "\(guide)")
+            #expect(PaletteIndex.tutorialEntries(guides: [guide]).first?.id == "tutorial:\(id)")
+        }
+        #expect(TutorialGuide.transitions.steps[1].samples == ["Lavender-Rec709"])
+        #expect(TutorialGuide.moments.steps[1].samples == ["Pacific-Arena-Cove-Stereo"])
+
+        // A transition needs a cut first, and a different style does not complete the Cross Dissolve step.
+        let early = try TutorialGuide.transitions.verify(events: ["tab:media", "example:video", "tab:video", "add-transition:dissolve"])
+        #expect(early.completedSteps == 3 && early.ignoredEvents == 1 && early.nextStepIndex == 3)
+        #expect(TutorialGuide.transitions.index(after: 4, event: .init(.addTransition, TimelineTransitionKind.wipe.rawValue)) == 4)
+        #expect(TutorialGuide.clipMotion.index(after: 3, event: .init(.clipMotionPreset, ClipMotionPreset.driftLeft.rawValue)) == 3)
+        // Keep Only Moments needs a moment first.
+        #expect(TutorialGuide.moments.index(after: 3, event: .init(.keepOnlyMoments)) == 3)
+
+        // The round-2 video guides sit in the curriculum after the effects they build on.
+        #expect(TutorialGuide.videoFX.nextSuggested == .clipMotion)
+        #expect(TutorialGuide.clipMotion.nextSuggested == .stabilise)
+        #expect(TutorialGuide.speed.nextSuggested == .transitions)
+        #expect(TutorialGuide.transitions.nextSuggested == .moments)
+        #expect(TutorialGuide.moments.nextSuggested == .frameFX)
+    }
+
+    @Test func videoRound2IntegrityFlagsUnknownTransitionsAndUnusablePresets() {
+        let problems = TutorialGuide.checkGuideIntegrity(
+            guideID: "broken-video-2",
+            title: "Title",
+            subtitle: "Sub",
+            recap: "Recap",
+            steps: [
+                .init(.init(.addTransition, "no-such-transition"), on: "video", "Bad transition", "Detail"),
+                .init(.init(.clipMotionPreset, ClipMotionPreset.followSubject.rawValue), on: "video-effects", "Needs tracking", "Detail"),
+                .init(.init(.clipMotionPreset, ClipMotionPreset.none.rawValue), on: "video-effects", "Removes motion", "Detail"),
+                .init(.init(.addMoment), on: "video", "Moment", "Detail"),
+            ]
+        )
+        #expect(problems.count == 3)
+        #expect(problems.contains { $0.step == 1 && $0.message.contains("Unknown transition") })
+        #expect(problems.contains { $0.step == 2 && $0.message.contains("Unknown clip motion preset") })
+        #expect(problems.contains { $0.step == 3 && $0.message.contains("Unknown clip motion preset") })
+    }
+
+    @Test func videoRound2GuidesAreFoundInThePalette() {
+        let index = PaletteIndex(entries: PaletteIndex.tutorialEntries())
+        #expect(index.search("cross dissolve").contains { $0.id == "tutorial:transitions" })
+        #expect(index.search("ken burns").contains { $0.id == "tutorial:clip-motion" })
+        #expect(index.search("keep only moments").contains { $0.id == "tutorial:moments" })
+    }
+}
+
+// PICTURE tutorials (round 2)
+extension TutorialGuideTests {
+    private static let pictureGuides: [(TutorialGuide, String, [String])] = [
+        (.adjustPhoto, "adjust-photo", [
+            "tab:media", "example:photo", "tab:looks", "auto-adjust", "adjust-light", "adjust-colour", "section-compare",
+            "tab:export", "preset:instagram-feed", "export-scope", "export",
+        ]),
+        (.customStyle, "custom-style", [
+            "tab:media", "example:photo", "tab:looks", "adjust-colour", "save-custom-style", "tab:media",
+            "example:video", "tab:looks", "apply-custom-style",
+        ]),
+        (.straightenLens, "straighten-lens", [
+            "tab:media", "example:photo", "tab:picture", "straighten", "perspective", "lens-correction",
+            "section-compare", "tab:export", "preset:instagram-feed", "export-scope", "export",
+        ]),
+    ]
+
+    @Test func pictureGuidesAreIntactListedInPhotosAndVerify() throws {
+        let guides = Self.pictureGuides.map(\.0)
+        #expect(TutorialGuide.checkIntegrity(guides: guides).isEmpty)
+        for (guide, id, actionIDs) in Self.pictureGuides {
+            #expect(guide.rawValue == id)
+            #expect(TutorialGuide(rawValue: id) == guide)
+            #expect(guide.group == .photos, "\(guide)")
+            #expect(TutorialGuide.guides(in: .photos).contains(guide), "\(guide) must be listed in Help › Tutorials")
+            #expect((4...11).contains(guide.steps.count), "\(guide)")
+            #expect(guide.steps.map(\.action.id) == actionIDs, "\(guide)")
+            #expect(guide.steps[1].samples == ["Sony-RX100V-Flower"], "\(guide)")
+            let verified = try guide.verify(events: actionIDs)
+            #expect(verified.complete && verified.ignoredEvents == 0 && verified.skippedSteps == 0, "\(guide)")
+            // An out-of-order final action is ignored rather than finishing the guide.
+            let early = try guide.verify(events: [actionIDs[0], actionIDs[actionIDs.count - 1]])
+            #expect(!early.complete && early.completedSteps == 1 && early.ignoredEvents == 1, "\(guide)")
+            #expect(PaletteIndex.tutorialEntries(guides: [guide]).first?.id == "tutorial:\(id)")
+        }
+
+        // Fine-tuning waits for Auto Adjust: a Light change before it is ignored.
+        let adjust = try TutorialGuide.adjustPhoto.verify(events: ["tab:media", "example:photo", "tab:looks", "adjust-light", "auto-adjust"])
+        #expect(adjust.completedSteps == 4 && adjust.ignoredEvents == 1 && adjust.nextStepIndex == 4)
+        // The Frame steps run on Styles › Frame, whose automation page name is `picture`.
+        #expect(TutorialGuide.straightenLens.steps[3...6].allSatisfy { $0.requiredPage == "picture" })
+        // The custom style is applied to a second file: the video sample becomes the source.
+        #expect(TutorialGuide.customStyle.steps[6].samples == ["Lavender-Rec709"])
+        // The chain runs Enhance → Adjust → Custom Style → Straighten → Stack Looks.
+        #expect(TutorialGuide.enhance.nextSuggested == .adjustPhoto)
+        #expect(TutorialGuide.adjustPhoto.nextSuggested == .customStyle)
+        #expect(TutorialGuide.customStyle.nextSuggested == .straightenLens)
+        #expect(TutorialGuide.straightenLens.nextSuggested == .stackLooks)
+    }
+
+    @Test func pictureGuidesAreFoundInThePalette() {
+        let index = PaletteIndex(entries: PaletteIndex.tutorialEntries())
+        #expect(index.search("auto adjust").contains { $0.id == "tutorial:adjust-photo" })
+        #expect(index.search("custom style").contains { $0.id == "tutorial:custom-style" })
+        #expect(index.search("perspective").contains { $0.id == "tutorial:straighten-lens" })
+        #expect(index.search("horizon").contains { $0.id == "tutorial:straighten-lens" })
     }
 }

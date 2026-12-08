@@ -127,6 +127,7 @@ extension Workspace {
             commitMoments(updated, for: file, label: "Add Moment")
             moments.notifyCommittedChanged(for: file)
             selectMoment(moment.id)
+            if tutorials.run?.source == file { tutorials.perform(.addMoment) } // VIDEO tutorials (round 2)
         } catch {
             status = error.localizedDescription
         }
@@ -201,7 +202,12 @@ extension Workspace {
             status = "No moments to keep in this clip."
             return
         }
+        let before = grade.timeline
         applyKeepOnlySourceRanges(ranges, for: file, label: "Keep Only Moments", automationScope: scope)
+        // VIDEO tutorials (round 2): only a Keep Only that cut the tutorial's clip counts.
+        if grade.timeline != before, selection == file, tutorials.run?.source == file {
+            tutorials.perform(.keepOnlyMoments)
+        }
     }
 
     private func applyKeepOnlySourceRanges(

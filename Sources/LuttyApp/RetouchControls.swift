@@ -8,6 +8,7 @@ struct RetouchControls: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var session: RetouchSession
     @ObservedObject private var settings = LuttySettings.shared
+    @ObservedObject private var tutorials: GuidedTutorials
 
     @StateObject private var uiState = UIState()
 
@@ -56,6 +57,15 @@ struct RetouchControls: View {
     init(workspace: Workspace) {
         self.workspace = workspace
         _session = ObservedObject(wrappedValue: workspace.retouchSession)
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
+
+    /// True while the TouchUp tutorial waits on a Retouch control, so the section opens for it.
+    private var expectsRetouchTutorial: Bool {
+        switch tutorials.expected {
+        case .startRetouch, .retouchHeal, .sectionCompare: true
+        default: false
+        }
     }
 
     private var activeMode: RetouchMode {
@@ -74,7 +84,7 @@ struct RetouchControls: View {
     var body: some View {
         LuttyDisclosure("Retouch", id: "picture.retouch", systemImage: "bandage",
                         detail: sectionDetail,
-                        revealed: workspace.retouchEditing) {
+                        revealed: workspace.retouchEditing || expectsRetouchTutorial) {
             if workspace.retouchEditing {
                 editor
             } else {
@@ -91,13 +101,17 @@ struct RetouchControls: View {
             active: workspace.activeSectionCompare == .retouch
                 || (workspace.retouchEditing && session.temporaryCompareActive),
             disabled: workspace.selection == nil || totalEditCount == 0,
-            help: "Toggle Before/After for Retouch edits."
+            help: "Toggle Before/After for Retouch edits.",
+            tutorialTarget: .sectionCompare
         ) {
             if workspace.retouchEditing && session.temporaryCompareActive {
                 session.temporaryCompareActive = false
                 workspace.requestViewerRedraw()
             } else {
                 workspace.toggleSectionCompare(.retouch)
+                if workspace.activeSectionCompare == .retouch {
+                    workspace.performStylesTutorialStep(.sectionCompare)
+                }
             }
         }
         .paletteTarget(.retouch)
@@ -163,6 +177,7 @@ struct RetouchControls: View {
         }
         .buttonStyle(LuttyButtonStyle(prominent: true))
         .disabled(!workspace.canRetouch)
+        .tutorialTarget(.startRetouch, enabled: workspace.canRetouch)
         .accessibilityLabel("Start Retouching")
         .optionTooltip(
             "Start Retouching",
@@ -182,6 +197,7 @@ struct RetouchControls: View {
         liveStatusBanner
         modeSelector
         subToolSelector
+            .tutorialTarget(.retouchHeal)
         if activeMode == .cloneAndRepair {
             donorSourcePrompt
         }

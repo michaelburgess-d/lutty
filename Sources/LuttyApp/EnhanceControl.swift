@@ -55,6 +55,7 @@ struct EnhanceControl: View {
             .accessibilityLabel("Enhance")
             .accessibilityValue(running ? "Enhancing" : engaged ? "Corrections on" : "")
             .optionTooltip("Enhance", detail: reason ?? Self.summary, action: .enhance)
+            .tutorialTarget(.enhance)
 
             Button {
                 popover.shown.toggle()
@@ -69,6 +70,7 @@ struct EnhanceControl: View {
             .disabled(model.modeLockReason != nil)
             .opacity(model.modeLockReason != nil ? LuttyTheme.disabledOpacity : 1)
             .accessibilityLabel("Enhance Results and Steps")
+            .tutorialTarget(.enhanceResult)
             .optionTooltip(
                 "Enhance Results and Steps",
                 detail: model.modeLockReason ?? "See which corrections Enhance runs and what it changed on this file."

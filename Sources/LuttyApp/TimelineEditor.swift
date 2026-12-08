@@ -312,6 +312,7 @@ struct TimelineEditorLeadingControls: View {
                         }
                         .disabled(!workspace.canAddMoment)
                         .accessibilityIdentifier("lutty.timeline.addMoment")
+                        .tutorialTarget(.addMoment)
                     }
 
                     if let onAddText {

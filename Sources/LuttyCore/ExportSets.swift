@@ -252,6 +252,38 @@ public struct ExportSet: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 }
 
+// MARK: - Choosing the set Export uses
+
+extension ExportSet {
+    /// Whether at least one member preset can export `mediaKind` (`UX-106`).
+    public func supports(_ mediaKind: ExportMediaKind) -> Bool {
+        members.contains { ExportPresetCatalog.supports(presetID: $0.preset, isVideo: mediaKind == .video) }
+    }
+
+    /// The sets with at least one member preset that can export `mediaKind`, in order.
+    public static func sets(_ sets: [ExportSet], matching mediaKind: ExportMediaKind) -> [ExportSet] {
+        sets.filter { $0.supports(mediaKind) }
+    }
+
+    /// The one set Export › Sets shows and Export uses, so the panel never shows one set while Export runs another.
+    ///
+    /// The chosen set wins when it fits `mediaKind`, or when the person deliberately chose it although it doesn't
+    /// (`keepsUnmatchedChoice`, e.g. from Show All). Otherwise the first set that fits `mediaKind` is used, then the
+    /// chosen set, then the first set.
+    public static func resolveSelection(
+        in sets: [ExportSet],
+        selectedID: UUID?,
+        mediaKind: ExportMediaKind,
+        keepsUnmatchedChoice: Bool
+    ) -> ExportSet? {
+        let chosen = selectedID.flatMap { id in sets.first { $0.id == id } }
+        if let chosen, keepsUnmatchedChoice || chosen.supports(mediaKind) {
+            return chosen
+        }
+        return Self.sets(sets, matching: mediaKind).first ?? chosen ?? sets.first
+    }
+}
+
 /// Per-job lifecycle state used to compute shared progress across an export group.
 public enum ExportJobProgressState: String, Codable, Equatable, Sendable {
     case waiting

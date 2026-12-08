@@ -1783,6 +1783,9 @@ final class Workspace: ObservableObject {
     }
     @Published var exportSets: [ExportSet] = []
     @Published var selectedExportSetID: UUID?
+    /// True when the person chose `selectedExportSetID` although it doesn't fit `exportMediaMode` (Show All), so
+    /// `selectedExportSet` keeps it instead of falling back to the first set that fits.
+    var exportSetChosenDespiteMediaKind = false
     @Published var batchExportSetID: UUID?
     var exportJobProgress: [UUID: Double] {
         get { exportProgressStore.jobProgress }
@@ -2095,6 +2098,8 @@ final class Workspace: ObservableObject {
                 }
                 if !switchingMedia, tutorials.run != nil, selection == tutorials.run?.source {
                     reportTutorialGradeChanges(from: oldValue, to: grade)
+                    reportStylesTutorialGradeChanges(from: oldValue, to: grade) // STYLES & TOUCHUP tutorials
+                    reportVideoAudioTextTutorialChanges(from: oldValue, to: grade) // VIDEO, AUDIO & TEXT tutorials
                 }
                 updateSavedDecision()
             }

@@ -298,4 +298,24 @@ struct ReleaseChangelogTests {
             }
         }
     }
+
+    /// Help › Tutorials is the only home for tutorials: every guide is listed there, and changelog / What's New items
+    /// in any release may link only to a listed guide, never to one reachable from the changelog alone.
+    @Test func everyChangelogTutorialLinkOpensAGuideListedInHelp() throws {
+        let catalog = TutorialGuide.helpCatalog
+        #expect(Set(catalog) == Set(TutorialGuide.allCases), "Every tutorial must be listed in Help › Tutorials")
+        #expect(catalog.count == TutorialGuide.allCases.count, "No tutorial may be listed twice in Help")
+
+        let loaded = ReleaseChangelog.loadDefault()
+        for release in loaded.releases {
+            for change in release.changes {
+                guard let tutorialID = change.tutorialID else { continue }
+                let guide = TutorialGuide(rawValue: tutorialID)
+                #expect(guide != nil, "Unknown tutorial '\(tutorialID)' in \(release.version) item '\(change.title ?? change.id)'")
+                if let guide {
+                    #expect(catalog.contains(guide), "Tutorial '\(tutorialID)' in \(release.version) is not listed in Help › Tutorials")
+                }
+            }
+        }
+    }
 }

@@ -204,6 +204,12 @@ struct StyleTile: View {
                 }
         }
         .tutorialTarget(look?.stockLook.map(TutorialTarget.style), enabled: workspace.selection != nil)
+        // The Stack Two Looks tutorial highlights the same tile for + Stack (STYLES & TOUCHUP tutorials).
+        .transformAnchorPreference(key: TutorialTargetPreference.self, value: .bounds) { markers, anchor in
+            if let stock = look?.stockLook, workspace.selection != nil {
+                markers[.target(.stackLook(stock))] = anchor
+            }
+        }
     }
 
     private func activate(modifiers: NSEvent.ModifierFlags) {

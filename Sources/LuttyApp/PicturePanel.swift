@@ -75,7 +75,7 @@ extension FrameCrop {
     }
 }
 
-/// Inspector panel for `Styles › Frame` (`Page.picture`): hosts Crop & Framing, Perspective & Lens, and Stabilisation.
+/// Inspector panel for `Styles › Frame` (`Page.picture`): hosts Crop & Framing and Perspective & Lens (Stabilisation lives in Video › Effects).
 struct PicturePanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var tutorials: GuidedTutorials
@@ -223,6 +223,7 @@ struct PicturePanel: View {
     private var revealsCrop: Bool {
         if case .crop = tutorials.expected { return true }
         return tutorials.expected == .applyCrop
+            || tutorials.expected == .straighten // PICTURE tutorials (round 2)
     }
 
     private var revealsSavedCrops: Bool {
@@ -616,6 +617,8 @@ struct PicturePanel: View {
                     LuttyRowNote("The crop shrinks to avoid empty corners.", font: LuttyTheme.captionFont)
                 }
             }
+            // PICTURE tutorials (round 2): on the container, so the slider keeps its palette scroll identity.
+            .tutorialTarget(.straighten)
         }
     }
 
@@ -725,79 +728,91 @@ struct PicturePanel: View {
             : (form.hasNonSquarePixels ? "Non-square pixels" : nil)
         let showAnamorphicChips = abs(geometry.stretch - 1.0) > 0.005 || form.hasNonSquarePixels
 
+        // PICTURE tutorials (round 2): the `straighten-lens` steps open this section.
+        let revealedForTutorial = [.perspective, .lensCorrection, .sectionCompare].contains(tutorials.expected)
         return LuttyDisclosure("Perspective & Lens", id: "picture.perspective",
-                               systemImage: "perspective", detail: perspectiveHeaderSummary) {
+                               systemImage: "perspective", detail: perspectiveHeaderSummary,
+                               revealed: revealedForTutorial) {
             VStack(alignment: .leading, spacing: 8) {
-                VStack(alignment: .leading, spacing: 8) {
-                    LuttyGroupLabel("Perspective")
-                    geometrySlider("Vertical", accessibilityTitle: "Vertical Perspective",
-                                   value: geometryValue(\.vertical),
-                                   range: PictureGeometry.perspectiveRange, step: 0.5,
-                                   readout: String(format: "%.1f°", geometry.vertical),
-                                   resetTo: 0, detail: "Correct converging verticals when tilting the camera up or down. Applies live.")
-                    geometrySlider("Horizontal", accessibilityTitle: "Horizontal Perspective",
-                                   value: geometryValue(\.horizontal),
-                                   range: PictureGeometry.perspectiveRange, step: 0.5,
-                                   readout: String(format: "%.1f°", geometry.horizontal),
-                                   resetTo: 0, detail: "Square off angled facades and screens. Applies live.")
+                // PICTURE tutorials (round 2): the wrapper carries the tutorial marker, the group its palette identity.
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        LuttyGroupLabel("Perspective")
+                        geometrySlider("Vertical", accessibilityTitle: "Vertical Perspective",
+                                       value: geometryValue(\.vertical),
+                                       range: PictureGeometry.perspectiveRange, step: 0.5,
+                                       readout: String(format: "%.1f°", geometry.vertical),
+                                       resetTo: 0, detail: "Correct converging verticals when tilting the camera up or down. Applies live.")
+                        geometrySlider("Horizontal", accessibilityTitle: "Horizontal Perspective",
+                                       value: geometryValue(\.horizontal),
+                                       range: PictureGeometry.perspectiveRange, step: 0.5,
+                                       readout: String(format: "%.1f°", geometry.horizontal),
+                                       resetTo: 0, detail: "Square off angled facades and screens. Applies live.")
+                    }
+                    .paletteTarget(.perspective)
                 }
-                .paletteTarget(.perspective)
+                .tutorialTarget(.perspective)
 
                 LuttyDisclosure("Lens Correction", id: "picture.perspective.lens",
-                                detail: lensDetail, level: .group, revealed: revealsLensCorrection) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if workspace.isRawStill {
-                            Toggle(
-                                "Lens Profile from This RAW File: \(geometry.rawLensCorrection ? "On" : "Off")",
-                                isOn: workspace.geometryBoolBinding(\.rawLensCorrection)
-                            )
-                            .font(LuttyTheme.secondaryFont)
-                            .optionTooltip(
-                                "Lens Profile from This RAW File",
-                                detail: "Apply the lens correction profile embedded in this RAW file. Turn it off to see the uncorrected picture."
-                            )
-                            LuttyDivider()
-                        }
-
-                        geometrySlider("Distortion", accessibilityTitle: "Lens Distortion",
-                                       value: geometryValue(\.distortion),
-                                       range: PictureGeometry.distortionRange, step: 0.01,
-                                       readout: geometry.distortion.formatted(.percent.precision(.fractionLength(0))),
-                                       resetTo: 0, detail: "Correct barrel (positive) or pincushion (negative) lens curvature. Applies live.")
-                        geometrySlider("Anamorphic Stretch", value: geometryValue(\.stretch),
-                                       range: PictureGeometry.stretchRange, step: 0.01,
-                                       readout: String(format: "%.2f×", geometry.stretch),
-                                       resetTo: 1, detail: "De-squeeze anamorphic footage or fix non-square pixels. Applies live.")
-                        if showAnamorphicChips {
-                            LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
-                                ForEach([1.0, 1.33, 1.5, 1.8, 2.0], id: \.self) { factor in
-                                    let title = factor.formatted(.number.precision(.fractionLength(0...2))) + "×"
-                                    LuttyChip(
-                                        title,
-                                        detail: factor == 1
-                                            ? "No stretch: square pixels."
-                                            : "De-squeeze a \(title) anamorphic lens.",
-                                        isSelected: abs(geometry.stretch - factor) < 0.005
-                                    ) {
-                                        setGeometry(\.stretch, to: factor)
-                                    }
-                                    .accessibilityLabel("Stretch \(title)")
-                                }
-                            }
-                            .accessibilityElement(children: .contain)
-                            .accessibilityLabel("Anamorphic stretch presets")
-                        }
-
+                                detail: lensDetail, level: .group,
+                                revealed: revealsLensCorrection || tutorials.expected == .lensCorrection) {
+                    // PICTURE tutorials (round 2): the wrapper carries the tutorial marker, the content its palette identity.
+                    VStack(alignment: .leading, spacing: 0) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Toggle("Remove Optical Vignetting", isOn: workspace.geometryBoolBinding(\.removeVignetting))
-                                .optionTooltip("Remove Optical Vignetting", detail: "Brighten corners darkened by the lens. Applies live.")
-                            Toggle("Remove Colour Fringing", isOn: workspace.geometryBoolBinding(\.removeFringing))
-                                .optionTooltip("Remove Colour Fringing", detail: "Recolour thin purple, green or red outlines along contrast edges. Applies live.")
+                            if workspace.isRawStill {
+                                Toggle(
+                                    "Lens Profile from This RAW File: \(geometry.rawLensCorrection ? "On" : "Off")",
+                                    isOn: workspace.geometryBoolBinding(\.rawLensCorrection)
+                                )
+                                .font(LuttyTheme.secondaryFont)
+                                .optionTooltip(
+                                    "Lens Profile from This RAW File",
+                                    detail: "Apply the lens correction profile embedded in this RAW file. Turn it off to see the uncorrected picture."
+                                )
+                                LuttyDivider()
+                            }
+
+                            geometrySlider("Distortion", accessibilityTitle: "Lens Distortion",
+                                           value: geometryValue(\.distortion),
+                                           range: PictureGeometry.distortionRange, step: 0.01,
+                                           readout: geometry.distortion.formatted(.percent.precision(.fractionLength(0))),
+                                           resetTo: 0, detail: "Correct barrel (positive) or pincushion (negative) lens curvature. Applies live.")
+                            geometrySlider("Anamorphic Stretch", value: geometryValue(\.stretch),
+                                           range: PictureGeometry.stretchRange, step: 0.01,
+                                           readout: String(format: "%.2f×", geometry.stretch),
+                                           resetTo: 1, detail: "De-squeeze anamorphic footage or fix non-square pixels. Applies live.")
+                            if showAnamorphicChips {
+                                LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+                                    ForEach([1.0, 1.33, 1.5, 1.8, 2.0], id: \.self) { factor in
+                                        let title = factor.formatted(.number.precision(.fractionLength(0...2))) + "×"
+                                        LuttyChip(
+                                            title,
+                                            detail: factor == 1
+                                                ? "No stretch: square pixels."
+                                                : "De-squeeze a \(title) anamorphic lens.",
+                                            isSelected: abs(geometry.stretch - factor) < 0.005
+                                        ) {
+                                            setGeometry(\.stretch, to: factor)
+                                        }
+                                        .accessibilityLabel("Stretch \(title)")
+                                    }
+                                }
+                                .accessibilityElement(children: .contain)
+                                .accessibilityLabel("Anamorphic stretch presets")
+                            }
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                Toggle("Remove Optical Vignetting", isOn: workspace.geometryBoolBinding(\.removeVignetting))
+                                    .optionTooltip("Remove Optical Vignetting", detail: "Brighten corners darkened by the lens. Applies live.")
+                                Toggle("Remove Colour Fringing", isOn: workspace.geometryBoolBinding(\.removeFringing))
+                                    .optionTooltip("Remove Colour Fringing", detail: "Recolour thin purple, green or red outlines along contrast edges. Applies live.")
+                            }
+                            .font(LuttyTheme.secondaryFont)
+                            .padding(.top, 2)
                         }
-                        .font(LuttyTheme.secondaryFont)
-                        .padding(.top, 2)
+                        .paletteTarget(.lensCorrection)
                     }
-                    .paletteTarget(.lensCorrection)
+                    .tutorialTarget(.lensCorrection)
                 }
             }
             .disabled(workspace.selection == nil)
@@ -811,9 +826,13 @@ struct PicturePanel: View {
         .compareAction(
             active: workspace.activeSectionCompare == .perspective,
             disabled: !workspace.canResetPerspectiveAndLens,
-            help: "Toggle Before/After for Perspective & Lens."
+            help: "Toggle Before/After for Perspective & Lens.",
+            tutorialTarget: .sectionCompare // PICTURE tutorials (round 2)
         ) {
             workspace.toggleSectionCompare(.perspective)
+            if workspace.activeSectionCompare == .perspective {
+                workspace.performStylesTutorialStep(.sectionCompare)
+            }
         }
     }
 

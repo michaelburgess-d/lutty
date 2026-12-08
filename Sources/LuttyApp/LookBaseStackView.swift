@@ -45,6 +45,7 @@ struct LookBaseStackView: View {
                 .accessibilityIdentifier("lutty.styles.baseLookStack")
             }
             .padding(.top, 2)
+            .tutorialTarget(.lookStrength)
         }
     }
 }

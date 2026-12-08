@@ -915,11 +915,16 @@ def preview_and_tutorial(cli, root):
 
     assert [guide["id"] for guide in tutorial("list")["tutorials"]] == [
         "video", "photo", "batch", "workflows", "unify", "cull", "shot-match", "stabilise", "speed",
-        "smart-masks", "depth", "objectTracking", "frame-fx"]
+        "smart-masks", "depth", "objectTracking", "frame-fx", "projects", "copy-edits", "find-similar",
+        "enhance", "export-sets", "touch-up", "local-brush", "stack-looks", "audio-cleanup", "add-title", "video-fx",
+        # VIDEO tutorials (round 2)
+        "transitions", "clip-motion", "moments",
+        # PICTURE tutorials (round 2)
+        "adjust-photo", "custom-style", "straighten-lens"]
     fix_part = tutorial("list", "--group", "fix-part")["tutorials"]
-    assert [g["id"] for g in fix_part] == ["smart-masks", "depth", "objectTracking"]
+    assert [g["id"] for g in fix_part] == ["smart-masks", "depth", "objectTracking", "touch-up", "local-brush"]
     checked = tutorial("check")
-    assert checked["ok"] and checked["checked"] == 13 and checked["problems"] == []
+    assert checked["ok"] and checked["checked"] == 30 and checked["problems"] == []
     guide = tutorial("show", "video")
     assert guide["stepCount"] == 14
     assert [step["action"] for step in guide["steps"]] == [

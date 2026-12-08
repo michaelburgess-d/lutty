@@ -172,6 +172,7 @@ struct TransitionInspectorView: View {
                         applyTransitionKind(kind, for: join, existing: activeTransition)
                     }
                     .accessibilityIdentifier("lutty.video.transitions.style.\(kind.rawValue)")
+                    .tutorialTarget(.addTransition(kind))
                 }
             }
         }
@@ -235,6 +236,7 @@ struct TransitionInspectorView: View {
                 defaultLabel: "0.40 s"
             )
             .accessibilityIdentifier("lutty.video.transitions.duration")
+            .tutorialTarget(.transitionDuration)
             .optionTooltip(
                 "Transition Duration",
                 detail: "Length of the visual blend across the cut. Automatically clamped if source handles are shorter."

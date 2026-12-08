@@ -252,6 +252,45 @@ package struct PaletteIndex: Sendable {
                 keywords.append(contentsOf: ["depth", "blur", "haze", "bokeh", "focus", "lens blur", "portrait"])
             case .frameFX:
                 keywords.append(contentsOf: ["frame processing", "motion blur", "super resolution", "upscale", "4k", "optical flow", "temporal denoise", "preview 2s"])
+            // MEDIA, PROJECTS & EXPORT tutorials
+            case .projects:
+                keywords.append(contentsOf: ["project", "projects", "luttyproj", "project hub", "save project", "open project", "recent projects", "new project"])
+            case .copyEdits:
+                keywords.append(contentsOf: ["copy edits", "paste edits", "copy paste", "sync edits", "apply edits to", "same look", "match settings"])
+            case .findSimilar:
+                keywords.append(contentsOf: ["find similar", "similar", "search", "visual search", "look alike", "duplicates", "vision"])
+            case .enhance:
+                keywords.append(contentsOf: ["enhance", "auto", "auto correct", "one click", "fix photo", "auto enhance", "magic"])
+            case .exportSets:
+                keywords.append(contentsOf: ["export set", "export sets", "multiple formats", "deliverables", "reel", "youtube", "poster frame", "social"])
+            // STYLES & TOUCHUP tutorials
+            case .touchUp:
+                keywords.append(contentsOf: ["touchup", "touch up", "retouch", "heal", "spot heal", "blemish", "dust", "clone", "before after", "compare"])
+            case .localBrush:
+                keywords.append(contentsOf: ["brush", "brush mask", "local adjustment", "local mask", "dodge", "brighten", "paint", "exposure"])
+            case .stackLooks:
+                keywords.append(contentsOf: ["stack", "stack looks", "lut", "luts", "multiple styles", "layer styles", "strength", "active looks"])
+            // VIDEO, AUDIO & TEXT tutorials
+            case .audioCleanup:
+                keywords.append(contentsOf: ["audio", "sound", "noise", "denoise", "noise reduction", "rumble", "wind", "loudness", "normalise", "normalize", "lufs"])
+            case .addTitle:
+                keywords.append(contentsOf: ["text", "title", "titles", "caption", "overlay", "lower third", "words", "opening title"])
+            case .videoFX:
+                keywords.append(contentsOf: ["video fx", "effects", "effect", "light leak", "glitch", "vhs", "camera shake", "zoom pulse", "intensity"])
+            // PICTURE tutorials (round 2)
+            case .adjustPhoto:
+                keywords.append(contentsOf: ["auto adjust", "adjustments", "exposure", "highlights", "shadows", "warmth", "temperature", "white balance", "saturation", "light", "colour", "color", "before after"])
+            case .customStyle:
+                keywords.append(contentsOf: ["custom style", "save style", "my style", "preset", "save preset", "reuse", "style library"])
+            case .straightenLens:
+                keywords.append(contentsOf: ["straighten", "level", "horizon", "tilt", "perspective", "keystone", "lens correction", "distortion", "vignetting", "fringing", "chromatic aberration"])
+            // VIDEO tutorials (round 2)
+            case .transitions:
+                keywords.append(contentsOf: ["transition", "transitions", "dissolve", "cross dissolve", "crossfade", "fade", "dip to black", "wipe", "cut"])
+            case .clipMotion:
+                keywords.append(contentsOf: ["clip motion", "ken burns", "push in", "zoom in", "pan", "keyframe", "keyframes", "animate", "motion"])
+            case .moments:
+                keywords.append(contentsOf: ["moments", "moment", "highlights", "best bits", "keep only moments", "add moment", "trim to highlights"])
             default:
                 break
             }

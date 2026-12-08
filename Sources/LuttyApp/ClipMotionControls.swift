@@ -141,6 +141,7 @@ struct ClipMotionControls: View {
                 .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                 .accessibilityIdentifier("lutty.video.motion.preset.\(preset.rawValue)")
                 .optionTooltip(preset.displayName, detail: Self.description(for: preset))
+                .tutorialTarget(.clipMotionPreset(preset))
             }
         }
     }
@@ -245,6 +246,7 @@ struct ClipMotionControls: View {
                 defaultLabel: "100%",
                 track: \.scale
             )
+            .tutorialTarget(.clipMotionKeyframe)
 
             transformSliderRow(
                 title: "Pan X",

@@ -565,6 +565,7 @@ private struct ProjectHubPrimaryActionsRow: View {
                 .disabled(isBusy)
                 .accessibilityLabel("Start \(selectedKind.displayName)")
                 .accessibilityIdentifier("lutty.project.hub.start")
+                .tutorialTarget(.newProject)
                 .optionTooltip(
                     "Start \(selectedKind.displayName)",
                     detail: "Start a new \(selectedKind.displayName) scratch project immediately. Press Return to launch."
@@ -772,6 +773,7 @@ private struct ProjectHubRecentProjectsSection: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.project.hub.recentProjects")
+        .tutorialTarget(.openProject)
     }
 }
 

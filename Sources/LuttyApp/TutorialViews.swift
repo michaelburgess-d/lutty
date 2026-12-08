@@ -160,7 +160,7 @@ struct TutorialPanel: View {
     }
 
     private var starterGuides: [TutorialGuide] {
-        TutorialGuide.allCases.filter { $0.group == .startHere }
+        TutorialGuide.guides(in: .startHere)
     }
 
     private var byJobGroups: [TutorialGroup] {
@@ -200,7 +200,7 @@ struct TutorialPanel: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             ForEach(byJobGroups, id: \.self) { group in
-                let guides = TutorialGuide.allCases.filter { $0.group == group }
+                let guides = TutorialGuide.guides(in: group)
                 if !guides.isEmpty {
                     LargeIconMenu(group.title, columns: 2, spacing: 8) {
                         ForEach(guides) { guide in

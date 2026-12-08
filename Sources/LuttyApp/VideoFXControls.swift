@@ -89,6 +89,7 @@ struct VideoFXControls: View {
                 .accessibilityHint(Self.description(for: kind))
                 .accessibilityIdentifier("lutty.video.fx.tile.\(kind.rawValue)")
                 .optionTooltip("Add \(kind.displayName)", detail: Self.description(for: kind))
+                .tutorialTarget(.addVideoFX(kind))
             }
         }
     }
@@ -264,6 +265,7 @@ struct VideoFXControls: View {
                         : "Add an intensity keyframe at the current playhead to animate effect strength over time."
                 )
             }
+            .tutorialTarget(.videoFXIntensity)
 
             // Prev / Next Keyframe jump buttons when intensityTrack has keyframes
             if !keyframeTimes.isEmpty {

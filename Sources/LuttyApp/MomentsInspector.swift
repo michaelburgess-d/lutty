@@ -11,6 +11,8 @@ import SwiftUI
 struct MomentsInspectorSection: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var moments: MomentsController
+    /// Opens the section while a tutorial expects one of its controls.
+    var revealed = false
 
     private var currentVideo: URL? {
         guard let url = workspace.selection, GradeEngine.isVideo(url) else { return nil }
@@ -35,7 +37,7 @@ struct MomentsInspectorSection: View {
 
     var body: some View {
         LuttyDisclosure("Moments", id: "media.moments", systemImage: "sparkles",
-                        detail: detailText, busy: moments.running) {
+                        detail: detailText, busy: moments.running, revealed: revealed) {
             if workspace.selection != nil && currentVideo == nil {
                 Text("Moments apply to video clips")
                     .font(LuttyTheme.secondaryFont)
@@ -100,6 +102,7 @@ struct MomentsInspectorSection: View {
                                     workspace.keepOnlyMoments()
                                 }
                                 .disabled(keepOnlyAvailability.isDisabled)
+                                .tutorialTarget(.keepOnlyMoments)
 
                                 if moments.hasSuggestions(for: currentVideo) {
                                     Button("Clear Suggested Moments") {

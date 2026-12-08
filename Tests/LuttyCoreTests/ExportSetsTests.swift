@@ -33,6 +33,30 @@ struct ExportSetsTests {
         try engine.context.writePNGRepresentation(of: combined, to: url, format: .RGBA8, colorSpace: GradeEngine.sRGB)
     }
 
+    /// Export › Sets shows and Export uses the same set. A set that doesn't fit the current media kind isn't used just
+    /// because it was the default or was chosen for another file; a deliberate Show All choice is kept.
+    @Test func selectionResolvesToTheSetThatFitsTheMediaKind() {
+        let prints = ExportSet(name: "Prints", members: [ExportSetMember(preset: "print-5x7", aspect: "keep")])
+        let clips = ExportSet(name: "Clips", members: [ExportSetMember(preset: "youtube-1080p", aspect: "keep")])
+        let sets = [prints, clips]
+        #expect(prints.supports(.photo) && !prints.supports(.video))
+        #expect(clips.supports(.video) && !clips.supports(.photo))
+        #expect(ExportSet.sets(sets, matching: .video).map(\.id) == [clips.id])
+        #expect(ExportSet.builtIn.allSatisfy { $0.supports(.photo) && $0.supports(.video) })
+
+        // Prints was chosen for a photo; on a video, Clips is shown and used.
+        #expect(ExportSet.resolveSelection(in: sets, selectedID: prints.id, mediaKind: .video, keepsUnmatchedChoice: false)?.id == clips.id)
+        #expect(ExportSet.resolveSelection(in: sets, selectedID: nil, mediaKind: .video, keepsUnmatchedChoice: false)?.id == clips.id)
+        // A fitting choice is kept.
+        #expect(ExportSet.resolveSelection(in: sets, selectedID: prints.id, mediaKind: .photo, keepsUnmatchedChoice: false)?.id == prints.id)
+        // A deliberate choice from Show All is kept even though it doesn't fit.
+        #expect(ExportSet.resolveSelection(in: sets, selectedID: prints.id, mediaKind: .video, keepsUnmatchedChoice: true)?.id == prints.id)
+        // Nothing fits: fall back to the chosen set, then the first set.
+        #expect(ExportSet.resolveSelection(in: [prints], selectedID: prints.id, mediaKind: .video, keepsUnmatchedChoice: false)?.id == prints.id)
+        #expect(ExportSet.resolveSelection(in: [prints], selectedID: UUID(), mediaKind: .video, keepsUnmatchedChoice: false)?.id == prints.id)
+        #expect(ExportSet.resolveSelection(in: [], selectedID: nil, mediaKind: .photo, keepsUnmatchedChoice: false) == nil)
+    }
+
     @Test func builtInsAndValidation() throws {
         #expect(ExportSet.builtIn.count == 2)
         for builtIn in ExportSet.builtIn {

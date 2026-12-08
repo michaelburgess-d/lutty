@@ -73,7 +73,7 @@ enum TutorialTarget: Hashable {
     case selectMatchReference
     /// A Strength drag on the Match Layer card ended. As the last step, it finishes the tutorial.
     case adjustMatchStrength
-    /// Video stabilisation enabled in Picture › Stabilisation.
+    /// Video stabilisation enabled in Video › Effects › Stabilisation.
     case stabilise
     /// A new style layer added in Styles › Style Layers (`UX-218`).
     case addStyleLayer
@@ -83,11 +83,11 @@ enum TutorialTarget: Hashable {
     case maskOverlay
     /// Selected style layer duplicated with an inverted mask (`UX-218`).
     case duplicateInvertedMask
-    /// Focus point picked in Picture › Depth Effects (`UX-218`).
+    /// Focus point picked in Styles › TouchUp › Depth Effects (`UX-218`).
     case depthPickFocus
-    /// Background / Lens Blur raised in Picture › Depth Effects (`UX-218`).
+    /// Background / Lens Blur raised in Styles › TouchUp › Depth Effects (`UX-218`).
     case depthBlur
-    /// Atmospheric Haze raised in Picture › Depth Effects (`UX-218`).
+    /// Atmospheric Haze raised in Styles › TouchUp › Depth Effects (`UX-218`).
     case depthHaze
     /// Object mask chosen or Find Objects run on a style layer (Plan 15).
     case maskObjects
@@ -95,19 +95,113 @@ enum TutorialTarget: Hashable {
     case maskObjectSelect
     /// Object mask seeded or refined with the Sticky Object brush (Plan 15).
     case maskSticky
-    /// Motion Blur raised in Styles › Motion (`Plans/40-frame-processing-NEXT.md`).
+    /// Motion Blur raised in Video › Effects › Frame Processing (`Plans/40-frame-processing-NEXT.md`).
     case motionBlur
     /// Preview 2 s launched for Frame FX (`Plans/40-frame-processing-NEXT.md`).
     case previewFrameFX
     /// Enhance Resolution turned on in Export › Frame Processing (`Plans/40-frame-processing-NEXT.md`).
     case enhanceResolution
+    // MEDIA, PROJECTS & EXPORT tutorials
+    /// The open project closed by the person. Mark the project menu in the preview's top strip.
+    case closeProject
+    /// A new Photo & Video project started. Mark the Project Hub's Start button.
+    case newProject
+    /// The open project saved as a `.luttyproj` package. Mark the project menu; the save panel is its own window.
+    case saveProject
+    /// A saved project opened. Mark the Project Hub's Recent Projects list.
+    case openProject
+    /// Media › Selection › Copy Edits on the tutorial source.
+    case copyEdits
+    /// Copied edits pasted onto the step's samples. As the last step, it finishes the tutorial.
+    case pasteEdits
+    /// Media › Search & Filter › Find Similar on the tutorial source.
+    case findSimilar
+    /// The Find Similar chip's clear button. As the last step, it finishes the tutorial.
+    case clearSimilar
+    /// Enhance ran on the tutorial source and changed it. Mark the Enhance button; its first-run card is a popover.
+    case enhance
+    /// One Enhance result switched off or on. Mark the Enhance results arrow; the results are a popover.
+    case enhanceResult
+    /// Export's deliverable switched to Sets. Mark the Export title's deliverable switcher.
+    case exportSets
+    // STYLES & TOUCHUP tutorials
+    /// Start Retouching in Styles › TouchUp › Retouch.
+    case startRetouch
+    /// A retouch edit committed on the canvas. Mark the Retouch tool picker; the canvas click is the action.
+    case retouchHeal
+    /// A section's Before/After compare turned on. Mark the section header's compare icon.
+    case sectionCompare
+    /// A Brush local mask added from Local Masks › Add Mask (the chooser is a popover).
+    case addBrushMask
+    /// A stroke painted into a Brush local mask. Mark the drilled-in Mask section; the canvas drag is the action.
+    case brushStroke
+    /// A local mask's adjustment sliders changed. Mark Adjustments on Mask.
+    case localAdjust
+    /// This stock look stacked on the base look with + Stack. Mark its Style Library tile.
+    case stackLook(StockLook)
+    /// A look's Strength changed in Active Looks.
+    case lookStrength
+    // VIDEO, AUDIO & TEXT tutorials
+    /// Denoise raised in Video › Audio › Cleanup.
+    case audioDenoise
+    /// Reduce Rumble turned on in Video › Audio › Cleanup.
+    case audioRumble
+    /// Normalise Loudness turned on in Video › Audio › Loudness.
+    case audioNormalize
+    /// A text layer added from this Add Text preset on the Text tab.
+    case addText(TextPreset)
+    /// A text layer's placeholder words replaced. Mark the inline text box.
+    case editText
+    /// A text layer moved in the preview or by its position. Mark Adjust Text…, which also sets the position.
+    case moveText
+    /// A text layer's In/Out timing changed. Mark the Video Timing & Animation buttons.
+    case textTiming
+    /// A Video FX span of this kind added in Video › Effects.
+    case addVideoFX(VideoFXKind)
+    /// A Video FX span's Intensity changed.
+    case videoFXIntensity
+    // VIDEO tutorials (round 2)
+    /// A cut boundary's transition set to this kind in Video › Edit › Transitions. Mark its Style tile.
+    case addTransition(TimelineTransitionKind)
+    /// An active transition's Duration changed.
+    case transitionDuration
+    /// This Clip Motion preset applied in Video › Effects › Clip Motion. Mark its preset tile.
+    case clipMotionPreset(ClipMotionPreset)
+    /// A Clip Motion keyframe added or changed. Mark the Scale row; any channel's keyframe counts.
+    case clipMotionKeyframe
+    /// A moment added at the playhead. Mark Add Moment beside the timeline.
+    case addMoment
+    /// The clip cut down to its moments. Mark Keep Only Moments in Video › Edit › Moments.
+    case keepOnlyMoments
+    // PICTURE tutorials (round 2)
+    /// Auto Adjust finished on the tutorial's photo. Mark the Auto Adjust button in Styles › Look › Adjustments.
+    case autoAdjust
+    /// A Whole Picture Light slider changed. Mark the Light group of Adjustments.
+    case adjustLight
+    /// A Whole Picture Colour slider changed. Mark the Colour group of Adjustments.
+    case adjustColour
+    /// Straighten changed in Styles › Frame › Crop & Framing.
+    case straighten
+    /// Vertical or Horizontal perspective changed in Styles › Frame › Perspective & Lens.
+    case perspective
+    /// A Lens Correction control changed in Styles › Frame › Perspective & Lens.
+    case lensCorrection
+    /// The Whole Picture edits saved as a Custom Style. Mark Save as Custom Style…; the name sheet is its own window.
+    case saveCustomStyle
+    /// A saved Custom Style applied from the Style Library. Mark the newest Custom Style tile.
+    case applyCustomStyle
 
     var area: TutorialArea {
         switch self {
         // A section reached from a grouped title, such as Workflows under Batch, has no rail icon of its own.
         case .tab(let page): page.railPage == page ? .rail : .window
         case .play, .scrub, .split, .speed, .freeze, .select, .reelAdd: .preview
+        case .addMoment: .preview // VIDEO tutorials (round 2): Add Moment sits beside the timeline.
         case .pause: .window
+        // MEDIA, PROJECTS & EXPORT tutorials: the project menu, the Project Hub and Enhance sit on the stage; the
+        // Export deliverable switcher is a grouped page's title.
+        case .closeProject, .newProject, .saveProject, .openProject, .enhance, .enhanceResult: .preview
+        case .exportSets: .window
         default: .inspector
         }
     }
@@ -118,6 +212,10 @@ enum TutorialTarget: Hashable {
         switch self {
         case .select, .applyKind, .apply, .batchPreset, .batchExport, .reelAdd, .reelStyle, .reelDraft, .reelExport,
              .pause, .saveWorkflow, .runWorkflow, .cullEnter, .mark, .cullSelectPicks:
+            false
+        // MEDIA, PROJECTS & EXPORT tutorials: project steps close and reopen the library, and the ranking chip
+        // stays while other files are shown.
+        case .closeProject, .newProject, .saveProject, .openProject, .clearSimilar:
             false
         default:
             true
@@ -135,6 +233,20 @@ enum TutorialTarget: Hashable {
              .duplicateInvertedMask, .depthPickFocus, .depthBlur, .depthHaze,
              .maskObjects, .maskObjectSelect, .maskSticky,
              .motionBlur, .previewFrameFX, .enhanceResolution: false
+        // STYLES & TOUCHUP tutorials: canvas clicks and strokes, the Add Mask popover, hover-revealed + Stack,
+        // and slider drags need the rest of the window.
+        case .retouchHeal, .sectionCompare, .addBrushMask, .brushStroke, .localAdjust, .stackLook, .lookStrength: false
+        // VIDEO, AUDIO & TEXT tutorials: sliders, typing, preview drags and playhead moves need the rest of the window.
+        case .audioDenoise, .editText, .moveText, .textTiming, .videoFXIntensity: false
+        // VIDEO tutorials (round 2): slider drags, and playhead moves before a keyframe or moment, need the window.
+        case .transitionDuration, .clipMotionKeyframe, .addMoment: false
+        // PICTURE tutorials (round 2): slider drags, the Colour group's disclosure, the save sheet and the Style
+        // Library's Collection picker need the rest of the window.
+        case .adjustLight, .adjustColour, .straighten, .perspective, .lensCorrection,
+             .saveCustomStyle, .applyCustomStyle: false
+        // MEDIA, PROJECTS & EXPORT tutorials: save panels, the Project Hub's kind cards and scrolling list, and
+        // Enhance's popovers need the rest of the window.
+        case .closeProject, .newProject, .saveProject, .openProject, .enhance, .enhanceResult: false
         default: true
         }
     }
@@ -197,6 +309,53 @@ extension TutorialTarget {
         case .motionBlur: .init(.motionBlur)
         case .previewFrameFX: .init(.previewFrameFX)
         case .enhanceResolution: .init(.enhanceResolution)
+        // MEDIA, PROJECTS & EXPORT tutorials
+        case .closeProject: .init(.closeProject)
+        case .newProject: .init(.newProject)
+        case .saveProject: .init(.saveProject)
+        case .openProject: .init(.openProject)
+        case .copyEdits: .init(.copyEdits)
+        case .pasteEdits: .init(.pasteEdits)
+        case .findSimilar: .init(.findSimilar)
+        case .clearSimilar: .init(.clearSimilar)
+        case .enhance: .init(.enhance)
+        case .enhanceResult: .init(.enhanceResult)
+        case .exportSets: .init(.exportSets)
+        // STYLES & TOUCHUP tutorials
+        case .startRetouch: .init(.startRetouch)
+        case .retouchHeal: .init(.retouchHeal)
+        case .sectionCompare: .init(.sectionCompare)
+        case .addBrushMask: .init(.addBrushMask)
+        case .brushStroke: .init(.brushStroke)
+        case .localAdjust: .init(.localAdjust)
+        case .stackLook(let look): .init(.stackLook, look.rawValue)
+        case .lookStrength: .init(.lookStrength)
+        // VIDEO, AUDIO & TEXT tutorials
+        case .audioDenoise: .init(.audioDenoise)
+        case .audioRumble: .init(.audioRumble)
+        case .audioNormalize: .init(.audioNormalize)
+        case .addText(let preset): .init(.addText, preset.rawValue)
+        case .editText: .init(.editText)
+        case .moveText: .init(.moveText)
+        case .textTiming: .init(.textTiming)
+        case .addVideoFX(let kind): .init(.addVideoFX, kind.rawValue)
+        case .videoFXIntensity: .init(.videoFXIntensity)
+        // VIDEO tutorials (round 2)
+        case .addTransition(let kind): .init(.addTransition, kind.rawValue)
+        case .transitionDuration: .init(.transitionDuration)
+        case .clipMotionPreset(let preset): .init(.clipMotionPreset, preset.rawValue)
+        case .clipMotionKeyframe: .init(.clipMotionKeyframe)
+        case .addMoment: .init(.addMoment)
+        case .keepOnlyMoments: .init(.keepOnlyMoments)
+        // PICTURE tutorials (round 2)
+        case .autoAdjust: .init(.autoAdjust)
+        case .adjustLight: .init(.adjustLight)
+        case .adjustColour: .init(.adjustColour)
+        case .straighten: .init(.straighten)
+        case .perspective: .init(.perspective)
+        case .lensCorrection: .init(.lensCorrection)
+        case .saveCustomStyle: .init(.saveCustomStyle)
+        case .applyCustomStyle: .init(.applyCustomStyle)
         }
     }
 
@@ -275,6 +434,63 @@ extension TutorialTarget {
         case .motionBlur: self = .motionBlur
         case .previewFrameFX: self = .previewFrameFX
         case .enhanceResolution: self = .enhanceResolution
+        // MEDIA, PROJECTS & EXPORT tutorials
+        case .closeProject: self = .closeProject
+        case .newProject: self = .newProject
+        case .saveProject: self = .saveProject
+        case .openProject: self = .openProject
+        case .copyEdits: self = .copyEdits
+        case .pasteEdits: self = .pasteEdits
+        case .findSimilar: self = .findSimilar
+        case .clearSimilar: self = .clearSimilar
+        case .enhance: self = .enhance
+        case .enhanceResult: self = .enhanceResult
+        case .exportSets: self = .exportSets
+        // STYLES & TOUCHUP tutorials
+        case .startRetouch: self = .startRetouch
+        case .retouchHeal: self = .retouchHeal
+        case .sectionCompare: self = .sectionCompare
+        case .addBrushMask: self = .addBrushMask
+        case .brushStroke: self = .brushStroke
+        case .localAdjust: self = .localAdjust
+        case .stackLook:
+            guard let look = StockLook(rawValue: value) else { return nil }
+            self = .stackLook(look)
+        case .lookStrength: self = .lookStrength
+        // VIDEO, AUDIO & TEXT tutorials
+        case .audioDenoise: self = .audioDenoise
+        case .audioRumble: self = .audioRumble
+        case .audioNormalize: self = .audioNormalize
+        case .addText:
+            guard let preset = TextPreset(rawValue: value) else { return nil }
+            self = .addText(preset)
+        case .editText: self = .editText
+        case .moveText: self = .moveText
+        case .textTiming: self = .textTiming
+        case .addVideoFX:
+            guard let kind = VideoFXKind(rawValue: value) else { return nil }
+            self = .addVideoFX(kind)
+        case .videoFXIntensity: self = .videoFXIntensity
+        // VIDEO tutorials (round 2)
+        case .addTransition:
+            guard let kind = TimelineTransitionKind(rawValue: value) else { return nil }
+            self = .addTransition(kind)
+        case .transitionDuration: self = .transitionDuration
+        case .clipMotionPreset:
+            guard let preset = ClipMotionPreset(rawValue: value) else { return nil }
+            self = .clipMotionPreset(preset)
+        case .clipMotionKeyframe: self = .clipMotionKeyframe
+        case .addMoment: self = .addMoment
+        case .keepOnlyMoments: self = .keepOnlyMoments
+        // PICTURE tutorials (round 2)
+        case .autoAdjust: self = .autoAdjust
+        case .adjustLight: self = .adjustLight
+        case .adjustColour: self = .adjustColour
+        case .straighten: self = .straighten
+        case .perspective: self = .perspective
+        case .lensCorrection: self = .lensCorrection
+        case .saveCustomStyle: self = .saveCustomStyle
+        case .applyCustomStyle: self = .applyCustomStyle
         }
     }
 }
@@ -611,6 +827,18 @@ final class GuidedTutorials: ObservableObject {
     func exportsQueued(_ jobs: [AppExportJob]) {
         guard run?.step.target == .batchExport, run?.isWaiting == false, let first = jobs.first else { return }
         run?.pendingExports = jobs.map(\.id)
+        run?.exportFolder = first.destination.deletingLastPathComponent()
+        run?.exportError = nil
+    }
+
+    // MEDIA, PROJECTS & EXPORT tutorials
+    /// Export's Sets deliverable queued these jobs. On an `export` step, the tutorial waits for every output of
+    /// its source and reveals their folder. `Workspace.enqueueExportSet` calls it.
+    func exportSetQueued(_ jobs: [AppExportJob]) {
+        guard run?.step.target == .export, run?.isWaiting == false, let source = run?.source else { return }
+        let own = jobs.filter { $0.source == source }
+        guard let first = own.first else { return }
+        run?.pendingExports = own.map(\.id)
         run?.exportFolder = first.destination.deletingLastPathComponent()
         run?.exportError = nil
     }

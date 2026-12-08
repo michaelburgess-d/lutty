@@ -477,6 +477,7 @@ extension Workspace {
         commitEnhanceEdit(label, scope: scope, grade: next, touchesFrame: !keepDraft && !levelFields.isEmpty,
                           recording: recording)
         EnhanceFrontDoorStore.markSeen(video: GradeEngine.isVideo(asset))
+        if asset == tutorials.run?.source { tutorials.perform(single ? .enhanceResult : .enhance) }
         if let postRun = EnhancePresentation.formatPostRunNotice(chips: applied) {
             lastCommandNotice = postRun
             ComparePulseNotifier.shared.pulse()
@@ -537,6 +538,7 @@ extension Workspace {
             // Saved after the edit, so the commit hook cannot read the restored values as a hand edit.
             saveEnhanceDeclined([step], to: true, for: asset)
             reportEnhance("\(step.barTitle) switched off.", notice: false)
+            if asset == tutorials.run?.source { tutorials.perform(.enhanceResult) }
         case .off:
             saveEnhanceDeclined([step], to: false, for: asset)
             if let stored = receipt, let after = stored.after[step], !fields(of: step, in: stored).isEmpty {
@@ -545,6 +547,7 @@ extension Workspace {
                 commitEnhanceEdit("Enhance \(step.barTitle) On", scope: step.editScope, grade: next,
                                   touchesFrame: step == .level, recording: .toggle(step, enabled: true))
                 reportEnhance("\(step.barTitle) switched on.", notice: false)
+                if asset == tutorials.run?.source { tutorials.perform(.enhanceResult) }
             } else {
                 runEnhance(on: asset, steps: [step], label: "Enhance \(step.barTitle) On",
                            scope: step.editScope, single: true)

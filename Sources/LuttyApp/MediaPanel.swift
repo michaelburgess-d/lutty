@@ -180,7 +180,8 @@ struct MediaPanel: View {
 
     private var selectionSection: some View {
         LuttyDisclosure("Selection", id: "media.selection",
-                        detail: "\(workspace.batchSelection.count) of \(workspace.shownMedia.count) shown") {
+                        detail: "\(workspace.batchSelection.count) of \(workspace.shownMedia.count) shown",
+                        revealed: tutorials.expected == .copyEdits || tutorials.expected == .pasteEdits) {
             selectionControls
         }
         .resetAction(title: "Clear Selection",
@@ -291,7 +292,8 @@ struct MediaPanel: View {
     }
 
     private var searchFilterSection: some View {
-        LuttyDisclosure("Search & Filter", id: "media.filter") {
+        LuttyDisclosure("Search & Filter", id: "media.filter",
+                        revealed: tutorials.expected == .findSimilar || tutorials.expected == .clearSimilar) {
             LuttySearchField("Search filenames or places", text: $workspace.mediaSearch, focusBinding: $searchFocused)
                 .onAppear {
                     // A search-focus request that opened this section is consumed once the field is mounted.
@@ -324,6 +326,7 @@ struct MediaPanel: View {
                 )
                 .accessibilityLabel("Find similar media")
                 .accessibilityIdentifier("lutty.media.filter.findSimilar")
+                .tutorialTarget(.findSimilar)
 
                 Spacer(minLength: 0)
             }
@@ -347,6 +350,7 @@ struct MediaPanel: View {
                         }
                         Button {
                             semantic.clearSimilar()
+                            tutorials.perform(.clearSimilar)
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(LuttyTheme.captionFont)
@@ -358,6 +362,7 @@ struct MediaPanel: View {
                         .accessibilityLabel("Clear similarity filter")
                         .optionTooltip("Clear Similar", detail: "Clear visual similarity ranking and restore the previous sort order.")
                         .accessibilityIdentifier("lutty.media.filter.clearSimilar")
+                        .tutorialTarget(.clearSimilar)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
@@ -562,6 +567,7 @@ struct MediaPanel: View {
             }
             .disabled(workspace.selection == nil)
             .accessibilityIdentifier("lutty.media.selection.copyEdits")
+            .tutorialTarget(.copyEdits)
 
             LuttyIconButton(
                 title: "Paste Edits",
@@ -574,6 +580,7 @@ struct MediaPanel: View {
             }
             .disabled(!canPaste)
             .accessibilityIdentifier("lutty.media.selection.pasteEdits")
+            .tutorialTarget(.pasteEdits)
 
             Spacer(minLength: 0)
 

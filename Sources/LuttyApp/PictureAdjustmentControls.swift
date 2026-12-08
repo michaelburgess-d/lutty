@@ -37,6 +37,9 @@ struct PictureAdjustmentControls: View {
     var rendersScene = false
     /// True when editing a video clip (`UX-055`): shows `"Exposure"` in EV only, reserving `"Exposure / ISO"` for stills.
     var isVideo = false
+    /// PICTURE tutorials (round 2): marks the Light and Colour groups for the `adjust-light` and `adjust-colour`
+    /// tutorial steps. Only Styles › Look's Whole Picture Adjustments sets it; the marker never changes per instance.
+    var marksTutorialGroups = false
     /// The control that takes the arrow keys. An AppKit slider only takes keyboard focus when Full Keyboard Access
     /// is on, so a click on a slider or its title focuses the control's row here instead.
     @FocusState private var focusedControl: PaletteDestination?
@@ -117,6 +120,7 @@ struct PictureAdjustmentControls: View {
                          disabled: !adjustments.hasLightAdjustments) {
                 resetGroup(.light)
             }
+            .tutorialTarget(marksTutorialGroups ? .adjustLight : nil)
 
             LuttyDisclosure("Colour", id: "styles.controls.color", detail: colorDetail, level: .group) {
                 twoColumnGrid {
@@ -140,6 +144,7 @@ struct PictureAdjustmentControls: View {
                          disabled: !adjustments.hasColorAdjustments) {
                 resetGroup(.color)
             }
+            .tutorialTarget(marksTutorialGroups ? .adjustColour : nil)
 
             if !isShotDelta {
                 LuttyDisclosure("RGB", id: "styles.controls.rgb", detail: rgbDetail, level: .group) {

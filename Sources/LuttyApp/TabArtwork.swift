@@ -414,6 +414,7 @@ struct LuttyPaneMasthead: View {
             ]
             LuttyWordSwitcher(words: words, current: mode, fit: mastheadFit, accent: tabAccent,
                               currentValue: "Current deliverable") { chosen in
+                if chosen == .exportSet { workspace.tutorials.perform(.exportSets) }
                 guard workspace.batchExportMode != chosen else { return }
                 workspace.batchExportMode = chosen
                 if chosen == .carousel && workspace.effectiveCarouselDeliveryMode == .splitPanorama {
@@ -425,6 +426,7 @@ struct LuttyPaneMasthead: View {
             .accessibilityLabel("Export deliverable")
             .accessibilityValue(mode.mastheadTitle)
             .accessibilityIdentifier("lutty.export.deliveryMode")
+            .tutorialTarget(.exportSets)
         }
     }
 

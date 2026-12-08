@@ -574,6 +574,7 @@ extension Workspace {
         selectedRetouchSpot = nil
         selectedRetouchOperation = nil
         retouchEditing = true
+        performStylesTutorialStep(.startRetouch)
         let hasEdits = !grade.retouch.isEmpty || !grade.retouchOperations.isEmpty
         reportRetouch(hasEdits
             ? "Retouch: paint to remove spots, Option-click or Right-click to pick a source, or inspect edits in TouchUp."
@@ -691,6 +692,7 @@ extension Workspace {
     func toggleRetouchTemporaryCompare() {
         guard retouchEditing else { return }
         retouchSession.temporaryCompareActive.toggle()
+        if retouchSession.temporaryCompareActive { performStylesTutorialStep(.sectionCompare) }
         retouchSession.revision &+= 1
         requestViewerRedraw()
         reportRetouch(retouchSession.temporaryCompareActive ? "Showing original before retouch." : "Showing retouched picture.")

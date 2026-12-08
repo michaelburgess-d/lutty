@@ -59,6 +59,7 @@ struct LookLocalMasksSection: View {
                 .maskObjectSelect,
                 .maskSticky,
                 .duplicateInvertedMask,
+                .addBrushMask,
             ].contains(tutorials.expected)
         ) {
             MatchLayerCard(workspace: workspace)
@@ -129,7 +130,7 @@ struct LookLocalMasksSection: View {
             }
             .disabled(workspace.selection == nil)
             .accessibilityIdentifier("lutty.styles.localMasks.addButton")
-            .tutorialTarget(.addStyleLayer)
+            .tutorialTarget(tutorials.expected == .addBrushMask ? .addBrushMask : .addStyleLayer)
             .popover(isPresented: $showAddMaskPopover, arrowEdge: popoverEdge) {
                 AddMaskChooserPopover(
                     workspace: workspace,

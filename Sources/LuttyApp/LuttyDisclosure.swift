@@ -41,6 +41,8 @@ struct LuttyDisclosureCompareConfig {
     let disabled: Bool
     let help: String
     let onToggle: () -> Void
+    /// The guided-tutorial step this compare icon carries, if any.
+    var tutorialTarget: TutorialTarget? = nil
 }
 
 struct LuttyDisclosure<Content: View, Accessory: View>: View {
@@ -151,6 +153,7 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
         active: Bool,
         disabled: Bool = false,
         help: String,
+        tutorialTarget: TutorialTarget? = nil,
         onToggle: @escaping () -> Void
     ) -> LuttyDisclosure<Content, Accessory> {
         var copy = self
@@ -158,7 +161,8 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
             active: active,
             disabled: disabled,
             help: help,
-            onToggle: onToggle
+            onToggle: onToggle,
+            tutorialTarget: tutorialTarget
         )
         return copy
     }
@@ -236,6 +240,7 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
                         height: section ? 24 : 20,
                         accessibilityIdentifier: "lutty.disclosure.compare.\(id)"
                     )
+                    .tutorialTarget(compare.tutorialTarget)
                 }
                 // Trailing chevron on both `.section` and `.group` so the right scan line never zigzags.
                 Button(action: toggle) {

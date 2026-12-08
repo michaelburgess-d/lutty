@@ -9,10 +9,28 @@ import SwiftUI
 struct VideoEffectsPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var depthSession: DepthSession
+    @ObservedObject private var tutorials: GuidedTutorials
 
     init(workspace: Workspace) {
         self.workspace = workspace
         _depthSession = ObservedObject(wrappedValue: workspace.depthSession)
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
+
+    /// The Add a Video Effect tutorial expects a Video FX control (VIDEO, AUDIO & TEXT tutorials).
+    private var expectsVideoFXTutorial: Bool {
+        switch tutorials.expected {
+        case .addVideoFX, .videoFXIntensity: true
+        default: false
+        }
+    }
+
+    /// The Animate with Ken Burns tutorial expects a Clip Motion control (VIDEO tutorials, round 2).
+    private var expectsClipMotionTutorial: Bool {
+        switch tutorials.expected {
+        case .clipMotionPreset, .clipMotionKeyframe: true
+        default: false
+        }
     }
 
     private var hasVideoSelection: Bool {
@@ -55,7 +73,8 @@ struct VideoEffectsPanel: View {
             "Video FX",
             id: "video.fx",
             systemImage: "wand.and.stars",
-            detail: detailText
+            detail: detailText,
+            revealed: expectsVideoFXTutorial
         ) {
             VideoFXControls(workspace: workspace)
         }
@@ -90,7 +109,8 @@ struct VideoEffectsPanel: View {
             "Clip Motion",
             id: "video.motion",
             systemImage: "move.3d",
-            detail: detailText
+            detail: detailText,
+            revealed: expectsClipMotionTutorial
         ) {
             ClipMotionControls(workspace: workspace)
         }

@@ -16,20 +16,23 @@ struct ExportSetsControls: View {
     private var visibleSets: [ExportSet] {
         if presentation.showAllSets { return workspace.exportSets }
         let filtered = workspace.exportSets(matching: workspace.exportMediaMode)
-        return filtered.isEmpty ? workspace.exportSets : filtered
+        guard !filtered.isEmpty else { return workspace.exportSets }
+        // A set chosen from Show All stays listed, so the picker always shows the set Export will use.
+        if let selected = workspace.selectedExportSet, !filtered.contains(where: { $0.id == selected.id }) {
+            return workspace.exportSets.filter { set in set.id == selected.id || filtered.contains { $0.id == set.id } }
+        }
+        return filtered
     }
 
+    /// Always the set Export uses (`Workspace.selectedExportSet`), never a separate on-screen fallback.
     private var selectedSet: ExportSet? {
-        if let current = workspace.selectedExportSet, visibleSets.contains(where: { $0.id == current.id }) {
-            return current
-        }
-        return visibleSets.first ?? workspace.selectedExportSet
+        workspace.selectedExportSet
     }
 
     var body: some View {
         let selectionBinding = Binding<UUID?>(
             get: { selectedSet?.id },
-            set: { workspace.selectedExportSetID = $0 }
+            set: { workspace.chooseExportSet($0) }
         )
         VStack(alignment: .leading, spacing: 8) {
             LuttyRowNote("Exports every compatible preset in the set in one grouped run.")

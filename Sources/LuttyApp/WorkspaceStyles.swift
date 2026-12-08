@@ -310,6 +310,9 @@ extension Workspace {
             edit("Stack \(look.title)", scope: .styles, grade: settings)
         }
         selectedStyleLayer = id
+        if let stock = look.stockLook, baseLookLayers.count >= 2 {
+            performStylesTutorialStep(.stackLook(stock))
+        }
     }
 
     /// Moves a whole-frame base look up (`offset > 0`) or down (`offset < 0`) strictly inside the base-look band.
@@ -633,11 +636,15 @@ extension Workspace {
                 }
                 guard next.picture != self.grade.picture else {
                     self.status = "\(label) (\(method.title)) found nothing to change."
+                    self.performStylesTutorialStep(.autoAdjust) // PICTURE tutorials (round 2)
                     return
                 }
                 self.recordedStyleAuto = (method, controls)
                 self.edit(label, scope: .styles, grade: next)
                 self.recordedStyleAuto = nil
+                // PICTURE tutorials (round 2): advance only after the edit, so Auto's own values never count as the
+                // next step's hand-made Light change.
+                self.performStylesTutorialStep(.autoAdjust)
                 let tweaksSuffix = autoBias != nil ? " + my tweaks" : ""
                 self.status = "\(label) (\(method.title)\(tweaksSuffix)) applied. Undo restores the previous values."
             }

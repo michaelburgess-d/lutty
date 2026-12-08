@@ -10,10 +10,28 @@ import SwiftUI
 struct VideoEditPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var moments: MomentsController
+    @ObservedObject private var tutorials: GuidedTutorials
 
     init(workspace: Workspace) {
         self.workspace = workspace
         _moments = ObservedObject(wrappedValue: workspace.moments)
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
+
+    /// The Add a Transition tutorial expects a Transitions control (VIDEO tutorials, round 2).
+    private var expectsTransitionTutorial: Bool {
+        switch tutorials.expected {
+        case .addTransition, .transitionDuration: true
+        default: false
+        }
+    }
+
+    /// The Keep the Best Moment tutorial expects a Moments control (VIDEO tutorials, round 2).
+    private var expectsMomentsTutorial: Bool {
+        switch tutorials.expected {
+        case .addMoment, .keepOnlyMoments: true
+        default: false
+        }
     }
 
     private var hasVideoSelection: Bool {
@@ -54,7 +72,7 @@ struct VideoEditPanel: View {
             shotSection
             transitionsSection
             shotDetectionSection
-            MomentsInspectorSection(workspace: workspace, moments: moments)
+            MomentsInspectorSection(workspace: workspace, moments: moments, revealed: expectsMomentsTutorial)
         }
     }
 
@@ -510,7 +528,7 @@ struct VideoEditPanel: View {
             id: "video.transitions",
             systemImage: "arrow.left.arrow.right",
             detail: detailText,
-            revealed: isDrilledTransition
+            revealed: isDrilledTransition || expectsTransitionTutorial
         ) {
             TransitionInspectorView(workspace: workspace)
         }

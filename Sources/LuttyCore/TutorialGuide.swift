@@ -166,11 +166,11 @@ public struct TutorialAction: Hashable, Sendable {
         case maskOverlay = "mask-overlay"
         /// Duplicated a style layer with its mask inverted (`UX-218`).
         case duplicateInvertedMask = "duplicate-inverted-mask"
-        /// Picked a focus point in Picture › Depth Effects (`UX-218`).
+        /// Picked a focus point in Styles › TouchUp › Depth Effects (`UX-218`).
         case depthPickFocus = "depth-pick-focus"
-        /// Raised Depth Blur in Picture › Depth Effects (`UX-218`).
+        /// Raised Depth Blur in Styles › TouchUp › Depth Effects (`UX-218`).
         case depthBlur = "depth-blur"
-        /// Raised Atmospheric Haze in Picture › Depth Effects (`UX-218`).
+        /// Raised Atmospheric Haze in Styles › TouchUp › Depth Effects (`UX-218`).
         case depthHaze = "depth-haze"
         /// Chose Object mask or ran Find Objects on the active style layer (Plan 15).
         case maskObjects = "mask-objects"
@@ -178,12 +178,102 @@ public struct TutorialAction: Hashable, Sendable {
         case maskObjectSelect = "mask-object-select"
         /// Seeded or refined an object mask with the Sticky Object brush (Plan 15).
         case maskSticky = "mask-sticky"
-        /// Raised Motion Blur in Styles › Motion (`Plans/40-frame-processing-NEXT.md`).
+        /// Raised Motion Blur in Video › Effects › Frame Processing (`Plans/40-frame-processing-NEXT.md`).
         case motionBlur = "motion-blur"
         /// Launched the 2-second Frame FX preview loop (`Plans/40-frame-processing-NEXT.md`).
         case previewFrameFX = "preview-frame-fx"
         /// Enabled Enhance Resolution in Export › Frame Processing (`Plans/40-frame-processing-NEXT.md`).
         case enhanceResolution = "enhance-resolution"
+        // MEDIA, PROJECTS & EXPORT tutorials
+        /// Closed the open project from the project menu, ⌘W or the menu bar, which shows the Project Hub.
+        case closeProject = "close-project"
+        /// Started a new Photo & Video project, from the Project Hub or New Project.
+        case newProject = "new-project"
+        /// Saved the open project as a `.luttyproj` package (Save Project, Save Project As…).
+        case saveProject = "save-project"
+        /// Opened a saved `.luttyproj` project, from Recent Projects or Open Project….
+        case openProject = "open-project"
+        /// Copied the tutorial source's edits with Copy Edits.
+        case copyEdits = "copy-edits"
+        /// Pasted copied edits onto the step's other samples (Paste Edits, Paste Edits Special or Apply Edits to…).
+        case pasteEdits = "paste-edits"
+        /// Ran Media › Search & Filter › Find Similar on the tutorial source.
+        case findSimilar = "find-similar"
+        /// Cleared the Find Similar ranking from its chip.
+        case clearSimilar = "clear-similar"
+        /// Ran Enhance on the tutorial source and it changed the file.
+        case enhance
+        /// Switched one Enhance result off or on from the Enhance results.
+        case enhanceResult = "enhance-result"
+        /// Switched Export's deliverable to Sets.
+        case exportSets = "export-sets"
+        // STYLES & TOUCHUP tutorials
+        /// Entered Retouch with Start Retouching in Styles › TouchUp.
+        case startRetouch = "start-retouch"
+        /// Committed a retouch edit (Spot Heal, Patch, Clone, accepted dust, …) on the tutorial's photo.
+        case retouchHeal = "retouch-heal"
+        /// Turned on a section's Before/After compare (Retouch header icon or `\` while retouching).
+        case sectionCompare = "section-compare"
+        /// Added a Brush local mask from Look › Local Masks › Add Mask.
+        case addBrushMask = "add-brush-mask"
+        /// Painted a stroke into a Brush local mask.
+        case brushStroke = "brush-stroke"
+        /// Changed the adjustment sliders carried by a local mask.
+        case localAdjust = "local-adjust"
+        /// Stacked the `StockLook` raw value in `value` on top of the base look (`+ Stack`).
+        case stackLook = "stack-look"
+        /// Changed the Strength of a look in Active Looks.
+        case lookStrength = "look-strength"
+        // VIDEO, AUDIO & TEXT tutorials
+        /// Raised Denoise in Video › Audio › Cleanup.
+        case audioDenoise = "audio-denoise"
+        /// Turned on Reduce Rumble in Video › Audio › Cleanup.
+        case audioRumble = "audio-rumble"
+        /// Turned on Normalise Loudness in Video › Audio › Loudness.
+        case audioNormalize = "audio-normalize"
+        /// Added a text layer from the Text tab's Add Text preset named by the `TextPreset` raw value in `value`.
+        case addText = "add-text"
+        /// Replaced a text layer's placeholder words.
+        case editText = "edit-text"
+        /// Moved a text layer, by dragging it in the preview or setting its position.
+        case moveText = "move-text"
+        /// Changed when a text layer shows on a video (In/Out, Whole Clip or the In and Out sliders).
+        case textTiming = "text-timing"
+        /// Added a Video › Effects › Video FX span of the `VideoFXKind` raw value in `value`.
+        case addVideoFX = "add-video-fx"
+        /// Changed a Video FX span's Intensity.
+        case videoFXIntensity = "video-fx-intensity"
+        // VIDEO tutorials (round 2)
+        /// Set a cut boundary's transition in Video › Edit › Transitions to the `TimelineTransitionKind` raw value in `value`.
+        case addTransition = "add-transition"
+        /// Changed an active transition's Duration.
+        case transitionDuration = "transition-duration"
+        /// Applied the Video › Effects › Clip Motion preset named by the `ClipMotionPreset` raw value in `value`.
+        case clipMotionPreset = "clip-motion-preset"
+        /// Added or changed a Clip Motion keyframe (Scale, Pan, Rotation or Opacity) without changing the preset.
+        case clipMotionKeyframe = "clip-motion-keyframe"
+        /// Added a moment at the playhead (Add Moment beside the timeline, or M).
+        case addMoment = "add-moment"
+        /// Cut the clip down to its moments with Keep Only Moments.
+        case keepOnlyMoments = "keep-only-moments"
+        // PICTURE tutorials (round 2)
+        /// Ran Auto Adjust from Styles › Look › Adjustments on the tutorial's photo.
+        case autoAdjust = "auto-adjust"
+        /// Changed a Whole Picture Light slider (Exposure, Brilliance, Contrast, Highlights, Shadows, Black Point).
+        case adjustLight = "adjust-light"
+        /// Changed a Whole Picture Colour slider (Saturation, Vibrance, Warmth, Tint).
+        case adjustColour = "adjust-colour"
+        /// Changed Straighten in Styles › Frame › Crop & Framing.
+        case straighten
+        /// Changed Vertical or Horizontal perspective in Styles › Frame › Perspective & Lens.
+        case perspective
+        /// Changed a Lens Correction control (Distortion, Anamorphic Stretch, Optical Vignetting, Colour Fringing,
+        /// or the RAW lens profile) in Styles › Frame › Perspective & Lens.
+        case lensCorrection = "lens-correction"
+        /// Saved the Whole Picture edits as a Custom Style with Save as Custom Style….
+        case saveCustomStyle = "save-custom-style"
+        /// Applied a saved Custom Style from the Style Library.
+        case applyCustomStyle = "apply-custom-style"
     }
 
     public let kind: Kind
@@ -223,6 +313,28 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
     case depth = "depth"
     case objectTracking
     case frameFX = "frame-fx"
+    // MEDIA, PROJECTS & EXPORT tutorials
+    case projects
+    case copyEdits = "copy-edits"
+    case findSimilar = "find-similar"
+    case enhance
+    case exportSets = "export-sets"
+    // STYLES & TOUCHUP tutorials
+    case touchUp = "touch-up"
+    case localBrush = "local-brush"
+    case stackLooks = "stack-looks"
+    // VIDEO, AUDIO & TEXT tutorials
+    case audioCleanup = "audio-cleanup"
+    case addTitle = "add-title"
+    case videoFX = "video-fx"
+    // VIDEO tutorials (round 2)
+    case transitions
+    case clipMotion = "clip-motion"
+    case moments
+    // PICTURE tutorials (round 2)
+    case adjustPhoto = "adjust-photo"
+    case customStyle = "custom-style"
+    case straightenLens = "straighten-lens"
 
     public var id: Self { self }
 
@@ -234,6 +346,9 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         "media", "looks", "picture", "audio", "text", "export",
         "unify", "batch", "generation", "automation", "record",
         "help", "updates", "settings",
+        "touchup", // STYLES & TOUCHUP tutorials
+        "video-effects", // VIDEO, AUDIO & TEXT tutorials
+        "video", // VIDEO tutorials (round 2): Video › Edit
     ]
 
     /// Known Batch Apply kinds (`BatchApplyKind.rawValue`) validated by `checkIntegrity(guides:)`.
@@ -276,6 +391,26 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .depth: "Depth Blur & Haze"
         case .objectTracking: "Follow an Object"
         case .frameFX: "Smooth & Enhance Video"
+        // MEDIA, PROJECTS & EXPORT tutorials
+        case .projects: "Start & Save a Project"
+        case .copyEdits: "Copy Edits to Other Files"
+        case .findSimilar: "Find Similar Shots"
+        case .enhance: "Enhance in One Click"
+        case .exportSets: "Export Several Formats at Once"
+        case .touchUp: "Remove Spots & Blemishes"
+        case .localBrush: "Brighten Part of a Picture"
+        case .stackLooks: "Stack Two Looks"
+        case .audioCleanup: "Clean Up a Clip’s Sound"
+        case .addTitle: "Add a Title"
+        case .videoFX: "Add a Video Effect"
+        // VIDEO tutorials (round 2)
+        case .transitions: "Add a Transition"
+        case .clipMotion: "Animate with Ken Burns"
+        case .moments: "Keep the Best Moment"
+        // PICTURE tutorials (round 2)
+        case .adjustPhoto: "Adjust Light & Colour"
+        case .customStyle: "Save Your Own Style"
+        case .straightenLens: "Straighten & Fix the Lens"
         }
     }
 
@@ -295,6 +430,26 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .depth: "camera.aperture"
         case .objectTracking: "scope"
         case .frameFX: "sparkles.tv"
+        // MEDIA, PROJECTS & EXPORT tutorials
+        case .projects: "folder.badge.plus"
+        case .copyEdits: "doc.on.clipboard"
+        case .findSimilar: "sparkle.magnifyingglass"
+        case .enhance: "wand.and.rays"
+        case .exportSets: "square.stack.3d.up"
+        case .touchUp: "bandage"
+        case .localBrush: "paintbrush.pointed"
+        case .stackLooks: "square.3.layers.3d"
+        case .audioCleanup: "waveform"
+        case .addTitle: "textformat"
+        case .videoFX: "wand.and.stars"
+        // VIDEO tutorials (round 2)
+        case .transitions: "arrow.left.arrow.right"
+        case .clipMotion: "move.3d"
+        case .moments: "sparkles"
+        // PICTURE tutorials (round 2)
+        case .adjustPhoto: "slider.horizontal.3"
+        case .customStyle: "square.and.arrow.down.on.square"
+        case .straightenLens: "perspective"
         }
     }
 
@@ -313,6 +468,26 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .depth: "Pick focus and add lens blur and haze"
         case .objectTracking: "Detect, bind, and follow one object"
         case .frameFX: "Add motion blur, preview 2 s, and upscale to 4K"
+        // MEDIA, PROJECTS & EXPORT tutorials
+        case .projects: "Start from the Project Hub, save and reopen"
+        case .copyEdits: "Copy one clip’s edits and paste them onto others"
+        case .findSimilar: "Rank the library by visual similarity"
+        case .enhance: "Auto-correct a photo, then fine-tune the result"
+        case .exportSets: "Deliver YouTube, Reel and poster in one run"
+        case .touchUp: "Heal specks and compare before and after"
+        case .localBrush: "Paint a brush mask and adjust only that area"
+        case .stackLooks: "Layer styles and set each one’s strength"
+        case .audioCleanup: "Denoise, cut rumble and normalise loudness"
+        case .addTitle: "Add, word, place and time a title"
+        case .videoFX: "Add a light leak and set its intensity"
+        // VIDEO tutorials (round 2)
+        case .transitions: "Split a clip and blend the cut with a dissolve"
+        case .clipMotion: "Push in slowly and fine-tune a keyframe"
+        case .moments: "Mark a moment and cut the clip down to it"
+        // PICTURE tutorials (round 2)
+        case .adjustPhoto: "Auto Adjust, fine-tune and compare"
+        case .customStyle: "Turn your adjustments into a reusable style"
+        case .straightenLens: "Level, fix perspective and correct the lens"
         }
     }
 
@@ -322,9 +497,31 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .shotMatch: .photos
         case .stabilise, .speed, .frameFX: .video
         case .smartMasks, .depth, .objectTracking: .fixPart
+        case .touchUp, .localBrush: .fixPart // STYLES & TOUCHUP tutorials
+        case .stackLooks: .photos // STYLES & TOUCHUP tutorials
         case .cull, .batch, .unify: .manyFiles
         case .workflows: .automate
+        case .audioCleanup, .addTitle, .videoFX: .video
+        case .transitions, .clipMotion, .moments: .video // VIDEO tutorials (round 2)
+        // MEDIA, PROJECTS & EXPORT tutorials
+        case .projects: .startHere
+        case .enhance: .photos
+        case .exportSets: .video
+        case .copyEdits, .findSimilar: .manyFiles
+        // PICTURE tutorials (round 2)
+        case .adjustPhoto, .customStyle, .straightenLens: .photos
         }
+    }
+
+    /// The guides Help › Tutorials lists under `group`, in catalogue order. Help is the one home for every tutorial:
+    /// What's New and changelog items may link to a guide, but only to one listed here.
+    public static func guides(in group: TutorialGroup) -> [TutorialGuide] {
+        allCases.filter { $0.group == group }
+    }
+
+    /// Every guide the Help tutorials area lists, shelf by shelf.
+    public static var helpCatalog: [TutorialGuide] {
+        TutorialGroup.allCases.flatMap { guides(in: $0) }
     }
 
     public var estimatedMinutes: Int {
@@ -335,23 +532,43 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         "~\(estimatedMinutes) min · \(steps.count) \(steps.count == 1 ? "step" : "steps")"
     }
 
+    /// The suggested order through every tutorial, from Start Here to Automate.
     public var nextSuggested: TutorialGuide? {
         switch self {
         case .video: .photo
-        case .photo: .smartMasks
+        case .photo: .projects
+        case .projects: .enhance
+        case .enhance: .adjustPhoto
+        // PICTURE tutorials (round 2)
+        case .adjustPhoto: .customStyle
+        case .customStyle: .straightenLens
+        case .straightenLens: .stackLooks
+        case .stackLooks: .touchUp
+        case .touchUp: .localBrush
+        case .localBrush: .smartMasks
         case .smartMasks: .depth
         case .depth: .objectTracking
         case .objectTracking: .shotMatch
-        case .shotMatch: .stabilise
+        case .shotMatch: .audioCleanup
+        case .audioCleanup: .addTitle
+        case .addTitle: .videoFX
+        case .videoFX: .clipMotion
+        case .clipMotion: .stabilise // VIDEO tutorials (round 2)
         case .stabilise: .speed
-        case .speed: .frameFX
-        case .frameFX: .cull
-        case .cull: .batch
+        case .speed: .transitions
+        case .transitions: .moments // VIDEO tutorials (round 2)
+        case .moments: .frameFX // VIDEO tutorials (round 2)
+        case .frameFX: .exportSets
+        case .exportSets: .findSimilar
+        case .findSimilar: .cull
+        case .cull: .copyEdits
+        case .copyEdits: .batch
         case .batch: .unify
         case .unify: .workflows
         case .workflows: nil
         }
     }
+
 
     public var recap: String {
         switch self {
@@ -368,6 +585,26 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .depth: "You loaded the Sony RAW sample, picked focus on the flower with on-device depth estimation, raised Depth Blur, added Atmospheric Haze, and exported your photo. Next, try another aperture shape or press D to preview the depth map."
         case .objectTracking: "You loaded the Sony RAW sample, added a style layer, ran Find Objects on-device, bound the layer to the flower, tried the Sticky Object brush, duplicated the layer with an inverted mask for the background, and exported your photo. On video clips with a moving subject, click Track Segment to follow the bound object until the next cut and use Correct Here… if the track drifts or reappears after an occlusion."
         case .frameFX: "You opened a video sample, added on-device motion blur, previewed a 2-second loop, chose YouTube 4K with Enhance Resolution, and exported an upscaled copy. Next, try Temporal Noise Reduction under Detail or Smooth (Optical Flow) frame-rate conversion."
+        // MEDIA, PROJECTS & EXPORT tutorials
+        case .projects: "You went to the Project Hub, started a Photo & Video project, added the Sony RAW sample, styled it, saved the project as a .luttyproj package, closed it, and reopened it from Recent Projects with your edits intact. Next, try Consolidate Media into Project… to copy the media inside the package, or Project Settings… to rename it or show more tabs."
+        case .copyEdits: "You styled one clip, copied its edits, selected two more clips and pasted the style onto both in one undoable step. Next, try Paste Edits Special… to choose which groups to paste, or Styles › Apply Edits to… to send edits to every shown or picked file."
+        case .findSimilar: "You opened a clip and asked Apple Vision, on this Mac, to rank every file in the library by how alike it looks, then cleared the ranking to return to your previous sort. Next, right-click any tile and choose Find Similar, or combine it with Cull to pick the best of each look-alike group."
+        case .enhance: "You opened the Sony RAW sample, ran Enhance to correct it in one undoable step, switched one of its results off and on, and exported your photo. Next, open Enhance’s Steps… to choose which corrections it runs, or press E to enhance the current file from any editing tab."
+        case .exportSets: "You opened a clip, switched Export to Sets, and rendered the Video + Vertical + Poster set — a YouTube video, an Instagram Reel and a poster frame — in one run. Next, click Copy & Edit… to make your own set, or Export Selected on Batch to run a set on many files."
+        case .audioCleanup: "You opened a clip with a real surf recording, calmed its steady background noise with Denoise, cut low rumble, normalised its loudness for your export preset, and exported a copy with the cleaned-up sound. Next, try Voice › Isolate on a clip with speech, an Equaliser curve, or Match Audio to make one clip sound like another."
+        case .addTitle: "You added an Opening title to a clip, wrote your own words, moved it in the frame, set when it shows, and exported the titled video. Next, try an Enter or Exit Animation, a Backing, or Insert Token to fill in each file’s date or place."
+        case .videoFX: "You added a Light Leak to a clip, set its intensity, and exported the video with the effect. Next, click ◇ beside Intensity to keyframe it over time, try Glitch or VHS Retro, or insert a Freeze + Pop at the playhead."
+        // VIDEO tutorials (round 2)
+        case .transitions: "You split a clip into two shots, blended the cut with a Cross Dissolve, set how long it lasts, and exported the video. Next, try Dip to Black or Whip Blur, or drag Audio Split under J / L Cut Audio Split to let the sound lead or trail the picture."
+        case .clipMotion: "You gave a clip a slow Ken Burns push-in, fine-tuned it with a keyframe, and exported the moving shot. Next, try Drift Left or Punch In, change a keyframe’s Easing, or use Follow Subject to reframe around a tracked subject."
+        case .moments: "You marked the best part of a clip as a moment, cut the clip down to it with Keep Only Moments, and exported the shorter video. Next, click Find Moments on your own clips to have Lutty suggest moments from sound and motion on this Mac, then click ✓ to keep the ones you like."
+        case .touchUp: "You opened the Sony RAW sample in TouchUp, started Retouch, healed a spot with Spot Heal, compared the photo before and after, and exported your photo. Next, try Patch for larger distractions, Find Dust on a clear sky, or Clone & Repair with an Option-clicked source. Every edit is listed under Retouch and undoes one at a time."
+        case .localBrush: "You opened the Sony RAW sample, added a Brush local mask, painted over part of the photo, brightened only that area with Exposure, and exported your photo. Next, try a Brush Preset such as Dodge or Burn, use Subtract to tidy the edges, or apply a style to the mask from Style on Mask."
+        case .stackLooks: "You opened the Sony RAW sample, applied Warm as the base look, stacked Rich Contrast on top, eased one look’s Strength under Active Looks, and exported your photo. Next, use the ↑ and ↓ buttons to reorder looks, hide one with its eye, or scroll on a style tile to change its strength."
+        // PICTURE tutorials (round 2)
+        case .adjustPhoto: "You opened the Sony RAW sample, let Auto Adjust set its light and colour, fine-tuned a Light and a Colour slider, compared the photo before and after, and exported it. Next, open Auto Adjust’s menu to choose the Subtle or Levels method, or right-click any slider for Auto on just that control."
+        case .customStyle: "You warmed the Sony RAW sample, saved the adjustments as your own Custom Style, opened a video clip and applied the same style to it from the Style Library. Next, choose Collection › Custom to see only your styles, double-click one to stack it on a look, or right-click it to rename or delete it."
+        case .straightenLens: "You opened the Sony RAW sample on Styles › Frame, straightened it, corrected its perspective and lens, compared the photo before and after, and exported it. Next, try Auto Frame to level and recompose in one click, or Rotate and Flip under Crop & Framing."
         }
     }
 
@@ -386,6 +623,26 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .depth: Self.depthSteps
         case .objectTracking: Self.objectTrackingSteps
         case .frameFX: Self.frameFXSteps
+        // MEDIA, PROJECTS & EXPORT tutorials
+        case .projects: Self.projectsSteps
+        case .copyEdits: Self.copyEditsSteps
+        case .findSimilar: Self.findSimilarSteps
+        case .enhance: Self.enhanceSteps
+        case .exportSets: Self.exportSetsSteps
+        case .audioCleanup: Self.audioCleanupSteps
+        case .addTitle: Self.addTitleSteps
+        case .videoFX: Self.videoFXSteps
+        // VIDEO tutorials (round 2)
+        case .transitions: Self.transitionsSteps
+        case .clipMotion: Self.clipMotionSteps
+        case .moments: Self.momentsSteps
+        case .touchUp: Self.touchUpSteps
+        case .localBrush: Self.localBrushSteps
+        case .stackLooks: Self.stackLooksSteps
+        // PICTURE tutorials (round 2)
+        case .adjustPhoto: Self.adjustPhotoSteps
+        case .customStyle: Self.customStyleSteps
+        case .straightenLens: Self.straightenLensSteps
         }
     }
 
@@ -397,7 +654,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.split), on: "media", "Split the clip", "Click the scissors to divide the timeline at the current frame. If there’s already a cut here, choose another point."),
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles to browse the styles."),
         .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once to give the clip warmer colours."),
-        .init(.init(.tab, "picture"), "Open Picture", "Click Picture to open Edit Crop and aspect presets."),
+        .init(.init(.tab, "picture"), "Open Frame", "Click Styles in the rail, then Frame, to open Edit Crop and aspect presets."),
         .init(.init(.crop, FrameCrop.square.rawValue), on: "picture", "Choose a square crop", "Click Square to set a 1:1 frame."),
         .init(.init(.applyCrop), on: "picture", "Apply the crop", "Click Apply Crop to keep the new framing."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
@@ -411,7 +668,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Load the RAW sample", "Click the highlighted photo to open it in the viewer."),
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles to browse the styles."),
         .init(.init(.style, StockLook.richContrast.rawValue), on: "looks", "Apply Rich Contrast", "Click Rich Contrast once. The preview updates as the style is applied."),
-        .init(.init(.tab, "picture"), "Open Picture", "Click Picture to open Edit Crop and aspect presets."),
+        .init(.init(.tab, "picture"), "Open Frame", "Click Styles in the rail, then Frame, to open Edit Crop and aspect presets."),
         .init(.init(.crop, FrameCrop.square.rawValue), on: "picture", "Choose a square crop", "Click Square to set a 1:1 frame."),
         .init(.init(.applyCrop), on: "picture", "Apply the crop", "Click Apply Crop to keep the new framing."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
@@ -471,8 +728,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
     private static let stabiliseSteps: [TutorialStep] = [
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a handheld sample video."),
         .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Pacific-Arena-Cove-Stereo"], "Load the handheld sample", "Click the highlighted Pacific Ocean sample (or any video clip) to open it in the viewer."),
-        .init(.init(.tab, "picture"), "Open Picture", "Click Picture to access Stabilisation and crop controls."),
-        .init(.init(.stabilise), on: "picture", "Enable Stabilisation", "Under Stabilisation, click Stabilise Video to analyse camera motion on-device and smooth handheld shake."),
+        .init(.init(.tab, "video-effects"), "Open Effects", "Click Video in the rail, then Effects, to open Stabilisation."),
+        .init(.init(.stabilise), on: "video-effects", "Enable Stabilisation", "Under Stabilisation, click Stabilise Video to analyse camera motion on-device and smooth handheld shake."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to save a stabilised copy."),
         .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Click WhatsApp 480p for a quick shareable video export."),
         .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
@@ -508,10 +765,10 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
     private static let depthSteps: [TutorialStep] = [
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a camera RAW sample."),
         .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Load the RAW sample", "Click the highlighted photo to open it in the viewer."),
-        .init(.init(.tab, "picture"), "Open Picture", "Click Picture to open Depth Effects."),
-        .init(.init(.depthPickFocus), on: "picture", "Pick Focus on the flower", "Under Depth Effects, click Pick Focus (or press F) and click the flower. On-device depth estimation runs locally."),
-        .init(.init(.depthBlur), on: "picture", "Raise Depth Blur", "Drag Depth Blur upward to soften the background behind the focal plane."),
-        .init(.init(.depthHaze), on: "picture", "Add Atmospheric Haze", "Raise Atmospheric Haze to add subtle depth mist to the background."),
+        .init(.init(.tab, "touchup"), "Open TouchUp", "Click Styles in the rail, then TouchUp, to open Depth Effects."),
+        .init(.init(.depthPickFocus), on: "touchup", "Pick Focus on the flower", "Under Depth Effects, click Pick Focus (or press F) and click the flower. On-device depth estimation runs locally."),
+        .init(.init(.depthBlur), on: "touchup", "Raise Depth Blur", "Drag Depth Blur upward to soften the background behind the focal plane."),
+        .init(.init(.depthHaze), on: "touchup", "Add Atmospheric Haze", "Raise Atmospheric Haze to add subtle depth mist to the background."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
         .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
         .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
@@ -533,17 +790,226 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.export), on: "export", "Export your photo", "Click Export to render the sample. This writes a separate file.")
     ]
 
+    // VIDEO, AUDIO & TEXT tutorials
+    private static let audioCleanupSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video with sound."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Pacific-Arena-Cove-Stereo"], "Load the surf clip", "Click the highlighted Pacific Ocean · Stereo sample to open it. It keeps its original stereo surf recording."),
+        .init(.init(.tab, "audio"), "Open Audio", "Click Audio in the Edit | Effects | Audio switcher at the top of the inspector. If the switcher isn’t shown, click Video in the rail first."),
+        .init(.init(.audioDenoise), on: "audio", "Reduce background noise", "Under Cleanup, drag Denoise to around 50% to calm the steady hiss. Press Play to hear the change; Before/After in the section title compares it."),
+        .init(.init(.audioRumble), on: "audio", "Cut low rumble", "Under Cleanup, turn on Reduce Rumble to roll off wind and handling noise below the Cutoff."),
+        .init(.init(.audioNormalize), on: "audio", "Normalise the loudness", "Under Loudness, turn on Normalise Loudness. Lutty measures the clip and sets it to the level your export preset expects."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to save a copy with the cleaned-up sound."),
+        .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Click WhatsApp 480p for a quick shareable video export."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
+        .init(.init(.export), on: "export", "Export your video", "Click Export to render the clip with its new sound. This writes a separate file.")
+    ]
+
+    private static let addTitleSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
+        .init(.init(.tab, "text"), "Open Text", "Click Text in the rail to add titles, captions and watermarks."),
+        .init(.init(.addText, TextPreset.openingTitle.rawValue), on: "text", "Add an Opening title", "Under Add Text › Titles, click Opening. A timed title appears at the playhead with its words selected."),
+        .init(.init(.editText), on: "text", "Write your title", "Type your own words in the text box under Text Layers. The preview updates as you type."),
+        .init(.init(.moveText), on: "text", "Move the title", "Drag the title in the preview to a new place, or click Adjust Text… and change its position. Drag a corner to resize it."),
+        .init(.init(.textTiming), on: "text", "Set when it shows", "Under Video Timing & Animation, drag Out to keep the title on screen longer, or move the playhead and click In = Playhead or Out = Playhead."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to save a titled copy."),
+        .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Click WhatsApp 480p for a quick shareable video export."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
+        .init(.init(.export), on: "export", "Export your video", "Click Export to render the clip with its title. This writes a separate file.")
+    ]
+
+    private static let videoFXSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
+        .init(.init(.tab, "video-effects"), "Open Effects", "Click Effects in the Edit | Effects | Audio switcher at the top of the inspector. If the switcher isn’t shown, click Video in the rail first."),
+        .init(.init(.addVideoFX, VideoFXKind.lightLeak.rawValue), on: "video-effects", "Add a Light Leak", "Under Video FX, click Light Leak. A 2.5-second effect starts at the playhead; press Play to watch the warm film-burn sweep."),
+        .init(.init(.videoFXIntensity), on: "video-effects", "Set its intensity", "Under Light Leak, drag Intensity to make the effect stronger or subtler."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to save a copy with the effect."),
+        .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Click WhatsApp 480p for a quick shareable video export."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
+        .init(.init(.export), on: "export", "Export your video", "Click Export to render the clip with its effect. This writes a separate file.")
+    ]
+
+    // VIDEO tutorials (round 2)
+    private static let transitionsSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
+        .init(.init(.tab, "video"), "Open Video", "Click Video in the rail. Edit opens with the clip’s cuts and Transitions."),
+        .init(.init(.split), on: "video", "Split the clip", "Click the middle of the timeline to move the playhead there, then click the scissors beside the timeline (or press B). A transition needs a cut between two shots."),
+        .init(.init(.addTransition, TimelineTransitionKind.dissolve.rawValue), on: "video", "Choose Cross Dissolve", "Under Transitions › Style, click Cross Dissolve. The two shots now blend into each other across the cut."),
+        .init(.init(.transitionDuration), on: "video", "Set its length", "Drag Duration to make the dissolve longer or shorter, then click Play Across Cut to watch it."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to save a copy with the transition."),
+        .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Click WhatsApp 480p for a quick shareable video export."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
+        .init(.init(.export), on: "export", "Export your video", "Click Export to render the clip with its transition. This writes a separate file.")
+    ]
+
+    private static let clipMotionSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
+        .init(.init(.tab, "video-effects"), "Open Effects", "Click Effects in the Edit | Effects | Audio switcher at the top of the inspector. If the switcher isn’t shown, click Video in the rail first."),
+        .init(.init(.clipMotionPreset, ClipMotionPreset.kenBurnsIn.rawValue), on: "video-effects", "Apply Ken Burns In", "Under Clip Motion, click Ken Burns In. Keyframes at the start and end push slowly in across the whole clip; press Play to watch."),
+        .init(.init(.clipMotionKeyframe), on: "video-effects", "Fine-tune a keyframe", "Move the playhead near the end of the clip, then drag Scale to set how far it pushes in. ◆ beside a slider marks a keyframe at the playhead; click ◇ to add one."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to save a copy with the motion."),
+        .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Click WhatsApp 480p for a quick shareable video export."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
+        .init(.init(.export), on: "export", "Export your video", "Click Export to render the clip with its motion. This writes a separate file.")
+    ]
+
+    private static let momentsSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Pacific-Arena-Cove-Stereo"], "Load the surf clip", "Click the highlighted Pacific Ocean · Stereo sample to open it in the viewer."),
+        .init(.init(.tab, "video"), "Open Video", "Click Video in the rail. Edit lists the clip’s Moments at the bottom."),
+        .init(.init(.addMoment), on: "video", "Mark the best moment", "Move the playhead to the wave you like best and click Add Moment (the sparkles beside the timeline), or press M. Lutty marks about five seconds around it."),
+        .init(.init(.keepOnlyMoments), on: "video", "Keep only that moment", "Under Moments, click Keep Only Moments. The clip is cut down to your moment, and one Undo restores the full clip."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to save a copy of the moment."),
+        .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Click WhatsApp 480p for a quick shareable video export."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
+        .init(.init(.export), on: "export", "Export your video", "Click Export to render the shortened clip. This writes a separate file.")
+    ]
+
+    // MEDIA, PROJECTS & EXPORT tutorials
+    private static let projectsSteps: [TutorialStep] = [
+        .init(.init(.closeProject), "Go to the Project Hub", "This tutorial opened a practice project. Click the project menu at the top left of the preview (it shows the project’s name) and choose Close Project, or press ⌘W. The Project Hub opens."),
+        .init(.init(.newProject), "Start a Photo & Video project", "Under Start a Project, select Photo & Video if it isn’t already, then click Start Photo & Video. A new, unsaved project opens on Media."),
+        .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Add the RAW sample", "Click the highlighted photo under Examples. It joins this project’s library and opens in the viewer."),
+        .init(.init(.tab, "looks"), "Open Styles", "Click Styles to give the photo a look the project will remember."),
+        .init(.init(.style, StockLook.richContrast.rawValue), on: "looks", "Apply Rich Contrast", "Click Rich Contrast once. Projects keep every edit with the media list."),
+        .init(.init(.saveProject), "Save the project", "Click the project menu at the top left of the preview and choose Save Project…, or press ⌘S. Name the project, choose a folder and click Save. Lutty writes a .luttyproj package."),
+        .init(.init(.closeProject), "Close the project", "Click the project menu (it now shows your project’s name) and choose Close Project, or press ⌘W. Saved projects close without a prompt."),
+        .init(.init(.openProject), "Reopen it from Recent Projects", "In the Project Hub, click your project under Recent Projects. The photo comes back with Rich Contrast still applied.")
+    ]
+
+    private static let copyEditsSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
+        .init(.init(.tab, "looks"), "Open Styles", "Click Styles to give the clip a look worth copying."),
+        .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once to give the clip warmer colours."),
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to copy and paste edits."),
+        .init(.init(.copyEdits), on: "media", "Copy the edits", "Under Selection, click Copy Edits (or press ⇧⌘C) to copy this clip’s edits."),
+        .init(.init(.select, "3"), on: "media", samples: ["Lavender-Rec709", "Lavender-Stereo-Demo", "Pacific-Arena-Cove-Stereo"], "Select the clips", "In the tray, command-click the highlighted Lavender · Rec.709, Lavender · Stereo and Pacific Ocean · Stereo, or click their check badges, so all three are selected. A plain click only shows a file."),
+        .init(.init(.pasteEdits), on: "media", "Paste onto the others", "Under Selection, click Paste Edits (or press ⇧⌘V). Warm is pasted onto both other clips in one step, and one Undo restores them.")
+    ]
+
+    private static let findSimilarSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to search your library."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
+        .init(.init(.findSimilar), on: "media", samples: ["Lavender-SLog3-Cine-Derived", "Lavender-Stereo-Demo", "Pacific-Arena-Cove-Stereo", "Sony-RX100V-Flower"], "Find Similar", "Under Search & Filter, click Find Similar. Apple Vision compares the clip with every file in the library on this Mac and sorts the closest matches first."),
+        .init(.init(.clearSimilar), on: "media", "Clear the ranking", "See the other Lavender clips rise to the front of the tray. Then click × on the Similar to… chip to return to your previous sort.")
+    ]
+
+    private static let enhanceSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a camera RAW sample."),
+        .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Load the RAW sample", "Click the highlighted photo to open it in the viewer."),
+        .init(.init(.enhance), on: "media", "Click Enhance", "Click Enhance above the preview (or press E). The first time, a card lists what it will do: click Enhance in the card. It analyses the photo on this Mac and corrects it in one undoable step."),
+        .init(.init(.enhanceResult), on: "media", "Fine-tune a result", "In the Enhance results (click the arrow beside Enhance if they’re closed), click one result to switch that correction off. Click it again to switch it back on."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
+        .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
+        .init(.init(.export), on: "export", "Export your photo", "Click Export to render the sample. This writes a separate file.")
+    ]
+
+    private static let exportSetsSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose what to deliver."),
+        .init(.init(.exportSets), on: "export", "Switch to Sets", "In the Export title, click Sets. The Video + Vertical + Poster set renders a YouTube 1080p video, an Instagram Reel and a poster frame from one clip."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
+        .init(.init(.export), on: "export", "Export the set", "Click Export Set (3 Outputs). The tutorial finishes when every output is ready.")
+    ]
+
     private static let frameFXSteps: [TutorialStep] = [
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video clip."),
         .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the video sample", "Click Lavender-Rec709 to open it in the viewer."),
-        .init(.init(.tab, "looks"), "Open Styles", "Click Styles to open Picture Controls and Motion."),
-        .init(.init(.motionBlur), on: "looks", "Add Motion Blur", "Under Motion, drag Motion Blur upward (around 50% approximates a 180° shutter). Runs on-device."),
-        .init(.init(.previewFrameFX), on: "looks", "Preview 2 seconds", "Click Preview 2 s to render and loop a 2-second motion preview around the playhead."),
+        .init(.init(.tab, "video-effects"), "Open Effects", "Click Video in the rail, then Effects, to open Frame Processing."),
+        .init(.init(.motionBlur), on: "video-effects", "Add Motion Blur", "Under Frame Processing, drag Motion Blur upward (around 50% approximates a 180° shutter). Runs on-device."),
+        .init(.init(.previewFrameFX), on: "video-effects", "Preview 2 seconds", "Click Preview 2 s to render and loop a 2-second motion preview around the playhead."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose an upscaling preset."),
         .init(.init(.preset, "youtube-4k"), on: "export", "Choose YouTube 4K", "Click YouTube 4K to target 3840 × 2160 delivery."),
         .init(.init(.enhanceResolution), on: "export", "Enable Enhance Resolution", "Under Output Settings › Frame Processing, turn on Enhance Resolution for on-device upscaling."),
         .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
         .init(.init(.export), on: "export", "Export your video", "Click Export to render the enhanced copy. This writes a separate file.")
+    ]
+
+    // STYLES & TOUCHUP tutorials
+    private static let touchUpSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a camera RAW sample."),
+        .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Load the RAW sample", "Click the highlighted photo to open it in the viewer."),
+        .init(.init(.tab, "touchup"), "Open TouchUp", "Click Styles, then click TouchUp in the Look | TouchUp | Frame title to open Retouch."),
+        .init(.init(.startRetouch), on: "touchup", "Start Retouching", "Under Retouch, click Start Retouching. Remove › Spot Heal is ready to use."),
+        .init(.init(.retouchHeal), on: "touchup", "Heal a spot", "With Remove › Spot Heal selected, click a speck or blemish on the photo, or brush across a small distraction. Lutty fills it with clean texture from nearby, on this Mac."),
+        .init(.init(.sectionCompare), on: "touchup", "Compare before and after", "Click the Before/After icon in the Retouch header (or press \\) to see the photo without your retouch. Click it again to return."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
+        .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
+        .init(.init(.export), on: "export", "Export your photo", "Click Export to render the sample. This writes a separate file.")
+    ]
+
+    private static let localBrushSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a camera RAW sample."),
+        .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Load the RAW sample", "Click the highlighted photo to open it in the viewer."),
+        .init(.init(.tab, "looks"), "Open Styles", "Click Styles to open Local Masks."),
+        .init(.init(.addBrushMask), on: "looks", "Add a Brush mask", "Beside Local Masks, click Add Mask, choose Brush, then click Freehand Brush. Painting starts straight away."),
+        .init(.init(.brushStroke), on: "looks", "Paint over the flower", "Drag across the flower on the photo. The painted area shows in Ruby; click Subtract and paint to erase any overspill."),
+        .init(.init(.localAdjust), on: "looks", "Brighten the painted area", "Under Adjustments on Mask › Light, drag Exposure to the right. Only the painted area changes."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
+        .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
+        .init(.init(.export), on: "export", "Export your photo", "Click Export to render the sample. This writes a separate file.")
+    ]
+
+    private static let stackLooksSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a camera RAW sample."),
+        .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Load the RAW sample", "Click the highlighted photo to open it in the viewer."),
+        .init(.init(.tab, "looks"), "Open Styles", "Click Styles to browse the Style Library."),
+        .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once. It becomes the base look listed under Active Looks."),
+        .init(.init(.stackLook, StockLook.richContrast.rawValue), on: "looks", "Stack Rich Contrast", "Hover Rich Contrast and click + Stack to layer it on top of Warm. A plain click would replace Warm instead."),
+        .init(.init(.lookStrength), on: "looks", "Set a look’s strength", "Under Active Looks, drag a look’s Strength slider to blend it with the other. Undo restores it."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
+        .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
+        .init(.init(.export), on: "export", "Export your photo", "Click Export to render the sample. This writes a separate file.")
+    ]
+
+    // PICTURE tutorials (round 2)
+    private static let adjustPhotoSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a camera RAW sample."),
+        .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Load the RAW sample", "Click the highlighted photo to open it in the viewer."),
+        .init(.init(.tab, "looks"), "Open Styles", "Click Styles in the rail. Adjustments sits below the Style Library and Local Masks."),
+        .init(.init(.autoAdjust), on: "looks", "Click Auto Adjust", "Under Adjustments, click Auto Adjust. Lutty measures the photo on this Mac and sets Exposure, Warmth & Tint, Brilliance and tone in one undoable step. Every value stays editable."),
+        .init(.init(.adjustLight), on: "looks", "Fine-tune the light", "Under Adjustments › Light, drag Exposure, Highlights or Shadows. For example, drag Highlights left to keep detail in the bright petals. Double-click a slider to reset it."),
+        .init(.init(.adjustColour), on: "looks", "Fine-tune the colour", "Under Adjustments › Colour, drag Warmth for a warmer or cooler photo, or Saturation for stronger or softer colours."),
+        .init(.init(.sectionCompare), on: "looks", "Compare before and after", "Click the Before/After icon in the Adjustments header to see the photo without your adjustments. Click it again to return."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
+        .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
+        .init(.init(.export), on: "export", "Export your photo", "Click Export to render the sample. This writes a separate file.")
+    ]
+
+    private static let customStyleSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a camera RAW sample."),
+        .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Load the RAW sample", "Click the highlighted photo to open it in the viewer."),
+        .init(.init(.tab, "looks"), "Open Styles", "Click Styles in the rail to open Adjustments."),
+        .init(.init(.adjustColour), on: "looks", "Warm the photo", "Under Adjustments › Colour, drag Warmth to the right. Change Saturation or any Light slider too if you like: they are all saved together."),
+        .init(.init(.saveCustomStyle), on: "looks", "Save as Custom Style", "At the bottom of Adjustments, click Save as Custom Style…, type a name such as My Warm Look, and click Save Custom Style. It joins your Style Library for every file."),
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to pick another file."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted Lavender sample to open it in the viewer."),
+        .init(.init(.tab, "looks"), "Open Styles", "Click Styles to find your new style."),
+        .init(.init(.applyCustomStyle), on: "looks", "Apply your style", "In the Style Library, click the style you saved. It is listed straight after Original, or choose Collection › Custom. One Undo removes it.")
+    ]
+
+    private static let straightenLensSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a camera RAW sample."),
+        .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Load the RAW sample", "Click the highlighted photo to open it in the viewer."),
+        .init(.init(.tab, "picture"), "Open Frame", "Click Styles in the rail, then click Frame in the Look | TouchUp | Frame title."),
+        .init(.init(.straighten), on: "picture", "Straighten the picture", "Under Crop & Framing, drag Straighten a degree or two. The crop shrinks so no empty corners show, and each drag is one undo step."),
+        .init(.init(.perspective), on: "picture", "Correct the perspective", "Under Perspective & Lens › Perspective, drag Vertical to straighten lines that lean together, or Horizontal to square off an angled view."),
+        .init(.init(.lensCorrection), on: "picture", "Correct the lens", "Under Lens Correction, turn on Remove Optical Vignetting to brighten darkened corners, or drag Distortion to straighten curved lines."),
+        .init(.init(.sectionCompare), on: "picture", "Compare before and after", "Click the Before/After icon in the Perspective & Lens header to see the photo without these corrections. Click it again to return."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
+        .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
+        .init(.init(.export), on: "export", "Export your photo", "Click Export to render the sample. This writes a separate file.")
     ]
 
     /// Counts a matching event once and leaves unrelated events untouched. Count-valued steps (`select`, `reel-add`)
@@ -709,6 +1175,49 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
                     problems.append(.init(guide: guideID, step: stepNumber, message: "Unknown apply-kind value '\(value ?? "<nil>")'."))
                     continue
                 }
+            // STYLES & TOUCHUP tutorials
+            case .stackLook:
+                guard let raw = value, StockLook(rawValue: raw) != nil else {
+                    problems.append(.init(guide: guideID, step: stepNumber, message: "Unknown stock look '\(value ?? "<nil>")'."))
+                    continue
+                }
+            case .startRetouch, .retouchHeal, .sectionCompare, .addBrushMask, .brushStroke, .localAdjust, .lookStrength:
+                break
+            // VIDEO, AUDIO & TEXT tutorials
+            case .addText:
+                guard let raw = value, TextPreset(rawValue: raw) != nil else {
+                    problems.append(.init(guide: guideID, step: stepNumber, message: "Unknown text preset '\(value ?? "<nil>")'."))
+                    continue
+                }
+            case .addVideoFX:
+                guard let raw = value, VideoFXKind(rawValue: raw) != nil else {
+                    problems.append(.init(guide: guideID, step: stepNumber, message: "Unknown video FX '\(value ?? "<nil>")'."))
+                    continue
+                }
+            case .audioDenoise, .audioRumble, .audioNormalize, .editText, .moveText, .textTiming, .videoFXIntensity:
+                break
+            // VIDEO tutorials (round 2)
+            case .addTransition:
+                guard let raw = value, TimelineTransitionKind(rawValue: raw) != nil else {
+                    problems.append(.init(guide: guideID, step: stepNumber, message: "Unknown transition '\(value ?? "<nil>")'."))
+                    continue
+                }
+            case .clipMotionPreset:
+                // Follow Subject needs a tracked subject first, and None removes motion, so neither can be a step.
+                guard let raw = value, let preset = ClipMotionPreset(rawValue: raw), preset != .none, preset != .followSubject else {
+                    problems.append(.init(guide: guideID, step: stepNumber, message: "Unknown clip motion preset '\(value ?? "<nil>")'."))
+                    continue
+                }
+            case .transitionDuration, .clipMotionKeyframe, .addMoment, .keepOnlyMoments:
+                break
+            // MEDIA, PROJECTS & EXPORT tutorials
+            case .closeProject, .newProject, .saveProject, .openProject, .copyEdits, .pasteEdits,
+                 .findSimilar, .clearSimilar, .enhance, .enhanceResult, .exportSets:
+                break
+            // PICTURE tutorials (round 2)
+            case .autoAdjust, .adjustLight, .adjustColour, .straighten, .perspective, .lensCorrection,
+                 .saveCustomStyle, .applyCustomStyle:
+                break
             case .play, .scrub, .split, .applyCrop, .exportScope, .export, .apply, .batchExport,
                  .reelDraft, .reelExport, .record, .pause, .saveWorkflow, .runWorkflow,
                  .openMatchPicker, .selectMatchReference, .adjustMatchStrength, .stabilise, .speed, .freeze,

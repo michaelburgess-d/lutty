@@ -169,6 +169,7 @@ extension Workspace {
                         packageURL: current.packageURL)
                     await refreshProjectHubState()
                 }
+                if kind == .mediaEdit { tutorials.perform(.newProject) }
             } catch {
                 presentProjectError(error)
             }
@@ -328,6 +329,7 @@ extension Workspace {
                         packageURL: current.packageURL)
                     await refreshProjectHubState()
                 }
+                if !scratch { tutorials.perform(.openProject) }
             } catch {
                 presentProjectError(error)
             }
@@ -617,6 +619,7 @@ extension Workspace {
                 if let current = projectSession.activeProject {
                     status = "Saved ‘\(current.displayName)’."
                 }
+                tutorials.perform(.saveProject)
             }
         }
     }
@@ -860,6 +863,11 @@ extension Workspace {
                 projectSession.showSaved()
                 status = "Saved ‘\(opened.manifest.name)’."
                 succeeded = true
+                // A promoted tutorial scratch project is the person's saved project now, never discarded on exit.
+                if wasScratch, tutorials.isUsingTutorialScratchProject {
+                    tutorials.markTutorialScratchProjectActive(false)
+                }
+                tutorials.perform(.saveProject)
             } catch {
                 projectSession.lockHandle = try? ProjectPackageStore.acquireLock(
                     for: sourceURL, exclusive: true)
@@ -913,7 +921,11 @@ extension Workspace {
             return URL(fileURLWithPath: linked.absolutePath, isDirectory: true)
                 .deletingLastPathComponent()
         }
-        if let firstMedia = media.first {
+        // Bundled examples live inside the app, which is no place for a project, so they never suggest a folder.
+        let samplesPath = bundledSamplesDirectory?.standardizedFileURL.path
+        if let firstMedia = media.first(where: { url in
+            samplesPath.map { !url.standardizedFileURL.path.hasPrefix($0 + "/") } ?? true
+        }) {
             return firstMedia.deletingLastPathComponent().deletingLastPathComponent()
         }
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -1197,6 +1209,8 @@ extension Workspace {
     /// person cancels, leaving the project fully mounted.
     func closeCurrentProject(confirmUnsaved: Bool = true) async -> Bool {
         guard let project = projectSession.activeProject else { return true }
+        // Only a close the person asked for counts as a tutorial step, not the close inside New or Open.
+        let standaloneClose = projectSession.transitionDepth == 0
         if let blocker = projectCloseBlocker() {
             guard presentProjectCloseBlockerAlert(blocker) else { return false }
             await stopProjectCloseBlocker(blocker)
@@ -1225,6 +1239,7 @@ extension Workspace {
             _ = await flushProject()
         }
         await teardownProjectWorkspace(discardScratch: shouldDiscard)
+        if standaloneClose { tutorials.perform(.closeProject) }
         return true
     }
 
@@ -1574,6 +1589,7 @@ extension Workspace {
             exportTarget = active
         }
         selectedExportSetID = settings.selectedExportSetID
+        exportSetChosenDespiteMediaKind = false
         batchExportSetID = settings.selectedExportSetID
         exportAspect = ExportAspect(rawValue: settings.aspect) ?? .keep
         exportFill = ProductionExport.FillMode(rawValue: settings.fillMode) ?? .color

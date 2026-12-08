@@ -224,6 +224,7 @@ struct ProjectTopStripPill: View {
                     "\(project.displayName), \(project.kind.displayName) project\(isUnsavedScratch ? ", unsaved changes" : "")"
                 )
                 .accessibilityIdentifier("lutty.project.topStrip.menu")
+                .modifier(ProjectMenuTutorialTarget(tutorials: workspace.tutorials))
                 .optionTooltip(
                     tooltipTitle,
                     detail: isUnsavedScratch
@@ -239,6 +240,16 @@ struct ProjectTopStripPill: View {
                 }
             }
             .layoutPriority(-0.5)
+        }
+    }
+
+    /// The project menu holds both Save Project and Close Project, so it carries whichever of those steps a running
+    /// tutorial expects (Save Project otherwise).
+    private struct ProjectMenuTutorialTarget: ViewModifier {
+        @ObservedObject var tutorials: GuidedTutorials
+
+        func body(content: Content) -> some View {
+            content.tutorialTarget(tutorials.expected == .closeProject ? .closeProject : .saveProject)
         }
     }
 

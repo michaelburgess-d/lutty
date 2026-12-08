@@ -2,6 +2,29 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## Unreleased
+
+- **Start & Save a Project tutorial** — Start a Photo & Video project from the Project Hub, style a photo, save it as a `.luttyproj` package and reopen it. <!-- whats-new try:page:media tutorial:projects -->
+- **Enhance in One Click tutorial** — Enhance a camera RAW with one click, switch a single correction off and on, and export the result. <!-- whats-new try:page:media tutorial:enhance -->
+- **Stack Two Looks tutorial** — Layer a second style over the first and set each look's strength. <!-- whats-new try:page:looks tutorial:stack-looks -->
+- **Remove Spots & Blemishes tutorial** — Heal a speck in TouchUp and check it with the section's Before/After compare. <!-- whats-new try:page:touchup tutorial:touch-up -->
+- **Brighten Part of a Picture tutorial** — Paint a Brush mask and adjust exposure only inside it. <!-- whats-new try:page:looks tutorial:local-brush -->
+- **Clean Up a Clip's Sound tutorial** — Reduce noise and rumble, normalise loudness, and export the cleaned clip. <!-- whats-new try:page:audio tutorial:audio-cleanup -->
+- **Add a Title tutorial** — Add an opening title, edit its text, position and timing, and export the video. <!-- whats-new try:page:text tutorial:add-title -->
+- **Add a Video Effect tutorial** — Add a light leak from the Video FX library and tune its intensity. <!-- whats-new try:page:video-effects tutorial:video-fx -->
+- **Export Several Formats at Once tutorial** — Deliver one clip as several formats in a single export with Export Sets. <!-- whats-new try:page:export tutorial:export-sets -->
+- **Find Similar Shots tutorial** — Rank your library by visual similarity to one clip, on-device. <!-- whats-new try:page:media tutorial:find-similar -->
+- **Copy Edits to Other Files tutorial** — Copy one clip's edits and paste them onto a selection of clips. <!-- whats-new try:page:media tutorial:copy-edits -->
+- **Adjust Light & Colour tutorial** — Run Auto Adjust on a RAW photo, fine-tune a Light and a Colour slider, compare before and after, and export. <!-- whats-new try:page:looks tutorial:adjust-photo -->
+- **Save Your Own Style tutorial** — Turn your adjustments into a Custom Style and apply it to another file from the Style Library. <!-- whats-new try:page:looks tutorial:custom-style -->
+- **Straighten & Fix the Lens tutorial** — Straighten a photo and correct its perspective and lens on Styles › Frame, compare, and export. <!-- whats-new try:page:picture tutorial:straighten-lens -->
+- **Add a Transition tutorial** — Split a clip, blend the cut with a Cross Dissolve, set how long it lasts, and export. <!-- whats-new try:page:video tutorial:transitions -->
+- **Animate with Ken Burns tutorial** — Give a clip a slow Ken Burns push-in from Video › Effects › Clip Motion, fine-tune a keyframe, and export. <!-- whats-new try:page:video-effects tutorial:clip-motion -->
+- **Keep the Best Moment tutorial** — Mark the best part of a clip as a moment, cut the clip down to it with Keep Only Moments, and export. <!-- whats-new try:page:video tutorial:moments -->
+- **Tutorial fixes** — Depth Blur & Haze now guides you to TouchUp, Stabilise Handheld Video and Smooth & Enhance Video to Video › Effects, and Edit a Video and Style a Photo to Styles › Frame, where those controls now live. Every tutorial is listed in Help › Tutorials, and What's New only links to tutorials listed there.
+- **Export Sets fix** — Export now always uses the set shown in Export › Sets. Before, a set chosen for one kind of file (say a prints-only set for a photo) could still be used after switching to a video, while the panel showed a different set; a set picked from Show All is still kept.
+- **Save Project folder fix** — Save Project no longer suggests a folder inside the app when a project holds only the bundled examples; it suggests `~/Documents/Lutty Projects` instead.
+
 ## v2.0.0-rc3 — 2026-12-08
 
 - **Lutty-Styled Menu Bar Popover & Stream Deck** — Replaced the native menu bar dropdown with an app-styled dark popover anchored to the calligraphic Lutty "L" status icon, featuring a drag-and-drop media zone (adding to the active project or creating a new Photo & Video project), a collapsible live mini-preview with Play/Pause and one-click Quick Export & Share, and a Stream Deck with live schematic layout template switching and capture controls. <!-- whats-new try:setting:record.menuBar.enabled -->

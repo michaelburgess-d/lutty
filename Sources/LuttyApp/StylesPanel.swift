@@ -204,6 +204,7 @@ struct StylesPanel: View {
                 )
             }
         )
+        .tutorialTarget(.localAdjust)
     }
 
     private func sourceProblemBanner(_ problem: SourceInputProblem) -> some View {
@@ -244,6 +245,31 @@ struct StylesPanel: View {
             LuttySectionRegistry.open("styles.mask")
         case .duplicateInvertedMask:
             LuttySectionRegistry.open("styles.layers")
+        // STYLES & TOUCHUP tutorials: paint and adjust inside the Brush mask the tutorial added.
+        case .brushStroke, .localAdjust:
+            if workspace.drilledLocalMaskLayer == nil,
+               let brushID = workspace.localMaskLayers.last(where: { $0.mask.usesBrush })?.id {
+                workspace.drillIntoLocalMask(brushID)
+            }
+            if expected == .brushStroke {
+                LuttySectionRegistry.open("styles.mask")
+            } else {
+                LuttySectionRegistry.open("styles.controls")
+                LuttySectionRegistry.open("styles.controls.light")
+            }
+        // PICTURE tutorials (round 2): open the Adjustments group the step works in, and show custom styles.
+        case .autoAdjust, .adjustLight, .sectionCompare, .saveCustomStyle:
+            guard workspace.drilledLocalMaskLayer == nil else { break }
+            LuttySectionRegistry.open("styles.controls")
+            if expected == .adjustLight { LuttySectionRegistry.open("styles.controls.light") }
+        case .adjustColour:
+            guard workspace.drilledLocalMaskLayer == nil else { break }
+            LuttySectionRegistry.open("styles.controls")
+            LuttySectionRegistry.open("styles.controls.color")
+        case .applyCustomStyle:
+            if let collection = workspace.styleCollection, collection != .custom {
+                workspace.styleCollection = nil
+            }
         default:
             break
         }
@@ -284,6 +310,7 @@ struct StylesPanel: View {
         case .maskOverlay: .maskOverlay
         case .maskObjects, .maskObjectSelect, .maskSticky:
             settings.isSectionExpanded("styles.mask", default: LuttySectionRegistry.defaultExpanded) ? nil : tutorials.expected
+        case .brushStroke: .brushStroke // STYLES & TOUCHUP tutorials
         default: nil
         }
     }
@@ -324,7 +351,8 @@ private struct StylesLibrarySectionView: View {
             id: "styles.library",
             systemImage: "camera.filters",
             detail: detail,
-            revealed: tutorialStyle != nil
+            revealed: tutorialStyle != nil || (maskLayer == nil && tutorials.expected == .lookStrength)
+                || (maskLayer == nil && tutorials.expected == .applyCustomStyle) // PICTURE tutorials (round 2)
         ) {
             HStack(spacing: 6) {
                 LuttySearchField("Search styles", text: $workspace.styleSearch, focusBinding: searchFocused)
@@ -396,6 +424,10 @@ private struct StylesLibrarySectionView: View {
                         photo: tilePhoto
                     )
                 }
+                // PICTURE tutorials (round 2): the newest custom style carries the `apply-custom-style` marker.
+                let newestCustomStyleID = maskLayer == nil
+                    ? workspace.visibleCustomStyles.max { $0.updatedAt < $1.updatedAt }?.id
+                    : nil
                 ForEach(workspace.visibleCustomStyles) { customStyle in
                     CustomStyleTile(
                         style: customStyle,
@@ -403,6 +435,7 @@ private struct StylesLibrarySectionView: View {
                         photo: tilePhoto,
                         onRename: { onRenameCustomStyle(customStyle) }
                     )
+                    .tutorialTarget(customStyle.id == newestCustomStyleID ? .applyCustomStyle : nil)
                 }
                 if workspace.styleCollection != .custom {
                     let repeated = EditorLabels.repeatedTitles(styles.map(\.title))
@@ -541,7 +574,12 @@ private struct StylesLibrarySectionView: View {
     }
 
     private var tutorialStyle: Cube? {
-        guard case .style(let stock) = tutorials.expected else { return nil }
+        let stock: StockLook
+        switch tutorials.expected {
+        case .style(let wanted): stock = wanted
+        case .stackLook(let wanted) where maskLayer == nil: stock = wanted
+        default: return nil
+        }
         return workspace.stockStyles.first { $0.stockLook == stock }
     }
 
@@ -569,12 +607,14 @@ private struct StylesWholeImageAdjustmentsSectionView: View {
             systemImage: "slider.horizontal.3",
             detail: wholeImageAdjustmentsDetail,
             revealed: [.openMatchPicker, .selectMatchReference].contains(tutorials.expected)
+                || Self.pictureTutorialTargets.contains(tutorials.expected) // PICTURE tutorials (round 2)
         ) {
             VStack(alignment: .leading, spacing: 6) {
                 ShotPictureScopeHeader(workspace: workspace)
                 HStack(spacing: 6) {
                     autoRow
                         .disabled(workspace.isEditingShotPicture)
+                        .tutorialTarget(.autoAdjust) // PICTURE tutorials (round 2)
                     Spacer(minLength: 4)
                     MatchToReferenceButton(workspace: workspace)
                         .paletteTarget(.shotMatch)
@@ -612,7 +652,8 @@ private struct StylesWholeImageAdjustmentsSectionView: View {
                     showsHeader: false,
                     onResetRGB: { workspace.resetTonalRGB(range: $0, channel: $1, forLayer: nil) },
                     onResetGroup: { workspace.resetPictureAdjustmentGroup($0, mode: .clip) },
-                    isVideo: workspace.isVideo
+                    isVideo: workspace.isVideo,
+                    marksTutorialGroups: true // PICTURE tutorials (round 2)
                 )
                 .disabled(workspace.selection == nil)
 
@@ -627,6 +668,7 @@ private struct StylesWholeImageAdjustmentsSectionView: View {
                             )
                         }
                     )
+                    .tutorialTarget(.saveCustomStyle) // PICTURE tutorials (round 2)
                 }
             }
         }
@@ -642,11 +684,20 @@ private struct StylesWholeImageAdjustmentsSectionView: View {
         .compareAction(
             active: workspace.activeSectionCompare == .adjustments,
             disabled: workspace.selection == nil || !hasAdjustmentsSectionEdits(workspace.grade),
-            help: "Toggle Before/After for Adjustments."
+            help: "Toggle Before/After for Adjustments.",
+            tutorialTarget: .sectionCompare // PICTURE tutorials (round 2)
         ) {
             workspace.toggleSectionCompare(.adjustments)
+            if workspace.activeSectionCompare == .adjustments {
+                workspace.performStylesTutorialStep(.sectionCompare)
+            }
         }
     }
+
+    // PICTURE tutorials (round 2): steps whose controls sit in Adjustments, which opens for them.
+    private static let pictureTutorialTargets: [TutorialTarget?] = [
+        .autoAdjust, .adjustLight, .adjustColour, .sectionCompare, .saveCustomStyle,
+    ]
 
     private var wholeImageAdjustmentsDetail: String? {
         if workspace.isEditingShotPicture {

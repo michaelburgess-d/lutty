@@ -39,6 +39,7 @@ struct TextPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var focusBus = TextInlineEditFocusBus.shared
     @ObservedObject private var hoverHost = TextPresetHoverPreviewHost.shared
+    @ObservedObject private var tutorials: GuidedTutorials
     @Environment(\.inspectorPopoverEdge) private var popoverEdge
     @StateObject private var presets = Presets()
     @FocusState private var focusedPreset: TextPreset?
@@ -51,9 +52,21 @@ struct TextPanel: View {
 
     private let commonFonts = TextOverlayMenu.commonFonts
 
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
+
+    /// The Add Title tutorial expects a preset tile (VIDEO, AUDIO & TEXT tutorials).
+    private var expectsAddTextTutorial: Bool {
+        if case .addText = tutorials.expected { return true }
+        return false
+    }
+
     var body: some View {
         let selected = workspace.grade.textOverlays.first { $0.id == workspace.selectedTextOverlay }
-        LuttyDisclosure("Add Text", id: "text.presets", systemImage: "textformat") {
+        LuttyDisclosure("Add Text", id: "text.presets", systemImage: "textformat",
+                        revealed: expectsAddTextTutorial) {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(TextOverlay.Kind.allCases, id: \.self) { kind in
                     LargeIconMenu(rowTitle(kind), columns: 3, spacing: 5) {
@@ -74,7 +87,8 @@ struct TextPanel: View {
         .paletteTarget(.textPresets)
 
         LuttyDisclosure("Text Layers", id: "text.layers", systemImage: "square.3.layers.3d",
-                        detail: textLayersDetail) {
+                        detail: textLayersDetail,
+                        revealed: [.editText, .moveText, .textTiming].contains(tutorials.expected)) {
             if workspace.grade.textOverlays.isEmpty {
                 LuttyRowNote(
                     "Add a title, caption or watermark above. Text can fill in each file's date, place or name: use Insert Token while editing.",
@@ -174,6 +188,7 @@ struct TextPanel: View {
                 focusRequest: focusBus.request,
                 tokenInsertedSerial: presets.tokenInsertedSerial
             )
+            .tutorialTarget(.editText)
 
             LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                 LuttyTitleMenu(
@@ -210,6 +225,7 @@ struct TextPanel: View {
                     workspace.selectedTextOverlay = overlay.id
                     presets.adjusting = overlay.id
                 }
+                .tutorialTarget(.moveText)
             }
 
             fontSection(overlay)
@@ -463,6 +479,7 @@ struct TextPanel: View {
                 .accessibilityIdentifier("lutty.text.wholeClip")
                 .optionTooltip("Whole Clip", detail: "Keep this text visible from the start to the end of the clip.")
             }
+            .tutorialTarget(.textTiming)
 
             if hasRange {
                 let maxIn = max(0.0, effectiveEnd - 0.1)
@@ -802,6 +819,7 @@ struct TextPanel: View {
         }
         .accessibilityLabel(preset.title)
         .optionTooltip(preset.title, detail: preset.tileSubtitle + ". Hover to preview; click to add.")
+        .tutorialTarget(.addText(preset))
     }
 
     private func alignmentIcon(_ alignment: TextOverlay.Alignment) -> String {

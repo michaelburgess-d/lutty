@@ -778,6 +778,7 @@ extension Workspace {
         )
         customStyles = try CustomStyleStore.shared.upsert(entry)
         status = "Saved custom style “\(validName)” to Style Library."
+        performStylesTutorialStep(.saveCustomStyle) // PICTURE tutorials (round 2)
     }
 
     /// Builds whole-frame base layers for a style-backed Custom Style, attaching `style.adjustments` onto the topmost
@@ -802,6 +803,8 @@ extension Workspace {
             notifyBrushTileBlocked()
             return
         }
+        // PICTURE tutorials (round 2): every apply path (tile click, double-click, menus, accessibility actions).
+        defer { performStylesTutorialStep(.applyCustomStyle) }
         if mode == .only, let drilled = drilledLocalMaskLayer {
             var settings = grade
             promoteLegacyStyle(in: &settings)

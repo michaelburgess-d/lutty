@@ -11,14 +11,30 @@ extension Workspace {
         exportSets = loaded
         if selectedExportSetID == nil || !loaded.contains(where: { $0.id == selectedExportSetID }) {
             selectedExportSetID = loaded.first?.id
+            exportSetChosenDespiteMediaKind = false
         }
         if batchExportSetID == nil || !loaded.contains(where: { $0.id == batchExportSetID }) {
             batchExportSetID = loaded.first?.id
         }
     }
 
+    /// The set Export › Sets shows and Export uses: the chosen set when it fits the current media kind (or was chosen
+    /// deliberately from Show All), otherwise the first set that fits. See `ExportSet.resolveSelection`.
     var selectedExportSet: ExportSet? {
-        exportSets.first(where: { $0.id == selectedExportSetID }) ?? exportSets.first
+        ExportSet.resolveSelection(
+            in: exportSets,
+            selectedID: selectedExportSetID,
+            mediaKind: exportMediaMode,
+            keepsUnmatchedChoice: exportSetChosenDespiteMediaKind
+        )
+    }
+
+    /// Records the person's choice of export set. A set that doesn't fit the current media kind is kept as chosen
+    /// rather than replaced by the first set that fits.
+    func chooseExportSet(_ id: UUID?) {
+        let set = id.flatMap { id in exportSets.first { $0.id == id } }
+        exportSetChosenDespiteMediaKind = set.map { !$0.supports(exportMediaMode) } ?? false
+        selectedExportSetID = id
     }
 
     var selectedBatchExportSet: ExportSet? {
@@ -30,7 +46,7 @@ extension Workspace {
         let draft = ExportSet(id: id ?? UUID(), name: name, members: members, isBuiltIn: false)
         let saved = try ExportSetStore.shared.save(draft)
         loadExportSets()
-        selectedExportSetID = saved.id
+        chooseExportSet(saved.id)
         if batchExportSetID == nil { batchExportSetID = saved.id }
         status = "Saved export set \"\(saved.name)\"."
         return saved
@@ -76,11 +92,7 @@ extension Workspace {
 
     /// Export sets containing at least one preset compatible with `mediaKind` (`UX-106`).
     func exportSets(matching mediaKind: ExportMediaKind) -> [ExportSet] {
-        exportSets.filter { set in
-            set.members.contains { member in
-                ExportPresetCatalog.supports(presetID: member.preset, isVideo: mediaKind == .video)
-            }
-        }
+        ExportSet.sets(exportSets, matching: mediaKind)
     }
 
     /// Exact named compatibility summary for an Export Set (`UX-106`), e.g.
@@ -301,6 +313,7 @@ extension Workspace {
         ensureExportGroupBackgroundJob(groupID)
         syncExportGroupBackgroundJob(groupID)
         scheduleExports()
+        if !batch && quick == nil { tutorials.exportSetQueued(pending) }
 
         if let first = skipped.first {
             status = "Queued \(pending.count) outputs for \"\(set.name)\". Skipped \(skipped.count). \(first)"
