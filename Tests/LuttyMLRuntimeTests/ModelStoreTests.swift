@@ -1907,7 +1907,7 @@ struct ModelStoreTests {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let scriptURL = repoRoot.appending(path: "Scripts/fetch-models.sh")
+        let scriptURL = repoRoot.appending(path: "Scripts/lutty_dev/models.py")
         #expect(FileManager.default.fileExists(atPath: scriptURL.path))
 
         let scriptsDir = repoRoot.appending(path: "Scripts")

@@ -30,7 +30,7 @@ Scripts/dev release shared vX.Y.Z       # Locked atomic ~/Shared/lutty publish +
 Scripts/dev release github vX.Y.Z       # Fail-fast preflight + atomic gh release create (Lutty.app only)
 ```
 
-Legacy wrappers (`Scripts/build.sh`, `Scripts/build-app.sh`, `Scripts/test.sh`, `Scripts/fetch-models.sh`, `Scripts/test_cli.py`, `Scripts/check_*.py`, `Scripts/release.sh`) remain as thin backward-compatible shims delegating to `Scripts/dev` / `Scripts/lutty_dev/`.
+All build, static check, test, model, and release workflows go through `Scripts/dev` (`Scripts/lutty_dev/`).
 
 - **Use the worktree's default `.build` folder.** Don't pass `--scratch-path` to a private folder. When two processes use the same `.build`, SwiftPM makes the second wait, which serialises builds for free. The build and test wrappers share a worktree lock. A private folder per agent forces a full 3–8 minute build for each one, all at the same time.
 - **Cap `--jobs`.** `FLAGS` uses `--jobs 4` on this 8-core machine. Don't change it per command, because that changes the flag set too. Wait for other builds instead.

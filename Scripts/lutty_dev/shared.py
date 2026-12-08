@@ -1,4 +1,4 @@
-"""Locked atomic publisher for `~/Shared/lutty` (mjb-air Air/SMB + `lutty_ui.py`)."""
+"""Locked atomic publisher for `~/Shared/lutty`."""
 
 from __future__ import annotations
 
@@ -8,11 +8,12 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
-from .config import DevConfig
+from .config import DevConfig, resolve_changelog_path
 from .lock import BuildLock, run_bounded
 
 
@@ -25,6 +26,30 @@ def sha256_file(path: Path) -> str:
                 break
             h.update(chunk)
     return h.hexdigest()
+
+
+def _verify_shared_checksums(target_dir: Path) -> None:
+    """Verify SHA256SUMS.txt and Lutty.app.zip.sha256 in pure Python."""
+    for manifest_name in ("Lutty.app.zip.sha256", "SHA256SUMS.txt"):
+        manifest = target_dir / manifest_name
+        if not manifest.is_file():
+            raise RuntimeError(f"Missing checksum file: {manifest}")
+        for raw_line in manifest.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            parts = line.split(None, 1)
+            if len(parts) != 2:
+                raise RuntimeError(f"Malformed checksum entry in {manifest_name}: {raw_line!r}")
+            expected_hex, rel_name = parts[0].lower(), parts[1].lstrip("*").strip()
+            artifact = target_dir / rel_name
+            if not artifact.is_file():
+                raise RuntimeError(f"Missing artifact referenced in {manifest_name}: {artifact}")
+            actual_hex = sha256_file(artifact).lower()
+            if actual_hex != expected_hex:
+                raise RuntimeError(
+                    f"SHA-256 mismatch for {rel_name} ({manifest_name}): expected {expected_hex}, got {actual_hex}"
+                )
 
 
 def format_sha256sums(entries: Sequence[tuple[str, str]]) -> str:
@@ -192,10 +217,6 @@ def publish_shared_artifacts(
     if models_bundle is not None and models_bundle.is_dir():
         managed_names.append("Lutty_Models.bundle")
 
-    installer_template = repo_root / "Scripts" / "install-and-run-on-air.sh"
-    if installer_template.is_file():
-        managed_names.append("install-and-run-on-air.sh")
-
     if dry_run:
         return SharedPublishResult(
             shared_dir=target_dir,
@@ -251,14 +272,9 @@ def publish_shared_artifacts(
             if models_bundle is not None and models_bundle.is_dir():
                 _copy_entry(models_bundle, staging_dir / "Lutty_Models.bundle")
 
-            changelog_src = repo_root / "CHANGELOG.md"
+            changelog_src = resolve_changelog_path(repo_root)
             if changelog_src.is_file():
                 _copy_entry(changelog_src, staging_dir / "CHANGELOG.md")
-
-            if installer_template.is_file():
-                staged_inst = staging_dir / "install-and-run-on-air.sh"
-                _copy_entry(installer_template, staged_inst)
-                os.chmod(staged_inst, 0o755)
 
             # Write SHA256SUMS.txt & BUILD_INFO.txt
             (staging_dir / "SHA256SUMS.txt").write_text(
@@ -288,10 +304,18 @@ def publish_shared_artifacts(
 
         verified = False
         if verify:
-            installer = target_dir / "install-and-run-on-air.sh"
-            if installer.is_file():
-                print(f"[shared] Verifying via {installer} --verify-only…", file=sys.stderr)
-                runner([str(installer), "--verify-only"], cwd=target_dir, check=True)
+            print(f"[shared] Verifying checksums and archive in {target_dir}…", file=sys.stderr)
+            _verify_shared_checksums(target_dir)
+            with tempfile.TemporaryDirectory(prefix="lutty-shared-verify-") as tmpdir:
+                runner(
+                    ["/usr/bin/ditto", "-x", "-k", str(target_dir / "Lutty.app.zip"), tmpdir],
+                    cwd=target_dir,
+                    capture_output=True,
+                    check=True,
+                )
+                unpacked_bin = Path(tmpdir) / "Lutty.app" / "Contents" / "MacOS" / "Lutty"
+                if not unpacked_bin.is_file():
+                    raise RuntimeError(f"Unpacked archive missing app binary: {unpacked_bin}")
             published_cli = target_dir / "lutty-cli"
             print(f"[shared] Running lutty-cli smoke checks ({published_cli})…", file=sys.stderr)
             runner([str(published_cli), "capabilities"], cwd=target_dir, capture_output=True, check=True)

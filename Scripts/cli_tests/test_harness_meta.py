@@ -162,20 +162,6 @@ class ScenarioRegistryMetaTests(unittest.TestCase):
         self.assertEqual(events[:2], ["p", "p"])
         self.assertEqual(events[2:], ["s_start", "s_end", "s_start", "s_end"])
 
-    def test_legacy_shims_importable(self):
-        import cli_acceptance
-        import cli_recipe_fidelity
-        import cli_storage
-        import cli_unify
-        import cli_unify_automation
-
-        self.assertTrue(callable(cli_storage.fault_library))
-        self.assertTrue(callable(cli_unify.fixture))
-        self.assertGreater(len(cli_unify.scenarios()), 0)
-        self.assertGreater(len(cli_unify_automation.scenarios()), 0)
-        self.assertGreater(len(cli_recipe_fidelity.scenarios()), 0)
-        self.assertGreater(len(cli_acceptance.scenarios()), 0)
-
 
 if __name__ == "__main__":
     unittest.main()

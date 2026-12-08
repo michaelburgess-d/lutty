@@ -447,9 +447,9 @@ def media_versions(cli, root):
     assert isinstance(accidental["items"], list)
     assert not lock_path.exists() and digest(cli.workspace) == ws_before_accidental
 
-    # Scripts/media_versions.py inspection script runs cleanly against the folder.
+    # Scripts/probes/media_versions.py inspection script runs cleanly against the folder.
     script_out = subprocess.run(
-        [sys.executable, str(ROOT / "Scripts" / "media_versions.py"), "--cli", str(cli.binary), str(folder)],
+        [sys.executable, str(ROOT / "Scripts" / "probes" / "media_versions.py"), "--cli", str(cli.binary), str(folder)],
         capture_output=True, text=True, timeout=60, env={**os.environ, **env_cache},
     )
     assert script_out.returncode == 0, script_out.stderr

@@ -538,8 +538,8 @@ def decode_rgba_pixels(path, width, height):
 
 
 def cached_fault_library(source: Path | None = None) -> Path:
-    """Compile Scripts/cli_storage_faults.c once per session and return the shared .dylib path."""
-    resolved_src = (source or (Path(__file__).resolve().parents[1] / "cli_storage_faults.c")).resolve()
+    """Compile Scripts/cli_tests/cli_storage_faults.c once per session and return the shared .dylib path."""
+    resolved_src = (source or (Path(__file__).resolve().parent / "cli_storage_faults.c")).resolve()
     key = str(resolved_src)
     with _SESSION_LOCK:
         cached = _FAULT_LIBRARY_CACHE.get(key)
@@ -655,7 +655,7 @@ def cached_apple_log_clips(root_dir: Path | None = None) -> tuple[Path, Path]:
         cache_dir = _make_session_dir("lutty-apple-log-")
         tool = cache_dir / "make-apple-log-clip"
         subprocess.run(
-            ["xcrun", "swiftc", "-parse-as-library", str(repo_root / "Scripts/make-apple-log-clip.swift"),
+            ["xcrun", "swiftc", "-parse-as-library", str(Path(__file__).resolve().parent / "make-apple-log-clip.swift"),
              "-o", str(tool)],
             check=True,
             timeout=180,

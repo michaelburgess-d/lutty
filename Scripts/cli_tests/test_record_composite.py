@@ -1885,11 +1885,11 @@ def composite_regions_cli(cli, root):
     assert removed_res["removed"] is True, removed_res
     assert all(item["id"] != "ignore-1" for item in removed_res["regions"]), removed_res["regions"]
 
-    # 11. R7: Smoke-test Scripts/composite_regions.py escaping & Pillow right-edge clamp with apostrophe caption
+    # 11. R7: Smoke-test Scripts/probes/composite_regions.py escaping & Pillow right-edge clamp with apostrophe caption
     import importlib.util
     helper_spec = importlib.util.spec_from_file_location(
         "composite_regions_script",
-        ROOT / "Scripts" / "composite_regions.py",
+        ROOT / "Scripts" / "probes" / "composite_regions.py",
     )
     assert helper_spec and helper_spec.loader
     helper_mod = importlib.util.module_from_spec(helper_spec)

@@ -263,9 +263,8 @@ class TestPruneAndSharedStaging(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             repo = base / "repo"
-            (repo / "Scripts").mkdir(parents=True)
-            (repo / "CHANGELOG.md").write_text("## v2.0.0-rc4 — 2026-12-08\n- **Item** — Good.\n", encoding="utf-8")
-            (repo / "Scripts" / "install-and-run-on-air.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (repo / "Docs").mkdir(parents=True)
+            (repo / "Docs" / "CHANGELOG.md").write_text("## v2.0.0-rc4 — 2026-12-08\n- **Item** — Good.\n", encoding="utf-8")
 
             dist = base / "dist"
             app = dist / "Lutty.app"
@@ -295,6 +294,11 @@ class TestPruneAndSharedStaging(unittest.TestCase):
                     # Create fake Lutty.app.zip inside cwd
                     assert cwd is not None
                     (Path(cwd) / "Lutty.app.zip").write_bytes(b"ZIPARCHIVEBYTES")
+                elif cmd and cmd[0] == "/usr/bin/ditto" and "-x" in cmd:
+                    # Unpack fake Lutty.app binary into target temp dir
+                    unpack_dir = Path(cmd[-1])
+                    (unpack_dir / "Lutty.app" / "Contents" / "MacOS").mkdir(parents=True, exist_ok=True)
+                    (unpack_dir / "Lutty.app" / "Contents" / "MacOS" / "Lutty").write_bytes(b"APPBIN")
                 return BoundedResult(0, "ok\n", "", 0.0)
 
             with mock.patch("lutty_dev.shared.subprocess.run") as mock_sub:
@@ -346,7 +350,6 @@ class TestPruneAndSharedStaging(unittest.TestCase):
                 "CHANGELOG.md",
                 "SHA256SUMS.txt",
                 "BUILD_INFO.txt",
-                "install-and-run-on-air.sh",
             ):
                 self.assertTrue((shared_dir / expected).exists(), f"Missing {expected} in shared dir")
 
@@ -359,8 +362,8 @@ class TestPruneAndSharedStaging(unittest.TestCase):
             self.assertIn("commit: abcdef123456-dirty\n", info_text)
             self.assertIn("bundled_models: sam2.1-small, depth-anything-v2-small\n", info_text)
 
-            # Verify --verify-only and lutty-cli smoke checks were executed
-            self.assertTrue(any("--verify-only" in c for c in ran_cmds))
+            # Verify native archive unpack check and lutty-cli smoke checks were executed
+            self.assertTrue(any("-x" in c and "-k" in c for c in ran_cmds))
             self.assertTrue(any(c[-1] == "capabilities" for c in ran_cmds))
             self.assertTrue(any(c[-3:] == ["record", "quick", "status"] for c in ran_cmds))
 
