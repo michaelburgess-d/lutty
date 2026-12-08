@@ -177,6 +177,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case addSelectionToComposite, returnToComposite, switchTrayToTakes
     /// Video Frame Processing (plan 40): 2-second FX preview loop and live/paused FX preview mode toggle.
     case previewFrameEffects, toggleFrameEffectsPreview
+    /// Plan 118: Menu Bar Companion quick captures and live microphone mute toggle.
+    case quickCaptureLast, quickCaptureDesktop, quickCaptureAllSources, quickCaptureWindow
+    case toggleRecordMicrophoneMute
 
     public var id: Self { self }
 
@@ -237,7 +240,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
              .compositeNextFocus, .compositeCutScene,
-             .addSelectionToComposite, .returnToComposite, .switchTrayToTakes:
+             .addSelectionToComposite, .returnToComposite, .switchTrayToTakes,
+             .quickCaptureLast, .quickCaptureDesktop, .quickCaptureAllSources, .quickCaptureWindow,
+             .toggleRecordMicrophoneMute:
             .record
         }
     }
@@ -408,6 +413,11 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .switchTrayToTakes: "Show Session Takes in Media Selector"
         case .previewFrameEffects: "Preview Frame Effects (2 s)"
         case .toggleFrameEffectsPreview: "Toggle Live Frame FX"
+        case .quickCaptureLast: "Record 'til Stop"
+        case .quickCaptureDesktop: "Record Desktop"
+        case .quickCaptureAllSources: "Record All Sources"
+        case .quickCaptureWindow: "Record Frontmost Window"
+        case .toggleRecordMicrophoneMute: "Mute Capture Microphone"
         }
     }
 
@@ -444,7 +454,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .deleteOverlay: .overlaySelection
         case .exportBatch: .batch
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration: .generation
-        case .startRecording, .recordCaptureTab, .recordStreamTab: .record
+        case .startRecording, .recordCaptureTab, .recordStreamTab, .toggleRecordMicrophoneMute: .record
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
              .compositeNextFocus, .compositeCutScene:
@@ -454,7 +464,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .undo, .redo, .showHistory, .resetEdits, .commandPalette, .cycleMediaSelector, .toggleMediaSelector,
              .toggleInspector, .toggleTimelineLanes, .resetUI, .recordTab, .recordCompositeTab, .toggleSafeZoneGuide,
              .toggleProfileGrid, .shareLastExport,
-             .addSelectionToComposite, .returnToComposite, .switchTrayToTakes:
+             .addSelectionToComposite, .returnToComposite, .switchTrayToTakes,
+             .quickCaptureLast, .quickCaptureDesktop, .quickCaptureAllSources, .quickCaptureWindow:
             .global
         }
     }
@@ -606,6 +617,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .toggleTimelineLanes: [.init("l", [.command, .option])]
         // ⌘Return and ⌃1–⌃3 act only while the Record tab is in front.
         case .startRecording: [.init("return", .command)]
+        case .quickCaptureLast: [.init("r", [.control, .option])]
         case .recordCaptureTab: [.init("1", .control)]
         case .recordCompositeTab: [.init("2", .control)]
         case .recordStreamTab: [.init("3", .control)]
@@ -726,7 +738,7 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .generationTab, .automationTab, .helpTab, .updatesTab,
                        .resetEdits, .grabFrame, .copyFrame, .showHistory,
                        .selectVisible, .clearSelection, .openSegmentSpeed, .addText,
-                       .findSimilar]
+                       .findSimilar, .quickCaptureLast]
             where overrides[action.rawValue] == nil {
             if action.defaults(forScheme: schemeVersion).contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)

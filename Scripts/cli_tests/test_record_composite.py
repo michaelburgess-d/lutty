@@ -1,6 +1,7 @@
 """Record, record tray, layout studio, composite, composite regions, and streaming CLI scenarios."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -379,6 +380,123 @@ def record_cli(cli, root):
         expected=("E_IO", 1),
         without_workspace=True,
     )
+
+    # 8. Quick Capture (Plan 118): help, status, --plan-only dry run, validation, and menu bar settings
+    quick_help = subprocess.run(
+        [cli.binary, "record", "quick", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert quick_help.returncode == 0, (quick_help.returncode, quick_help.stdout, quick_help.stderr)
+    assert "record quick --mode last|desktop|all|window" in quick_help.stdout, quick_help.stdout
+
+    quick_status_help = subprocess.run(
+        [cli.binary, "record", "quick", "status", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert quick_status_help.returncode == 0, (quick_status_help.returncode, quick_status_help.stdout, quick_status_help.stderr)
+    assert "record quick status [--folder PATH]" in quick_status_help.stdout, quick_status_help.stdout
+
+    quick_settings_dir = root / "quick-capture-settings"
+    quick_settings_dir.mkdir()
+    quick_env = {"LUTTY_SETTINGS_DIR": str(quick_settings_dir)}
+
+    quick_status = cli.call(
+        "record", "quick", "status",
+        "--folder", sessions_root,
+        without_workspace=True,
+        env_overrides=quick_env,
+    )
+    assert {"menuBar", "permissions", "savedSetup", "modes"} <= set(quick_status.keys()), quick_status
+    menu_bar = quick_status["menuBar"]
+    assert menu_bar["enabled"] is True, menu_bar
+    assert {"enabled", "afterCapture", "countdown", "dropAction", "optionClickAction"} <= set(menu_bar.keys()), menu_bar
+    assert {"camera", "microphone", "screen"} <= set(quick_status["permissions"].keys()), quick_status["permissions"]
+    modes = quick_status["modes"]
+    assert [m["mode"] for m in modes] == ["last", "desktop", "all", "window"], modes
+    for mode_row in modes:
+        assert isinstance(mode_row["available"], bool), mode_row
+        assert isinstance(mode_row["title"], str) and mode_row["title"], mode_row
+        assert mode_row["summary"] is None or isinstance(mode_row["summary"], str), mode_row
+        assert isinstance(mode_row["gaps"], list), mode_row
+        assert "disabledReason" in mode_row, mode_row
+
+    # Usage validation for record quick
+    cli.call(
+        "record", "quick",
+        "--mode", "invalid",
+        "--plan-only",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+        env_overrides=quick_env,
+    )
+    cli.call(
+        "record", "quick",
+        "--plan-only",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+        env_overrides=quick_env,
+    )
+    cli.call(
+        "record", "quick",
+        "--mode", "desktop",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+        env_overrides=quick_env,
+    )
+
+    # Headless-safe dry-run check for record quick --mode desktop --plan-only
+    plan_proc = subprocess.run(
+        [
+            str(cli.binary), "--json",
+            "record", "quick",
+            "--mode", "desktop",
+            "--folder", str(sessions_root),
+            "--plan-only",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env={**os.environ, **quick_env},
+    )
+    plan_envelope = json.loads(plan_proc.stdout)
+    assert plan_envelope["version"] == 1, plan_envelope
+    if plan_proc.returncode == 0:
+        assert plan_envelope["ok"] is True, plan_envelope
+        quick_res = plan_envelope["result"]
+        assert quick_res["mode"] == "desktop" and quick_res["planOnly"] is True, quick_res
+        assert {"summary", "sources", "gaps", "sessionFolder", "takeNumber", "plan"} <= set(quick_res.keys()), quick_res
+        assert list(sessions_root.iterdir()) == [], "record quick --plan-only must not write to disk"
+    else:
+        assert plan_proc.returncode == 1 and plan_envelope["ok"] is False, (plan_proc.returncode, plan_envelope)
+        assert plan_envelope["error"]["code"] in ("E_PERMISSION", "E_DEVICE"), plan_envelope
+        assert plan_envelope["error"]["message"], plan_envelope
+
+    # Menu bar settings round-trip in isolated LUTTY_SETTINGS_DIR
+    mb_get = cli.call(
+        "settings", "get", "record.menuBar.enabled",
+        without_workspace=True,
+        env_overrides=quick_env,
+    )
+    assert mb_get["value"] is True and mb_get["default"] is True and mb_get["isOverridden"] is False, mb_get
+
+    mb_set = cli.call(
+        "settings", "set", "record.menuBar.enabled", "false",
+        without_workspace=True,
+        env_overrides=quick_env,
+    )
+    assert mb_set["oldValue"] is True and mb_set["newValue"] is False and mb_set["isOverridden"] is True, mb_set
+
+    quick_status_disabled = cli.call(
+        "record", "quick", "status",
+        "--folder", sessions_root,
+        without_workspace=True,
+        env_overrides=quick_env,
+    )
+    assert quick_status_disabled["menuBar"]["enabled"] is False, quick_status_disabled["menuBar"]
 
 
 def record_tray_integration(cli, root):

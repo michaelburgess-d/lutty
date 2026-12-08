@@ -26,7 +26,7 @@ struct LuttyApp: App {
 
     var body: some Scene {
         let workspace = owner.workspace
-        WindowGroup {
+        WindowGroup(id: "main") {
             LuttyWindowRoot(workspace: workspace, appDelegate: appDelegate)
                 .frame(minWidth: 820, minHeight: 570)
                 .preferredColorScheme(.dark)
@@ -80,6 +80,7 @@ struct LuttyApp: App {
 struct LuttyWindowRoot: View {
     let workspace: Workspace
     let appDelegate: ExportAppDelegate
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Group {
@@ -110,6 +111,9 @@ struct LuttyWindowRoot: View {
             await workspace.loadStartup()
             if workspace.layout.selector == .rows {
                 workspace.changeLayout { $0 = $0.appNormalized() }
+            }
+            appDelegate.openMainWindowHandler = { [openWindow] in
+                openWindow(id: "main")
             }
             appDelegate.workspace = workspace
             appDelegate.drainPendingOpenURLs()

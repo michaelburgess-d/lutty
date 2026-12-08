@@ -461,6 +461,9 @@ public struct ShortcutContext: Equatable, Sendable {
             return hasShotMatch ? nil : "Apply a Shot Match first"
         case .previousMoment, .nextMoment:
             return hasMoments ? nil : "Needs a clip with moments"
+        case .quickCaptureLast, .quickCaptureDesktop, .quickCaptureAllSources, .quickCaptureWindow,
+             .toggleRecordMicrophoneMute:
+            return "Available in the app"
         default:
             return "Available in the app"
         }
@@ -547,6 +550,8 @@ public struct ShortcutContext: Equatable, Sendable {
              .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush,
              .retouchSofterBrush, .retouchHarderBrush, .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool,
              .startRecording,
+             .quickCaptureLast, .quickCaptureDesktop, .quickCaptureAllSources, .quickCaptureWindow,
+             .toggleRecordMicrophoneMute,
              .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
              .compositeNextFocus, .compositeCutScene,

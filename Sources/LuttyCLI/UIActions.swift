@@ -1365,6 +1365,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if state.view.page == "record" { state.view.recordSection = "composite" }
         case .recordStreamTab:
             if state.view.page == "record" { state.view.recordSection = "stream" }
+        case .quickCaptureLast, .quickCaptureDesktop, .quickCaptureAllSources, .quickCaptureWindow,
+             .toggleRecordMicrophoneMute:
+            break
         case .addSelectionToComposite:
             guard !state.selected.isEmpty else { return }
             let project = state.compositeProject ?? CompositeProject(

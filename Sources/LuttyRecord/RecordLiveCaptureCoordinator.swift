@@ -228,6 +228,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
     private let pointerSampler: (any RecordPointerSampler)?
     private let sinkFactory: @Sendable (RecordCaptureConfiguration) throws -> any RecordCaptureSampleSink
     private let gate = RecordAsyncSerialGate()
+    private let microphoneMuteFlag = LockedMicrophoneMuteFlag()
 
     private var lifecycle: State = .idle
     private var activeRecording: ActiveRecording?
@@ -290,6 +291,14 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
             }
             await sink.abandon()
         }
+    }
+
+    public var isMicrophoneMuted: Bool {
+        microphoneMuteFlag.isMuted
+    }
+
+    public func setMicrophoneMuted(_ muted: Bool) {
+        microphoneMuteFlag.setMuted(muted)
     }
 
     public func currentState() async -> State {
@@ -750,6 +759,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                         maxObservedSampleNS: maxObservedSampleNS,
                         driftTracker: driftStore.microphone,
                         meterContinuation: meterContinuation,
+                        microphoneMuteFlag: self.microphoneMuteFlag,
                         onStreamFault: onStreamFault
                     )
                     pipelines.append(StreamPipeline(
@@ -1247,6 +1257,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
         maxObservedSampleNS: RecordAtomicMaxInt64,
         driftTracker: LockedDriftTracker?,
         meterContinuation: AsyncStream<(RecordAudioMeterSource, RecordAudioMeterReading)>.Continuation?,
+        microphoneMuteFlag: LockedMicrophoneMuteFlag,
         onStreamFault: (@Sendable (RecordStreamKind, RecordInterruption) -> Void)?
     ) -> Task<Void, Never> {
         Task<Void, Never> {
@@ -1287,12 +1298,21 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                     continue
                 }
 
+                let effectiveRawBuffer: AVAudioPCMBuffer
+                if microphoneMuteFlag.isMuted,
+                   rawBuffer.frameLength > 0,
+                   let silence = makeSilenceBuffer(format: rawBuffer.format, frameCount: rawBuffer.frameLength) {
+                    effectiveRawBuffer = silence
+                } else {
+                    effectiveRawBuffer = rawBuffer
+                }
+
                 if let meterContinuation {
-                    let reading = RecordAudioLevelMeter.measure(rawBuffer, at: hostNS)
+                    let reading = RecordAudioLevelMeter.measure(effectiveRawBuffer, at: hostNS)
                     meterContinuation.yield((.microphone, reading))
                 }
 
-                guard rawBuffer.frameLength > 0 else { continue }
+                guard effectiveRawBuffer.frameLength > 0 else { continue }
 
                 if let prevNS = lastIncomingHostNS, let prevTime = lastIncomingHostTime {
                     if hostNS <= prevNS || CMTimeCompare(hostTime, prevTime) <= 0 {
@@ -1305,7 +1325,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                 let buffer: AVAudioPCMBuffer
                 if let normalizer {
                     do {
-                        buffer = try normalizer.normalize(rawBuffer)
+                        buffer = try normalizer.normalize(effectiveRawBuffer)
                     } catch {
                         eventGate.closeNormally()
                         if eventGate.tryClaimFaultStop() {
@@ -1334,7 +1354,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                         return
                     }
                 } else {
-                    buffer = rawBuffer
+                    buffer = effectiveRawBuffer
                 }
 
                 guard buffer.frameLength > 0 else { continue }
@@ -2928,6 +2948,18 @@ internal final class RecordAudioFormatNormalizer {
 }
 
 // MARK: - Internal Drift & Concurrency Primitives
+
+private final class LockedMicrophoneMuteFlag: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: false)
+
+    var isMuted: Bool {
+        state.withLock { $0 }
+    }
+
+    func setMuted(_ muted: Bool) {
+        state.withLock { $0 = muted }
+    }
+}
 
 private protocol CoordinatorEventGate: Sendable {
     var isFaulted: Bool { get }

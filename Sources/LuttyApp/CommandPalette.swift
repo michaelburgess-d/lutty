@@ -829,7 +829,9 @@ extension Workspace {
     /// Project-level availability check for shortcut actions shown in the Command Palette.
     func projectShortcutPaletteUnavailableReason(for action: ShortcutAction) -> String? {
         switch action {
-        case .settingsTab, .helpTab, .updatesTab, .openModels, .openFolder, .importMedia:
+        case .settingsTab, .helpTab, .updatesTab, .openModels, .openFolder, .importMedia,
+             .quickCaptureLast, .quickCaptureDesktop, .quickCaptureAllSources, .quickCaptureWindow,
+             .toggleRecordMicrophoneMute:
             return nil
         case .recordCaptureTab:
             return projectNavigationUnavailableReason(forTab: .recordCapture)
@@ -1155,6 +1157,16 @@ extension Workspace {
             (entry.title, ["back to composite", "fix in editor", "composite"])
         case .switchTrayToTakes:
             (entry.title, ["show session takes", "takes", "record tray", "media tray"])
+        case .quickCaptureLast:
+            (entry.title, ["quick capture", "menu bar", "record til stop", "start recording"])
+        case .quickCaptureDesktop:
+            (entry.title, ["quick capture", "menu bar", "screen recording", "desktop"])
+        case .quickCaptureAllSources:
+            (entry.title, ["quick capture", "menu bar", "camera and screen", "multicam"])
+        case .quickCaptureWindow:
+            (entry.title, ["quick capture", "menu bar", "frontmost window", "window capture"])
+        case .toggleRecordMicrophoneMute:
+            (entry.title, ["mute mic", "unmute", "microphone", "record", "stream", "menu bar"])
         default:
             nil
         }

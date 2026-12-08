@@ -1,4 +1,5 @@
 import LuttyCore
+import LuttyRecord
 import SwiftUI
 
 /// Settings › Interface tab (`UX-118`, `UX-121`, `UX-122`, `UX-125`, `UX-256`):
@@ -18,6 +19,13 @@ struct SettingsInterfaceSection: View {
         "general.reopenLastFolder",
         "general.recentFolders.limit",
         "appearance.tips.enabled",
+    ]
+    private static let menuBarKeys = [
+        "record.menuBar.enabled",
+        "record.menuBar.afterCapture",
+        "record.menuBar.countdown",
+        "record.menuBar.dropAction",
+        "record.menuBar.optionClickAction",
     ]
     private static let tooltipKeys = ["appearance.tooltips.visibility", "appearance.tooltips.delay", "appearance.tooltips.duration"]
     private static let layoutKeys = [
@@ -43,6 +51,7 @@ struct SettingsInterfaceSection: View {
     var body: some View {
         let appearanceOverrides = settings.overriddenCount(forKeys: Self.appearanceKeys)
         let generalOverrides = settings.overriddenCount(forKeys: Self.generalKeys)
+        let menuBarOverrides = settings.overriddenCount(forKeys: Self.menuBarKeys)
         let tooltipOverrides = settings.overriddenCount(forKeys: Self.tooltipKeys)
         let layoutOverrides = settings.overriddenCount(forKeys: Self.layoutKeys)
         let extraAdvanced = extraInterfaceAdvancedDescriptors
@@ -73,6 +82,18 @@ struct SettingsInterfaceSection: View {
                          disabled: generalOverrides == 0) {
                 onRequestSectionReset("General", generalOverrides) {
                     settings.resetGeneral()
+                }
+            }
+
+            LuttyDisclosure("Menu Bar Companion", id: "settings.interface.menuBar", systemImage: "menubar.rectangle",
+                            detail: LuttySettingsPanel.disclosureDetail(settings.menuBarEnabled ? "Shown" : "Hidden", overrides: menuBarOverrides)) {
+                menuBarControls
+            }
+            .resetAction(title: "Reset Menu Bar Companion",
+                         detail: "Restore default menu bar icon, quick capture, drag-and-drop, and Option-click settings.",
+                         disabled: menuBarOverrides == 0) {
+                onRequestSectionReset("Menu Bar Companion", menuBarOverrides) {
+                    settings.resetMenuBar()
                 }
             }
 
@@ -170,6 +191,80 @@ struct SettingsInterfaceSection: View {
                 title: "Show Timely Tips"
             )
             .accessibilityIdentifier("lutty.settings.general.timelyTips")
+        }
+    }
+
+    private var menuBarAfterCaptureChoices: [LuttyChoice<String>] {
+        if let choices = SettingsRegistry.descriptor(for: "record.menuBar.afterCapture")?.choices, !choices.isEmpty {
+            return choices.map { LuttyChoice($0.value, $0.title) }
+        }
+        return [
+            LuttyChoice(MenuBarAfterCaptureAction.review.rawValue, MenuBarAfterCaptureAction.review.displayTitle),
+            LuttyChoice(MenuBarAfterCaptureAction.composite.rawValue, MenuBarAfterCaptureAction.composite.displayTitle),
+            LuttyChoice(MenuBarAfterCaptureAction.stayHidden.rawValue, MenuBarAfterCaptureAction.stayHidden.displayTitle),
+        ]
+    }
+
+    private var menuBarDropActionChoices: [LuttyChoice<String>] {
+        if let choices = SettingsRegistry.descriptor(for: "record.menuBar.dropAction")?.choices, !choices.isEmpty {
+            return choices.map { LuttyChoice($0.value, $0.title) }
+        }
+        return [
+            LuttyChoice(MenuBarDropAction.open.rawValue, MenuBarDropAction.open.displayTitle),
+            LuttyChoice(MenuBarDropAction.enhance.rawValue, MenuBarDropAction.enhance.displayTitle),
+            LuttyChoice(MenuBarDropAction.enhanceExport.rawValue, MenuBarDropAction.enhanceExport.displayTitle),
+            LuttyChoice(MenuBarDropAction.quickExport.rawValue, MenuBarDropAction.quickExport.displayTitle),
+        ]
+    }
+
+    private var menuBarOptionClickChoices: [LuttyChoice<String>] {
+        if let choices = SettingsRegistry.descriptor(for: "record.menuBar.optionClickAction")?.choices, !choices.isEmpty {
+            return choices.map { LuttyChoice($0.value, $0.title) }
+        }
+        return [
+            LuttyChoice(MenuBarOptionClickAction.recordLast.rawValue, MenuBarOptionClickAction.recordLast.displayTitle),
+            LuttyChoice(MenuBarOptionClickAction.toggleOnAir.rawValue, MenuBarOptionClickAction.toggleOnAir.displayTitle),
+            LuttyChoice(MenuBarOptionClickAction.openLutty.rawValue, MenuBarOptionClickAction.openLutty.displayTitle),
+        ]
+    }
+
+    private var menuBarControls: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            LuttySettingToggleRow(
+                key: "record.menuBar.enabled",
+                isOn: $settings.menuBarEnabled,
+                title: "Show Menu Bar Companion",
+                caption: "Keep Lutty in the macOS menu bar for quick capture, Stream controls, export handoff, and file drops. Active recordings always show a menu bar indicator."
+            )
+            .accessibilityIdentifier("lutty.settings.interface.menuBarEnabled")
+            LuttySettingPickerRow(
+                key: "record.menuBar.afterCapture",
+                selection: $settings.menuBarAfterCapture,
+                choices: menuBarAfterCaptureChoices,
+                title: "After quick capture"
+            )
+            .accessibilityIdentifier("lutty.settings.interface.menuBarAfterCapture")
+            LuttySettingToggleRow(
+                key: "record.menuBar.countdown",
+                isOn: $settings.menuBarCountdown,
+                title: "Countdown before quick capture",
+                caption: "Show a 3-second countdown before menu bar captures start."
+            )
+            .accessibilityIdentifier("lutty.settings.interface.menuBarCountdown")
+            LuttySettingPickerRow(
+                key: "record.menuBar.dropAction",
+                selection: $settings.menuBarDropAction,
+                choices: menuBarDropActionChoices,
+                title: "Drop files onto icon"
+            )
+            .accessibilityIdentifier("lutty.settings.interface.menuBarDropAction")
+            LuttySettingPickerRow(
+                key: "record.menuBar.optionClickAction",
+                selection: $settings.menuBarOptionClickAction,
+                choices: menuBarOptionClickChoices,
+                title: "Option-click icon"
+            )
+            .accessibilityIdentifier("lutty.settings.interface.menuBarOptionClickAction")
         }
     }
 

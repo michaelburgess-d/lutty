@@ -387,6 +387,76 @@ public enum SettingsRegistry {
             legacyStorage: .preferencesV1("copyCaptionAfterExport")
         ),
 
+        // MARK: - Record
+        SettingDescriptor(
+            key: "record.menuBar.enabled",
+            section: .record,
+            order: 10,
+            title: "Menu bar companion",
+            summary: "Shows a persistent Lutty menu bar icon for quick capture, live controls, and drop actions while Lutty runs.",
+            searchTerms: ["menu bar", "menubar", "status item", "tray", "companion", "quick capture", "record", "icon"],
+            kind: .bool,
+            defaultValue: .bool(true),
+            affectsRendering: false
+        ),
+        SettingDescriptor(
+            key: "record.menuBar.afterCapture",
+            section: .record,
+            order: 20,
+            title: "After quick capture",
+            summary: "Chooses whether a finished quick capture opens Review, hands straight over to Composite, or keeps Lutty hidden.",
+            searchTerms: ["menu bar", "quick capture", "after capture", "review", "composite", "stay hidden", "background", "record"],
+            kind: .choice([
+                SettingChoice(value: "review", title: "Open Review", summary: "Open the finished take in Record › Capture › Review."),
+                SettingChoice(value: "composite", title: "Open in Composite", summary: "Hand the finished take straight to Composite."),
+                SettingChoice(value: "stayHidden", title: "Stay Hidden", summary: "Keep Lutty in the background after saving the take."),
+            ]),
+            defaultValue: .string("review"),
+            affectsRendering: false
+        ),
+        SettingDescriptor(
+            key: "record.menuBar.countdown",
+            section: .record,
+            order: 30,
+            title: "Quick capture countdown",
+            summary: "Shows a short 3-2-1 countdown before a quick capture starts recording.",
+            searchTerms: ["menu bar", "quick capture", "countdown", "timer", "delay", "record"],
+            kind: .bool,
+            defaultValue: .bool(false),
+            affectsRendering: false
+        ),
+        SettingDescriptor(
+            key: "record.menuBar.dropAction",
+            section: .record,
+            order: 40,
+            title: "Menu bar drop action",
+            summary: "Action run automatically when photos or videos are dragged onto the Lutty menu bar icon.",
+            searchTerms: ["menu bar", "drop", "drag and drop", "enhance", "export", "quick export", "open", "icon"],
+            kind: .choice([
+                SettingChoice(value: "open", title: "Open in Lutty", summary: "Open dropped photos or videos in the main window."),
+                SettingChoice(value: "enhance", title: "Enhance", summary: "Open dropped files and run one-press Enhance."),
+                SettingChoice(value: "enhanceExport", title: "Enhance & Export", summary: "Run Enhance and export dropped files immediately."),
+                SettingChoice(value: "quickExport", title: "Quick Export", summary: "Export dropped files using the last export preset."),
+            ]),
+            defaultValue: .string("open"),
+            affectsRendering: false
+        ),
+        SettingDescriptor(
+            key: "record.menuBar.optionClickAction",
+            section: .record,
+            order: 50,
+            title: "Menu bar Option-click",
+            summary: "Shortcut action triggered when Option-clicking the Lutty menu bar icon.",
+            searchTerms: ["menu bar", "option click", "alt click", "quick capture", "on air", "stream", "open lutty", "icon"],
+            kind: .choice([
+                SettingChoice(value: "recordLast", title: "Record 'til Stop", summary: "Start or stop a quick capture with your last sources."),
+                SettingChoice(value: "toggleOnAir", title: "Toggle On Air", summary: "Start or stop Lutty Stream's virtual display."),
+                SettingChoice(value: "openLutty", title: "Open Lutty", summary: "Bring the main Lutty window to the front."),
+            ]),
+            defaultValue: .string("recordLast"),
+            affectsRendering: false
+        ),
+
         // MARK: - Models
         SettingDescriptor(
             key: "cache.analysis.maxMB",
@@ -895,6 +965,9 @@ public enum SettingsRegistry {
         }
         if key.hasPrefix("keyboard.") || key.hasPrefix("shortcuts.") {
             return "shortcuts"
+        }
+        if key.hasPrefix("record.menuBar.") {
+            return "interface"
         }
         let resolvedDescriptor = descriptor ?? byKey[key]
         switch resolvedDescriptor?.section {

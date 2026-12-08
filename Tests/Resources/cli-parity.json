@@ -1687,6 +1687,73 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "quickCaptureLast",
+      "where": "Sources/LuttyCore/Shortcuts.swift:180",
+      "cli": [
+        "record quick",
+        "record quick status"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "quickCaptureDesktop",
+      "where": "Sources/LuttyCore/Shortcuts.swift:180",
+      "cli": [
+        "record quick",
+        "record quick status"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "quickCaptureAllSources",
+      "where": "Sources/LuttyCore/Shortcuts.swift:180",
+      "cli": [
+        "record quick",
+        "record quick status"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "quickCaptureWindow",
+      "where": "Sources/LuttyCore/Shortcuts.swift:180",
+      "cli": [
+        "record quick",
+        "record quick status"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleRecordMicrophoneMute",
+      "where": "Sources/LuttyCore/Shortcuts.swift:180",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Toggles live microphone mute mid-recording in the interactive capture UI.",
+      "decision": "exempt",
+      "reason": "Live mid-recording audio mute control applies only to an interactive recording session; CLI recordings run non-interactively via record run or record quick."
+    },
+    {
+      "kind": "shortcutAction",
       "id": "recordCaptureTab",
       "where": "Sources/LuttyCore/Shortcuts.swift:149",
       "cli": [
@@ -5605,7 +5672,9 @@
         "record session show",
         "record session recover",
         "record screen-preview",
-        "record attach"
+        "record attach",
+        "record quick",
+        "record quick status"
       ],
       "status": "covered",
       "history": "n/a",
@@ -6848,6 +6917,20 @@
         "composite layout order",
         "composite layout style apply",
         "record attach"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "QuickCaptureResolver.quickCapture",
+      "where": "Sources/LuttyRecord/QuickCapture.swift:1",
+      "cli": [
+        "record quick",
+        "record quick status"
       ],
       "status": "covered",
       "history": "n/a",
@@ -8139,6 +8222,16 @@
     },
     {
       "id": "record attach",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "record quick",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "record quick status",
       "inCapabilities": true,
       "inCLIdoc": true
     },

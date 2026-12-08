@@ -25,7 +25,7 @@ struct SettingsRegistryTests {
 
     @Test func schemaAndLegacyCompletenessGuard() throws {
         let all = SettingsRegistry.all
-        #expect(all.count == 64)
+        #expect(all.count == 69)
 
         var seenKeys: Set<String> = []
         for descriptor in all {
@@ -1321,6 +1321,21 @@ struct SettingsRegistryTests {
         #expect(SettingsRegistry.uiSectionID(forKey: "ai.generation.defaultMode") == "ai")
         #expect(SettingsRegistry.uiSectionID(forKey: "ai.generation.stripReferenceMetadata") == "ai")
         #expect(SettingsRegistry.uiSectionTitle(forID: "ai") == "Cloud AI")
+
+        let menuBarKeys = [
+            "record.menuBar.enabled",
+            "record.menuBar.afterCapture",
+            "record.menuBar.countdown",
+            "record.menuBar.dropAction",
+            "record.menuBar.optionClickAction",
+        ]
+        for key in menuBarKeys {
+            let descriptor = try #require(SettingsRegistry.descriptor(for: key), "Missing menu bar setting \(key)")
+            #expect(descriptor.section == .record)
+            #expect(!descriptor.affectsRendering)
+            #expect(SettingsRegistry.uiSectionID(forKey: key, descriptor: descriptor) == "interface")
+            #expect(SettingsRegistry.uiSectionID(forKey: key) == "interface")
+        }
 
         let interfaceKeys = Set(SettingsRegistry.descriptors(matchingSectionName: "interface")?.map(\.key) ?? [])
         #expect(interfaceKeys.contains("general.startPage"))

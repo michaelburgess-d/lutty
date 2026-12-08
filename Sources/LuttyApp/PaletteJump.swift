@@ -690,6 +690,9 @@ extension Workspace {
         if key.hasPrefix("general.") {
             return (.interface, "settings.interface.general")
         }
+        if key.hasPrefix("record.menuBar.") {
+            return (.interface, "settings.interface.menuBar")
+        }
         if key.hasPrefix("appearance.tooltips.") {
             return (.interface, "settings.ui.tooltips")
         }

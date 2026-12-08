@@ -504,6 +504,16 @@ extension Workspace {
             brushEditing || canRetouch
         case .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool: canRetouch
         case .startRecording: record.canToggleRecording
+        case .quickCaptureLast:
+            if let loaded = loadedRecord {
+                loaded.phase == .idle || loaded.phase == .review || loaded.isRecording || loaded.phase.kind == .countdown
+            } else {
+                true
+            }
+        case .quickCaptureDesktop, .quickCaptureAllSources, .quickCaptureWindow:
+            loadedRecord.map { $0.phase == .idle || $0.phase == .review } ?? true
+        case .toggleRecordMicrophoneMute:
+            loadedRecord.map { $0.isRecording || $0.stream.isOnAir || $0.microphoneID != nil } ?? false
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9:
             isCompositeActive
@@ -628,6 +638,29 @@ extension Workspace {
             }
             page = .picture
         case .startRecording: record.toggleRecording()
+        case .quickCaptureLast:
+            if let loaded = loadedRecord, loaded.isRecording {
+                Task { @MainActor in await loaded.stopRecording() }
+            } else if let loaded = loadedRecord, loaded.phase.kind == .countdown {
+                loaded.cancelCountdown()
+            } else {
+                let target = record
+                Task { @MainActor in await target.startQuickCapture(mode: .last) }
+            }
+        case .quickCaptureDesktop:
+            let target = record
+            Task { @MainActor in await target.startQuickCapture(mode: .desktop) }
+        case .quickCaptureAllSources:
+            let target = record
+            Task { @MainActor in await target.startQuickCapture(mode: .all) }
+        case .quickCaptureWindow:
+            let windowID = MenuBarCompanion.frontmostExternalWindowID()
+            let target = record
+            Task { @MainActor in
+                await target.startQuickCapture(mode: .frontmostWindow, frontmostWindowID: windowID)
+            }
+        case .toggleRecordMicrophoneMute:
+            record.toggleMicrophoneMute()
         case .recordCaptureTab:
             if let blocked = tabShortcutBlockedReason(for: .recordCaptureTab) {
                 status = blocked
@@ -1040,6 +1073,10 @@ extension Workspace {
         case .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool:
             retouchUnavailableReason ?? "Open Styles › TouchUp › Retouch"
         case .startRecording: record.recordUnavailableReason ?? "Not available now"
+        case .quickCaptureLast, .quickCaptureDesktop, .quickCaptureAllSources, .quickCaptureWindow:
+            "A recording is already in progress"
+        case .toggleRecordMicrophoneMute:
+            "Start a recording or Stream with a microphone first"
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9:
             "Only on Compose › Composite"

@@ -9,11 +9,35 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
             if !ModelStore.shared.savedResumes().isEmpty {
                 workspace.models.restorePausedDownloads()
             }
+            if SystemFeedbackEnvironment.isInteractiveApp {
+                MenuBarCompanion.shared.attach(workspace: workspace, showMainWindow: { [weak self] in
+                    self?.showMainWindow()
+                })
+            }
             drainPendingOpenURLs()
         }
     }
+    /// Wired by `LuttyWindowRoot` so the Menu Bar Companion can reopen a main window after `⌘W`.
+    var openMainWindowHandler: (() -> Void)?
     private var deciding = false
     private var pendingOpenURLs: [URL] = []
+
+    /// Activates Lutty and brings an existing main window forward, or opens a fresh one if all were closed.
+    func showMainWindow() {
+        NSApp.activate()
+        if let existing = NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) }) {
+            if existing.isMiniaturized {
+                existing.deminiaturize(nil)
+            }
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+        if let openMainWindowHandler {
+            openMainWindowHandler()
+        } else {
+            NSApp.sendAction(#selector(NSResponder.newWindowForTab(_:)), to: nil, from: nil)
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let file = Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
@@ -63,6 +87,7 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
         workspace?.cancelFolderAnalyze(stopWatcher: true)
         // Destroy any active Stream virtual display and output window before teardown.
         RecordWorkspace.loaded?.stream.goOffAirSynchronously()
+        MenuBarCompanion.shared.teardown()
         // Delete the confirmed Unify draft and release this instance's draft folder.
         UnifyWorkspace.loaded?.releaseDrafts()
         LuttyProfiler.active?.finish()

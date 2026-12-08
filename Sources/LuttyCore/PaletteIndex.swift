@@ -617,6 +617,11 @@ package extension ShortcutAction {
         case .addSelectionToComposite: ["compose selected", "send to composite", "import to composite", "add selected media to composite"]
         case .returnToComposite: ["return to composite", "composite stage", "back to studio"]
         case .switchTrayToTakes: ["session takes", "recorded takes", "takes filter"]
+        case .quickCaptureLast: ["quick capture", "til stop", "last sources", "menu bar record"]
+        case .quickCaptureDesktop: ["screen capture", "main display", "desktop capture", "capture screen"]
+        case .quickCaptureAllSources: ["all inputs", "camera screen mic", "multicam capture", "full studio capture"]
+        case .quickCaptureWindow: ["active window", "front window", "window capture", "app window"]
+        case .toggleRecordMicrophoneMute: ["mute mic", "silence microphone", "mic mute toggle", "unmute microphone"]
         }
         return aliases + [rawValue, group.rawValue]
     }

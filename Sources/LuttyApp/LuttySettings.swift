@@ -203,6 +203,62 @@ final class LuttySettings: ObservableObject {
             _ = try? store.set(.bool(reopenLastFolder), for: "general.reopenLastFolder")
         }
     }
+    /// Whether the persistent macOS Menu Bar Companion icon is shown (`record.menuBar.enabled`, Plan 118). On by default.
+    @Published var menuBarEnabled: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(menuBarEnabled), for: "record.menuBar.enabled")
+        }
+    }
+    /// Action taken after a Menu Bar quick capture finishes (`record.menuBar.afterCapture`, Plan 118).
+    @Published var menuBarAfterCapture: String {
+        didSet {
+            guard !syncingFromStore else { return }
+            if (try? store.set(.string(menuBarAfterCapture), for: "record.menuBar.afterCapture")) == nil {
+                let authoritative = store.string(for: "record.menuBar.afterCapture") ?? "review"
+                if menuBarAfterCapture != authoritative {
+                    syncingFromStore = true
+                    menuBarAfterCapture = authoritative
+                    syncingFromStore = false
+                }
+            }
+        }
+    }
+    /// Whether Menu Bar quick captures show a 3-second countdown before starting (`record.menuBar.countdown`, Plan 118).
+    @Published var menuBarCountdown: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(menuBarCountdown), for: "record.menuBar.countdown")
+        }
+    }
+    /// Action performed when media files are dropped onto the Menu Bar icon (`record.menuBar.dropAction`).
+    @Published var menuBarDropAction: String {
+        didSet {
+            guard !syncingFromStore else { return }
+            if (try? store.set(.string(menuBarDropAction), for: "record.menuBar.dropAction")) == nil {
+                let authoritative = store.string(for: "record.menuBar.dropAction") ?? "open"
+                if menuBarDropAction != authoritative {
+                    syncingFromStore = true
+                    menuBarDropAction = authoritative
+                    syncingFromStore = false
+                }
+            }
+        }
+    }
+    /// Action performed when Option-clicking the Menu Bar icon (`record.menuBar.optionClickAction`).
+    @Published var menuBarOptionClickAction: String {
+        didSet {
+            guard !syncingFromStore else { return }
+            if (try? store.set(.string(menuBarOptionClickAction), for: "record.menuBar.optionClickAction")) == nil {
+                let authoritative = store.string(for: "record.menuBar.optionClickAction") ?? "recordLast"
+                if menuBarOptionClickAction != authoritative {
+                    syncingFromStore = true
+                    menuBarOptionClickAction = authoritative
+                    syncingFromStore = false
+                }
+            }
+        }
+    }
     /// Preferred Core ML compute units for on-device models (`models.computeUnits`, `UX-216`/`UX-284`).
     @Published var modelsComputeUnits: String {
         didSet {
@@ -819,6 +875,11 @@ final class LuttySettings: ObservableObject {
         startPage = store.string(for: "general.startPage") ?? "media"
         reopenLastProject = store.value(for: "interface.reopenLastProject")?.boolValue ?? false
         reopenLastFolder = store.value(for: "general.reopenLastFolder")?.boolValue ?? true
+        menuBarEnabled = store.value(for: "record.menuBar.enabled")?.boolValue ?? true
+        menuBarAfterCapture = store.string(for: "record.menuBar.afterCapture") ?? "review"
+        menuBarCountdown = store.value(for: "record.menuBar.countdown")?.boolValue ?? false
+        menuBarDropAction = store.string(for: "record.menuBar.dropAction") ?? "open"
+        menuBarOptionClickAction = store.string(for: "record.menuBar.optionClickAction") ?? "recordLast"
         modelsComputeUnits = store.string(for: "models.computeUnits") ?? "automatic"
         modelsPauseOnLowPowerMode = store.value(for: "models.pauseOnLowPowerMode")?.boolValue ?? true
         modelsRemoveOlderVersionsAfterUpdate = store.value(for: "models.removeOlderVersionsAfterUpdate")?.boolValue ?? true
@@ -1109,6 +1170,16 @@ final class LuttySettings: ObservableObject {
         ])
     }
 
+    func resetMenuBar() {
+        _ = try? reset(keys: [
+            "record.menuBar.enabled",
+            "record.menuBar.afterCapture",
+            "record.menuBar.countdown",
+            "record.menuBar.dropAction",
+            "record.menuBar.optionClickAction",
+        ])
+    }
+
     func resetModelsPerformance() {
         _ = try? reset(keys: [
             "models.computeUnits",
@@ -1203,6 +1274,16 @@ final class LuttySettings: ObservableObject {
         if reopenLastProject != nextReopenLastProject { reopenLastProject = nextReopenLastProject }
         let nextReopenLast = store.value(for: "general.reopenLastFolder")?.boolValue ?? true
         if reopenLastFolder != nextReopenLast { reopenLastFolder = nextReopenLast }
+        let nextMenuBarEnabled = store.value(for: "record.menuBar.enabled")?.boolValue ?? true
+        if menuBarEnabled != nextMenuBarEnabled { menuBarEnabled = nextMenuBarEnabled }
+        let nextMenuBarAfterCapture = store.string(for: "record.menuBar.afterCapture") ?? "review"
+        if menuBarAfterCapture != nextMenuBarAfterCapture { menuBarAfterCapture = nextMenuBarAfterCapture }
+        let nextMenuBarCountdown = store.value(for: "record.menuBar.countdown")?.boolValue ?? false
+        if menuBarCountdown != nextMenuBarCountdown { menuBarCountdown = nextMenuBarCountdown }
+        let nextMenuBarDropAction = store.string(for: "record.menuBar.dropAction") ?? "open"
+        if menuBarDropAction != nextMenuBarDropAction { menuBarDropAction = nextMenuBarDropAction }
+        let nextMenuBarOptionClick = store.string(for: "record.menuBar.optionClickAction") ?? "recordLast"
+        if menuBarOptionClickAction != nextMenuBarOptionClick { menuBarOptionClickAction = nextMenuBarOptionClick }
         let nextComputeUnits = store.string(for: "models.computeUnits") ?? "automatic"
         let computeUnitsChanged = modelsComputeUnits != nextComputeUnits
         if computeUnitsChanged { modelsComputeUnits = nextComputeUnits }

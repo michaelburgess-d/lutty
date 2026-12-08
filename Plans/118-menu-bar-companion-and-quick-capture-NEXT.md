@@ -54,23 +54,24 @@ Idle state:
 
 ### New files
 
-- `Sources/LuttyApp/MenuBar/MenuBarCompanion.swift` — `NSStatusItem` lifecycle, menu construction from the action registry, state observation.
-- `Sources/LuttyCore/Record/QuickCapture.swift` — resolving `'til Stop` / `Desktop` / `All Sources` source sets into a `RecordSession` configuration (pure, testable without hardware).
+- `Sources/LuttyApp/MenuBar/MenuBarCompanion.swift` — `NSStatusItem` lifecycle, state-driven icon/label (Idle, Recording, Countdown, Stream On Air, Activity progress, Fault), drag-and-drop/Option-click handlers, and freshly built native `NSMenu` covering Quick Capture, Stream controls (`Layout 1–9`, `Cycle Focus`, `Pointer Guard`, `Record Too`, live `Mute Microphone`), extensible Live Session toggles, Activity & Recent Exports (`Reveal in Finder`, `Share…`, `Save to Photos`, `Copy Caption`), Quick Actions (`One-Press Enhance`, `Quick Export`, `Grab Graded Frame`, `Import & Enhance Clipboard Image`, `Run Workflow`, `Apply Recipe / Custom Style`), Recent/New `.luttyproj` Projects, and Open Last Session in Composite/Review.
+- `Sources/LuttyApp/MenuBar/MenuBarDropTargetView.swift` — AppKit `NSStatusBarButton` overlay registering `.fileURL` drops with hover highlight and routing Option-click vs normal menu click.
+- `Sources/LuttyRecord/QuickCapture.swift` — resolving `'til Stop` / `Desktop` / `All Sources` / `Frontmost Window` source sets into a `RecordPlan` without silent device substitution (pure, testable without hardware; lives in `LuttyRecord` alongside `RecordPlan.swift`).
 
 ### Existing files to change
 
-- `Sources/LuttyApp/LuttyApp.swift`, `ExportAppDelegate.swift` — install the status item at launch behind the Settings toggle.
-- `Sources/LuttyApp/Record/RecordWorkspace.swift`, `RecordControlStrip.swift`, `RecordGlobalHotKeys.swift` — share start/stop/mark commands and elapsed-time state with the menu; the strip and menu never disagree.
-- `Sources/LuttyApp/Record/StreamWorkspace.swift` — `Go On Air` / `Off Air` commands.
-- `Sources/LuttyCore/Shortcuts.swift` — bindable actions for the three quick captures.
+- `Sources/LuttyApp/LuttyApp.swift`, `Sources/LuttyApp/ExportAppDelegate.swift` — install `MenuBarCompanion` at launch behind `SystemFeedbackEnvironment.isInteractiveApp` and tear down cleanly on quit; add `showMainWindow()` / `openMainWindowHandler` so `Open Lutty` works even after `⌘W`.
+- `Sources/LuttyApp/Record/RecordWorkspace.swift`, `Sources/LuttyApp/Record/RecordControlStrip.swift`, `Sources/LuttyRecord/RecordLiveCaptureCoordinator.swift` — share start/stop/mark/redo/mute/elapsed state with the menu bar companion, eliminate the duplicate `NSStatusItem` from `RecordControlStrip`, and add live thread-safe microphone muting.
+- `Sources/LuttyApp/SettingsInterfaceSection.swift`, `Sources/LuttyApp/LuttySettings.swift`, `Sources/LuttyApp/LuttySettingsPanel.swift`, `Sources/LuttyApp/LuttySectionRegistry.swift`, `Sources/LuttyApp/PaletteJump.swift`, `Sources/LuttyApp/SettingsSearchView.swift` — `Settings › Interface › Menu Bar Companion` (`settings.interface.menuBar`) for `record.menuBar.enabled`, `record.menuBar.afterCapture`, `record.menuBar.countdown`, `record.menuBar.dropAction`, and `record.menuBar.optionClickAction`.
+- `Sources/LuttyCore/Settings/SettingsRegistry.swift`, `Sources/LuttyCore/Shortcuts.swift`, `Sources/LuttyCore/PaletteIndex.swift`, `Sources/LuttyCore/Interaction/ShortcutContext.swift`, `Sources/LuttyApp/WorkspaceShortcuts.swift`, `Sources/LuttyApp/CommandPalette.swift` — bindable actions (`quickCaptureLast` `⌃⌥R`, `quickCaptureDesktop`, `quickCaptureAllSources`, `quickCaptureWindow`, `toggleRecordMicrophoneMute`) and Command Palette parity.
 
 ## CLI contract
 
 Menu-bar presence is a GUI affordance, but the actions behind it are not GUI-only, per the CLI parity rule:
 
 ```sh
-lutty-cli record quick --mode last|desktop|all [--folder PATH] [--name NAME]
-lutty-cli record quick status
+lutty-cli record quick --mode last|desktop|all|window [--folder PATH] [--name NAME] [--duration SECONDS] [--plan-only]
+lutty-cli record quick status [--folder PATH]
 lutty-cli settings get record.menuBar.enabled
 ```
 

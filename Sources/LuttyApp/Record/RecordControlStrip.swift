@@ -2,16 +2,15 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-/// The controls shown while recording (plan 82): a small floating strip and a menu-bar item, both with the elapsed
-/// time, Mark and Stop. The strip is a non-activating panel left out of every screen capture (`sharingType = .none`),
-/// so it never appears in the recording and clicking it does not bring Lutty forward. Neither needs a permission.
+/// The floating controls shown while recording (plan 82): a small non-activating strip with the elapsed
+/// time, Mark and Stop. Left out of every screen capture (`sharingType = .none`), so it never appears in
+/// the recording and clicking it does not bring Lutty forward. Menu-bar status and controls are unified in
+/// `MenuBarCompanion` (plan 118) so there is never a duplicate status item.
 @MainActor
 final class RecordControlStrip: NSObject {
     private weak var record: RecordWorkspace?
     private var panel: RecordControlPanel?
     private var hosting: NSHostingView<RecordControlStripView>?
-    private var statusItem: NSStatusItem?
-    private var headerItem: NSMenuItem?
 
     init(record: RecordWorkspace) {
         self.record = record
@@ -44,7 +43,6 @@ final class RecordControlStrip: NSObject {
             self.hosting = hosting
         }
         panel?.orderFrontRegardless()
-        if statusItem == nil { makeStatusItem() }
         refresh()
     }
 
@@ -52,24 +50,14 @@ final class RecordControlStrip: NSObject {
         panel?.orderOut(nil)
         panel = nil
         hosting = nil
-        if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
-        statusItem = nil
-        headerItem = nil
+        MenuBarCompanion.shared.refreshFromRecord()
     }
 
-    /// Updates the menu-bar item's time and fault mark, and re-fits the strip to its content. The strip's content
-    /// follows the model itself.
+    /// Re-fits the floating strip to its content and keeps `MenuBarCompanion` in sync.
     func refresh() {
         // SwiftUI applies the model's change on the next pass, so measure after it.
         Task { @MainActor [weak self] in self?.fitPanel() }
-        guard let record, let button = statusItem?.button else { return }
-        let fault = !record.faults.isEmpty
-        button.title = " " + record.elapsedText
-        button.image = NSImage(systemSymbolName: fault ? "exclamationmark.triangle" : "record.circle",
-                               accessibilityDescription: fault ? "Recording, with a problem" : "Recording")
-        button.setAccessibilityLabel("Lutty recording, \(record.elapsedText)" + (fault ? ", with a problem" : ""))
-        headerItem?.title = fault ? "Recording \(record.elapsedText) — \(record.faults.last?.message ?? "")"
-            : "Recording \(record.elapsedText)"
+        MenuBarCompanion.shared.refreshFromRecord()
     }
 
     /// Resizes the strip to fit a fault or the mark count, keeping its top centre where it is.
@@ -88,41 +76,6 @@ final class RecordControlStrip: NSObject {
             fitted.origin.y = min(max(fitted.minY, visible.minY), max(visible.minY, visible.maxY - fitted.height))
         }
         panel.setFrame(fitted, display: true)
-    }
-
-    private func makeStatusItem() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.imagePosition = .imageLeading
-        item.button?.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-        let menu = NSMenu()
-        let header = NSMenuItem(title: "Recording", action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
-        menu.addItem(.separator())
-        let mark = NSMenuItem(title: "Mark", action: #selector(markPressed(_:)), keyEquivalent: "")
-        mark.target = self
-        menu.addItem(mark)
-        let stop = NSMenuItem(title: "Stop Recording", action: #selector(stopPressed(_:)), keyEquivalent: "")
-        stop.target = self
-        menu.addItem(stop)
-        menu.addItem(.separator())
-        let show = NSMenuItem(title: "Show Lutty", action: #selector(showLutty(_:)), keyEquivalent: "")
-        show.target = self
-        menu.addItem(show)
-        item.menu = menu
-        headerItem = header
-        statusItem = item
-    }
-
-    @objc private func markPressed(_ sender: Any?) { record?.addMark() }
-
-    @objc private func stopPressed(_ sender: Any?) {
-        Task { @MainActor [weak self] in await self?.record?.stopRecording() }
-    }
-
-    @objc private func showLutty(_ sender: Any?) {
-        NSApp.activate()
-        NSApp.windows.first { $0.canBecomeMain }?.makeKeyAndOrderFront(nil)
     }
 }
 
@@ -144,6 +97,12 @@ struct RecordControlStripView: View {
                 .foregroundStyle(.red)
                 .accessibilityHidden(true)
             RecordControlStripElapsedText(meters: record.meters)
+            if record.microphoneMuted {
+                Image(systemName: "mic.slash.fill")
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .help("Capture microphone is muted.")
+                    .accessibilityLabel("Microphone muted")
+            }
             if let fault = record.faults.last {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.yellow)

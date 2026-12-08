@@ -795,6 +795,8 @@ final class RecordWorkspace: ObservableObject {
     /// Called whenever Capture transitions into preparing, countdown, starting, or recording so the workspace
     /// can silence any background library clip playback immediately.
     var onCaptureStarting: (() -> Void)?
+    /// Called when a quick capture triggered from the Menu Bar Companion finishes and enters Review or Composite.
+    var onQuickCaptureFinished: ((MenuBarAfterCaptureAction) -> Void)?
     private var streamCancellables: Set<AnyCancellable> = []
 
     @Published var section = RecordSection.capture {
@@ -812,6 +814,7 @@ final class RecordWorkspace: ObservableObject {
                 stream.syncFromRecordState()
             }
             refreshMonitors()
+            MenuBarCompanion.shared.refreshFromRecord()
         }
     }
     @Published private(set) var phase = RecordPhase.idle {
@@ -834,6 +837,7 @@ final class RecordWorkspace: ObservableObject {
                 stream.syncFromRecordState()
             }
             refreshMonitors()
+            MenuBarCompanion.shared.refreshFromRecord()
         }
     }
 
@@ -1103,6 +1107,7 @@ final class RecordWorkspace: ObservableObject {
     }
     @Published private(set) var faults: [RecordFault] = []
     @Published private(set) var marks: [RecordMark] = []
+    @Published private(set) var microphoneMuted = false
     @Published private(set) var cueCount = 0
     @Published private(set) var lastCueFeedback: String?
     @Published private(set) var globalHotKeyWarning: String?
@@ -1262,6 +1267,8 @@ final class RecordWorkspace: ObservableObject {
     private var jobID: UUID?
     private var lastDiskCheckHostNS: Int64 = 0
     private var loadingSetup = true
+    private var devicesLoaded = false
+    private var lastCaptureWasQuickCapture = false
     /// In-package takes directory (`<Project>.luttyproj/takes/`) while a saved project is mounted
     /// (Plan 101.2, Decision D-4); `nil` uses the app-global sessions folder.
     private var projectTakesDirectoryOverride: URL?
@@ -1302,7 +1309,10 @@ final class RecordWorkspace: ObservableObject {
         Self.loaded = self
         stream.record = self
         stream.$isOnAir.removeDuplicates().dropFirst()
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+                MenuBarCompanion.shared.refreshFromRecord()
+            }
             .store(in: &streamCancellables)
         composite.onOutputChanged = { [weak self] output in
             self?.stream.syncFromCompositeOutput(output)
@@ -1330,6 +1340,7 @@ final class RecordWorkspace: ObservableObject {
         stream.syncFromRecordState()
         refreshPlan()
         observeSystem()
+        MenuBarCompanion.shared.attach(record: self)
     }
 
     deinit {
@@ -3202,6 +3213,7 @@ final class RecordWorkspace: ObservableObject {
     /// Lists cameras and microphones again, keeping each choice while its device is connected. A chosen device that
     /// has gone falls back to the system default; a recording in progress keeps its devices (its fault shows instead).
     func refreshDevices(saved: RecordPreferences? = nil) {
+        devicesLoaded = true
         cameras = discovery.devices(for: .camera).filter(\.isConnected)
         microphones = discovery.devices(for: .microphone).filter(\.isConnected)
         guard phase == .idle || phase == .review || saved != nil else { return }
@@ -3734,6 +3746,135 @@ final class RecordWorkspace: ObservableObject {
         startRecordingFlow(skipCountdown: true)
     }
 
+    // MARK: Microphone Mute & Quick Capture (Plan 118)
+
+    func toggleMicrophoneMute() {
+        setMicrophoneMuted(!microphoneMuted)
+    }
+
+    func setMicrophoneMuted(_ muted: Bool) {
+        guard microphoneMuted != muted else { return }
+        microphoneMuted = muted
+        coordinator?.setMicrophoneMuted(muted)
+        controls.refresh()
+        MenuBarCompanion.shared.refreshFromRecord()
+    }
+
+    /// Snapshot of current Capture settings for Quick Capture resolution and availability checks.
+    func currentPlanSettingsSnapshot() -> RecordPlanSettings {
+        planSettings()
+    }
+
+    /// Snapshot of current devices, screen targets, permissions, and take numbers for Quick Capture.
+    func quickCaptureEnvironment(frontmostWindowID: CGWindowID? = nil) -> QuickCaptureEnvironment {
+        let existingTakes = plan.map { Self.takeNumbers(in: $0.sessionFolder) } ?? []
+        let perms = QuickCapturePermissions(
+            camera: permission(.camera),
+            microphone: permission(.microphone),
+            screen: permission(.screen)
+        )
+        return QuickCaptureEnvironment(
+            cameras: cameras,
+            microphones: microphones,
+            screenTargets: screenTargets ?? RecordScreenShareableTargets(),
+            permissions: perms,
+            frontmostWindowID: frontmostWindowID,
+            existingTakeNumbers: existingTakes,
+            date: Date(),
+            timeZone: .current
+        )
+    }
+
+    /// Pure availability check for a Quick Capture mode given current devices and permissions.
+    func quickCaptureAvailability(
+        mode: QuickCaptureMode,
+        frontmostWindowID: CGWindowID? = nil
+    ) -> QuickCaptureAvailability {
+        QuickCaptureResolver.availability(
+            mode: mode,
+            savedSettings: currentPlanSettingsSnapshot(),
+            environment: quickCaptureEnvironment(frontmostWindowID: frontmostWindowID)
+        )
+    }
+
+    private func ensureQuickCaptureEnvironmentLoaded() async {
+        refreshPermissions()
+        if !devicesLoaded || (cameras.isEmpty && microphones.isEmpty) {
+            refreshDevices()
+        }
+        if permission(.screen) == .authorized, screenTargets == nil {
+            if let found = try? await SystemRecordScreenTargetDiscovery().discoverTargets() {
+                receiveScreenTargets(found, resetMissing: false)
+            }
+        }
+    }
+
+    /// Resolves and starts a Quick Capture take from the Menu Bar Companion, shortcuts, or Command Palette.
+    func startQuickCapture(mode: QuickCaptureMode, frontmostWindowID: CGWindowID? = nil) async {
+        if phase == .review {
+            recordAnotherTake()
+        }
+        guard phase == .idle else {
+            let msg = "A recording is already in progress."
+            startError = msg
+            onStatusNotice?(msg)
+            return
+        }
+        await ensureQuickCaptureEnvironmentLoaded()
+        let result = QuickCaptureResolver.resolve(
+            mode: mode,
+            savedSettings: currentPlanSettingsSnapshot(),
+            environment: quickCaptureEnvironment(frontmostWindowID: frontmostWindowID)
+        )
+        switch result {
+        case .failure(let failure):
+            let message: String = switch failure {
+            case .noSourcesAvailable(let msg),
+                 .permissionRequired(let msg),
+                 .invalidPlan(let msg):
+                msg
+            }
+            startError = message
+            onStatusNotice?(message)
+            MenuBarCompanion.shared.refreshFromRecord()
+        case .success(let resolution):
+            let resolved = resolution.settings
+            let prevLoading = loadingSetup
+            loadingSetup = true
+            cameraID = resolved.cameraDeviceID
+            microphoneID = resolved.microphoneDeviceID
+            switch resolved.screen {
+            case .none:
+                screen = .none
+            case .display(let id):
+                screen = .display(id)
+            case .window(let id):
+                screen = .window(id)
+            case .application(let bundle, let displayID):
+                screen = .application(bundle, displayID: displayID)
+            }
+            sessionsFolder = resolved.sessionsFolder
+            name = resolved.name
+            if layoutID != resolved.layoutID {
+                layoutID = resolved.layoutID
+                if let builtIn = CompositeLayout.builtIn(id: resolved.layoutID) {
+                    activeLayout = builtIn
+                    composite.syncStudioLayoutFromCapture(builtIn)
+                }
+            }
+            loadingSetup = prevLoading
+            persistSettings()
+            stream.syncFromRecordState()
+            plan = resolution.plan
+            planError = nil
+            lastCaptureWasQuickCapture = true
+            startRecordingFlow(skipCountdown: !LuttySettings.shared.menuBarCountdown)
+            if phase == .idle {
+                refreshPlan()
+            }
+        }
+    }
+
     private func startRecordingFlow(skipCountdown: Bool) {
         flushPendingNameEdit()
         guard canRecord else { return }
@@ -3831,8 +3972,10 @@ final class RecordWorkspace: ObservableObject {
         globalHotKeyWarning = nil
         frozenCameraFrame = nil
         frozenScreenFrame = nil
+        lastCaptureWasQuickCapture = false
         phase = .idle
         refreshMonitors()
+        MenuBarCompanion.shared.refreshFromRecord()
     }
 
     private func ensurePermissions() async -> Bool {
@@ -3943,6 +4086,7 @@ final class RecordWorkspace: ObservableObject {
                 pointerSampler: configuration.pointerLogConfiguration != nil ? SystemRecordPointerSampler() : nil
             )
             self.coordinator = coordinator
+            coordinator.setMicrophoneMuted(microphoneMuted)
             micMeterBallistics.reset()
             systemAudioMeterBallistics.reset()
             systemAudioLevel = nil
@@ -3968,6 +4112,7 @@ final class RecordWorkspace: ObservableObject {
                     streamRef.ingestRecordedVideoFrame(kind: kind, box: box)
                 })
             let session = await coordinator.currentSession()
+            coordinator.setMicrophoneMuted(microphoneMuted)
             takeDirectory = await coordinator.activeTakeDirectory()
             activeTakeNumber = session?.takeNumber ?? plan.nextTakeNumber
             activePlan = plan
@@ -4018,7 +4163,10 @@ final class RecordWorkspace: ObservableObject {
             faults = []
             frozenCameraFrame = nil
             frozenScreenFrame = nil
+            lastCaptureWasQuickCapture = false
+            if !stream.isOnAir { microphoneMuted = false }
             phase = .idle
+            MenuBarCompanion.shared.refreshFromRecord()
             if usedPickerScreen && Self.isScreenStartFailure(error) {
                 let message = "The chosen screen is no longer available or its sharing session expired. Choose a screen again in Sources."
                 pickerScreenFilter = nil
@@ -4099,6 +4247,9 @@ final class RecordWorkspace: ObservableObject {
             self.lastFaultInterruption = nil
             self.systemAudioLevel = nil
             self.systemAudioMeterBallistics.reset()
+            if !self.stream.isOnAir {
+                self.microphoneMuted = false
+            }
             if !summary.files.isEmpty && !self.hasCompletedTake {
                 self.hasCompletedTake = true
                 RecordDevicePreferenceStore.hasCompletedTake = true
@@ -4108,8 +4259,24 @@ final class RecordWorkspace: ObservableObject {
                     ?? summary.files.first(where: \.hasVideo)
                     ?? summary.files.first
             )
+            let wasQuickCapture = self.lastCaptureWasQuickCapture
+            self.lastCaptureWasQuickCapture = false
             self.phase = .review
             self.refreshSessionTakes()
+            if wasQuickCapture {
+                let afterAction = MenuBarAfterCaptureAction(rawValue: LuttySettings.shared.menuBarAfterCapture) ?? .review
+                switch afterAction {
+                case .review:
+                    self.section = .capture
+                    self.onQuickCaptureFinished?(.review)
+                case .composite:
+                    self.continueInComposite()
+                    self.onQuickCaptureFinished?(.composite)
+                case .stayHidden:
+                    self.onQuickCaptureFinished?(.stayHidden)
+                }
+            }
+            MenuBarCompanion.shared.refreshFromRecord()
         }
         stopTask = task
         cleanupStorage.setTask(task, forKey: "stop")
@@ -4302,6 +4469,7 @@ final class RecordWorkspace: ObservableObject {
                     lastSecond = second
                     self.elapsed = TimeInterval(second)
                     self.controls.refresh()
+                    MenuBarCompanion.shared.refreshStatusItem()
                     if let jobID = self.jobID {
                         self.jobs.run(jobID, detail: "\(self.activeTakeTitle) · \(self.elapsedText)")
                     }
@@ -4795,6 +4963,40 @@ final class RecordWorkspace: ObservableObject {
         Task { @MainActor [weak self] in
             await self?.composite.openFromSession(at: directory, preferredLayout: customized)
         }
+    }
+
+    /// Most recent finished take directory, preferring the active Review take or the newest discovered session take.
+    var latestSessionTakeDirectory: URL? {
+        if let dir = review?.takeDirectory, FileManager.default.fileExists(atPath: dir.path) {
+            return dir
+        }
+        if let first = sessionTakeMediaURLs.first,
+           let dir = sessionTakeDirectoryByFilePath[first.standardizedFileURL.path],
+           FileManager.default.fileExists(atPath: dir.path) {
+            return dir
+        }
+        return nil
+    }
+
+    /// Opens the most recent recorded session take directly in Composite.
+    func openLastSessionInComposite() {
+        guard let directory = latestSessionTakeDirectory else { return }
+        reviewPlayer?.pause()
+        section = .composite
+        let customized = hasCustomizedActiveLayout ? activeLayout : nil
+        Task { @MainActor [weak self] in
+            await self?.composite.openFromSession(at: directory, preferredLayout: customized)
+        }
+    }
+
+    /// Opens the most recent recorded session take directly in Capture › Review.
+    func openLastSessionInReview() {
+        guard let directory = latestSessionTakeDirectory else { return }
+        if phase == .review, review?.takeDirectory?.standardizedFileURL == directory.standardizedFileURL {
+            section = .capture
+            return
+        }
+        openTakeInReview(takeDirectory: directory)
     }
 
     /// Exports the finished take directly as a composed video via `CompositeRender.export` and `BackgroundJobs`.

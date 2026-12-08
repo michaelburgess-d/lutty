@@ -28,6 +28,10 @@ enum RecordCommands {
             return try await sessionRecover(command)
         case "record attach":
             return try await attach(command, workspace: workspace)
+        case "record quick":
+            return try await quick(command)
+        case "record quick status":
+            return await quickStatus(command)
         default:
             throw CLIError.usage("Unknown record command: \(command.command.id).")
         }
@@ -238,6 +242,14 @@ enum RecordCommands {
         }
         let duration = try command.number(rawDuration, in: 0.1...86_400, label: "duration")
         let (plan, metadata) = try await buildPlan(command)
+        return try await executeLiveCapture(plan: plan, metadata: metadata, duration: duration)
+    }
+
+    private static func executeLiveCapture(
+        plan: RecordPlan,
+        metadata: DiscoveredMetadata,
+        duration: Double
+    ) async throws -> Any {
 
         if RecordDiskSpace.isVolumeMissing(for: plan.sessionFolder) {
             throw CLIError.failed(
@@ -1032,6 +1044,422 @@ enum RecordCommands {
             "file": resolvedFile ?? NSNull(),
             "attachments": attachmentsPayload,
             "historyRecorded": historyRecorded,
+        ]
+    }
+
+    // MARK: - record quick / record quick status
+
+    private struct SavedPreferencesEnvelope: Decodable {
+        struct SavedRecordPreferences: Decodable {
+            let camera: String?
+            let microphone: String?
+            let screen: String?
+            let systemAudio: Bool?
+            let separateVoiceFile: Bool?
+            let cameraCodec: String?
+            let screenCodec: String?
+            let screenFrameRate: Int?
+            let screenFullRetina: Bool?
+            let showsCursor: Bool?
+            let recordPointerLog: Bool?
+            let copyAttachments: Bool?
+            let layoutID: String?
+            let sessionsFolder: String?
+            let name: String?
+        }
+
+        let record: SavedRecordPreferences?
+    }
+
+    private static func quick(_ command: Invocation) async throws -> [String: Any] {
+        guard let rawMode = command["mode"] else {
+            throw CLIError.usage("--mode last|desktop|all|window is required.")
+        }
+        guard let mode = QuickCaptureMode(cliName: rawMode) else {
+            throw CLIError.usage("mode must be one of last, desktop, all, window.")
+        }
+
+        let planOnly = command["plan-only"] != nil
+        let folderOverride = command["folder"].map {
+            URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true)
+        }
+        let nameOverride = command["name"]
+        let duration: Double?
+        if let rawDuration = command["duration"] {
+            duration = try command.number(rawDuration, in: 0.1...86_400, label: "duration")
+        } else {
+            duration = nil
+        }
+        if !planOnly && duration == nil {
+            throw CLIError.usage("--duration SECONDS is required unless --plan-only is set.")
+        }
+
+        let savedSettings = loadSavedRecordPlanSettings()
+        let (environment, screenTargets, _) = await buildQuickCaptureEnvironment(
+            for: savedSettings,
+            folderOverride: folderOverride,
+            nameOverride: nameOverride
+        )
+
+        let resolutionResult = QuickCaptureResolver.resolve(
+            mode: mode,
+            savedSettings: savedSettings,
+            environment: environment,
+            folderOverride: folderOverride,
+            nameOverride: nameOverride
+        )
+
+        let resolution: QuickCaptureResolution
+        switch resolutionResult {
+        case let .success(resolved):
+            resolution = resolved
+        case let .failure(failure):
+            switch failure {
+            case let .permissionRequired(message):
+                throw CLIError.failed("E_PERMISSION", message)
+            case let .noSourcesAvailable(message):
+                throw CLIError.failed("E_DEVICE", message)
+            case let .invalidPlan(message):
+                throw CLIError.usage(message)
+            }
+        }
+
+        var payload = try describeQuickCaptureResolution(resolution, planOnly: planOnly)
+        if planOnly {
+            return payload
+        }
+        guard let runDuration = duration else {
+            throw CLIError.usage("--duration SECONDS is required unless --plan-only is set.")
+        }
+
+        let screenMetadata: RecordDeviceMetadata? = resolution.screenDisplay?.deviceMetadata
+            ?? resolution.screenWindow?.deviceMetadata
+            ?? resolution.settings.screen.flatMap { screenTargets.deviceMetadata(for: $0.captureTarget) }
+        let metadata = DiscoveredMetadata(
+            camera: resolution.camera?.deviceMetadata,
+            microphone: resolution.microphone?.deviceMetadata,
+            screen: screenMetadata
+        )
+        let sessionPayload = try await executeLiveCapture(
+            plan: resolution.plan,
+            metadata: metadata,
+            duration: runDuration
+        )
+        payload["session"] = sessionPayload
+        return payload
+    }
+
+    private static func quickStatus(_ command: Invocation) async -> [String: Any] {
+        var savedSettings = loadSavedRecordPlanSettings()
+        let folderOverride = command["folder"].map {
+            URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true)
+        }
+        if let folderOverride {
+            savedSettings.sessionsFolder = folderOverride
+        }
+
+        let (environment, _, permissionsPayload) = await buildQuickCaptureEnvironment(
+            for: savedSettings,
+            folderOverride: folderOverride,
+            nameOverride: nil
+        )
+
+        let store = SettingsStore.shared
+        let menuBar: [String: Any] = [
+            "enabled": store.bool(for: "record.menuBar.enabled"),
+            "afterCapture": store.string(for: "record.menuBar.afterCapture") ?? "review",
+            "countdown": store.bool(for: "record.menuBar.countdown"),
+            "dropAction": store.string(for: "record.menuBar.dropAction") ?? "open",
+            "optionClickAction": store.string(for: "record.menuBar.optionClickAction") ?? "recordLast",
+        ]
+
+        let orderedModes: [QuickCaptureMode] = [.last, .desktop, .all, .frontmostWindow]
+        let modes: [[String: Any]] = orderedModes.map { mode in
+            let availability = QuickCaptureResolver.availability(
+                mode: mode,
+                savedSettings: savedSettings,
+                environment: environment
+            )
+            var row: [String: Any] = [
+                "mode": availability.mode.cliName,
+                "title": availability.mode.displayTitle,
+                "available": availability.isAvailable,
+                "summary": availability.summary ?? NSNull(),
+                "gaps": availability.gaps.map(describeQuickCaptureGap),
+            ]
+            if let disabledReason = availability.disabledReason {
+                row["disabledReason"] = disabledReason
+            } else {
+                row["disabledReason"] = NSNull()
+            }
+            return row
+        }
+
+        var savedSetup: [String: Any] = [
+            "cameraDeviceID": savedSettings.cameraDeviceID ?? NSNull(),
+            "microphoneDeviceID": savedSettings.microphoneDeviceID ?? NSNull(),
+            "screen": describeScreenChoice(savedSettings.screen) ?? NSNull(),
+            "systemAudio": savedSettings.systemAudio,
+            "separateVoiceFile": savedSettings.separateVoiceFile,
+            "layoutID": savedSettings.layoutID,
+            "sessionsFolder": savedSettings.sessionsFolder.path,
+            "name": savedSettings.name,
+        ]
+        if RecordDiskSpace.isVolumeMissing(for: savedSettings.sessionsFolder) {
+            savedSetup["volumeMissing"] = true
+        }
+
+        return [
+            "menuBar": menuBar,
+            "permissions": permissionsPayload,
+            "savedSetup": savedSetup,
+            "modes": modes,
+        ]
+    }
+
+    private static func buildQuickCaptureEnvironment(
+        for settings: RecordPlanSettings,
+        folderOverride: URL?,
+        nameOverride: String?,
+        date: Date = Date()
+    ) async -> (QuickCaptureEnvironment, RecordScreenShareableTargets, [String: String]) {
+        let authorizer = SystemRecordCapturePermissionAuthorizer()
+        let cameraAuth = authorizer.authorizationStatus(for: .camera)
+        let micAuth = authorizer.authorizationStatus(for: .microphone)
+        let screenAuth = authorizer.authorizationStatus(for: .screen)
+        let permissions = QuickCapturePermissions(
+            camera: cameraAuth,
+            microphone: micAuth,
+            screen: screenAuth
+        )
+
+        let discovery = SystemRecordCaptureDeviceDiscovery()
+        let cameras = discovery.devices(for: .camera)
+        let microphones = discovery.devices(for: .microphone)
+
+        let screenTargets: RecordScreenShareableTargets
+        if screenAuth == .authorized {
+            let screenDiscovery = SystemRecordScreenTargetDiscovery(
+                authorizer: authorizer,
+                operationTimeout: .seconds(5)
+            )
+            screenTargets = (try? await screenDiscovery.discoverTargets(
+                excludingDesktopWindows: true,
+                onScreenWindowsOnly: true
+            )) ?? RecordScreenShareableTargets()
+        } else {
+            screenTargets = RecordScreenShareableTargets()
+        }
+
+        let frontmostWindowID: UInt32? = screenTargets.windows.first(where: { $0.isOnScreen && $0.isActive })?.windowID
+            ?? screenTargets.windows.first(where: \.isOnScreen)?.windowID
+
+        let baseFolder = folderOverride ?? settings.sessionsFolder
+        let sessionName = nameOverride ?? settings.name
+        let expectedSessionFolder = baseFolder.appendingPathComponent(
+            RecordTakeNaming.sessionFolderName(name: sessionName, date: date),
+            isDirectory: true
+        )
+        let existingTakeNumbers = readExistingTakeNumbers(in: expectedSessionFolder)
+
+        let environment = QuickCaptureEnvironment(
+            cameras: cameras,
+            microphones: microphones,
+            screenTargets: screenTargets,
+            permissions: permissions,
+            frontmostWindowID: frontmostWindowID,
+            existingTakeNumbers: existingTakeNumbers,
+            date: date,
+            timeZone: .current
+        )
+        let permissionsPayload: [String: String] = [
+            "camera": cameraAuth.rawValue,
+            "microphone": micAuth.rawValue,
+            "screen": screenAuth.rawValue,
+        ]
+        return (environment, screenTargets, permissionsPayload)
+    }
+
+    private static func loadSavedRecordPlanSettings() -> RecordPlanSettings {
+        var defaults = RecordPlanSettings()
+        let rawData: Data?
+        if let standardData = UserDefaults.standard.data(forKey: "LuttyPreferences.v1") {
+            rawData = standardData
+        } else if ProcessInfo.processInfo.environment["LUTTY_SETTINGS_DIR"] == nil {
+            rawData = UserDefaults(suiteName: "com.michaelburgess-d.lutty")?.data(forKey: "LuttyPreferences.v1")
+        } else {
+            rawData = nil
+        }
+        guard let rawData,
+              let envelope = try? JSONDecoder().decode(SavedPreferencesEnvelope.self, from: rawData),
+              let saved = envelope.record else {
+            return defaults
+        }
+
+        if let camera = saved.camera {
+            defaults.cameraDeviceID = (camera == "none" || camera.isEmpty) ? nil : camera
+        }
+        if let microphone = saved.microphone {
+            defaults.microphoneDeviceID = (microphone == "none" || microphone.isEmpty) ? nil : microphone
+        }
+        if let screen = saved.screen {
+            defaults.screen = parseSavedScreenChoice(screen)
+        }
+        if let systemAudio = saved.systemAudio {
+            defaults.systemAudio = systemAudio
+        }
+        if let separateVoiceFile = saved.separateVoiceFile {
+            defaults.separateVoiceFile = separateVoiceFile
+        }
+        if let cameraCodec = saved.cameraCodec.flatMap(RecordVideoCodecChoice.init(rawValue:)) {
+            defaults.cameraCodec = cameraCodec
+        }
+        if let screenCodec = saved.screenCodec.flatMap(RecordVideoCodecChoice.init(rawValue:)) {
+            defaults.screenCodec = screenCodec
+        }
+        if let fps = saved.screenFrameRate, fps == 30 || fps == 60 {
+            defaults.screenFrameRate = fps
+        }
+        if let fullRetina = saved.screenFullRetina {
+            defaults.screenFullRetina = fullRetina
+        }
+        if let showsCursor = saved.showsCursor {
+            defaults.showsCursor = showsCursor
+        }
+        if let recordPointerLog = saved.recordPointerLog {
+            defaults.recordPointerLog = recordPointerLog
+        }
+        if let copyAttachments = saved.copyAttachments {
+            defaults.copyAttachments = copyAttachments
+        }
+        if let layoutID = saved.layoutID, CompositeLayout.builtIn(id: layoutID) != nil {
+            defaults.layoutID = layoutID
+        }
+        if let folder = saved.sessionsFolder, !folder.isEmpty {
+            defaults.sessionsFolder = URL(fileURLWithPath: folder, isDirectory: true)
+        }
+        if let name = saved.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            defaults.name = name
+        }
+        return defaults
+    }
+
+    private static func parseSavedScreenChoice(_ saved: String) -> RecordScreenChoice? {
+        guard saved != "none", let colon = saved.firstIndex(of: ":") else {
+            return nil
+        }
+        let kind = saved[..<colon]
+        let value = String(saved[saved.index(after: colon)...])
+        switch kind {
+        case "display":
+            return UInt32(value).map { .display(id: $0) }
+        case "window":
+            return UInt32(value).map { .window(id: $0) }
+        case "app":
+            guard !value.isEmpty else { return nil }
+            if let at = value.lastIndex(of: "@"),
+               let displayID = UInt32(value[value.index(after: at)...]) {
+                let bundle = String(value[..<at])
+                return bundle.isEmpty ? nil : .application(bundleIdentifier: bundle, displayID: displayID)
+            }
+            return .application(bundleIdentifier: value, displayID: nil)
+        default:
+            return nil
+        }
+    }
+
+    private static func describeScreenChoice(_ choice: RecordScreenChoice?) -> [String: Any]? {
+        guard let choice else { return nil }
+        switch choice {
+        case let .display(id):
+            return ["kind": "display", "id": id]
+        case let .window(id):
+            return ["kind": "window", "id": id]
+        case let .application(bundleIdentifier, displayID):
+            var row: [String: Any] = ["kind": "application", "bundleIdentifier": bundleIdentifier]
+            if let displayID { row["displayID"] = displayID }
+            return row
+        }
+    }
+
+    private static func describeQuickCaptureGap(_ gap: QuickCaptureGap) -> [String: Any] {
+        var row: [String: Any] = [
+            "stream": gap.stream.rawValue,
+            "message": gap.message,
+        ]
+        if let requestedID = gap.requestedID {
+            row["requestedID"] = requestedID
+        }
+        return row
+    }
+
+    private static func describeQuickCaptureResolution(
+        _ resolution: QuickCaptureResolution,
+        planOnly: Bool
+    ) throws -> [String: Any] {
+        var sources: [String: Any] = [:]
+        if let camera = resolution.camera {
+            sources["camera"] = [
+                "id": camera.id,
+                "name": camera.name,
+                "isDefault": camera.isDefault,
+            ] as [String: Any]
+        } else {
+            sources["camera"] = NSNull()
+        }
+        if let microphone = resolution.microphone {
+            sources["microphone"] = [
+                "id": microphone.id,
+                "name": microphone.name,
+                "isDefault": microphone.isDefault,
+            ] as [String: Any]
+        } else {
+            sources["microphone"] = NSNull()
+        }
+        if let display = resolution.screenDisplay {
+            let native = display.nativePixelSize
+            sources["screen"] = [
+                "kind": "display",
+                "id": display.displayID,
+                "name": display.name,
+                "isMain": display.isMain,
+                "pixelWidth": native.width,
+                "pixelHeight": native.height,
+            ] as [String: Any]
+        } else if let window = resolution.screenWindow {
+            var row: [String: Any] = [
+                "kind": "window",
+                "id": window.windowID,
+                "displayName": window.displayName,
+            ]
+            if let title = window.title { row["title"] = title }
+            if let ownerName = window.ownerName { row["ownerName"] = ownerName }
+            if let bundleID = window.ownerBundleIdentifier { row["ownerBundleIdentifier"] = bundleID }
+            sources["screen"] = row
+        } else if let screenChoice = describeScreenChoice(resolution.settings.screen) {
+            sources["screen"] = screenChoice
+        } else {
+            sources["screen"] = NSNull()
+        }
+
+        var planPayload = (try json(resolution.plan) as? [String: Any]) ?? [:]
+        if RecordDiskSpace.isVolumeMissing(for: resolution.plan.sessionFolder) {
+            var warnings = (planPayload["warnings"] as? [String]) ?? []
+            warnings.append("Destination volume is not mounted: \(resolution.plan.sessionFolder.path)")
+            planPayload["warnings"] = warnings
+        }
+
+        return [
+            "mode": resolution.mode.cliName,
+            "title": resolution.mode.displayTitle,
+            "planOnly": planOnly,
+            "summary": resolution.summary,
+            "sources": sources,
+            "gaps": resolution.gaps.map(describeQuickCaptureGap),
+            "sessionFolder": resolution.plan.sessionFolder.path,
+            "takeNumber": resolution.plan.nextTakeNumber,
+            "takeFolderName": resolution.plan.takeFolderName,
+            "plan": planPayload,
         ]
     }
 

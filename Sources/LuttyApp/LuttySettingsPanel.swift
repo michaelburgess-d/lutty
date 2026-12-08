@@ -335,6 +335,12 @@ struct LuttySettingsPanel: View {
         "general.reopenLastFolder",
         "general.recentFolders.limit",
         "appearance.tips.enabled",
+        // Interface › Menu Bar Companion
+        "record.menuBar.enabled",
+        "record.menuBar.afterCapture",
+        "record.menuBar.countdown",
+        "record.menuBar.dropAction",
+        "record.menuBar.optionClickAction",
         // Interface › Tooltips
         "appearance.tooltips.visibility",
         "appearance.tooltips.delay",
