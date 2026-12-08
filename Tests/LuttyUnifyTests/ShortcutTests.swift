@@ -1,0 +1,342 @@
+import CoreGraphics
+import Foundation
+@testable import LuttyCore
+import Testing
+import LuttyUnify
+
+@Suite(.fastTest, .timeLimit(.minutes(1)))
+struct ShortcutTests {
+    @Test func shortcutProfilesRoundTripDisabledAndScopedBindings() throws {
+        var profile = ShortcutProfile()
+        profile.set(nil, for: .playPause)
+        profile.set(ShortcutChord("r", .option), for: .disableStyle)
+        profile.set(ShortcutChord("r", .option), for: .addTitle)
+        #expect(profile.validationProblems().isEmpty)
+        let encoded = try JSONEncoder().encode(profile)
+        let saved = try JSONDecoder().decode(ShortcutProfile.self, from: encoded)
+        #expect(saved == profile)
+        #expect(saved.matching(.init("space"), in: [.video]) == nil)
+        #expect(saved.matching(.init("r", .option), in: [.styles]) == .disableStyle)
+        #expect(saved.matching(.init("r", .option), in: [.text]) == .addTitle)
+        profile.reset(.playPause)
+        #expect(profile.matching(.init("space"), in: [.video]) == .playPause)
+    }
+
+    @Test func shortcutValidationChecksOverlappingScopesAndReservedKeys() {
+        var profile = ShortcutProfile()
+        let arrow = ShortcutChord("left")
+        #expect(profile.matching(arrow, in: [.picture, .crop, .asset]) == .cropLeft)
+        #expect(profile.matching(arrow, in: [.media, .asset]) == .previousMedia)
+        #expect(profile.conflicts(for: arrow, assigning: .resetPicture) == [.cropLeft])
+        #expect(profile.conflicts(for: arrow, assigning: .quickExport) == [.previousMedia, .cropLeft])
+        profile.set(arrow, for: .resetPicture)
+        profile.set(.init("w", .command), for: .showHistory)
+        #expect(profile.validationProblems().count == 2)
+    }
+
+    @Test func browserSelectionShortcutsOverlapAllEditingTabsAndYieldOnMigration() throws {
+        var profile = ShortcutProfile()
+        let chord = ShortcutChord("b", .command)
+        profile.set(chord, for: .selectVisible)
+        #expect(profile.matching(chord, in: [.browser, .batch]) == .selectVisible)
+        #expect(profile.conflicts(for: chord, assigning: .exportBatch).contains(.selectVisible))
+        #expect(profile.conflicts(for: chord, assigning: .previousMedia).contains(.selectVisible))
+        #expect(profile.conflicts(for: chord, assigning: .resetPicture).contains(.selectVisible))
+        #expect(profile.conflicts(for: chord, assigning: .nextRetouchSource).contains(.selectVisible))
+
+        // Browser scope migration drops a conflicting custom browser binding in favour of a page-specific one.
+        for browserAction in ["selectVisible", "clearSelection", "toggleGroupStacks"] {
+            let clash = ShortcutChord("h")
+            let previous = ShortcutProfile(overrides: [browserAction: .init(chord: clash), "retouch": .init(chord: clash)])
+            let saved = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
+            #expect(saved.validationProblems().isEmpty)
+            let action = try #require(ShortcutAction(rawValue: browserAction))
+            #expect(saved.bindings(for: action).isEmpty)
+            #expect(saved.matching(clash, in: [.picture, .browser]) == .retouch)
+        }
+    }
+
+    /// Data-driven property test: zero unintended collisions via `ShortcutScope.canOverlap` across EVERY
+    /// `ShortcutAction.allCases` in both the legacy scheme (v1) and current scheme (v2).
+    @Test func allDefaultShortcutsHaveZeroUnintendedCollisions() {
+        for scheme in [1, ShortcutProfile.currentSchemeVersion] {
+            let profile = ShortcutProfile(schemeVersion: scheme)
+            #expect(profile.validationProblems().isEmpty, "Scheme \(scheme) has validation problems")
+            for action in ShortcutAction.allCases {
+                for chord in profile.bindings(for: action) {
+                    #expect(chord.isValid && !chord.isReserved,
+                            "Scheme \(scheme) \(action.rawValue) has invalid/reserved default \(chord.display)")
+                    let conflicts = profile.conflicts(for: chord, assigning: action)
+                    #expect(conflicts.isEmpty,
+                            "Scheme \(scheme) \(action.rawValue) (\(chord.display)) conflicts with \(conflicts.map(\.rawValue))")
+                    #expect(profile.matching(chord, in: [action.scope]) == action,
+                            "Scheme \(scheme) \(action.rawValue) (\(chord.display)) did not match in its own scope \(action.scope)")
+                }
+            }
+        }
+    }
+
+    /// Data-driven property test: every post-v1 action with a factory default yields cleanly to a
+    /// preexisting custom user binding on decode, leaving the migrated profile conflict-free.
+    @Test func migratedFactoryDefaultsYieldToPreexistingCustomBindings() throws {
+        let migratedActions: [ShortcutAction] = [
+            .importMedia, .workflowsTab, .rotateLeft, .rotateRight, .autoFrame, .unifyTab,
+            .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .commandPalette,
+            .addMoment, .findMoments, .previousMoment, .nextMoment, .dismissMoment, .enhance,
+            .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush,
+            .retouchSofterBrush, .retouchHarderBrush, .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool,
+            .freezeFrame, .detectShots,
+            .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes,
+            .markPick, .markReject, .clearMark,
+            .recordTab, .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab,
+            .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
+            .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
+            .compositeNextFocus, .compositeCutScene,
+            .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
+            .previousInGroup, .nextInGroup,
+            .matchToReference, .toggleMatchReference, .quickLookOriginal,
+            .toggleMaskOverlay, .invertMask, .toggleBrush,
+            .findObjects, .toggleStickyBrush, .correctObjectTrack,
+            .pickFocusPoint, .toggleDepthOverlay,
+            .generationTab, .automationTab, .helpTab, .updatesTab,
+            .resetEdits, .grabFrame, .copyFrame, .showHistory,
+            .selectVisible, .clearSelection, .openSegmentSpeed, .addText,
+            .findSimilar, .quickCaptureLast,
+        ]
+        let browserYieldActions: Set<ShortcutAction> = [.selectVisible, .clearSelection, .toggleGroupStacks]
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        for scheme in [1, ShortcutProfile.currentSchemeVersion] {
+            for action in migratedActions {
+                let defaults = action.defaults(forScheme: scheme)
+                guard let chord = defaults.first else { continue }
+                // Pick an overlapping peer outside `browserYieldActions` (preferring the same scope so
+                // unrelated scopes don't collide), and clear any unrelated collateral conflict so `previous`
+                // represents a valid user profile saved before `action`'s default existed.
+                let customOwner = ShortcutAction.allCases.first {
+                    $0 != action && !browserYieldActions.contains($0) && $0.scope == action.scope
+                } ?? ShortcutAction.allCases.first {
+                    $0 != action && !browserYieldActions.contains($0) && $0.scope.canOverlap(action.scope)
+                }!
+                var previous = ShortcutProfile(schemeVersion: scheme)
+                for other in previous.conflicts(for: chord, assigning: customOwner) where other != action {
+                    previous.set(nil, for: other)
+                }
+                previous.set(chord, for: customOwner)
+                let migrated = try decoder.decode(ShortcutProfile.self, from: encoder.encode(previous))
+                #expect(migrated.validationProblems().isEmpty,
+                        "Scheme \(scheme) migration conflict for \(action.rawValue) (\(chord.display))")
+                #expect(migrated.bindings(for: customOwner) == [chord],
+                        "Scheme \(scheme) custom binding lost for \(action.rawValue)")
+                #expect(migrated.bindings(for: action).isEmpty,
+                        "Scheme \(scheme) \(action.rawValue) did not yield to preexisting custom binding \(chord.display)")
+            }
+        }
+    }
+
+    /// Plan 57 UX-024: `⌘1`–`⌘9` walk straight down the rail from Media to Export, `⌘,` opens Settings,
+    /// `⌘?` opens Help, header sub-pages add `⌥`, and one-release compatibility aliases work only as fallbacks.
+    @Test func railAlignedTabShortcutsWalkRailOrderAndSubPages() {
+        let profile = ShortcutProfile()
+        #expect(profile.schemeVersion == ShortcutProfile.currentSchemeVersion)
+        #expect(profile.usesCurrentScheme)
+        #expect(profile.validationProblems().isEmpty)
+
+        let railOrder: [(key: String, action: ShortcutAction, page: String)] = [
+            ("1", .mediaTab, "media"),
+            ("2", .stylesTab, "looks"),
+            ("3", .pictureTab, "picture"),
+            ("4", .audioTab, "audio"),
+            ("5", .textTab, "text"),
+            ("6", .recordTab, "record"),
+            ("7", .unifyTab, "unify"),
+            ("8", .batchTab, "batch"),
+            ("9", .exportTab, "export"),
+        ]
+        for entry in railOrder {
+            let chord = ShortcutChord(entry.key, .command)
+            #expect(entry.action.defaults == [chord])
+            #expect(profile.matching(chord, in: [.media, .asset, .video]) == entry.action)
+            #expect(ShortcutContext.shortcutPages[entry.action] == entry.page)
+            #expect(entry.action.scope == .global && entry.action.group == .navigation && entry.action.worksWhileTyping)
+        }
+
+        let extraTabs: [(chord: ShortcutChord, display: String, action: ShortcutAction, page: String)] = [
+            (ShortcutChord(",", .command), "⌘,", .settingsTab, "settings"),
+            (ShortcutChord("?", .command), "⌘?", .helpTab, "help"),
+            (ShortcutChord("1", [.command, .option]), "⌥⌘1", .generationTab, "generation"),
+            (ShortcutChord("8", [.command, .option]), "⌥⌘8", .automationTab, "automation"),
+            (ShortcutChord("?", [.command, .option]), "⌥⌘?", .updatesTab, "updates"),
+        ]
+        for entry in extraTabs {
+            #expect(entry.chord.display == entry.display)
+            #expect(entry.action.defaults == [entry.chord])
+            #expect(ShortcutContext.shortcutPages[entry.action] == entry.page)
+            #expect(entry.action.scope == .global && entry.action.group == .navigation && entry.action.worksWhileTyping)
+        }
+
+        // Legacy `workflowsTab` remains a decode alias for "automation" without claiming ⌘9.
+        #expect(ShortcutAction.workflowsTab.defaults.isEmpty)
+        #expect(ShortcutAction.workflowsTab.defaults(forScheme: 1) == [ShortcutChord("9", .command)])
+        #expect(ShortcutContext.shortcutPages[.workflowsTab] == "automation")
+        #expect(!ShortcutAction.allCases.contains { $0.title.contains("Repeat") || $0.title.contains("Automation") })
+
+        // Hidden compatibility aliases match on fresh scheme-2 profiles without appearing in primary bindings.
+        let compatPairs: [(chord: ShortcutChord, action: ShortcutAction)] = [
+            (ShortcutChord("r", [.command, .shift]), .recordTab),
+            (ShortcutChord("u", [.command, .shift]), .unifyTab),
+            (ShortcutChord("0", .command), .audioTab),
+        ]
+        for pair in compatPairs {
+            #expect(!profile.bindings(for: pair.action).contains(pair.chord))
+            #expect(profile.matching(pair.chord, in: [.media, .asset]) == pair.action)
+            #expect(profile.conflicts(for: pair.chord, assigning: .addTitle).isEmpty)
+        }
+
+        // User-remapped primary binding takes precedence over a hidden compatibility alias.
+        var remapped = ShortcutProfile()
+        remapped.set(ShortcutChord("r", [.command, .shift]), for: .addTitle)
+        #expect(remapped.validationProblems().isEmpty)
+        #expect(remapped.matching(ShortcutChord("r", [.command, .shift]), in: [.text]) == .addTitle)
+
+        // Explicitly disabling a tab suppresses its hidden compatibility alias.
+        var disabledRecord = ShortcutProfile()
+        disabledRecord.set(nil, for: .recordTab)
+        #expect(disabledRecord.matching(ShortcutChord("r", [.command, .shift]), in: [.media]) == nil)
+    }
+
+    /// Legacy saved user profiles load untouched, while unmodified legacy factory profiles receive scheme 2.
+    @Test func legacyUserProfileMigrationPreservesCustomizationsAndUpgradesUnmodifiedFactory() throws {
+        let unmodifiedLegacyJSON = Data(#"{"version":1,"overrides":{}}"#.utf8)
+        let upgraded = try JSONDecoder().decode(ShortcutProfile.self, from: unmodifiedLegacyJSON)
+        #expect(upgraded.schemeVersion == ShortcutProfile.currentSchemeVersion)
+        #expect(upgraded.usesCurrentScheme)
+        #expect(upgraded.validationProblems().isEmpty)
+        #expect(upgraded.bindings(for: .exportTab) == [ShortcutChord("9", .command)])
+
+        let customLegacyJSON = Data(#"""
+        {
+          "version": 1,
+          "overrides": {
+            "workflowsTab": { "chord": { "key": "w", "modifiers": 3 } },
+            "exportTab": { "chord": { "key": "e", "modifiers": 3 } },
+            "playPause": { "chord": null }
+          }
+        }
+        """#.utf8)
+        let preserved = try JSONDecoder().decode(ShortcutProfile.self, from: customLegacyJSON)
+        #expect(preserved.schemeVersion == 1)
+        #expect(!preserved.usesCurrentScheme)
+        #expect(preserved.validationProblems().isEmpty)
+        #expect(preserved.bindings(for: .workflowsTab) == [ShortcutChord("w", [.command, .option])])
+        #expect(preserved.bindings(for: .exportTab) == [ShortcutChord("e", [.command, .option])])
+        #expect(preserved.bindings(for: .playPause).isEmpty)
+        // Non-overridden bindings in a customised legacy profile stay on scheme 1.
+        #expect(preserved.bindings(for: .audioTab) == [ShortcutChord("0", .command)])
+        #expect(preserved.bindings(for: .recordTab) == [ShortcutChord("r", [.command, .shift])])
+
+        let reloaded = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(preserved))
+        #expect(reloaded == preserved && reloaded.schemeVersion == 1)
+
+        // Unsupported schemeVersion is flagged by validationProblems().
+        let futureJSON = Data(#"{"version":1,"schemeVersion":99,"overrides":{}}"#.utf8)
+        let futureProfile = try JSONDecoder().decode(ShortcutProfile.self, from: futureJSON)
+        #expect(!futureProfile.validationProblems().isEmpty)
+    }
+
+    @Test func scopeIsolationAndContextAvailabilityForCompositeUnifyAndAssetShortcuts() throws {
+        let profile = ShortcutProfile()
+        // Same keys resolve to distinct scoped actions on editing vs composite/retouch/media scopes.
+        #expect(profile.matching(.init("["), in: [.picture, .retouch, .asset]) == .smallerRetouchBrush)
+        #expect(profile.matching(.init("["), in: [.picture, .video, .asset]) == .slower)
+        #expect(profile.matching(.init("1"), in: [.picture, .asset, .video]) == .zoomFit)
+        #expect(profile.matching(.init("b"), in: [.picture, .asset, .video]) == .split)
+        #expect(profile.matching(.init("f"), in: [.browser, .asset, .video, .picture]) == .pickFocusPoint)
+        #expect(profile.matching(.init("f"), in: [.browser, .asset, .video, .media]) == .toggleFaceLoupe)
+
+        // HistoryDocument Codable round-trip.
+        for doc in [HistoryDocument.composite, .recordCapture, .workflowGraph] {
+            let decoded = try JSONDecoder().decode(HistoryDocument.self, from: JSONEncoder().encode(doc))
+            #expect(decoded == doc)
+        }
+
+        // Compose › Composite resolves `.composite` transport & scope; Compose › Storyboard resolves `.storyboard`.
+        let composeComposite = ShortcutContext(
+            page: "unify", unifyHasPlan: true, recordCompositeActive: true,
+            compositeHasDuration: true, hasCompositeReturnTarget: true
+        )
+        #expect(composeComposite.activeTrayTransport == .composite)
+        #expect(composeComposite.activeScopes().contains(.composite))
+        #expect(!composeComposite.activeScopes().contains(.video))
+        #expect(composeComposite.canPerformHeadlessShortcut(.returnToComposite) == false)
+        #expect(composeComposite.canPerformHeadlessShortcut(.switchTrayToTakes) == true)
+
+        let planned = ShortcutContext(
+            page: "unify", unifyHasPlan: true, recordCompositeActive: false, hasCompositeReturnTarget: true
+        )
+        #expect(planned.activeTrayTransport == .storyboard)
+        #expect(planned.activeScopes().contains(.video))
+        #expect(!planned.activeScopes().contains(.composite))
+        #expect(planned.canPerformHeadlessShortcut(.returnToComposite) == true)
+        #expect(planned.canPerformHeadlessShortcut(.toggleTimelineLanes))
+        #expect(!planned.canPerformHeadlessShortcut(.split))
+        for action in ShortcutContext.orderedTransportActions {
+            #expect(planned.canPerformHeadlessShortcut(action))
+            #expect(planned.canPerformAppShortcut(action) == nil)
+        }
+
+        let emptyUnify = ShortcutContext(page: "unify", unifyHasPlan: false, recordCompositeActive: false)
+        #expect(emptyUnify.canPerformHeadlessShortcut(.toggleTimelineLanes))
+        for action in ShortcutContext.orderedTransportActions {
+            #expect(!emptyUnify.canPerformHeadlessShortcut(action))
+            #expect(emptyUnify.canPerformAppShortcut(action) == false)
+        }
+
+        // Global unbound action (`openModels`) vs selection-gated (`findSimilar`) vs Styles-deferred object actions.
+        let noSelection = ShortcutContext(page: "media", hasSelection: false, isVideo: false)
+        let withSelection = ShortcutContext(page: "media", hasSelection: true, isVideo: false)
+        #expect(noSelection.canPerformAppShortcut(.openModels) == true)
+        #expect(noSelection.canPerformHeadlessShortcut(.openModels) == true)
+        #expect(noSelection.canPerformAppShortcut(.findSimilar) == false)
+        #expect(withSelection.canPerformAppShortcut(.findSimilar) == true)
+
+        let stylesContext = ShortcutContext(page: "looks", hasSelection: true, isVideo: true)
+        for action in [ShortcutAction.findObjects, .toggleStickyBrush, .correctObjectTrack] {
+            #expect(stylesContext.canPerformAppShortcut(action) == nil)
+        }
+    }
+
+    @Test func tooltipStaysLeftOfTabRailAndShrinksOrHidesAtScreenEdge() throws {
+        let screen = CGRect(x: -1900, y: 12, width: 1800, height: 920)
+        let railButton = CGRect(x: -147, y: 500, width: 36, height: 36)
+        let width = try #require(TooltipLayout.maxWidth(for: railButton, in: screen, placement: .left))
+        let frame = try #require(TooltipLayout.frame(size: CGSize(width: width, height: 60),
+                                                     for: railButton, in: screen, placement: .left))
+        #expect(frame.maxX == railButton.minX - 12)
+        #expect(screen.contains(frame))
+        #expect(!railButton.intersects(frame))
+
+        let narrowAnchor = CGRect(x: -1700, y: 16, width: 36, height: 36)
+        let narrowWidth = try #require(TooltipLayout.maxWidth(for: narrowAnchor, in: screen, placement: .left))
+        #expect(narrowWidth < width)
+        let narrowFrame = try #require(TooltipLayout.frame(size: CGSize(width: narrowWidth, height: 90),
+                                                           for: narrowAnchor, in: screen, placement: .left))
+        #expect(screen.contains(narrowFrame))
+        #expect(narrowAnchor.minX - narrowFrame.maxX >= 12)
+
+        let nearEdge = CGRect(x: -1790, y: 860, width: 36, height: 36)
+        #expect(TooltipLayout.maxWidth(for: nearEdge, in: screen, placement: .left) == nil)
+        #expect(TooltipLayout.frame(size: CGSize(width: 124, height: 40),
+                                    for: nearEdge, in: screen, placement: .left) == nil)
+    }
+
+    @Test func mediaSelectorSizesCycleAndHide() {
+        #expect(SelectorSize.strip.cycled == .rows)
+        #expect(SelectorSize.rows.cycled == .grid)
+        #expect(SelectorSize.grid.cycled == .strip)
+        #expect(SelectorSize.hidden.cycled == .strip)
+        #expect(SelectorSize.grid.toggledVisibility == .hidden)
+        #expect(SelectorSize.hidden.toggledVisibility == .strip)
+    }
+}

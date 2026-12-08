@@ -91,7 +91,7 @@ struct EditorJobPoliciesTests {
         let load = SharedAsyncLoad<Int>()
         let stale = Task { @MainActor in
             try await load.value {
-                try await Task.sleep(for: .seconds(5))
+                try await Task.sleep(for: .milliseconds(250))
                 return 1
             }
         }

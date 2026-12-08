@@ -17,7 +17,7 @@ struct AudioInfrastructureTests {
         let counts = OSAllocatedUnfairLock(initialState: (reads: 0, appends: 0, finals: 0, cleanup: 0))
         let callback = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
         let (entered, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let limits: Duration = cancel ? .seconds(5) : .milliseconds(300)
+        let limits: Duration = cancel ? .seconds(2) : .milliseconds(80)
         let sample = try infrastructureSample(rate: 48_000, at: .zero)
         let buffer = TestAudioBuffer(sample)
         let worker = Task {
@@ -32,7 +32,7 @@ struct AudioInfrastructureTests {
                     }
                     if mode == .read {
                         signal.yield(())
-                        _ = releaseRead.wait(timeout: .now() + 4)
+                        _ = releaseRead.wait(timeout: .now() + 2)
                     }
                     return reads == 1 ? buffer.sample : nil
                 }, append: { _ in counts.withLock { $0.appends += 1 } }, finish: { complete in
@@ -51,7 +51,7 @@ struct AudioInfrastructureTests {
         if cancel {
             // Bound the fixture too if the writer fails to enter the injected stall.
             let timeout = Task {
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .milliseconds(500))
                 signal.finish()
             }
             defer { timeout.cancel() }
@@ -68,9 +68,9 @@ struct AudioInfrastructureTests {
             #expect(counts.withLock { $0.cleanup } == 0)
             releaseRead.signal()
         }
-        for _ in 0..<100 {
+        for _ in 0..<250 {
             if counts.withLock({ $0.cleanup }) != 0 { break }
-            try await Task.sleep(for: .milliseconds(10))
+            try await Task.sleep(for: .milliseconds(2))
         }
         let result = counts.withLock { $0 }
         #expect(result.cleanup == 1)
@@ -87,7 +87,7 @@ struct AudioInfrastructureTests {
         let reader = HeldAudioRead()
         let start = ContinuousClock.now
         await #expect(throws: LuttyError.self) {
-            try await AudioReadback.run(timeout: .milliseconds(200)) { [lease = folder.holdForReadback()] _ in
+            try await AudioReadback.run(timeout: .milliseconds(60)) { [lease = folder.holdForReadback()] _ in
                 defer { withExtendedLifetime(lease) {} }
                 try await reader.block()
             }
@@ -96,9 +96,9 @@ struct AudioInfrastructureTests {
         folder.finish()
         #expect(FileManager.default.fileExists(atPath: staged.path))
         reader.release.signal()
-        for _ in 0..<100 {
+        for _ in 0..<250 {
             if !FileManager.default.fileExists(atPath: staged.path) { break }
-            try await Task.sleep(for: .milliseconds(10))
+            try await Task.sleep(for: .milliseconds(2))
         }
         #expect(!FileManager.default.fileExists(atPath: staged.path))
     }

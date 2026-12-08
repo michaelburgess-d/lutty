@@ -517,9 +517,9 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func fringingRemovalLeavesCleanPicturesAloneAndCalmsColouredEdges() {
     let engine = GradeEngine()
-    let width = 1200, height = 800
+    let width = 320, height = 200
     func scene(_ x: Double, _ y: Double) -> Float {
-        (Int(floor(x / 40)) + Int(floor(y / 40))) % 2 == 0 ? 0.9 : 0.1
+        (Int(floor(x / 16)) + Int(floor(y / 16))) % 2 == 0 ? 0.9 : 0.1
     }
     var grade = Grade()
     grade.geometry.removeFringing = true
@@ -528,12 +528,12 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     // edges against white, black and a dark neutral are all untouched.
     func disc(_ inside: (Float, Float, Float), on outside: (Float, Float, Float)) -> CIImage {
         pixels(width: width, height: height) { x, y in
-            (x - 600) * (x - 600) + (y - 400) * (y - 400) < 200 * 200 ? inside : outside
+            (x - 160) * (x - 160) + (y - 100) * (y - 100) < 55 * 55 ? inside : outside
         }
     }
     for clean in [pixels(width: width, height: height) { x, y in let v = scene(Double(x), Double(y)); return (v, v, v) },
                   pixels(width: width, height: height) { _, _ in (0.9, 0.2, 0.1) },
-                  pixels(width: width, height: height) { x, y in (Float(x) / 1200, 0.5, Float(y) / 800) },
+                  pixels(width: width, height: height) { x, y in (Float(x) / 320, 0.5, Float(y) / 200) },
                   disc((0.8, 0.15, 0.1), on: (0.9, 0.9, 0.9)), disc((0.8, 0.15, 0.1), on: (0.05, 0.05, 0.05)),
                   disc((0.45, 0.6, 0.9), on: (0.08, 0.07, 0.06))] {
         let before = values(clean, engine: engine), after = values(engine.render(clean, with: grade), engine: engine)
@@ -544,9 +544,9 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
 
     // Lateral chromatic aberration: red drawn slightly larger than green, blue slightly smaller.
     let fringed = pixels(width: width, height: height) { x, y in
-        // 0.2% of the radius, about a pixel and a half at these corners.
-        let dx = Double(x) + 0.5 - 600, dy = Double(y) + 0.5 - 400
-        return (scene(600 + dx / 1.002, 400 + dy / 1.002), scene(600 + dx, 400 + dy), scene(600 + dx / 0.998, 400 + dy / 0.998))
+        // 0.8% of the radius, about a pixel and a half at these corners.
+        let dx = Double(x) + 0.5 - 160, dy = Double(y) + 0.5 - 100
+        return (scene(160 + dx / 1.008, 100 + dy / 1.008), scene(160 + dx, 100 + dy), scene(160 + dx / 0.992, 100 + dy / 0.992))
     }
     func colour(_ data: [Float]) -> Double {
         var total = 0.0

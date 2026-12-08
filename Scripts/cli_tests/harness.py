@@ -1,17 +1,26 @@
-"""Shared test harness, sample paths, CLI wrapper, and scenario runner."""
+"""Shared test harness, declarative @scenario registry, isolated CLI wrapper, and parallel runner."""
 
+from __future__ import annotations
+
+import atexit
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+from typing import Any, Callable, Iterable, Sequence
 
 _IO_LOCK = threading.Lock()
+_SETUP_CACHE_LOCK = threading.Lock()
+_SETUP_TEMPLATE_CACHE: dict[tuple[str, str], Path] = {}
+_SETUP_SESSION_DIRS: list[Path] = []
 
 ROOT = Path(__file__).resolve().parents[2]
 SAMPLES = ROOT / "Samples"
@@ -20,29 +29,176 @@ CHART = SAMPLES / "Media/SLog3-Cine-MovingChart.mp4"
 WARM = SAMPLES / "Looks/Warm.cube"
 COOL = SAMPLES / "Looks/Cool.cube"
 
-NO_SAMPLES_SCENARIOS = {
-    "contract", "cull", "media_versions", "settings", "cli_parity",
-    "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes",
-    "updates_cli", "export_quick", "export_sets", "photo_export_presets",
-    "auto_moments", "media_missing", "analyse_on_open",
-    "record_layout_studio_cli", "record_tray_integration", "stream_cli",
-    "speed_ramps_conform", "depth_effects", "composite_regions_cli",
-    "retouch_brushes", "automation_workflow_graph", "nle_timeline",
-}
+VALID_TIERS = ("smoke", "full", "visual")
 
-NO_FFMPEG_TOOLS_SCENARIOS = {
-    "contract", "cull", "settings", "cli_parity", "updates_cli",
-    "media_missing", "analyse_on_open", "record_layout_studio_cli",
-    "stream_cli", "depth_effects", "retouch_brushes",
-    "automation_workflow_graph",
-}
 
-NEEDS_FFMPEG_SCENARIOS = {
-    "media_versions", "instagram_workflow", "instagram_carousel",
-    "instagram_grid_cover_notes", "export_sets", "photo_export_presets",
-    "auto_moments", "speed_ramps_conform", "composite_regions_cli",
-    "record_tray_integration", "nle_timeline",
-}
+def _cleanup_setup_dirs() -> None:
+    for directory in list(_SETUP_SESSION_DIRS):
+        shutil.rmtree(directory, ignore_errors=True)
+    _SETUP_SESSION_DIRS.clear()
+
+
+atexit.register(_cleanup_setup_dirs)
+
+
+@dataclass(frozen=True)
+class ScenarioSpec:
+    """Declarative metadata for a CLI test scenario."""
+
+    name: str
+    fn: Callable[..., Any]
+    tier: str = "full"
+    needs_samples: bool = False
+    needs_extra_samples: bool = False
+    needs_ffmpeg: bool = False
+    needs_ffprobe: bool = False
+    serial: bool = False
+    tags: tuple[str, ...] = ()
+    legacy_suite: str = "prototype"
+
+    @property
+    def needs_any_ffmpeg_tool(self) -> bool:
+        return self.needs_ffmpeg or self.needs_ffprobe
+
+
+SCENARIO_REGISTRY: dict[str, ScenarioSpec] = {}
+
+
+def register_scenario(
+    fn: Callable[..., Any],
+    *,
+    name: str | None = None,
+    tier: str = "full",
+    needs_samples: bool = False,
+    needs_extra_samples: bool = False,
+    needs_ffmpeg: bool = False,
+    needs_ffprobe: bool = False,
+    serial: bool = False,
+    tags: Sequence[str] = (),
+    legacy_suite: str = "prototype",
+) -> ScenarioSpec:
+    """Register a scenario function with declarative tier and dependency metadata."""
+    resolved_name = name or fn.__name__
+    if tier not in VALID_TIERS:
+        raise ValueError(f"Scenario {resolved_name!r} has invalid tier {tier!r}; expected one of {VALID_TIERS}")
+    if needs_extra_samples and not needs_samples:
+        needs_samples = True
+    if tier == "visual":
+        serial = True
+    spec = ScenarioSpec(
+        name=resolved_name,
+        fn=fn,
+        tier=tier,
+        needs_samples=bool(needs_samples),
+        needs_extra_samples=bool(needs_extra_samples),
+        needs_ffmpeg=bool(needs_ffmpeg),
+        needs_ffprobe=bool(needs_ffprobe),
+        serial=bool(serial),
+        tags=tuple(tags),
+        legacy_suite=legacy_suite,
+    )
+    existing = SCENARIO_REGISTRY.get(resolved_name)
+    if existing is not None and existing.fn is not fn:
+        raise ValueError(f"Duplicate scenario name registered: {resolved_name!r}")
+    SCENARIO_REGISTRY[resolved_name] = spec
+    return spec
+
+
+def scenario(
+    *,
+    name: str | None = None,
+    tier: str = "full",
+    needs_samples: bool = False,
+    needs_extra_samples: bool = False,
+    needs_ffmpeg: bool = False,
+    needs_ffprobe: bool = False,
+    serial: bool = False,
+    tags: Sequence[str] = (),
+    legacy_suite: str = "prototype",
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Decorator registering a CLI scenario in SCENARIO_REGISTRY."""
+
+    def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
+        spec = register_scenario(
+            fn,
+            name=name,
+            tier=tier,
+            needs_samples=needs_samples,
+            needs_extra_samples=needs_extra_samples,
+            needs_ffmpeg=needs_ffmpeg,
+            needs_ffprobe=needs_ffprobe,
+            serial=serial,
+            tags=tags,
+            legacy_suite=legacy_suite,
+        )
+        setattr(fn, "_scenario_spec", spec)
+        return fn
+
+    return decorator
+
+
+def get_scenarios(
+    *,
+    tier: str | None = None,
+    suite: str | None = None,
+    match: str | None = None,
+    with_ui: bool = False,
+) -> list[ScenarioSpec]:
+    """Select registered scenarios for a given tier or legacy suite and optional regex match."""
+    specs = list(SCENARIO_REGISTRY.values())
+    if tier is not None:
+        if tier == "smoke":
+            selected = [s for s in specs if s.tier == "smoke"]
+        elif tier == "full":
+            selected = [s for s in specs if s.tier in ("smoke", "full")]
+            if with_ui:
+                selected += [s for s in specs if s.tier == "visual"]
+        elif tier == "visual":
+            selected = [s for s in specs if s.tier == "visual"]
+        else:
+            raise ValueError(f"Unknown tier: {tier!r}")
+    elif suite is not None:
+        if suite == "prototype":
+            selected = [s for s in specs if s.legacy_suite == "prototype" and s.tier != "visual"]
+        elif suite == "full":
+            selected = [s for s in specs if s.tier in ("smoke", "full")]
+            if with_ui:
+                selected += [s for s in specs if s.tier == "visual"]
+        elif suite == "visual":
+            selected = [s for s in specs if s.tier == "visual"]
+        else:
+            raise ValueError(f"Unknown suite: {suite!r}")
+    else:
+        selected = [s for s in specs if s.tier == "smoke"]
+
+    if match:
+        pattern = re.compile(match)
+        selected = [s for s in selected if pattern.search(s.name)]
+    return selected
+
+
+def derived_dependency_sets() -> tuple[set[str], set[str], set[str]]:
+    """Compute backward-compatible (NO_SAMPLES, NO_FFMPEG_TOOLS, NEEDS_FFMPEG) sets from registry."""
+    no_samples = {name for name, spec in SCENARIO_REGISTRY.items() if not spec.needs_samples}
+    no_ffmpeg_tools = {name for name, spec in SCENARIO_REGISTRY.items() if not spec.needs_any_ffmpeg_tool}
+    needs_ffmpeg = {name for name, spec in SCENARIO_REGISTRY.items() if spec.needs_ffmpeg}
+    return no_samples, no_ffmpeg_tools, needs_ffmpeg
+
+
+NO_SAMPLES_SCENARIOS: set[str] = set()
+NO_FFMPEG_TOOLS_SCENARIOS: set[str] = set()
+NEEDS_FFMPEG_SCENARIOS: set[str] = set()
+
+
+def refresh_dependency_sets() -> None:
+    """Refresh backward-compatible scenario sets from SCENARIO_REGISTRY."""
+    no_samples, no_ffmpeg_tools, needs_ffmpeg = derived_dependency_sets()
+    NO_SAMPLES_SCENARIOS.clear()
+    NO_SAMPLES_SCENARIOS.update(no_samples)
+    NO_FFMPEG_TOOLS_SCENARIOS.clear()
+    NO_FFMPEG_TOOLS_SCENARIOS.update(no_ffmpeg_tools)
+    NEEDS_FFMPEG_SCENARIOS.clear()
+    NEEDS_FFMPEG_SCENARIOS.update(needs_ffmpeg)
 
 
 class Pending(Exception):
@@ -52,23 +208,41 @@ class Pending(Exception):
 class CLI:
     def __init__(self, binary, workspace):
         self.binary = binary
-        self.workspace = workspace
+        self.workspace = Path(workspace)
+
+    def env(self, env_overrides: dict[str, str] | None = None) -> dict[str, str]:
+        """Build a fully isolated per-scenario environment for parallel-safe CLI execution."""
+        base = self.workspace.parent
+        environment = dict(
+            os.environ,
+            LUTTY_CACHE_DIR=str(base / "previews"),
+            LUTTY_ANALYSIS_CACHE_DIR=str(base / "analysis"),
+            LUTTY_AUTO_BIAS_DIR=str(base / "auto-bias"),
+            LUTTY_SETTINGS_DIR=str(base / "settings"),
+            LUTTY_EXPORT_SETS_DIR=str(base / "export-sets"),
+            LUTTY_EXPORT_PRESETS_DIR=str(base / "export-presets"),
+            LUTTY_EXPORT_PRESETS_PATH=str(base / "ExportPresets.json"),
+            LUTTY_CUSTOM_STYLES_DIR=str(base / "custom-styles"),
+            LUTTY_RECIPES_DIR=str(base / "recipes"),
+            LUTTY_SEMANTIC_INDEX_DIR=str(base / "semantic-index"),
+            LUTTY_SEMANTIC_MODEL_DIR=str(base / "semantic-models"),
+            LUTTY_MODELS_DIR=str(base / "models"),
+            LUTTY_BUNDLED_MODELS_DIR="none",
+            LUTTY_GENERATION_DIR=str(base / "generation"),
+            LUTTY_PREFERENCES_DIR=str(base / "preferences"),
+            LUTTY_STATE_DIR=str(base / "state"),
+            XDG_CONFIG_HOME=str(base / "xdg-config"),
+            XDG_CACHE_HOME=str(base / "xdg-cache"),
+        )
+        if env_overrides:
+            environment.update(env_overrides)
+        return environment
 
     def call(self, *args, expected=None, without_workspace=False, stdin=None, env_overrides=None):
         prefix = [self.binary, "--json"]
         if not without_workspace:
             prefix += ["--workspace", self.workspace]
-        environment = dict(
-            os.environ,
-            LUTTY_CACHE_DIR=str(self.workspace.parent / "previews"),
-            LUTTY_ANALYSIS_CACHE_DIR=str(self.workspace.parent / "analysis"),
-            LUTTY_AUTO_BIAS_DIR=str(self.workspace.parent / "auto-bias"),
-            LUTTY_SETTINGS_DIR=str(self.workspace.parent / "settings"),
-            LUTTY_EXPORT_SETS_DIR=str(self.workspace.parent / "export-sets"),
-            LUTTY_EXPORT_PRESETS_PATH=str(self.workspace.parent / "ExportPresets.json"),
-        )
-        if env_overrides:
-            environment.update(env_overrides)
+        environment = self.env(env_overrides)
         process = subprocess.run(
             [*prefix, *map(str, args)],
             input=stdin,
@@ -93,7 +267,7 @@ class CLI:
         return envelope["result"]
 
 
-def build_cli():
+def build_cli() -> Path:
     binary = subprocess.check_output(
         [ROOT / "Scripts/build.sh", "cli", "--print-bin-path"],
         cwd=ROOT,
@@ -120,18 +294,49 @@ def ffprobe_movie(path):
     return json.loads(result)
 
 
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).digest()
+def digest(path) -> bytes:
+    return hashlib.sha256(Path(path).read_bytes()).digest()
 
 
-def setup(cli):
-    cli.call("workspace", "init")
-    cli.call("media", "open", SAMPLES / "Media")
-    cli.call("look", "import", SAMPLES / "Looks")
-    cli.call("media", "select", CHART)
+def _get_setup_template(cli_binary: Path) -> Path:
+    """Create the 4-spawn Samples/ workspace snapshot once per session and return its workspace.json path."""
+    key = (str(Path(cli_binary).resolve()), str(SAMPLES.resolve()))
+    with _SETUP_CACHE_LOCK:
+        cached = _SETUP_TEMPLATE_CACHE.get(key)
+        if cached is not None and cached.is_file():
+            return cached
+        session_dir = Path(tempfile.mkdtemp(prefix="lutty-setup-template-"))
+        _SETUP_SESSION_DIRS.append(session_dir)
+        template_ws = session_dir / "workspace.json"
+        template_cli = CLI(cli_binary, template_ws)
+        template_cli.call("workspace", "init")
+        template_cli.call("media", "open", SAMPLES / "Media")
+        template_cli.call("look", "import", SAMPLES / "Looks")
+        template_cli.call("media", "select", CHART)
+        _SETUP_TEMPLATE_CACHE[key] = template_ws
+        return template_ws
 
 
-def visual(cli, root, app):
+def setup(cli: CLI) -> None:
+    """Populate `cli.workspace` from the session-cached Samples/ workspace snapshot."""
+    template_ws = _get_setup_template(Path(cli.binary))
+    cli.workspace.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(template_ws, cli.workspace)
+
+
+@scenario(
+    name="visual",
+    tier="visual",
+    needs_samples=True,
+    needs_extra_samples=True,
+    needs_ffprobe=True,
+    serial=True,
+    tags=("ui",),
+    legacy_suite="visual",
+)
+def visual(cli, root, app=None):
+    if app is None:
+        app = (ROOT / "dist/Lutty.app").resolve()
     outputs = {}
     bundled = app / "Contents/Resources/Samples"
     files = {
@@ -179,12 +384,12 @@ def visual(cli, root, app):
     assert result["page"] == "generation" and result["cleanup"] and digest(cleanup) != outputs["generation"]
     gen_media = root / "generation-media.png"
     result = cli.call("ui", "screenshot", gen_media, "--app", app, "--page", "generation", "--file", files["media"],
-                      "--time", "1.5", "--look", bundled / "Looks/Warm.cube", "--backend", "content",
+                      "--time", 1.5, "--look", bundled / "Looks/Warm.cube", "--backend", "content",
                       without_workspace=True)
     assert result["page"] == "generation" and digest(gen_media) != outputs["generation"]
     auto_media = root / "automation-media.png"
     result = cli.call("ui", "screenshot", auto_media, "--app", app, "--page", "automation", "--file", files["media"],
-                      "--time", "1.5", "--look", bundled / "Looks/Warm.cube", "--backend", "content",
+                      "--time", 1.5, "--look", bundled / "Looks/Warm.cube", "--backend", "content",
                       without_workspace=True)
     assert result["page"] == "automation" and digest(auto_media) != outputs["automation"]
     cleanup_photo = root / "cleanup-photo.png"
@@ -198,22 +403,36 @@ def visual(cli, root, app):
     assert result["page"] == "help" and result["tutorial"] == "video" and digest(tutorial) != outputs["help"]
 
 
-def _execute_case(name, case, cli_binary, output_dir):
-    with tempfile.TemporaryDirectory(prefix="lutty-cli-test-") as work:
-        root = Path(work)
+def _execute_case(name, case, cli_binary, output_dir, keep_temp=False):
+    if keep_temp:
+        root = Path(tempfile.mkdtemp(prefix=f"lutty-cli-test-{name}-"))
+        cleanup = False
+    else:
+        tmp_ctx = tempfile.TemporaryDirectory(prefix="lutty-cli-test-")
+        root = Path(tmp_ctx.name)
+        cleanup = True
+    try:
         cli = CLI(cli_binary, root / "workspace.json")
         try:
             notes = case(cli, root)
-            extra = notes if isinstance(notes, str) and notes else None
+            extra_parts = []
+            if isinstance(notes, str) and notes:
+                extra_parts.append(notes)
+            if keep_temp:
+                extra_parts.append(f"  temp: {root}")
+            extra = "\n".join(extra_parts) if extra_parts else None
             if name == "visual" and output_dir is not None:
                 output_dir.mkdir(parents=True, exist_ok=True)
                 for image in root.glob("*.png"):
                     shutil.copy(image, output_dir / image.name)
             return name, "PASS", None, extra
         except Pending as error:
-            return name, "PENDING", str(error), None
+            return name, "PENDING", str(error), f"  temp: {root}" if keep_temp else None
         except (AssertionError, KeyError, IndexError, OSError, subprocess.SubprocessError) as error:
-            return name, "FAIL", str(error), None
+            return name, "FAIL", str(error), f"  temp: {root}" if keep_temp else None
+    finally:
+        if cleanup:
+            tmp_ctx.cleanup()
 
 
 def _report_outcome(name, status, detail, extra=None):
@@ -228,37 +447,67 @@ def _report_outcome(name, status, detail, extra=None):
             print(f"FAIL {name} ({detail})", file=sys.stderr, flush=True)
 
 
-def run_scenarios(cases, cli_binary, *, jobs=1, output_dir=None):
+def _normalize_case(entry: ScenarioSpec | tuple[str, Callable[..., Any]], app_path: Path | None = None) -> tuple[str, Callable[..., Any], bool]:
+    if isinstance(entry, ScenarioSpec):
+        fn = entry.fn
+        if entry.name == "visual" and app_path is not None:
+            resolved_app = app_path.resolve()
+            fn = lambda cli, root, _fn=entry.fn, _app=resolved_app: _fn(cli, root, _app)
+        return entry.name, fn, entry.serial
+    name, fn = entry
+    spec = SCENARIO_REGISTRY.get(name)
+    is_serial = spec.serial if spec is not None else (name == "visual")
+    return name, fn, is_serial
+
+
+def run_scenarios(
+    cases: Iterable[ScenarioSpec | tuple[str, Callable[..., Any]]],
+    cli_binary,
+    *,
+    jobs: int = 1,
+    output_dir: Path | None = None,
+    keep_temp: bool = False,
+    app_path: Path | None = None,
+) -> tuple[int, int, int]:
     resolved_cli = Path(cli_binary).resolve()
+    normalized = [_normalize_case(entry, app_path=app_path) for entry in cases]
+    parallel_cases = [(name, fn) for name, fn, is_serial in normalized if not is_serial]
+    serial_cases = [(name, fn) for name, fn, is_serial in normalized if is_serial]
+
     failures = pending = 0
     worker_count = max(1, int(jobs))
-    if worker_count == 1 or len(cases) <= 1:
-        for name, case in cases:
-            _, status, detail, extra = _execute_case(name, case, resolved_cli, output_dir)
-            if status == "PENDING":
-                pending += 1
-            elif status == "FAIL":
-                failures += 1
-            _report_outcome(name, status, detail, extra)
+
+    def record(outcome):
+        nonlocal failures, pending
+        name, status, detail, extra = outcome
+        if status == "PENDING":
+            pending += 1
+        elif status == "FAIL":
+            failures += 1
+        _report_outcome(name, status, detail, extra)
+
+    if worker_count == 1 or len(parallel_cases) <= 1:
+        for name, case in parallel_cases:
+            record(_execute_case(name, case, resolved_cli, output_dir, keep_temp=keep_temp))
     else:
         pool = ThreadPoolExecutor(max_workers=worker_count)
         try:
             futures = [
-                pool.submit(_execute_case, name, case, resolved_cli, output_dir)
-                for name, case in cases
+                pool.submit(_execute_case, name, case, resolved_cli, output_dir, keep_temp)
+                for name, case in parallel_cases
             ]
             for future in futures:
-                name, status, detail, extra = future.result()
-                if status == "PENDING":
-                    pending += 1
-                elif status == "FAIL":
-                    failures += 1
-                _report_outcome(name, status, detail, extra)
+                record(future.result())
         except BaseException:
             pool.shutdown(wait=False, cancel_futures=True)
             raise
         else:
             pool.shutdown(wait=True)
-    passed = len(cases) - pending - failures
+
+    # Always run serial scenarios with concurrency 1.
+    for name, case in serial_cases:
+        record(_execute_case(name, case, resolved_cli, output_dir, keep_temp=keep_temp))
+
+    passed = len(normalized) - pending - failures
     print(f"{passed} passed, {pending} pending, {failures} failed")
     return passed, pending, failures

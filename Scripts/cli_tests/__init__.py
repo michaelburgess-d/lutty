@@ -1,12 +1,23 @@
-"""Modular CLI black-box test suite for Lutty."""
+"""Modular CLI black-box test suite for Lutty with declarative @scenario metadata."""
+
+from __future__ import annotations
 
 from .fixtures import (
+    cached_apple_log_clips,
+    cached_depth_aux_jpeg,
+    cached_fault_library,
+    cached_unify_media,
+    copy_unify_media,
     decode_rgba_pixels,
     dms_rationals,
     encode_png_bytes,
+    image_size,
+    inspect_still_metadata,
+    make_noisy_jpeg,
     make_video,
     tiny_png,
     write_alpha_cutout_ring_png,
+    write_click_track_wav,
     write_jpeg_with_camera,
     write_jpeg_with_exif,
     write_jpeg_with_gps,
@@ -26,16 +37,28 @@ from .harness import (
     PHOTO,
     ROOT,
     SAMPLES,
+    SCENARIO_REGISTRY,
+    VALID_TIERS,
     WARM,
     Pending,
+    ScenarioSpec,
     build_cli,
     digest,
     ffprobe_movie,
+    get_scenarios,
     probe,
+    refresh_dependency_sets,
+    register_scenario,
     run_scenarios,
+    scenario,
     setup,
     visual,
 )
+# Import all scenario modules so their @scenario decorators populate SCENARIO_REGISTRY.
+from . import test_acceptance  # noqa: F401
+from . import test_recipe_fidelity  # noqa: F401
+from . import test_storage  # noqa: F401
+from . import test_unify  # noqa: F401
 from .test_automation_gen import (
     automation_enhance,
     automation_moments,
@@ -109,25 +132,30 @@ from .test_timeline_audio import (
     transport,
 )
 
-NO_SAMPLES_SCENARIOS.add("project_lifecycle")
-NO_FFMPEG_TOOLS_SCENARIOS.add("project_lifecycle")
+refresh_dependency_sets()
 
 PROTOTYPE = [
     contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
-    generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
-    hardening,
-    command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,
-    personal_auto_camera_tags, automation_enhance, automation_workflow_graph, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets, photo_export_presets,
-    cull, record_cli, record_tray_integration, composite_cli, composite_regions_cli, record_layout_studio_cli, stream_cli, models_store, text_tokens, smart_masks, depth_effects, settings, instagram_workflow,
-    instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli, media_missing, stabilization, retouch_brushes, nle_timeline, project_lifecycle,
+    generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout,
+    custom_layout, cleanup_quotes, hardening, command_palette, analyse_on_open, manual_moments,
+    automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,
+    personal_auto_camera_tags, automation_enhance, automation_workflow_graph, crop_geometry_history,
+    history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
+    photo_export_presets, cull, record_cli, record_tray_integration, composite_cli, composite_regions_cli,
+    record_layout_studio_cli, stream_cli, models_store, text_tokens, smart_masks, depth_effects, settings,
+    instagram_workflow, instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli,
+    media_missing, stabilization, retouch_brushes, nle_timeline, project_lifecycle,
 ]
 
 __all__ = [
     "CHART", "CLI", "COOL", "NEEDS_FFMPEG_SCENARIOS", "NO_FFMPEG_TOOLS_SCENARIOS",
-    "NO_SAMPLES_SCENARIOS", "PHOTO", "PROTOTYPE", "ROOT", "SAMPLES", "WARM",
-    "Pending", "build_cli", "decode_rgba_pixels", "digest", "dms_rationals",
-    "encode_png_bytes", "ffprobe_movie", "make_video", "probe", "run_scenarios",
-    "setup", "tiny_png", "visual", "write_alpha_cutout_ring_png",
+    "NO_SAMPLES_SCENARIOS", "PHOTO", "PROTOTYPE", "ROOT", "SAMPLES", "SCENARIO_REGISTRY",
+    "VALID_TIERS", "WARM", "Pending", "ScenarioSpec", "build_cli", "cached_apple_log_clips",
+    "cached_depth_aux_jpeg", "cached_fault_library", "cached_unify_media", "copy_unify_media",
+    "decode_rgba_pixels", "digest", "dms_rationals", "encode_png_bytes", "ffprobe_movie",
+    "get_scenarios", "image_size", "inspect_still_metadata", "make_noisy_jpeg", "make_video",
+    "probe", "refresh_dependency_sets", "register_scenario", "run_scenarios", "scenario",
+    "setup", "tiny_png", "visual", "write_alpha_cutout_ring_png", "write_click_track_wav",
     "write_jpeg_with_camera", "write_jpeg_with_exif", "write_jpeg_with_gps",
     "write_png", "write_solid_gray_png", "write_solid_png",
     "write_solid_rgba_png", "write_tone_wav",

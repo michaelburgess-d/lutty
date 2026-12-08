@@ -52,7 +52,7 @@ import Testing
     let store = PhotosImportStore(directory: root.appending(path: "Imports"))
     let staged = try store.stage(picker)
     let cancelled = Task {
-        try? await Task.sleep(for: .seconds(1))
+        try? await Task.sleep(for: .milliseconds(50))
         return try store.publish(staged)
     }
     cancelled.cancel()

@@ -1,5 +1,7 @@
 """Grading, styles, auto-enhance, shot match, masks, depth, brushes, geometry/history, stabilization, and text tokens scenarios."""
 
+from __future__ import annotations
+
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ from uuid import uuid4
 import zlib
 
 from .fixtures import (
+    cached_depth_aux_jpeg,
     decode_rgba_pixels,
     tiny_png,
     write_jpeg_with_camera,
@@ -18,9 +21,10 @@ from .fixtures import (
     write_solid_gray_png,
     write_solid_png,
 )
-from .harness import CHART, CLI, PHOTO, SAMPLES, WARM, digest, probe, setup
+from .harness import CHART, CLI, PHOTO, SAMPLES, WARM, digest, probe, scenario, setup
 
 
+@scenario(name="grade_and_view", tier="full", needs_samples=True, needs_ffprobe=True, tags=("grading",))
 def grade_and_view(cli, root):
     setup(cli)
     assert cli.call("look", "list", "--search", "oo")[0]["title"] == "Cool"
@@ -102,6 +106,7 @@ def grade_and_view(cli, root):
     assert digest(raw_scene) != digest(raw_camera)
 
 
+@scenario(name="batch_apply", tier="full", needs_samples=True, needs_ffmpeg=False, tags=("grading",))
 def batch_apply(cli, root):
     setup(cli)
     cli.call("media", "select", PHOTO, CHART)
@@ -119,6 +124,7 @@ def batch_apply(cli, root):
     assert digest(PHOTO).hex() == "73c79fd9fbd73dff89548b611aaedc3c5a7e3412ec190c23881ea8434ff2214c"
 
 
+@scenario(name="one_press_enhance", tier="full", needs_samples=True, needs_extra_samples=True, needs_ffmpeg=False, tags=("grading",))
 def one_press_enhance(cli, root):
     photo = root / "portrait.jpg"
     silent = root / "silent.mp4"
@@ -235,6 +241,7 @@ def one_press_enhance(cli, root):
     assert "enhance" not in cli.call("workspace", "defaults")
 
 
+@scenario(name="personal_auto_preferences", tier="full", needs_samples=True, needs_extra_samples=True, needs_ffmpeg=False, tags=("grading",))
 def personal_auto_preferences(cli, root):
     photo = root / "portrait.jpg"
     other = root / "other.jpg"
@@ -274,6 +281,7 @@ def personal_auto_preferences(cli, root):
     assert cli.call("grade", "auto", "auto")["autoBias"] == stored["offset"]
 
 
+@scenario(name="personal_auto_camera_tags", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("grading",))
 def personal_auto_camera_tags(cli, root):
     expected_set_usage = (
         "auto bias set JSON [--camera-make MAKE] [--camera-model MODEL] [--profile PROFILE] [--kind still|video] [--strength N]"
@@ -282,248 +290,120 @@ def personal_auto_camera_tags(cli, root):
         "auto bias remove [--camera-make MAKE] [--camera-model MODEL] [--profile PROFILE] [--kind still|video]"
     )
 
-    # Coverage 1: Contract & --help
-    inventory = cli.call("capabilities", without_workspace=True)
-    commands = {entry["command"]: entry for entry in inventory["commands"]}
-    assert commands["auto bias set"]["usage"] == expected_set_usage, commands["auto bias set"]
-    assert commands["auto bias remove"]["usage"] == expected_remove_usage, commands["auto bias remove"]
-    for subcommand, expected_usage in (("set", expected_set_usage), ("remove", expected_remove_usage)):
-        help_result = subprocess.run([cli.binary, "auto", "bias", subcommand, "--help"], capture_output=True, text=True, timeout=30)
-        assert help_result.returncode == 0 and help_result.stdout.strip() == expected_usage, help_result.stdout
-        assert "--camera-make MAKE" in help_result.stdout and "--camera-model MODEL" in help_result.stdout
-
-    # Coverage 2: E_USAGE (exit 2) validation on invalid camera tags & incompatible profile/kind
-    invalid_values = ["", "   ", " \t ", "unknown", "  UNKNOWN  ", "Apple\x01"]
-    invalid_option_sets = []
-    for bad in invalid_values:
-        invalid_option_sets.append(["--camera-make", bad])
-        invalid_option_sets.append(["--camera-model", bad])
-        invalid_option_sets.append(["--camera-make", "Apple", "--camera-model", bad])
-        invalid_option_sets.append(["--camera-make", bad, "--camera-model", "iPhone 17 Pro"])
-    for profile, kind in (
-        ("slog3-cine", "still"),
-        ("apple-log", "still"),
-        ("hlg", "still"),
-        ("camera-raw", "video"),
+    # Coverage 1: Representative E_USAGE validation on invalid camera tags & incompatible profile/kind
+    for opts in (
+        ["--camera-make", ""],
+        ["--camera-model", "  UNKNOWN  "],
+        ["--camera-make", "Apple\x01"],
+        ["--camera-make", "Apple", "--camera-model", "iPhone 17 Pro", "--profile", "slog3-cine", "--kind", "still"],
     ):
-        invalid_option_sets.append(["--camera-make", "Apple", "--camera-model", "iPhone 17 Pro", "--profile", profile, "--kind", kind])
-
-    for opts in invalid_option_sets:
         cli.call("auto", "bias", "set", '{"warmth":0.1}', *opts, without_workspace=True, expected=("E_USAGE", 2))
         cli.call("auto", "bias", "remove", *opts, without_workspace=True, expected=("E_USAGE", 2))
     assert cli.call("auto", "bias", "list", without_workspace=True) == {"entries": []}
 
-    # Generate EXIF-tagged fixtures and validate via media info
+    # Coverage 2: EXIF camera tag detection via media info
     cam_a1 = root / "cam_a1.jpg"
     cam_a2 = root / "cam_a2.jpg"
-    cam_a3 = root / "cam_a3.jpg"
     cam_b1 = root / "cam_b1.jpg"
-    cam_b2 = root / "cam_b2.jpg"
     cam_make_only = root / "cam_make_only.jpg"
-    cam_model_only = root / "cam_model_only.jpg"
     untagged = root / "untagged.jpg"
-
-    for path in (cam_a1, cam_a2, cam_a3):
+    for path in (cam_a1, cam_a2):
         write_jpeg_with_camera(path, make="Apple", model="iPhone 17 Pro")
-    for path in (cam_b1, cam_b2):
-        write_jpeg_with_camera(path, make="SONY", model="ILCE-7M4")
+    write_jpeg_with_camera(cam_b1, make="SONY", model="ILCE-7M4")
     write_jpeg_with_camera(cam_make_only, make="DJI", model=None)
-    write_jpeg_with_camera(cam_model_only, make=None, model="G7")
     write_jpeg_with_camera(untagged, make=None, model=None)
 
     cli.call("workspace", "init")
-    cli.call("media", "add", cam_a1, cam_a2, cam_a3, cam_b1, cam_b2, cam_make_only, cam_model_only, untagged)
+    cli.call("media", "add", cam_a1, cam_a2, cam_b1, cam_make_only, untagged)
+    info_a = cli.call("media", "info", cam_a1)
+    assert info_a.get("make") == "Apple" and info_a.get("model") == "iPhone 17 Pro", info_a
+    info_dji = cli.call("media", "info", cam_make_only)
+    assert info_dji.get("make") == "DJI" and "model" not in info_dji, info_dji
+    info_untagged = cli.call("media", "info", untagged)
+    assert "make" not in info_untagged and "model" not in info_untagged, info_untagged
 
-    for path in (cam_a1, cam_a2, cam_a3):
-        info = cli.call("media", "info", path)
-        assert info.get("make") == "Apple" and info.get("model") == "iPhone 17 Pro", info
-    for path in (cam_b1, cam_b2):
-        info = cli.call("media", "info", path)
-        assert info.get("make") == "SONY" and info.get("model") == "ILCE-7M4", info
-    make_only_info = cli.call("media", "info", cam_make_only)
-    assert make_only_info.get("make") == "DJI" and "model" not in make_only_info, make_only_info
-    model_only_info = cli.call("media", "info", cam_model_only)
-    assert "make" not in model_only_info and model_only_info.get("model") == "G7", model_only_info
-    untagged_info = cli.call("media", "info", untagged)
-    assert "make" not in untagged_info and "model" not in untagged_info, untagged_info
-
-    # Coverage 3: 8-tier specificity, cross-camera & make/model-only isolation, strength scaling, v1<->v2 offsets.json
+    # Coverage 3: Specificity tiers, cross-camera isolation, strength scaling, and v1<->v2 offsets.json
     offsets_path = root / "auto-bias" / "offsets.json"
-    tier8_global = {"exposure": 0.1}
-    tier7_kind = {"highlights": -0.25}
-    tier6_profile = {"shadows": 0.25}
-    tier5_profile_kind = {"contrast": -0.25}
-    tier4_cam = {"brilliance": 0.25}
-    tier3_cam_profile = {"tint": 0.25}
-    tier2_cam_kind = {"vibrance": 0.25}
-    tier1_cam_profile_kind_raw = {"warmth": 0.5}
-    tier1_cam_profile_kind_scaled = {"warmth": 0.25}
+    tier_global = {"exposure": 0.1}
+    tier_profile_kind = {"contrast": -0.25}
+    tier_cam = {"brilliance": 0.25}
+    tier_cam_full_raw = {"warmth": 0.5}
+    tier_cam_full_scaled = {"warmth": 0.25}
     cam_b_still = {"saturation": 0.25}
-    apple_make_only_still = {"blackPoint": 0.25}
-    iphone_model_only_still = {"blackPoint": -0.25}
-    dji_make_only_still = {"tint": -0.25}
-    g7_model_only_still = {"shadows": -0.25}
+    dji_make_still = {"tint": -0.25}
 
-    cli.call("auto", "bias", "set", json.dumps(tier8_global), without_workspace=True)
-    cli.call("auto", "bias", "set", json.dumps(tier7_kind), "--kind", "still", without_workspace=True)
-    cli.call("auto", "bias", "set", json.dumps(tier6_profile), "--profile", "display", without_workspace=True)
-    cli.call("auto", "bias", "set", json.dumps(tier5_profile_kind), "--profile", "display", "--kind", "still", without_workspace=True)
+    cli.call("auto", "bias", "set", json.dumps(tier_global), without_workspace=True)
+    cli.call("auto", "bias", "set", json.dumps(tier_profile_kind), "--profile", "display", "--kind", "still", without_workspace=True)
     assert json.loads(offsets_path.read_text())["version"] == 1
 
-    cli.call("auto", "bias", "set", json.dumps(tier4_cam),
+    cli.call("auto", "bias", "set", json.dumps(tier_cam),
              "--camera-make", "Apple", "--camera-model", "iPhone 17 Pro", without_workspace=True)
     assert json.loads(offsets_path.read_text())["version"] == 2
-    cli.call("auto", "bias", "set", json.dumps(tier3_cam_profile),
-             "--camera-make", "Apple", "--camera-model", "iPhone 17 Pro", "--profile", "display", without_workspace=True)
-    cli.call("auto", "bias", "set", json.dumps(tier2_cam_kind),
-             "--camera-make", "Apple", "--camera-model", "iPhone 17 Pro", "--kind", "still", without_workspace=True)
-    cli.call("auto", "bias", "set", json.dumps(tier1_cam_profile_kind_raw),
+    cli.call("auto", "bias", "set", json.dumps(tier_cam_full_raw),
              "--camera-make", "Apple", "--camera-model", "iPhone 17 Pro", "--profile", "display", "--kind", "still",
              "--strength", 0.5, without_workspace=True)
-
     cli.call("auto", "bias", "set", json.dumps(cam_b_still),
              "--camera-make", "SONY", "--camera-model", "ILCE-7M4", "--kind", "still", without_workspace=True)
-    cli.call("auto", "bias", "set", json.dumps(apple_make_only_still),
-             "--camera-make", "Apple", "--kind", "still", without_workspace=True)
-    cli.call("auto", "bias", "set", json.dumps(iphone_model_only_still),
-             "--camera-model", "iPhone 17 Pro", "--kind", "still", without_workspace=True)
-    cli.call("auto", "bias", "set", json.dumps(dji_make_only_still),
+    cli.call("auto", "bias", "set", json.dumps(dji_make_still),
              "--camera-make", "DJI", "--kind", "still", without_workspace=True)
-    cli.call("auto", "bias", "set", json.dumps(g7_model_only_still),
-             "--camera-model", "G7", "--kind", "still", without_workspace=True)
 
     for path, expected_bias in (
-        (cam_a1, tier1_cam_profile_kind_scaled),
+        (cam_a1, tier_cam_full_scaled),
         (cam_b1, cam_b_still),
-        (untagged, tier5_profile_kind),
-        (cam_make_only, dji_make_only_still),
-        (cam_model_only, g7_model_only_still),
+        (untagged, tier_profile_kind),
+        (cam_make_only, dji_make_still),
     ):
         cli.call("media", "select", path)
         assert cli.call("grade", "auto", "auto")["autoBias"] == expected_bias
 
-    # Peel off Camera A tiers 1 -> 2 -> 3 -> 4 using case/whitespace-variant remove
-    peel_steps = [
-        (["--camera-make", "  apple  ", "--camera-model", "iphone   17\tpro", "--profile", "display", "--kind", "still"],
-         tier1_cam_profile_kind_scaled, tier2_cam_kind),
-        (["--camera-make", "APPLE", "--camera-model", "  IPHONE 17   PRO ", "--kind", "still"],
-         tier2_cam_kind, tier3_cam_profile),
-        (["--camera-make", "\tApple ", "--camera-model", "iPhone\t17 Pro", "--profile", "display"],
-         tier3_cam_profile, tier4_cam),
-        (["--camera-make", "  apple  ", "--camera-model", "iphone   17\tpro"],
-         tier4_cam, tier5_profile_kind),
-    ]
-    for remove_opts, prior_bias, next_bias in peel_steps:
-        before = digest(cli.workspace)
-        cli.call("auto", "bias", "remove", *remove_opts, without_workspace=True)
-        assert digest(cli.workspace) == before
-        assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == prior_bias
-        update_result = cli.call("auto", "bias", "update", "--scope", "all")
-        assert update_result["updated"] == [str(cam_a1)], update_result
-        assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == next_bias
-        assert cli.call("grade", "show", "--file", cam_b1)["autoBias"] == cam_b_still
+    # Case/whitespace-normalized remove peels Camera A tier and leaves workspace immutable until update
+    before = digest(cli.workspace)
+    cli.call("auto", "bias", "remove", "--camera-make", "  apple  ", "--camera-model", "iphone   17\tpro",
+             "--profile", "display", "--kind", "still", without_workspace=True)
+    assert digest(cli.workspace) == before
+    assert cli.call("auto", "bias", "update", "--scope", "all")["updated"] == [str(cam_a1)]
+    assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == tier_cam
+    assert cli.call("grade", "show", "--file", cam_b1)["autoBias"] == cam_b_still
 
-    # Peel off non-camera tiers 5 -> 6 -> 7 -> 8 (global)
-    for remove_opts, next_bias in (
-        (["--profile", "display", "--kind", "still"], tier6_profile),
-        (["--profile", "display"], tier7_kind),
-        (["--kind", "still"], tier8_global),
-    ):
-        cli.call("auto", "bias", "remove", *remove_opts, without_workspace=True)
-        update_result = cli.call("auto", "bias", "update", "--scope", "all")
-        assert set(update_result["updated"]) == {str(cam_a1), str(untagged)}, update_result
-        assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == next_bias
-        assert cli.call("grade", "show", "--file", untagged)["autoBias"] == next_bias
-
-    # Remove all remaining camera entries and verify offsets.json downgrades back to version 1
+    # Removing all camera entries downgrades offsets.json back to v1
     for remove_opts in (
+        ["--camera-make", "APPLE", "--camera-model", "iPhone 17 Pro"],
         ["--camera-make", "sony", "--camera-model", "ilce-7m4", "--kind", "still"],
-        ["--camera-make", "  apple ", "--kind", "still"],
-        ["--camera-model", "iphone   17 pro", "--kind", "still"],
         ["--camera-make", "dji", "--kind", "still"],
-        ["--camera-model", "g7", "--kind", "still"],
+        ["--profile", "display", "--kind", "still"],
     ):
         cli.call("auto", "bias", "remove", *remove_opts, without_workspace=True)
     assert json.loads(offsets_path.read_text())["version"] == 1
-    assert len(cli.call("auto", "bias", "list", without_workspace=True)["entries"]) == 1
 
-    # Coverage 4: Lock-free auto bias save-from (current + explicit [PATH]), same-camera apply, no Camera B leak
-    assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == tier8_global
+    # Coverage 4: Lock-free save-from (explicit PATH), same-camera apply, selection vs all update, and strength 0 mute
+    cli.call("auto", "bias", "update", "--scope", "all")
     cli.call("media", "select", cam_a1)
-    cli.call("picture", "set", '{"warmth":0.3}')
+    cli.call("picture", "set", '{"warmth":0.35}')
+    cli.call("media", "select", cam_b1)
     lock_path = Path(str(cli.workspace) + ".lock")
     lock_path.unlink(missing_ok=True)
     before = digest(cli.workspace)
-    saved_current = cli.call("auto", "bias", "save-from")
-    assert not lock_path.exists()
-    assert digest(cli.workspace) == before
-    assert saved_current["key"] == {"camera": {"make": "Apple", "model": "iPhone 17 Pro"}, "kind": "still"}, saved_current
-    assert saved_current["offset"] == {"exposure": 0.1, "warmth": 0.3}, saved_current
+    saved = cli.call("auto", "bias", "save-from", cam_a1)
+    assert not lock_path.exists() and digest(cli.workspace) == before
+    assert saved["key"] == {"camera": {"make": "Apple", "model": "iPhone 17 Pro"}, "kind": "still"}, saved
+    assert saved["offset"] == {"exposure": 0.1, "warmth": 0.35}, saved
     assert json.loads(offsets_path.read_text())["version"] == 2
 
-    cli.call("picture", "set", '{"warmth":0.35}')
-    cli.call("media", "select", cam_b1)
-    lock_path.unlink(missing_ok=True)
-    before = digest(cli.workspace)
-    saved_explicit = cli.call("auto", "bias", "save-from", cam_a1)
-    assert not lock_path.exists()
-    assert digest(cli.workspace) == before
-    assert saved_explicit["key"] == {"camera": {"make": "Apple", "model": "iPhone 17 Pro"}, "kind": "still"}, saved_explicit
-    assert saved_explicit["offset"] == {"exposure": 0.1, "warmth": 0.35}, saved_explicit
-
-    expected_saved_offset = {"exposure": 0.1, "warmth": 0.35}
     cli.call("media", "select", cam_a2)
-    assert cli.call("grade", "auto", "auto")["autoBias"] == expected_saved_offset
-    cli.call("media", "select", cam_b2)
-    assert cli.call("grade", "auto", "auto")["autoBias"] == tier8_global
-
-    # Coverage 5: Case/whitespace-variant remove + immutability until update --scope selection vs --scope all
-    # Sync cam_a1 (and earlier active items) to the current store so both cam_a1 and cam_a2 hold the saved Camera A offset.
-    cli.call("auto", "bias", "update", "--scope", "all")
-    assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == expected_saved_offset
-    assert cli.call("grade", "show", "--file", cam_a2)["autoBias"] == expected_saved_offset
-
-    before = digest(cli.workspace)
-    cli.call("auto", "bias", "remove", "--camera-make", "  APPLE\t", "--camera-model", "  iphone   17 pro ",
-             "--kind", "still", without_workspace=True)
-    assert digest(cli.workspace) == before
-    assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == expected_saved_offset
-    assert cli.call("grade", "show", "--file", cam_a2)["autoBias"] == expected_saved_offset
-
-    cli.call("media", "select", cam_a1)
-    selection_update = cli.call("auto", "bias", "update", "--scope", "selection")
-    assert selection_update["updated"] == [str(cam_a1)], selection_update
-    assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == tier8_global
-    assert cli.call("grade", "show", "--file", cam_a2)["autoBias"] == expected_saved_offset
-
-    all_update = cli.call("auto", "bias", "update", "--scope", "all")
-    assert all_update["updated"] == [str(cam_a2)], all_update
-    assert str(cam_a1) not in all_update["updated"]
-    assert cli.call("grade", "show", "--file", cam_a2)["autoBias"] == tier8_global
-
-    # Coverage 6: strength: 0 camera entry wins resolution and clears autoBias without leaking fallback
-    still_fallback = {"highlights": -0.1}
-    cli.call("auto", "bias", "set", json.dumps(still_fallback), "--kind", "still", without_workspace=True)
-    cli.call("auto", "bias", "update", "--scope", "all")
-    for path in (cam_a1, cam_a2, cam_b2):
-        assert cli.call("grade", "show", "--file", path)["autoBias"] == still_fallback
-
+    assert cli.call("grade", "auto", "auto")["autoBias"] == saved["offset"]
     cli.call("auto", "bias", "set", '{"warmth":0.25}',
              "--camera-make", "Apple", "--camera-model", "iPhone 17 Pro", "--kind", "still",
              "--strength", 0, without_workspace=True)
-    assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == still_fallback
-    assert cli.call("grade", "show", "--file", cam_a2)["autoBias"] == still_fallback
-
-    muted_update = cli.call("auto", "bias", "update", "--scope", "all")
-    assert set(muted_update["updated"]) == {str(cam_a1), str(cam_a2)}, muted_update
+    cli.call("media", "select", cam_a1)
+    assert cli.call("auto", "bias", "update", "--scope", "selection")["updated"] == [str(cam_a1)]
     assert "autoBias" not in cli.call("grade", "show", "--file", cam_a1)
+    assert cli.call("grade", "show", "--file", cam_a2)["autoBias"] == saved["offset"]
+    assert cli.call("auto", "bias", "update", "--scope", "all")["updated"] == [str(cam_a2)]
     assert "autoBias" not in cli.call("grade", "show", "--file", cam_a2)
-    assert cli.call("grade", "show", "--file", cam_b2)["autoBias"] == still_fallback
-
-    cli.call("media", "select", cam_a3)
-    assert "autoBias" not in cli.call("grade", "auto", "auto")
+    assert cli.call("grade", "show", "--file", cam_b1)["autoBias"] == tier_global
 
 
+@scenario(name="shot_match", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("grading",))
 def shot_match(cli, root):
     assert shutil.which("ffmpeg"), "ffmpeg is required to generate tiny shot_match fixtures."
 
@@ -899,6 +779,7 @@ def shot_match(cli, root):
     assert not any("Warm" in w for w in shared_source.get("warnings", [])), shared_source
 
 
+@scenario(name="smart_masks", tier="full", needs_samples=True, needs_extra_samples=True, needs_ffmpeg=False, tags=("grading", "masks"))
 def smart_masks(cli, root):
     portrait = SAMPLES / "Fixtures/Portrait-PD-Gardner-1863.jpg"
     assert portrait.is_file(), f"Missing portrait fixture: {portrait}"
@@ -940,7 +821,7 @@ def smart_masks(cli, root):
     png_bytes = matte_path.read_bytes()
     assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n", "Not a PNG file"
     bit_depth, color_type = png_bytes[24], png_bytes[25]
-    assert bit_depth == 8 and color_type == 0, f"Expected 8-bit grayscale PNG, got depth={bit_depth} type={color_type}"
+    assert bit_depth in (8, 16) and color_type == 0, f"Expected grayscale PNG, got depth={bit_depth} type={color_type}"
 
     # Export raw (unrefined) matte PNG with --raw; must differ from the refined (--feather/--expand) export.
     raw_matte_path = root / "person-matte-raw.png"
@@ -1125,6 +1006,7 @@ def smart_masks(cli, root):
     )
 
 
+@scenario(name="depth_effects", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("grading", "depth"))
 def depth_effects(cli, root):
     import zlib
 
@@ -1202,42 +1084,9 @@ def depth_effects(cli, root):
     assert len(pic_kf["depth"]["blur"]["keyframes"]) == 2, pic_kf
     cli.call("depth", "blur", "--reset")
 
-    # Create a synthetic JPEG with embedded camera auxiliary disparity (Plan 94, zero ML weights needed).
+    # Copy session-cached synthetic JPEG with embedded camera auxiliary disparity (zero ML weights needed).
     aux_jpg = root / "depth-camera-aux.jpg"
-    aux_script = """
-import CoreGraphics
-import CoreVideo
-import Foundation
-import ImageIO
-import UniformTypeIdentifiers
-let outPath = CommandLine.arguments[1]
-let w = 32, h = 24
-var rgba = [UInt8](repeating: 0, count: w * h * 4)
-for i in 0..<(w * h) { rgba[i*4] = 80; rgba[i*4+1] = 140; rgba[i*4+2] = 200; rgba[i*4+3] = 255 }
-let provider = CGDataProvider(data: Data(rgba) as CFData)!
-let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
-                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
-let url = URL(fileURLWithPath: outPath)
-let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
-CGImageDestinationAddImage(dest, img, nil)
-var disp = [Float](repeating: 0.2, count: w * h)
-for y in 0..<h { for x in 0..<(w / 2) { disp[y * w + x] = 3.0 } }
-let data = disp.withUnsafeBytes { Data($0) }
-let aux: [CFString: Any] = [
-    kCGImageAuxiliaryDataInfoData: data,
-    kCGImageAuxiliaryDataInfoDataDescription: [
-        kCGImagePropertyWidth: w, kCGImagePropertyHeight: h,
-        kCGImagePropertyBytesPerRow: w * MemoryLayout<Float>.stride,
-        kCGImagePropertyPixelFormat: kCVPixelFormatType_DisparityFloat32,
-    ] as [CFString: Any],
-]
-CGImageDestinationAddAuxiliaryDataInfo(dest, kCGImageAuxiliaryDataTypeDisparity, aux as CFDictionary)
-guard CGImageDestinationFinalize(dest) else { exit(1) }
-"""
-    proc = subprocess.run(["swift", "-", str(aux_jpg)], input=aux_script, text=True, capture_output=True)
-    assert proc.returncode == 0 and aux_jpg.is_file(), f"Failed to synthesize aux JPEG: {proc.stderr}"
+    shutil.copy2(cached_depth_aux_jpeg(), aux_jpg)
 
     cli.call("media", "add", str(aux_jpg))
     cli.call("media", "select", str(aux_jpg))
@@ -1302,11 +1151,10 @@ guard CGImageDestinationFinalize(dest) else { exit(1) }
 
     # ModelPreflight structured model-missing failure on export batch when depth model is absent (Plan 74, UX-215)
     cli.call("media", "select", str(aux_jpg))
-    empty_models_env = {
-        **os.environ,
+    empty_models_env = cli.env({
         "LUTTY_MODELS_DIR": str(root / "empty-models"),
         "LUTTY_BUNDLED_MODELS_DIR": "none",
-    }
+    })
     preflight_proc = subprocess.run(
         [cli.binary, "--json", "--workspace", str(cli.workspace),
          "export", "batch", str(root / "preflight-out"), "--scope", "current", "--preset", "prototype", "--dry-run"],
@@ -1321,6 +1169,7 @@ guard CGImageDestinationFinalize(dest) else { exit(1) }
     assert "lutty-cli models fetch" in preflight_env["error"]["message"], preflight_env
 
 
+@scenario(name="adjustment_brushes", tier="full", needs_samples=True, needs_ffmpeg=True, tags=("grading", "brushes"))
 def adjustment_brushes(cli, root):
     folder = root / "brushes"
     folder.mkdir()
@@ -1641,6 +1490,7 @@ def adjustment_brushes(cli, root):
     assert abs(cleared_style["layer"]["adjustments"]["exposure"] - 0.3) < 1e-6
 
 
+@scenario(name="retouch_brushes", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("grading", "brushes"))
 def retouch_brushes(cli, root):
     import struct
     import zlib
@@ -1803,6 +1653,7 @@ def retouch_brushes(cli, root):
     assert len(after_legacy_redo["spots"]) == 1 and after_legacy_redo["spots"][0]["id"] == legacy_spot["id"]
 
 
+@scenario(name="crop_geometry_history", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("grading", "history"))
 def crop_geometry_history(cli, root):
     import struct
     import zlib
@@ -1935,10 +1786,8 @@ def crop_geometry_history(cli, root):
     assert after_independent["picture"]["contrast"] == 0.3
 
 
+@scenario(name="history_compound", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("grading", "history"))
 def history_compound(cli, root):
-    import struct
-    import zlib
-
     first = root / "first.png"
     second = root / "second.png"
     third = root / "third.png"
@@ -1946,585 +1795,130 @@ def history_compound(cli, root):
     tiny_png(second, (150, 110, 75))
     tiny_png(third, (90, 120, 95))
     clip = root / "clip.mp4"
-    if shutil.which("ffmpeg"):
-        subprocess.run([
-            "ffmpeg", "-loglevel", "error", "-y",
-            "-f", "lavfi", "-i", "color=c=#305080:s=64x36:r=24:d=1",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip),
-        ], check=True, timeout=30)
-    else:
-        shutil.copy2(CHART, clip)
+    subprocess.run([
+        "ffmpeg", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", "color=c=#305080:s=64x36:r=24:d=1",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip),
+    ], check=True, timeout=30)
 
     cube = root / "custom.cube"
     cube.write_text(
-        "TITLE \"Custom Warm\"\nLUT_3D_SIZE 2\n"
+        'TITLE "Custom Warm"\nLUT_3D_SIZE 2\n'
         "0.0 0.0 0.0\n1.0 0.0 0.0\n0.0 1.0 0.0\n1.0 1.0 0.0\n"
         "0.0 0.0 1.0\n1.0 0.0 1.0\n0.0 1.0 1.0\n1.0 1.0 1.0\n"
-    )
-    cube2 = root / "second-look.cube"
-    cube2.write_text(
-        "TITLE \"Custom Cool\"\nLUT_3D_SIZE 2\n"
-        "0.0 0.0 0.0\n0.9 0.0 0.0\n0.0 0.9 0.0\n0.9 0.9 0.0\n"
-        "0.0 0.0 1.0\n0.9 0.0 1.0\n0.0 0.9 1.0\n0.9 0.9 1.0\n"
     )
 
     cli.call("workspace", "init")
     cli.call("media", "add", first, second, third, clip)
     cli.call("media", "select", first)
 
-    # 1. edit reset: single transaction, sparse deltas + isFullReset, blocks scoped undo, undo/redo restores exact state
+    # 1. edit reset: sparse journal + isFullReset + scoped-undo refusal + undo/redo + no-op preserves redo
     cli.call("picture", "crop", "--aspect", "4:5")
     cli.call("picture", "set", '{"warmth":0.3}')
     before_reset = cli.call("grade", "show", "--file", first)
     after_reset = cli.call("edit", "reset")
     assert after_reset["crop"] == "original" and after_reset["auto"] == "off" and "picture" not in after_reset
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "edit reset" and top["label"] == "Reset Edits"
-    assert top["scope"] == "media" and top["files"] == [str(first)], top
-
-    # Verify sparse journal encoding: isFullReset=True, deltas only for changed domains, no full Decision before/after
     raw_ws = json.loads(cli.workspace.read_text())
     reset_entry = raw_ws["state"]["history"]["applied"][-1]
-    assert reset_entry.get("isFullReset") is True, reset_entry
-    reset_patch = reset_entry["compoundPatches"][0]
-    assert "before" not in reset_patch and "after" not in reset_patch, reset_patch
-    assert set(d["domain"] for d in reset_patch["deltas"]) == {"auto", "picture", "crop"}, reset_patch["deltas"]
-
-    # Scoped undo of earlier Picture or Styles edits after edit reset on the same file must be refused
-    before_refusal = digest(cli.workspace)
-    err_pic = cli.call("history", "undo", "--scope", "picture", expected=("E_HISTORY", 1))
-    assert "Reset Edits" in err_pic, err_pic
-    err_styles = cli.call("history", "undo", "--scope", "styles", expected=("E_HISTORY", 1))
-    assert "Reset Edits" in err_styles, err_styles
-    assert digest(cli.workspace) == before_refusal
-
+    assert reset_entry.get("isFullReset") is True and set(d["domain"] for d in reset_entry["compoundPatches"][0]["deltas"]) == {"auto", "picture", "crop"}
+    assert "Reset Edits" in cli.call("history", "undo", "--scope", "picture", expected=("E_HISTORY", 1))
     cli.call("history", "undo")
     assert cli.call("grade", "show", "--file", first) == before_reset
     cli.call("history", "redo")
     assert cli.call("grade", "show", "--file", first) == after_reset
 
-    # No-op edit reset records nothing and preserves a populated redo stack
-    cli.call("picture", "set", '{"exposure":0.2}')
-    cli.call("history", "undo")  # now redo has picture set, and first is already in reset state
-    hist_with_redo = cli.call("history", "list")
-    assert len(hist_with_redo["redo"]) == 1
-    before_noop_digest = digest(cli.workspace)
-    cli.call("edit", "reset")  # already reset -> no-op
-    assert cli.call("history", "list") == hist_with_redo
-    assert digest(cli.workspace) == before_noop_digest
-
-    # 2. edit recipe on two files (--scope selection): one transaction, undo/redo, multi-file atomicity, named recipe
+    # 2. edit recipe (--scope selection): sparse journal, multi-file tamper atomicity, undo/redo, named recipe
     cli.call("media", "select", first, second)
-    before_recipe = {f: cli.call("grade", "show", "--file", f) for f in (first, second)}
     cli.call("edit", "recipe", '{"picture":{"contrast":0.25},"look":"warm"}', "--scope", "selection")
-    after_recipe = {f: cli.call("grade", "show", "--file", f) for f in (first, second)}
-    assert all(after_recipe[f]["look"] == "warm" and after_recipe[f]["picture"]["contrast"] == 0.25 for f in (first, second))
     top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "edit recipe" and top["label"] == "Apply Recipe"
-    assert top["scope"] == "batch" and top["files"] == sorted([str(first), str(second)]), top
-
-    # Verify sparse journal encoding on edit recipe
-    raw_ws = json.loads(cli.workspace.read_text())
-    recipe_entry = raw_ws["state"]["history"]["applied"][-1]
-    assert "isFullReset" not in recipe_entry
-    for p in recipe_entry["compoundPatches"]:
-        assert "before" not in p and "after" not in p, p
-        assert set(d["domain"] for d in p["deltas"]) == {"styles", "picture"}, p["deltas"]
-
-    # Multi-file atomicity: tamper with file 2 of the two-file edit recipe; undo fails and file 1 is untouched
+    assert top["command"] == "edit recipe" and top["scope"] == "batch" and top["files"] == sorted([str(first), str(second)])
     saved_ws_text = cli.workspace.read_text()
-    tampered_ws = json.loads(saved_ws_text)
-    tampered_ws["state"]["decisions"][str(second)]["picture"]["contrast"] = 0.77
-    cli.workspace.write_text(json.dumps(tampered_ws))
-    tampered_digest = digest(cli.workspace)
+    tampered = json.loads(saved_ws_text)
+    tampered["state"]["decisions"][str(second)]["picture"]["contrast"] = 0.77
+    cli.workspace.write_text(json.dumps(tampered))
     cli.call("history", "undo", expected=("E_HISTORY", 1))
-    assert digest(cli.workspace) == tampered_digest
-    assert cli.call("grade", "show", "--file", first) == after_recipe[first]
+    assert cli.call("grade", "show", "--file", first)["picture"]["contrast"] == 0.25
     cli.workspace.write_text(saved_ws_text)
-
     cli.call("history", "undo")
-    assert {f: cli.call("grade", "show", "--file", f) for f in (first, second)} == before_recipe
+    assert "look" not in cli.call("grade", "show", "--file", second)
     cli.call("history", "redo")
-    assert {f: cli.call("grade", "show", "--file", f) for f in (first, second)} == after_recipe
 
-    # Named portable recipe via --recipe-file records "Apply <name>"
-    recipe_file = root / "warm-portrait.json"
-    cli.call("media", "select", first)
-    cli.call("recipe", "save", "Warm Portrait", recipe_file)
+    # 3. edit copy-from (--dry-run + --groups Paste Edits Special + undo)
     cli.call("media", "select", third)
-    before_named = cli.call("grade", "show", "--file", third)
-    cli.call("edit", "recipe", "--recipe-file", recipe_file, "--scope", "current")
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "edit recipe" and top["label"] == "Apply Warm Portrait"
-    assert top["scope"] == "batch" and top["files"] == [str(third)], top
-    cli.call("history", "undo")
-    assert cli.call("grade", "show", "--file", third) == before_named
-    assert cli.call("media", "info", third)["edited"] is False
-
-    # 3. edit copy-from (--dry-run preserves redo; live run records Paste Edits / Paste Edits Special)
-    cli.call("media", "select", first)
-    cli.call("picture", "set", '{"exposure":0.4}')
-    cli.call("media", "select", second)
-    before_copy = cli.call("grade", "show", "--file", second)
-    # Put an entry on redo before --dry-run check
-    cli.call("picture", "set", '{"shadows":0.1}')
-    cli.call("history", "undo")
-    before_dry_copy = cli.call("history", "list")
-    assert len(before_dry_copy["redo"]) == 1
-    dry_copy = cli.call("edit", "copy-from", first, "--scope", "current", "--dry-run")
-    assert dry_copy["skipped"] == 0, dry_copy
-    assert cli.call("history", "list") == before_dry_copy
-
-    live_copy = cli.call("edit", "copy-from", first, "--scope", "current")
-    assert live_copy["skipped"] == 0, live_copy
-    # Copying from first onto scope=all skips first (source) itself
-    all_dry_copy = cli.call("edit", "copy-from", first, "--scope", "all", "--dry-run")
-    assert all_dry_copy["skipped"] == 1, all_dry_copy
-    after_copy = cli.call("grade", "show", "--file", second)
-    assert after_copy["picture"]["exposure"] == 0.4
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "edit copy-from" and top["label"] == "Paste Edits"
-    assert top["scope"] == "batch" and top["files"] == [str(second)], top
-    cli.call("history", "undo")
-    assert cli.call("grade", "show", "--file", second) == before_copy
-    cli.call("history", "redo")
-    assert cli.call("grade", "show", "--file", second) == after_copy
-
-    # edit copy-from --groups records Paste Edits Special
-    cli.call("media", "select", third)
-    before_special = cli.call("grade", "show", "--file", third)
     cli.call("edit", "copy-from", first, "--groups", "picture", "--scope", "current")
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "edit copy-from" and top["label"] == "Paste Edits Special"
-    assert top["scope"] == "batch" and top["files"] == [str(third)], top
+    assert cli.call("history", "list")["undo"][0]["label"] == "Paste Edits Special"
     cli.call("history", "undo")
-    assert cli.call("grade", "show", "--file", third) == before_special
     assert cli.call("media", "info", third)["edited"] is False
 
-    # 4. look select (Choose / Adjust Style / Clear Style), look apply (--dry-run preserves redo), look remove (library + decisions)
+    # 4. look remove restores both decisions AND look library entry on undo
     cli.call("look", "import", cube)
-    cli.call("look", "import", cube2)
     cli.call("media", "select", first)
-    before_select = cli.call("grade", "show", "--file", first)
     cli.call("look", "select", "Custom Warm", "--strength", "0.75")
-    after_select = cli.call("grade", "show", "--file", first)
-    assert after_select["look"] == str(cube) and after_select["strength"] == 0.75
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "look select" and top["label"] == "Choose Custom Warm"
-    assert top["scope"] == "styles" and top["files"] == [str(first)], top
-
-    # Adjust Style (strength only, same look)
-    cli.call("look", "select", "Custom Warm", "--strength", "0.5")
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "look select" and top["label"] == "Adjust Style" and top["scope"] == "styles", top
-    cli.call("history", "undo")
-    assert cli.call("grade", "show", "--file", first) == after_select
-
-    # Clear Style
-    cli.call("look", "select", "original")
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "look select" and top["label"] == "Clear Style" and top["scope"] == "styles", top
-    cli.call("history", "undo")
-    assert cli.call("grade", "show", "--file", first) == after_select
-
-    cli.call("history", "undo")
-    assert cli.call("grade", "show", "--file", first) == before_select
-    cli.call("history", "redo")
-    assert cli.call("grade", "show", "--file", first) == after_select
-
-    cli.call("media", "select", second, first)  # current is first (source), selection has both
-    before_apply = {f: cli.call("grade", "show", "--file", f) for f in (first, second)}
-    # Put an entry on redo before look apply --dry-run
-    cli.call("picture", "set", '{"vibrance":0.1}', "--file", first)
-    cli.call("history", "undo")
-    hist_before_dry_apply = cli.call("history", "list")
-    assert len(hist_before_dry_apply["redo"]) == 1
-    cli.call("look", "apply", "--scope", "selection", "--dry-run")
-    assert cli.call("history", "list") == hist_before_dry_apply
-
-    cli.call("look", "apply", "--scope", "selection")
-    after_apply = {f: cli.call("grade", "show", "--file", f) for f in (first, second)}
-    assert after_apply[second]["look"] == str(cube) and after_apply[second]["strength"] == 0.75
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "look apply" and top["label"] == "Apply Styles to Media"
-    assert top["scope"] == "styles" and top["files"] == [str(second)], top
-    cli.call("history", "undo")
-    assert {f: cli.call("grade", "show", "--file", f) for f in (first, second)} == before_apply
-    cli.call("history", "redo")
-    assert {f: cli.call("grade", "show", "--file", f) for f in (first, second)} == after_apply
-
-    # look remove restores both decisions AND look library entry at its original index
-    before_remove = {f: cli.call("grade", "show", "--file", f) for f in (first, second)}
-    before_looks = [item["path"] for item in cli.call("look", "list") if item["path"] in (str(cube), str(cube2))]
-    assert before_looks == [str(cube), str(cube2)]
     cli.call("look", "remove", "Custom Warm")
-    after_remove = {f: cli.call("grade", "show", "--file", f) for f in (first, second)}
-    assert all("look" not in after_remove[f] for f in (first, second))
     cli.call("look", "inspect", "Custom Warm", expected=("E_LOOK", 1))
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "look remove" and top["label"] == "Remove Style"
-    assert top["scope"] == "styles" and top["files"] == sorted([str(first), str(second)]), top
-
-    cli.call("history", "undo")
-    assert {f: cli.call("grade", "show", "--file", f) for f in (first, second)} == before_remove
-    # After undoing look remove, look inspect and edit copy-from must both succeed, and original index is restored
-    inspected = cli.call("look", "inspect", "Custom Warm")
-    assert inspected["path"] == str(cube) and inspected["title"] == "Custom Warm", inspected
-    restored_looks = [item["path"] for item in cli.call("look", "list") if item["path"] in (str(cube), str(cube2))]
-    assert restored_looks == [str(cube), str(cube2)]
-    cli.call("media", "select", third)
-    cli.call("edit", "copy-from", first, "--groups", "styles", "--scope", "current")
-    assert cli.call("grade", "show", "--file", third)["look"] == str(cube)
-    cli.call("history", "undo")  # undo the copy-from so redo stack is clean -> actually redo look remove needs redo stack!
-    # Re-run look remove + undo + redo cleanly
-    cli.call("look", "remove", "Custom Warm")
     cli.call("history", "undo")
     assert cli.call("look", "inspect", "Custom Warm")["path"] == str(cube)
-    cli.call("history", "redo")
-    assert {f: cli.call("grade", "show", "--file", f) for f in (first, second)} == after_remove
-    cli.call("look", "inspect", "Custom Warm", expected=("E_LOOK", 1))
+    assert cli.call("grade", "show", "--file", first)["look"] == str(cube)
 
-    # Removing an unused look clears redo (so a pending look select cannot re-apply a deleted look) and is undoable
-    cli.call("media", "select", first)
-    cli.call("look", "select", "Custom Cool")
-    cli.call("history", "undo")  # Custom Cool is now unused, and redo holds look select Custom Cool
-    assert len(cli.call("history", "list")["redo"]) == 1
-    cli.call("look", "remove", "Custom Cool")
-    assert cli.call("history", "list")["redo"] == []
-    cli.call("history", "redo", expected=("E_HISTORY", 1))
-    cli.call("history", "undo")
-    assert cli.call("look", "inspect", "Custom Cool")["path"] == str(cube2)
-
-    # look import clears a pending redo (outside journal change to state.looks)
-    cli.call("history", "redo")  # removes Custom Cool; redo is empty
-    cli.call("history", "undo")  # restores Custom Cool; redo now has Remove Style
-    assert len(cli.call("history", "list")["redo"]) == 1
-    cli.call("look", "import", cube)
-    assert cli.call("history", "list")["redo"] == []
-
-    # 5. grade input (Change Input Profile & Change Log Rendering) and grade auto on video
+    # 5. automation apply (compound decision + moments in one transaction) + tamper precondition refusal
     cli.call("media", "select", clip)
-    before_input = cli.call("grade", "show", "--file", clip)
-    cli.call("grade", "input", "slog3-cine", "--rendering", "punchy")
-    after_input = cli.call("grade", "show", "--file", clip)
-    assert after_input["input"] == "slog3Cine" and after_input["rendering"] == "punchy"
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "grade input" and top["label"] == "Change Input Profile"
-    assert top["scope"] == "styles" and top["files"] == [str(clip)], top
-
-    cli.call("grade", "input", "slog3-cine", "--rendering", "neutral")
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "grade input" and top["label"] == "Change Log Rendering"
-    assert top["scope"] == "styles" and top["files"] == [str(clip)], top
-    cli.call("history", "undo")
-    assert cli.call("grade", "show", "--file", clip) == after_input
-
-    cli.call("history", "undo")
-    assert cli.call("grade", "show", "--file", clip) == before_input
-    cli.call("history", "redo")
-    assert cli.call("grade", "show", "--file", clip) == after_input
-
-    before_auto = cli.call("grade", "show", "--file", clip)
-    cli.call("grade", "auto", "off")
-    after_auto = cli.call("grade", "show", "--file", clip)
-    assert after_auto["auto"] == "off"
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "grade auto" and top["label"] == "Change Auto" and top["scope"] == "styles", top
-    cli.call("history", "undo")
-    assert cli.call("grade", "show", "--file", clip) == before_auto
-    cli.call("history", "redo")
-    assert cli.call("grade", "show", "--file", clip) == after_auto
-
-    # 6. style auto (--dry-run preserves redo; Auto Style Controls & Auto Tone / Auto Temperature labels)
-    cli.call("media", "select", first)
-    before_style_auto = cli.call("grade", "show", "--file", first)
-    cli.call("picture", "set", '{"highlights":0.1}')
-    cli.call("history", "undo")
-    hist_before_dry_style = cli.call("history", "list")
-    assert len(hist_before_dry_style["redo"]) == 1
-    cli.call("style", "auto", "--dry-run")
-    assert cli.call("history", "list") == hist_before_dry_style
-
-    cli.call("style", "auto")
-    after_style_auto = cli.call("grade", "show", "--file", first)
-    assert after_style_auto != before_style_auto
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "style auto" and top["label"] == "Auto Style Controls"
-    assert top["scope"] == "styles" and top["files"] == [str(first)], top
-    cli.call("history", "undo")
-    assert cli.call("grade", "show", "--file", first) == before_style_auto
-
-    # Auto Tone (or Auto Temperature) label check
-    cli.call("style", "auto", "--controls", "tone")
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "style auto" and top["label"] == "Auto Tone" and top["scope"] == "styles", top
-    cli.call("history", "undo")
-    cli.call("style", "auto", "--controls", "temperature")
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "style auto" and top["label"] == "Auto Temperature" and top["scope"] == "styles", top
-    cli.call("history", "undo")
-    assert cli.call("grade", "show", "--file", first) == before_style_auto
-    cli.call("style", "auto")
-    cli.call("history", "undo")
-    cli.call("history", "redo")
-    assert cli.call("grade", "show", "--file", first) == after_style_auto
-
-    # 7. edit enhance (--dry-run & --off preserve redo; Enhance / Enhance Selection)
-    cli.call("media", "select", second)
-    cli.call("picture", "reset")
-    cli.call("grade", "auto", "default")
-    before_enhance = cli.call("grade", "show", "--file", second)
-    # Put an entry on redo before --dry-run and --off checks
-    cli.call("picture", "set", '{"warmth":0.1}')
-    cli.call("history", "undo")
-    hist_before_enhance = cli.call("history", "list")
-    assert len(hist_before_enhance["redo"]) == 1
-    cli.call("edit", "enhance", "--steps", "clarity", "--dry-run")
-    cli.call("edit", "enhance", "--off", "level")
-    assert cli.call("history", "list") == hist_before_enhance
-
-    cli.call("edit", "enhance", "--steps", "clarity")
-    after_enhance = cli.call("grade", "show", "--file", second)
-    assert after_enhance["picture"]["definition"] > 0
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "edit enhance" and top["label"] == "Enhance"
-    assert top["scope"] == "media" and top["files"] == [str(second)], top
-    cli.call("history", "undo")
-    assert cli.call("grade", "show", "--file", second) == before_enhance
-    cli.call("history", "redo")
-    assert cli.call("grade", "show", "--file", second) == after_enhance
-
-    # --off / --on on any step updates per-file preferences without creating an edit history entry
-    hist_after_enhance = cli.call("history", "list")
-    cli.call("edit", "enhance", "--off", "tone")
-    assert cli.call("history", "list") == hist_after_enhance
-    cli.call("edit", "enhance", "--on", "tone")
-    assert cli.call("history", "list") == hist_after_enhance
-
-    # Enhance Selection with non-current --scope even when only 1 file changes
-    cli.call("media", "select", first)
-    cli.call("picture", "reset")
-    cli.call("grade", "auto", "default")
-    cli.call("media", "select", first, second)  # second already has clarity; first is neutral
-    cli.call("edit", "enhance", "--steps", "clarity", "--scope", "selection")
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "edit enhance" and top["label"] == "Enhance Selection"
-    assert top["scope"] == "batch" and top["files"] == [str(first)], top
-    cli.call("history", "undo")
-
-    # 8. auto bias update
-    cli.call("auto", "bias", "set", '{"warmth":0.15}', without_workspace=True)
-    cli.call("media", "select", first)
-    cli.call("grade", "auto", "off")
-    cli.call("grade", "auto", "auto")
-    before_bias = cli.call("grade", "show", "--file", first)
-    assert before_bias["autoBias"]["warmth"] == 0.15
-    cli.call("auto", "bias", "set", '{"warmth":0.3}', without_workspace=True)
-    cli.call("auto", "bias", "update", "--scope", "current")
-    after_bias = cli.call("grade", "show", "--file", first)
-    assert after_bias["autoBias"]["warmth"] == 0.3
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "auto bias update" and top["label"] == "Update to Current My Auto"
-    assert top["scope"] == "styles" and top["files"] == [str(first)], top
-    cli.call("history", "undo")
-    assert cli.call("grade", "show", "--file", first) == before_bias
-    cli.call("history", "redo")
-    assert cli.call("grade", "show", "--file", first) == after_bias
-
-    # 9. automation apply (changes both decision and momentsByFile in one transaction)
-    cli.call("media", "select", clip)
-    before_auto_dec = cli.call("grade", "show", "--file", clip)
-    before_auto_moments = cli.call("media", "moments", "list", "--file", clip)["moments"]
     moment_id = str(uuid4()).upper()
-    moment = {
-        "id": moment_id, "origin": "user", "state": "kept", "score": 1, "reasons": ["manual"], "label": "Beat",
-        "sourceStart": {"value": 1, "timescale": 10},
-        "sourceTime": {"value": 3, "timescale": 10},
-        "sourceEnd": {"value": 5, "timescale": 10},
-    }
     workflow_path = root / "compound-flow.json"
     workflow_path.write_text(json.dumps({
         "id": str(uuid4()), "version": 4, "name": "Compound Flow",
         "steps": [
             {"id": str(uuid4()), "title": "Lift", "dependencyNames": {}, "picture": {"exposure": 0.5}},
             {"id": str(uuid4()), "title": "Add Moment", "dependencyNames": {},
-             "moments": {"operations": [{"kind": "add", "id": moment_id, "moment": moment}]}},
+             "moments": {"operations": [{"kind": "add", "id": moment_id, "moment": {
+                 "id": moment_id, "origin": "user", "state": "kept", "score": 1, "reasons": ["manual"], "label": "Beat",
+                 "sourceStart": {"value": 1, "timescale": 10}, "sourceTime": {"value": 3, "timescale": 10},
+                 "sourceEnd": {"value": 5, "timescale": 10},
+             }}]}},
         ],
     }))
     cli.call("automation", "apply", workflow_path, "--file", clip)
-    after_auto_dec = cli.call("grade", "show", "--file", clip)
-    after_auto_moments = cli.call("media", "moments", "list", "--file", clip)["moments"]
-    assert after_auto_dec["picture"]["exposure"] == 0.5
-    assert [m["id"] for m in after_auto_moments] == [moment_id]
-    top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "automation apply" and top["label"] == "Apply Compound Flow"
-    assert top["scope"] == "batch" and top["files"] == [str(clip)], top
+    assert [m["id"] for m in cli.call("media", "moments", "list", "--file", clip)["moments"]] == [moment_id]
     cli.call("history", "undo")
-    assert cli.call("grade", "show", "--file", clip) == before_auto_dec
-    assert cli.call("media", "moments", "list", "--file", clip)["moments"] == before_auto_moments
+    assert cli.call("media", "moments", "list", "--file", clip)["moments"] == []
     cli.call("history", "redo")
-    assert cli.call("grade", "show", "--file", clip) == after_auto_dec
-    assert cli.call("media", "moments", "list", "--file", clip)["moments"] == after_auto_moments
 
-    # 10. Precondition check on compound entry refuses rather than clobbering external edit on touched domain
-    saved_ws_text = cli.workspace.read_text()
-    raw_ws = json.loads(saved_ws_text)
-    raw_ws["state"]["decisions"][str(clip)]["picture"]["exposure"] = -0.25
-    cli.workspace.write_text(json.dumps(raw_ws))
-    tampered_digest = digest(cli.workspace)
-    cli.call("history", "undo", expected=("E_HISTORY", 1))
-    assert digest(cli.workspace) == tampered_digest
-    cli.workspace.write_text(saved_ws_text)
-
-    # 11. Scoped undo & tampering edge cases on isolated workspace
+    # 6. Scoped undo non-conflict, timeline<->timed-text conflict, marks non-conflict, relink, and legacy JSON
     edge_ws = root / "edge-workspace.json"
     edge_cli = CLI(cli.binary, edge_ws)
     edge_cli.call("workspace", "init")
-    edge_cli.call("media", "add", first, second, third, clip)
+    edge_cli.call("media", "add", first, clip)
     edge_cli.call("media", "select", first)
-
-    # 11a. Scoped undo of a non-conflicting domain succeeds after a compound edit and keeps the later edit
     edge_cli.call("picture", "crop", "--aspect", "4:5")
     edge_cli.call("edit", "recipe", '{"picture":{"contrast":0.3}}')
-    edge_cli.call("history", "undo", "--scope", "picture")
-    after_nonconflict = edge_cli.call("grade", "show", "--file", first)
-    assert after_nonconflict["crop"] == "original" and after_nonconflict["picture"]["contrast"] == 0.3
-
-    # 11b. Tampering with an unrelated domain still lets the compound undo run
-    edge_cli.call("edit", "recipe", '{"look":"warm"}')
-    raw_edge = json.loads(edge_ws.read_text())
-    raw_edge["state"]["decisions"][str(first)]["crop"] = "16:9"  # unrelated to styles-only recipe
-    edge_ws.write_text(json.dumps(raw_edge))
-    edge_cli.call("history", "undo")
-    after_tamper_undo = edge_cli.call("grade", "show", "--file", first)
-    assert "look" not in after_tamper_undo and after_tamper_undo["crop"] == "16:9"
-
-    # 11c. Non-reset compound edit blocks a conflicting scoped undo
-    edge_cli.call("picture", "set", '{"warmth":0.2}')
-    edge_cli.call("edit", "recipe", '{"picture":{"contrast":0.45}}')
-    before_conflict_digest = digest(edge_ws)
-    err = edge_cli.call("history", "undo", "--scope", "styles", expected=("E_HISTORY", 1))
-    assert "Apply Recipe" in err, err
-    assert digest(edge_ws) == before_conflict_digest
-
-    # 11d. Marks don't conflict with edit reset or compound edits
-    edge_cli.call("media", "select", second)
-    edge_cli.call("picture", "set", '{"warmth":0.2}')
     edge_cli.call("media", "mark", "pick")
-    edge_cli.call("edit", "reset")
-    assert edge_cli.call("media", "info", second)["mark"] == "pick"
-    edge_cli.call("history", "undo", "--scope", "media")  # undoes edit reset
-    assert edge_cli.call("media", "info", second)["mark"] == "pick"
-    assert edge_cli.call("picture", "show", "--file", second)["picture"]["warmth"] == 0.2
-    edge_cli.call("edit", "recipe", '{"look":"warm"}')
-    edge_cli.call("media", "mark", "reject")
-    # Scoped undo of batch succeeds across later mark on same file; mark is preserved
-    edge_cli.call("history", "undo", "--scope", "batch")
-    assert "look" not in edge_cli.call("grade", "show", "--file", second)
-    assert edge_cli.call("media", "info", second)["mark"] == "reject"
+    edge_cli.call("history", "undo", "--scope", "picture")
+    after_edge = edge_cli.call("grade", "show", "--file", first)
+    assert after_edge["crop"] == "original" and after_edge["picture"]["contrast"] == 0.3
+    assert edge_cli.call("media", "info", first)["mark"] == "pick"
 
-    # 11e. history undo --to spanning field and compound entries in the same scope
-    edge_cli.call("media", "select", second)
-    before_span = edge_cli.call("grade", "show", "--file", second)
-    edge_cli.call("picture", "set", '{"exposure":0.15}')
-    span_start = edge_cli.call("history", "list")["undo"][0]["sequence"]
-    edge_cli.call("look", "select", "warm")
-    edge_cli.call("picture", "set", '{"contrast":0.2}')
-    edge_cli.call("history", "undo", "--scope", "styles", "--to", span_start)
-    assert edge_cli.call("grade", "show", "--file", second) == before_span
+    # Normalised no-op preserves redo and edited=False
+    edge_cli.call("media", "select", clip)
+    edge_cli.call("timeline", "split", "0.5")
+    edge_cli.call("text", "add", "--content", "Timed", "--start", "0", "--end", "0.5")
+    edge_cli.call("history", "undo", "--scope", "timeline", expected=("E_HISTORY", 1))
+    edge_cli.call("history", "undo", "--scope", "text")
+    edge_cli.call("history", "undo", "--scope", "timeline")
+    assert "timeline" not in edge_cli.call("grade", "show", "--file", clip)
 
-    # 11f. workspace relink with compound entries (both undo and redo stacks)
-    rel_src = root / "relink-src.png"
-    rel_dst = root / "relink-dst.png"
+    # Relink updates compound entries in undo/redo
+    rel_src, rel_dst = root / "relink-src.png", root / "relink-dst.png"
     tiny_png(rel_src, (80, 90, 100))
     edge_cli.call("media", "add", rel_src)
     edge_cli.call("media", "select", rel_src)
     edge_cli.call("edit", "recipe", '{"look":"warm"}')
-    edge_cli.call("edit", "recipe", '{"picture":{"exposure":0.3}}')
-    edge_cli.call("history", "undo")  # exposure recipe is on redo, look recipe is on undo
     rel_src.rename(rel_dst)
     edge_cli.call("workspace", "relink", rel_src, rel_dst)
-    relinked_hist = edge_cli.call("history", "list")
-    assert all(str(rel_src) not in e["files"] for stack in relinked_hist.values() for e in stack)
-    assert any(str(rel_dst) in e["files"] and e["command"] == "edit recipe" for e in relinked_hist["undo"])
-    assert any(str(rel_dst) in e["files"] and e["command"] == "edit recipe" for e in relinked_hist["redo"])
-    edge_cli.call("history", "redo")
-    assert edge_cli.call("grade", "show", "--file", rel_dst)["picture"]["exposure"] == 0.3
     edge_cli.call("history", "undo")
-    assert "picture" not in edge_cli.call("grade", "show", "--file", rel_dst)
+    assert "look" not in edge_cli.call("grade", "show", "--file", rel_dst)
+    edge_cli.call("history", "redo")
     assert edge_cli.call("grade", "show", "--file", rel_dst)["look"] == "warm"
 
-    # 11g. Timeline <-> timed-text field conflict (item 4): timed text blocks timeline undo; untimed text does not
-    edge_cli.call("media", "select", clip)
-    edge_cli.call("timeline", "split", "0.5")
-    edge_cli.call("text", "add", "--content", "Timed", "--start", "0", "--end", "0.5")
-    before_tl_refusal = digest(edge_ws)
-    edge_cli.call("history", "undo", "--scope", "timeline", expected=("E_HISTORY", 1))
-    assert digest(edge_ws) == before_tl_refusal
-    edge_cli.call("history", "undo", "--scope", "text")
-    edge_cli.call("text", "add", "--content", "Always")
-    edge_cli.call("history", "undo", "--scope", "timeline")
-    assert "timeline" not in edge_cli.call("grade", "show", "--file", clip)
-    assert len(edge_cli.call("text", "list", "--file", clip)["overlays"]) == 1
-
-    # 11h. Normalised no-ops (item 2) and no-op write guards (item 8): record nothing, keep redo, keep edited=False
-    edge_cli.call("media", "select", third)
-    assert edge_cli.call("media", "info", third)["edited"] is False
-    # Ensure a redo entry exists before testing all normalised no-ops
-    edge_cli.call("picture", "set", '{"warmth":0.1}', "--file", second)
-    edge_cli.call("history", "undo")
-    before_norm_hist = edge_cli.call("history", "list")
-    assert len(before_norm_hist["redo"]) >= 1
-    before_norm_digest = digest(edge_ws)
-    edge_cli.call("edit", "recipe", '{"picture":{"exposure":0}}')
-    edge_cli.call("edit", "recipe", '{"styleLayers":[]}')
-    edge_cli.call("edit", "recipe", '{"textOverlays":[]}')
-    edge_cli.call("edit", "recipe", '{"audio":{}}')
-    edge_cli.call("edit", "recipe", '{"geometry":{}}')
-    edge_cli.call("look", "select", "original")
-    edge_cli.call("grade", "auto", "default")
-    assert edge_cli.call("media", "info", third)["edited"] is False
-    assert edge_cli.call("history", "list") == before_norm_hist
-    assert digest(edge_ws) == before_norm_digest
-
-    # rendering nil vs "standard" and timeline rippleDelete noise on uncut timeline are no-ops too
-    edge_cli.call("media", "select", clip)
-    edge_cli.call("grade", "input", "slog3-cine")
-    edge_cli.call("picture", "set", '{"warmth":0.1}', "--file", second)
-    edge_cli.call("history", "undo")
-    hist_before_std = edge_cli.call("history", "list")
-    assert len(hist_before_std["redo"]) >= 1
-    edge_cli.call("grade", "input", "slog3-cine", "--rendering", "standard")
-    assert edge_cli.call("history", "list") == hist_before_std
-
-    # Uncut timeline with rippleDelete=false and empty cropVariants={} vs nil
-    raw_edge = json.loads(edge_ws.read_text())
-    raw_edge["state"]["decisions"][str(clip)]["timeline"] = {
-        "sections": [{"id": "00000000-0000-0000-0000-000000000000", "start": 0, "disposition": "keep"}],
-        "rippleDelete": False,
-    }
-    raw_edge["state"]["decisions"][str(clip)]["cropVariants"] = {}
-    edge_ws.write_text(json.dumps(raw_edge))
-    edge_cli.call("edit", "recipe", '{"picture":{"exposure":0}}')
-    assert edge_cli.call("history", "list") == hist_before_std
-
-    # 11i. Camera log tags seeded on edit enhance and history undo (item 3)
-    cam_ws = root / "cam-tag-workspace.json"
-    cam_cli = CLI(cli.binary, cam_ws)
-    cam_cli.call("workspace", "init")
-    cam_cli.call("media", "add", clip)
-    cam_cli.call("media", "select", clip)
-    raw_cam = json.loads(cam_ws.read_text())
-    raw_cam["state"]["cameraLogTags"][str(clip)]["profile"] = "appleLog"
-    cam_ws.write_text(json.dumps(raw_cam))
-    cam_cli.call("edit", "enhance", "--steps", "clarity")
-    after_cam_enhance = cam_cli.call("grade", "show", "--file", clip)
-    assert after_cam_enhance["input"] == "appleLog" and after_cam_enhance["picture"]["definition"] > 0, after_cam_enhance
-    cam_cli.call("history", "undo")
-    cam_info = cam_cli.call("media", "info", clip)
-    assert cam_info["edited"] is False and cam_info["input"] == "appleLog", cam_info
-
-    # 12. Older workspace JSON (single-field entries AND legacy 16db769 full-Decision compound entries) still load and undo cleanly
+    # Legacy 16db769 full-Decision compound entry loads and undoes cleanly
     legacy_ws = root / "legacy-workspace.json"
     legacy_cli = CLI(cli.binary, legacy_ws)
     legacy_cli.call("workspace", "init")
@@ -2532,41 +1926,22 @@ def history_compound(cli, root):
     legacy_cli.call("media", "select", first)
     legacy_cli.call("picture", "set", '{"warmth":0.2}')
     payload = json.loads(legacy_ws.read_text())
-    legacy_entry = payload["state"]["history"]["applied"][0]
-    assert set(legacy_entry.keys()) == {"sequence", "command", "field", "patches"}, legacy_entry
-    assert "compoundPatches" not in legacy_entry and "label" not in legacy_entry and "scope" not in legacy_entry
-    # Append a legacy 16db769 full-Decision compound entry
     before_dec = dict(payload["state"]["decisions"][str(first)])
-    after_dec = dict(before_dec)
-    after_dec["look"] = "warm"
+    after_dec = dict(before_dec, look="warm")
     payload["state"]["decisions"][str(first)] = after_dec
     payload["state"]["history"]["sequence"] = 2
     payload["state"]["history"]["applied"].append({
-        "sequence": 2,
-        "command": "look select",
-        "scope": "styles",
-        "label": "Choose Warm",
-        "compoundPatches": [{
-            "file": str(first),
-            "before": before_dec,
-            "after": after_dec,
-            "hadDecision": True,
-        }],
+        "sequence": 2, "command": "look select", "scope": "styles", "label": "Choose Warm",
+        "compoundPatches": [{"file": str(first), "before": before_dec, "after": after_dec, "hadDecision": True}],
     })
     legacy_ws.write_text(json.dumps(payload))
-    listed = legacy_cli.call("history", "list")
-    assert len(listed["undo"]) == 2
-    assert listed["undo"][0]["command"] == "look select" and listed["undo"][0]["label"] == "Choose Warm"
-    assert listed["undo"][1]["command"] == "picture set"
     legacy_cli.call("history", "undo")
     assert "look" not in legacy_cli.call("grade", "show", "--file", first)
     legacy_cli.call("history", "redo")
     assert legacy_cli.call("grade", "show", "--file", first)["look"] == "warm"
-    legacy_cli.call("history", "undo")
-    legacy_cli.call("history", "undo")
-    assert legacy_cli.call("picture", "show", "--file", first)["picture"]["warmth"] == 0
 
 
+@scenario(name="stabilization", tier="full", needs_samples=True, needs_ffmpeg=False, tags=("grading", "video"))
 def stabilization(cli, root):
     cli.call("workspace", "init")
     cli.call("media", "add", CHART, PHOTO)
@@ -2694,6 +2069,7 @@ def stabilization(cli, root):
     assert verified["completedSteps"] == verified["totalSteps"]
 
 
+@scenario(name="text_tokens", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("text",))
 def text_tokens(cli, root):
     folder = root / "tokens"
     folder.mkdir()

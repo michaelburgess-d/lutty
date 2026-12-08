@@ -460,15 +460,20 @@ private let extremes: [Double] = [-1, 0, 1]
 
 // MARK: - Export fill
 
-@Suite(.serialized, .fastTest, .timeLimit(.minutes(1))) struct ExportFillTests {
-    private static let video = URL(fileURLWithPath: "/synthetic.mp4")
-    private static let still = URL(fileURLWithPath: "/synthetic.jpg")
+@Suite(.fastTest, .timeLimit(.minutes(1))) struct ExportFillTests {
+    fileprivate static let video = URL(fileURLWithPath: "/synthetic.mp4")
+    fileprivate static let still = URL(fileURLWithPath: "/synthetic.jpg")
 
-    private func makePlan(source: URL = ExportFillTests.video, preset: String, settings: [String: String],
+    fileprivate static func makePlan(source: URL = ExportFillTests.video, preset: String, settings: [String: String],
                       bounds: CGRect, aspect: String = "keep", ext: String? = nil) throws -> ProductionExport.Plan {
         let configuration = try ProductionExport.Configuration(source: source, preset: preset, settings: settings)
         return try configuration.resolve(bounds: bounds, grade: Grade(), aspect: aspect,
                                          ext: ext ?? (source == Self.video ? "mp4" : "jpg"))
+    }
+
+    private func makePlan(source: URL = ExportFillTests.video, preset: String, settings: [String: String],
+                      bounds: CGRect, aspect: String = "keep", ext: String? = nil) throws -> ProductionExport.Plan {
+        try Self.makePlan(source: source, preset: preset, settings: settings, bounds: bounds, aspect: aspect, ext: ext)
     }
 
     private func white(_ width: Int, _ height: Int) -> CIImage {
@@ -689,6 +694,38 @@ private let extremes: [Double] = [-1, 0, 1]
         #expect(frame.luma(540, 1263) == 255 && frame.luma(540, 1264) == 0)
     }
 
+    @Test func transparentFormatsKeepTransparentPadding() throws {
+        let engine = GradeEngine()
+        let source = white(1500, 1000)
+        // A matte is a border and frames transparent formats too (ExportFillColourTests).
+        for fill in ["color", "blur"] {
+            let plan = try makePlan(source: Self.still, preset: "custom",
+                                settings: ["fill": fill, "format": "png", "aspect": "1:1", "longEdge": "501"],
+                                bounds: source.extent, ext: "png")
+            #expect(plan.width == 501 && plan.height == 501 && plan.preservesAlpha)
+            let frame = bitmap(ProductionExport.renderPreview(source, plan: plan, grade: Grade(), engine: engine), engine: engine)
+            #expect(frame.pixel(250, 4).w == 0 && frame.pixel(250, 496).w == 0)
+            #expect(frame.pixel(250, 250) == SIMD4(255, 255, 255, 255))
+            #expect(frame.pixel(0, 250).w == 255 && frame.pixel(500, 250).w == 255)
+            // Whole-pixel placement: each row is fully picture or fully clear.
+            for y in 0..<501 { #expect([0, 255].contains(frame.pixel(250, y).w)) }
+        }
+    }
+
+    @Test func blurFillFlattensATransparentPictureOntoTheJPEGBackground() throws {
+        let engine = GradeEngine()
+        // A picture that is transparent on its left half must not leave transparent export pixels.
+        let half = white(1000, 1000).cropped(to: CGRect(x: 500, y: 0, width: 500, height: 1000))
+        let source = half.composited(over: CIImage(color: .clear).cropped(to: CGRect(x: 0, y: 0, width: 1000, height: 1000)))
+        let plan = try makePlan(source: Self.still, preset: "instagram-story", settings: ["fill": "blur"], bounds: source.extent)
+        let frame = bitmap(ProductionExport.renderPreview(source, plan: plan, grade: Grade(), engine: engine), engine: engine)
+        for (x, y) in [(2, 2), (1077, 2), (2, 1917), (540, 100), (10, 960)] {
+            #expect(frame.pixel(x, y).w == 255)
+        }
+    }
+}
+
+@Suite(.serialized, .tags(.media), .mediaTest, .timeLimit(.minutes(2))) struct ExportFillMediaTests {
     @Test func fittedPicturesAreDownscaledWithLanczos() throws {
         let engine = GradeEngine()
         // Three-pixel stripes reduced 4.3x average to mid gray. Bilinear minification leaves strong
@@ -697,11 +734,11 @@ private let extremes: [Double] = [-1, 0, 1]
             "inputColor0": CIColor.white, "inputColor1": CIColor.black, "inputWidth": 3, "inputSharpness": 1,
         ])!.outputImage!.cropped(to: CGRect(x: 0, y: 0, width: 4300, height: 2000))
         for (preset, settings, source) in [
-            ("custom", ["longEdge": "1000"], Self.still),
-            ("instagram-story", ["fill": "blur"], Self.video),
-            ("instagram-story", ["fill": "matte"], Self.video),
+            ("custom", ["longEdge": "1000"], ExportFillTests.still),
+            ("instagram-story", ["fill": "blur"], ExportFillTests.video),
+            ("instagram-story", ["fill": "matte"], ExportFillTests.video),
         ] {
-            let plan = try makePlan(source: source, preset: preset, settings: settings, bounds: stripes.extent)
+            let plan = try ExportFillTests.makePlan(source: source, preset: preset, settings: settings, bounds: stripes.extent)
             let rendered = ProductionExport.renderPreview(stripes, plan: plan, grade: Grade(), engine: engine)
             let frame = bitmap(rendered, engine: engine)
             let y = frame.height / 2
@@ -723,7 +760,7 @@ private let extremes: [Double] = [-1, 0, 1]
         let proxy = source.transformed(by: CGAffineTransform(scaleX: 0.25, y: 0.25))
         for settings in [[:], ["fill": "blur"], ["fill": "matte"], ["fill": "matte", "matteWidth": "0.15", "matteColor": "808080"]] {
             for preset in ["instagram-story", "instagram-feed", "whatsapp-480p", "youtube-1080p"] {
-                let plan = try makePlan(preset: preset, settings: settings, bounds: source.extent)
+                let plan = try ExportFillTests.makePlan(preset: preset, settings: settings, bounds: source.extent)
                 let exported = bitmap(ProductionExport.render(source, plan: plan, grade: Grade(), engine: engine, opaque: true),
                                       engine: engine)
                 let size = CGSize(width: plan.width / 2, height: plan.height / 2)
@@ -754,42 +791,12 @@ private let extremes: [Double] = [-1, 0, 1]
         let engine = GradeEngine()
         let source = CIImage(color: CIColor(red: 0.2, green: 0.6, blue: 0.9)).cropped(to: CGRect(x: 0, y: 0, width: 640, height: 360))
         for settings in [[:], ["fill": "blur"], ["fill": "matte"]] {
-            let plan = try makePlan(preset: "instagram-feed", settings: settings, bounds: source.extent)
+            let plan = try ExportFillTests.makePlan(preset: "instagram-feed", settings: settings, bounds: source.extent)
             let exported = bitmap(ProductionExport.render(source, plan: plan, grade: Grade(), engine: engine, opaque: true),
                                   engine: engine)
             let preview = bitmap(ProductionExport.renderPreview(source, plan: plan, grade: Grade(), engine: engine),
                                  engine: engine)
             #expect(exported.pixels == preview.pixels)
-        }
-    }
-
-    @Test func transparentFormatsKeepTransparentPadding() throws {
-        let engine = GradeEngine()
-        let source = white(1500, 1000)
-        // A matte is a border and frames transparent formats too (ExportFillColourTests).
-        for fill in ["color", "blur"] {
-            let plan = try makePlan(source: Self.still, preset: "custom",
-                                settings: ["fill": fill, "format": "png", "aspect": "1:1", "longEdge": "501"],
-                                bounds: source.extent, ext: "png")
-            #expect(plan.width == 501 && plan.height == 501 && plan.preservesAlpha)
-            let frame = bitmap(ProductionExport.renderPreview(source, plan: plan, grade: Grade(), engine: engine), engine: engine)
-            #expect(frame.pixel(250, 4).w == 0 && frame.pixel(250, 496).w == 0)
-            #expect(frame.pixel(250, 250) == SIMD4(255, 255, 255, 255))
-            #expect(frame.pixel(0, 250).w == 255 && frame.pixel(500, 250).w == 255)
-            // Whole-pixel placement: each row is fully picture or fully clear.
-            for y in 0..<501 { #expect([0, 255].contains(frame.pixel(250, y).w)) }
-        }
-    }
-
-    @Test func blurFillFlattensATransparentPictureOntoTheJPEGBackground() throws {
-        let engine = GradeEngine()
-        // A picture that is transparent on its left half must not leave transparent export pixels.
-        let half = white(1000, 1000).cropped(to: CGRect(x: 500, y: 0, width: 500, height: 1000))
-        let source = half.composited(over: CIImage(color: .clear).cropped(to: CGRect(x: 0, y: 0, width: 1000, height: 1000)))
-        let plan = try makePlan(source: Self.still, preset: "instagram-story", settings: ["fill": "blur"], bounds: source.extent)
-        let frame = bitmap(ProductionExport.renderPreview(source, plan: plan, grade: Grade(), engine: engine), engine: engine)
-        for (x, y) in [(2, 2), (1077, 2), (2, 1917), (540, 100), (10, 960)] {
-            #expect(frame.pixel(x, y).w == 255)
         }
     }
 }

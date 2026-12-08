@@ -168,3 +168,51 @@ public struct TestNoise: Sendable {
         return Double(state >> 11) / Double(UInt64(1) << 53) * 2 - 1
     }
 }
+
+/// A serialized layout that carries only `tag`, as a source file's track does.
+public func taggedLayoutData(_ tag: AudioChannelLayoutTag) -> Data {
+    var layout = AudioChannelLayout()
+    layout.mChannelLayoutTag = tag
+    return Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
+}
+
+/// Renders interleaved source frames through `AudioExportRenderer`, the path every processed export
+/// takes, and returns the delivered interleaved frames placed by their delivered frame index. The
+/// chain's channel roles come from the source layout, as `AudioPipe` derives them.
+package func renderDelivery(_ input: [Float], delivery: AudioDeliveryFormat, edits: AudioEdits = AudioEdits(),
+                            gain: Double = 1) throws -> [Float] {
+    let labels = AudioChannelLayoutLabels.labels(in: delivery.sourceLayout, channelCount: delivery.sourceChannels)
+    let renderer = try AudioExportRenderer(edits: edits, gain: gain, delivery: delivery, channelLabels: labels)
+    let outputs = delivery.outputChannels
+    var result = [Float](repeating: 0, count: input.count / delivery.sourceChannels * outputs)
+    let sink: AudioExportRenderer.Sink = { samples, start in
+        for (offset, value) in samples.enumerated() {
+            let index = Int(start) * outputs + offset
+            if index < result.count { result[index] = value }
+        }
+    }
+    try input.withUnsafeBufferPointer { try renderer.render($0, at: 0, into: sink) }
+    try renderer.finish(into: sink)
+    return result
+}
+
+/// The delivered gain of each source channel into each output, from one impulse per channel in its
+/// own 512-frame slot, rendered through the export renderer. Rows are source channels.
+public func deliveredGains(sourceChannels: Int, outputChannels: Int, layout: Data?) throws -> [[Float]] {
+    let slot = 512
+    let amplitude: Float = 0.5
+    var input = [Float](repeating: 0, count: sourceChannels * slot * sourceChannels)
+    for channel in 0..<sourceChannels {
+        input[(channel * slot + 128) * sourceChannels + channel] = amplitude
+    }
+    let delivery = AudioDeliveryFormat(sampleRate: 48_000, sourceChannels: sourceChannels,
+                                       outputChannels: outputChannels, ceilingDB: AudioTruePeak.defaultCeilingDB,
+                                       sourceLayout: layout, aac: nil)
+    let output = try renderDelivery(input, delivery: delivery)
+    return (0..<sourceChannels).map { channel in
+        (0..<outputChannels).map { target in
+            let values = (channel * slot..<(channel + 1) * slot).map { output[$0 * outputChannels + target] }
+            return (values.max { abs($0) < abs($1) } ?? 0) / amplitude
+        }
+    }
+}

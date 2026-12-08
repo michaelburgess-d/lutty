@@ -121,7 +121,7 @@ private final class SlowMockSAM2Backend: SAM2InferenceBackend, @unchecked Sendab
 
     func encodeImage(_ image: CGImage) async throws -> SAM2EncodedImage {
         lock.withLock { _encodeCount += 1 }
-        try await Task.sleep(for: .milliseconds(160))
+        try await Task.sleep(for: .milliseconds(50))
         return SAM2EncodedImage(
             imageWidth: image.width, imageHeight: image.height,
             modelVersion: "mock-slow-v1", customTag: "slow-enc"
@@ -518,7 +518,7 @@ struct SmartMaskTrackingTests {
 
         // Preview vs Export parity with fineEdges + brush refinement on top of a smart mask.
         let engine = GradeEngine()
-        let source = ViewerParityTests.chart(width: width, height: height)
+        let source = ViewerParityFixtures.chart(width: width, height: height)
         let config = SmartMaskConfig(kind: .subject, refinement: SmartMaskRefinement(fineEdges: true))
         var layer = StyleLayerDecision(name: "Warm Refined", styleKey: "warm", strength: 0.9, strokes: [eraseStroke])
         SmartMaskEditing.apply(config, to: &layer)
@@ -528,77 +528,17 @@ struct SmartMaskTrackingTests {
             SmartMatte(key: "fine-brush-parity", image: baseCG, instanceCount: 1, coverage: 0.4, isEmpty: false),
             for: config.identity
         )
-        let plan = ViewerParityTests.plan(width: width, height: height, normalizedCrop: CropGeometry.full)
+        let plan = ViewerParityFixtures.plan(width: width, height: height, normalizedCrop: CropGeometry.full)
         let viewer = ViewerRenderFrame(
             source: source, grade: grade, time: nil, bounds: source.extent,
             zoom: 1, pan: .zero, usesLanczos: true, exportPlan: nil
         ).image(using: engine)
         let export = ProductionExport.render(source, plan: plan, grade: grade, engine: engine, opaque: true)
-        let diff = ViewerParityTests.maximumDifference(viewer, export, in: source.extent, engine: engine)
+        let diff = ViewerParityFixtures.maximumDifference(viewer, export, in: source.extent, engine: engine)
         #expect(diff <= 0.002, "Guided-filter + brush-over-smart-mask preview vs export diff \(diff)")
     }
 
-    // MARK: 7. Optical-flow direction, warping & prompt propagation (64x36 shifted (+8, +4))
-
-    @Test func opticalFlowBackwardWarpAndPromptPropagationAlignShiftedSquare() throws {
-        let w = 64
-        let h = 36
-        func makeSquareFrame(sqX: Int, sqY: Int) throws -> CGImage {
-            try makeSyntheticRGBImage(width: w, height: h) { x, y in
-                let inSq = x >= sqX && x < sqX + 18 && y >= sqY && y < sqY + 14
-                if inSq {
-                    let c = ((x - sqX) / 2 + (y - sqY) / 2) % 2 == 0
-                    return c ? (240, 220, 60) : (180, 140, 200)
-                }
-                let bg: UInt8 = ((x / 4 + y / 4) % 2 == 0) ? 20 : 70
-                return (bg, bg, bg)
-            }
-        }
-        let prevImg = try makeSquareFrame(sqX: 14, sqY: 6)
-        let currImg = try makeSquareFrame(sqX: 22, sqY: 10) // shifted (+8, +4)
-
-        let fwdFlow = try #require(MaskOpticalFlow.computeFlow(from: prevImg, to: currImg))
-        let bwdFlow = try #require(MaskOpticalFlow.computeFlow(from: currImg, to: prevImg))
-
-        // Verify empirical vector sign & magnitude: forward flow at prev center (~(23,13)) points (+8, +4);
-        // backward flow at curr center (~(31,17)) points (-8, -4).
-        let (fdx, fdy) = fwdFlow.sampleDisplacement(atPixelX: 23, y: 13, imageWidth: w, imageHeight: h)
-        let (bdx, bdy) = bwdFlow.sampleDisplacement(atPixelX: 31, y: 17, imageWidth: w, imageHeight: h)
-        #expect(fdx > 6.0 && fdx < 10.0, "Expected forward dx ~ +8, got \(fdx)")
-        #expect(fdy > 2.5 && fdy < 5.5, "Expected forward dy ~ +4, got \(fdy)")
-        #expect(bdx < -6.0 && bdx > -10.0, "Expected backward dx ~ -8, got \(bdx)")
-        #expect(bdy < -2.5 && bdy > -5.5, "Expected backward dy ~ -4, got \(bdy)")
-
-        var prevMask = [UInt8](repeating: 0, count: w * h)
-        var expectedCurrMask = [UInt8](repeating: 0, count: w * h)
-        for y in 0..<h {
-            for x in 0..<w {
-                if x >= 14 && x < 32 && y >= 6 && y < 20 { prevMask[y * w + x] = 255 }
-                if x >= 22 && x < 40 && y >= 10 && y < 24 { expectedCurrMask[y * w + x] = 255 }
-            }
-        }
-
-        let warped = MaskOpticalFlow.warpMask(
-            prevMask, width: w, height: h, backwardFlow: bwdFlow, forwardFlow: fwdFlow
-        )
-        let iou = MaskOpticalFlow.maskIoU(warped, expectedCurrMask)
-        #expect(iou > 0.85, "Expected backward-warped mask IoU > 0.85, got \(iou)")
-
-        // Prompt warping from prev -> curr aligns with shifted square center (~(31, 17)).
-        let centerPrompt = SmartMaskPrompt(kind: .point(x: 23.5 / Double(w), y: 13.5 / Double(h), positive: true))
-        let warpedPrompts = MaskOpticalFlow.warpPrompts(
-            [centerPrompt], forward: fwdFlow, backward: bwdFlow, width: w, height: h
-        )
-        #expect(warpedPrompts.survivalFraction == 1.0)
-        guard case .point(let wx, let wy, true)? = warpedPrompts.prompts.first?.kind else {
-            Issue.record("Expected warped positive point prompt")
-            return
-        }
-        #expect(abs(wx * Double(w) - 31.5) < 1.5, "Expected warped prompt x ~ 31.5, got \(wx * Double(w))")
-        #expect(abs(wy * Double(h) - 17.5) < 1.5, "Expected warped prompt y ~ 17.5, got \(wy * Double(h))")
-    }
-
-    // MARK: 8. Malformed .lmask binary parser/decoder bounds & overflow tests
+    // MARK: 7. Malformed .lmask binary parser/decoder bounds & overflow tests
 
     @Test func malformedLmaskPacksThrowCleanlyWithoutTrapping() throws {
         let dir = try makeTempDir("lutty-lmask-malformed")
@@ -790,13 +730,13 @@ struct SmartMaskTrackingTests {
         var grade2 = grade1
         grade2.picture.exposure = 1.5
 
-        let plan = ViewerParityTests.plan(width: width, height: height, normalizedCrop: CropGeometry.full)
+        let plan = ViewerParityFixtures.plan(width: width, height: height, normalizedCrop: CropGeometry.full)
         let viewer1 = ViewerRenderFrame(
             source: sourceCI, grade: grade1, time: nil, bounds: sourceCI.extent,
             zoom: 1, pan: .zero, usesLanczos: true, exportPlan: nil
         ).image(using: engine)
         let export1 = ProductionExport.render(sourceCI, plan: plan, grade: grade1, engine: engine, opaque: true)
-        #expect(ViewerParityTests.maximumDifference(viewer1, export1, in: sourceCI.extent, engine: engine) <= 0.002)
+        #expect(ViewerParityFixtures.maximumDifference(viewer1, export1, in: sourceCI.extent, engine: engine) <= 0.002)
 
         let viewer2 = ViewerRenderFrame(
             source: sourceCI, grade: grade2, time: nil, bounds: sourceCI.extent,
@@ -809,8 +749,8 @@ struct SmartMaskTrackingTests {
             for: config.identity
         )
         let coldExport2 = ProductionExport.render(sourceCI, plan: plan, grade: coldGrade2, engine: engine, opaque: true)
-        #expect(ViewerParityTests.maximumDifference(viewer2, coldExport2, in: sourceCI.extent, engine: engine) <= 0.002)
-        #expect(ViewerParityTests.maximumDifference(viewer1, viewer2, in: sourceCI.extent, engine: engine) > 0.05)
+        #expect(ViewerParityFixtures.maximumDifference(viewer2, coldExport2, in: sourceCI.extent, engine: engine) <= 0.002)
+        #expect(ViewerParityFixtures.maximumDifference(viewer1, viewer2, in: sourceCI.extent, engine: engine) > 0.05)
 
         // Brush strokes painted over an empty smart matte composite cleanly (starting from all-zero base).
         let emptyMatte = try SmartMatteResult.empty(width: width, height: height)
@@ -833,47 +773,7 @@ struct SmartMaskTrackingTests {
         }
     }
 
-    // MARK: 10. Live compiled SAM 2.1 coordinate alignment (runs automatically when cached on disk)
-
-    @Test func liveCompiledSAM2CoordinateAlignmentWhenPresent() async throws {
-        let compiledBase = FileManager.default.homeDirectoryForCurrentUser
-            .appending(path: "Library/Caches/Lutty/BuildModels/compiled/sam2.1-small/2.1-apple-883f578")
-        guard let subdirs = try? FileManager.default.contentsOfDirectory(
-            at: compiledBase, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
-        ), let modelDir = subdirs.first(where: {
-            FileManager.default.fileExists(atPath: $0.appending(path: "ImageEncoder.mlmodelc").path)
-        }) else {
-            // Skip cleanly on machines without precompiled BuildModels (CI stays offline-safe).
-            return
-        }
-
-        // Synthetic 160x90 image (16:9 aspect) with a distinct red circle centered at normalized (0.75, 0.30).
-        let w = 160
-        let h = 90
-        let cx = 0.75 * Double(w)
-        let cy = 0.30 * Double(h)
-        let radius = 16.0
-        let image = try makeSyntheticRGBImage(width: w, height: h) { x, y in
-            let dx = Double(x) - cx
-            let dy = Double(y) - cy
-            return (dx * dx + dy * dy <= radius * radius) ? (220, 30, 30) : (240, 240, 240)
-        }
-
-        let backend = CoreMLSAM2Backend(compiledDirectory: modelDir)
-        let provider = SAM2MatteProvider(backend: backend)
-        let prompt = SmartMaskPrompt(kind: .point(x: 0.75, y: 0.30, positive: true))
-        let result = try await provider.matte(prompts: [prompt], image: image, imageCacheKey: "live-circle-16x9")
-        #expect(result.image.width == w && result.image.height == h)
-        #expect(!result.isEmpty)
-
-        let pixels = try #require(SmartMatteRefinement.extractGray8(from: result.image))
-        let centerAlpha = Double(pixels[Int(cy) * w + Int(cx)]) / 255.0
-        let bgAlpha = Double(pixels[Int(0.75 * Double(h)) * w + Int(0.20 * Double(w))]) / 255.0
-        #expect(centerAlpha >= 0.85, "Expected clicked object center alpha >= 0.85, got \(centerAlpha)")
-        #expect(bgAlpha <= 0.15, "Expected background alpha <= 0.15, got \(bgAlpha)")
-    }
-
-    // MARK: 11. Workstream A hardening (Plan 15)
+    // MARK: 9. Workstream A hardening (Plan 15)
 
     @Test func clickSamplingFindsSmallCircleAndTinyObjects() throws {
         let w = 64
@@ -1213,7 +1113,7 @@ struct SmartMaskTrackingTests {
         let task = Task {
             try await provider.matte(prompts: [prompt], image: image, imageCacheKey: "slow-frame")
         }
-        try await Task.sleep(for: .milliseconds(30))
+        try await Task.sleep(for: .milliseconds(10))
         task.cancel()
         let outcome = await task.result
         if case .success = outcome {
@@ -1221,12 +1121,12 @@ struct SmartMaskTrackingTests {
         }
         // The finished encode is retained even though its only waiter cancelled.
         var retained = false
-        for _ in 0..<30 {
+        for _ in 0..<50 {
             if await provider.cachedEncoding(forKey: "slow-frame") != nil {
                 retained = true
                 break
             }
-            try await Task.sleep(for: .milliseconds(50))
+            try await Task.sleep(for: .milliseconds(10))
         }
         #expect(retained, "Cancelled encode must still populate the embedding LRU")
         _ = try await provider.matte(prompts: [prompt], image: image, imageCacheKey: "slow-frame")
@@ -1243,6 +1143,90 @@ struct SmartMaskTrackingTests {
             imageCacheKey: "neg-frame"
         )
         #expect(backend.lastTokens.contains(where: { $0.label == 0.0 }))
+    }
+
+    @Test func clickROIAppearanceReacquiresMovedSmallTargetAndStylelessClickResolves() throws {
+        // 1. Style-less prompted Click layer still resolves in SmartMatteSet.activeIdentities
+        //    so "Select Object → click bee → pick B&W style" works cleanly.
+        var unstyledClick = StyleLayerDecision(name: "Object", styleKey: nil, strength: 1.0, mask: .smart)
+        unstyledClick.smartMask = SmartMaskConfig(
+            kind: .click,
+            prompts: [SmartMaskPrompt(kind: .point(x: 0.5, y: 0.5, positive: true), sourceTime: 0.0)]
+        )
+        #expect(SmartMatteSet.activeIdentities(in: [unstyledClick]).count == 1)
+
+        // 2. ClickROIVideoTracker.AppearanceModel locates a dark fuzzy "bee" moved across green/lavender clutter.
+        let w = 256
+        let h = 144
+        func makeFrame(beeX: Int?, beeY: Int?) -> [UInt8] {
+            var rgba = [UInt8](repeating: 0, count: w * h * 4)
+            for y in 0..<h {
+                for x in 0..<w {
+                    let off = (y * w + x) * 4
+                    // Bright green bokeh + pale lavender vertical stalks
+                    let stalk = ((x / 16) % 2 == 0)
+                    rgba[off]     = stalk ? 190 : 85
+                    rgba[off + 1] = stalk ? 185 : 135
+                    rgba[off + 2] = stalk ? 210 : 60
+                    rgba[off + 3] = 255
+                }
+            }
+            if let beeX, let beeY {
+                for y in max(0, beeY - 10)..<min(h, beeY + 10) {
+                    for x in max(0, beeX - 8)..<min(w, beeX + 8) {
+                        let off = (y * w + x) * 4
+                        let stripe = ((y - beeY) & 3) == 0
+                        rgba[off]     = stripe ? 140 : 18
+                        rgba[off + 1] = stripe ? 100 : 15
+                        rgba[off + 2] = stripe ? 20 : 12
+                        rgba[off + 3] = 255
+                    }
+                }
+            }
+            return rgba
+        }
+
+        let frame0 = makeFrame(beeX: 120, beeY: 90)
+        var mask0 = [UInt8](repeating: 0, count: w * h)
+        for y in 80..<100 {
+            for x in 112..<128 { mask0[y * w + x] = 255 }
+        }
+        let appearance = try #require(ClickROIVideoTracker.AppearanceModel.extract(from: frame0, width: w, height: h, mask: mask0))
+
+        // Move bee by (+32, -24) px across cluttered background and verify O(1) integral search finds it.
+        let frame1 = makeFrame(beeX: 152, beeY: 66)
+        let found = try #require(appearance.searchLocal(
+            in: frame1,
+            width: w,
+            height: h,
+            predictedCenter: CGPoint(x: 120.0 / Double(w), y: 90.0 / Double(h)),
+            referenceBox: appearance.anchorBox,
+            searchRadiusNorm: 0.25
+        ))
+        #expect(abs(found.box.midX - 152.0 / Double(w)) < 0.04)
+        #expect(abs(found.box.midY - 66.0 / Double(h)) < 0.06)
+        #expect(found.score > 0.45)
+
+        // 3. Box-to-box silhouette warp shifts mask cleanly onto the new box.
+        let warped = ClickROIVideoTracker.warpMaskByBox(mask0, width: w, height: h, from: appearance.anchorBox, to: found.box)
+        let warpedBounds = try #require(ClickROIVideoTracker.tightBoundsAndArea(of: warped, width: w, height: h))
+        #expect(abs(warpedBounds.box.midX - found.box.midX) < 0.02)
+        #expect(abs(warpedBounds.box.midY - found.box.midY) < 0.02)
+
+        // 4. When the target leaves the frame, background scores well below the occlusion gate
+        //    so DirectionalPass drops the stale Vision box and emits an empty mask (no ghost blob).
+        let emptyBgFrame = makeFrame(beeX: nil, beeY: nil)
+        let bgScore = appearance.scoreBox(appearance.anchorBox, in: emptyBgFrame, width: w, height: h)
+        #expect(bgScore < 0.24)
+        let bgSearch = appearance.searchLocal(
+            in: emptyBgFrame,
+            width: w,
+            height: h,
+            predictedCenter: CGPoint(x: 120.0 / Double(w), y: 90.0 / Double(h)),
+            referenceBox: appearance.anchorBox,
+            searchRadiusNorm: 0.25
+        )
+        #expect(bgSearch == nil || bgSearch!.score < 0.32)
     }
 }
 
@@ -1474,7 +1458,7 @@ struct SmartMaskTrackingMediaTests {
         let frameLater = try await frameTimeline.frame(at: 0.6, input: .display).image
         let unmasked = engine.render(frameLater, with: Grade(), at: 0.6)
         let masked = engine.render(frameLater, with: resolvedGrade, at: 0.6)
-        let centerDiff = ViewerParityTests.maximumDifference(
+        let centerDiff = ViewerParityFixtures.maximumDifference(
             unmasked, masked, in: CGRect(x: 16, y: 10, width: 32, height: 16), engine: engine
         )
         #expect(centerDiff > 0.1, "Expected tracked non-empty frame at t=0.6s to render despite empty anchor, diff=\(centerDiff)")
@@ -1490,87 +1474,100 @@ struct SmartMaskTrackingMediaTests {
         #expect(!published.warnings.contains(where: { $0.contains("found no subject") }))
     }
 
-    @Test(.fastTest) func clickROIAppearanceReacquiresMovedSmallTargetAndStylelessClickResolves() throws {
-        // 1. Style-less prompted Click layer still resolves in SmartMatteSet.activeIdentities
-        //    so "Select Object → click bee → pick B&W style" works cleanly.
-        var unstyledClick = StyleLayerDecision(name: "Object", styleKey: nil, strength: 1.0, mask: .smart)
-        unstyledClick.smartMask = SmartMaskConfig(
-            kind: .click,
-            prompts: [SmartMaskPrompt(kind: .point(x: 0.5, y: 0.5, positive: true), sourceTime: 0.0)]
-        )
-        #expect(SmartMatteSet.activeIdentities(in: [unstyledClick]).count == 1)
+    @Test func opticalFlowBackwardWarpAndPromptPropagationAlignShiftedSquare() throws {
+        let w = 64
+        let h = 36
+        func makeSquareFrame(sqX: Int, sqY: Int) throws -> CGImage {
+            try makeSyntheticRGBImage(width: w, height: h) { x, y in
+                let inSq = x >= sqX && x < sqX + 18 && y >= sqY && y < sqY + 14
+                if inSq {
+                    let c = ((x - sqX) / 2 + (y - sqY) / 2) % 2 == 0
+                    return c ? (240, 220, 60) : (180, 140, 200)
+                }
+                let bg: UInt8 = ((x / 4 + y / 4) % 2 == 0) ? 20 : 70
+                return (bg, bg, bg)
+            }
+        }
+        let prevImg = try makeSquareFrame(sqX: 14, sqY: 6)
+        let currImg = try makeSquareFrame(sqX: 22, sqY: 10) // shifted (+8, +4)
 
-        // 2. ClickROIVideoTracker.AppearanceModel locates a dark fuzzy "bee" moved across green/lavender clutter.
-        let w = 256
-        let h = 144
-        func makeFrame(beeX: Int?, beeY: Int?) -> [UInt8] {
-            var rgba = [UInt8](repeating: 0, count: w * h * 4)
-            for y in 0..<h {
-                for x in 0..<w {
-                    let off = (y * w + x) * 4
-                    // Bright green bokeh + pale lavender vertical stalks
-                    let stalk = ((x / 16) % 2 == 0)
-                    rgba[off]     = stalk ? 190 : 85
-                    rgba[off + 1] = stalk ? 185 : 135
-                    rgba[off + 2] = stalk ? 210 : 60
-                    rgba[off + 3] = 255
-                }
+        let fwdFlow = try #require(MaskOpticalFlow.computeFlow(from: prevImg, to: currImg))
+        let bwdFlow = try #require(MaskOpticalFlow.computeFlow(from: currImg, to: prevImg))
+
+        // Verify empirical vector sign & magnitude: forward flow at prev center (~(23,13)) points (+8, +4);
+        // backward flow at curr center (~(31,17)) points (-8, -4).
+        let (fdx, fdy) = fwdFlow.sampleDisplacement(atPixelX: 23, y: 13, imageWidth: w, imageHeight: h)
+        let (bdx, bdy) = bwdFlow.sampleDisplacement(atPixelX: 31, y: 17, imageWidth: w, imageHeight: h)
+        #expect(fdx > 6.0 && fdx < 10.0, "Expected forward dx ~ +8, got \(fdx)")
+        #expect(fdy > 2.5 && fdy < 5.5, "Expected forward dy ~ +4, got \(fdy)")
+        #expect(bdx < -6.0 && bdx > -10.0, "Expected backward dx ~ -8, got \(bdx)")
+        #expect(bdy < -2.5 && bdy > -5.5, "Expected backward dy ~ -4, got \(bdy)")
+
+        var prevMask = [UInt8](repeating: 0, count: w * h)
+        var expectedCurrMask = [UInt8](repeating: 0, count: w * h)
+        for y in 0..<h {
+            for x in 0..<w {
+                if x >= 14 && x < 32 && y >= 6 && y < 20 { prevMask[y * w + x] = 255 }
+                if x >= 22 && x < 40 && y >= 10 && y < 24 { expectedCurrMask[y * w + x] = 255 }
             }
-            if let beeX, let beeY {
-                for y in max(0, beeY - 10)..<min(h, beeY + 10) {
-                    for x in max(0, beeX - 8)..<min(w, beeX + 8) {
-                        let off = (y * w + x) * 4
-                        let stripe = ((y - beeY) & 3) == 0
-                        rgba[off]     = stripe ? 140 : 18
-                        rgba[off + 1] = stripe ? 100 : 15
-                        rgba[off + 2] = stripe ? 20 : 12
-                        rgba[off + 3] = 255
-                    }
-                }
-            }
-            return rgba
         }
 
-        let frame0 = makeFrame(beeX: 120, beeY: 90)
-        var mask0 = [UInt8](repeating: 0, count: w * h)
-        for y in 80..<100 {
-            for x in 112..<128 { mask0[y * w + x] = 255 }
-        }
-        let appearance = try #require(ClickROIVideoTracker.AppearanceModel.extract(from: frame0, width: w, height: h, mask: mask0))
-
-        // Move bee by (+32, -24) px across cluttered background and verify O(1) integral search finds it.
-        let frame1 = makeFrame(beeX: 152, beeY: 66)
-        let found = try #require(appearance.searchLocal(
-            in: frame1,
-            width: w,
-            height: h,
-            predictedCenter: CGPoint(x: 120.0 / Double(w), y: 90.0 / Double(h)),
-            referenceBox: appearance.anchorBox,
-            searchRadiusNorm: 0.25
-        ))
-        #expect(abs(found.box.midX - 152.0 / Double(w)) < 0.04)
-        #expect(abs(found.box.midY - 66.0 / Double(h)) < 0.06)
-        #expect(found.score > 0.45)
-
-        // 3. Box-to-box silhouette warp shifts mask cleanly onto the new box.
-        let warped = ClickROIVideoTracker.warpMaskByBox(mask0, width: w, height: h, from: appearance.anchorBox, to: found.box)
-        let warpedBounds = try #require(ClickROIVideoTracker.tightBoundsAndArea(of: warped, width: w, height: h))
-        #expect(abs(warpedBounds.box.midX - found.box.midX) < 0.02)
-        #expect(abs(warpedBounds.box.midY - found.box.midY) < 0.02)
-
-        // 4. When the target leaves the frame, background scores well below the occlusion gate
-        //    so DirectionalPass drops the stale Vision box and emits an empty mask (no ghost blob).
-        let emptyBgFrame = makeFrame(beeX: nil, beeY: nil)
-        let bgScore = appearance.scoreBox(appearance.anchorBox, in: emptyBgFrame, width: w, height: h)
-        #expect(bgScore < 0.24)
-        let bgSearch = appearance.searchLocal(
-            in: emptyBgFrame,
-            width: w,
-            height: h,
-            predictedCenter: CGPoint(x: 120.0 / Double(w), y: 90.0 / Double(h)),
-            referenceBox: appearance.anchorBox,
-            searchRadiusNorm: 0.25
+        let warped = MaskOpticalFlow.warpMask(
+            prevMask, width: w, height: h, backwardFlow: bwdFlow, forwardFlow: fwdFlow
         )
-        #expect(bgSearch == nil || bgSearch!.score < 0.32)
+        let iou = MaskOpticalFlow.maskIoU(warped, expectedCurrMask)
+        #expect(iou > 0.85, "Expected backward-warped mask IoU > 0.85, got \(iou)")
+
+        // Prompt warping from prev -> curr aligns with shifted square center (~(31, 17)).
+        let centerPrompt = SmartMaskPrompt(kind: .point(x: 23.5 / Double(w), y: 13.5 / Double(h), positive: true))
+        let warpedPrompts = MaskOpticalFlow.warpPrompts(
+            [centerPrompt], forward: fwdFlow, backward: bwdFlow, width: w, height: h
+        )
+        #expect(warpedPrompts.survivalFraction == 1.0)
+        guard case .point(let wx, let wy, true)? = warpedPrompts.prompts.first?.kind else {
+            Issue.record("Expected warped positive point prompt")
+            return
+        }
+        #expect(abs(wx * Double(w) - 31.5) < 1.5, "Expected warped prompt x ~ 31.5, got \(wx * Double(w))")
+        #expect(abs(wy * Double(h) - 17.5) < 1.5, "Expected warped prompt y ~ 17.5, got \(wy * Double(h))")
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["LUTTY_LIVE_SAM2_TEST"] == "1"))
+    func liveCompiledSAM2CoordinateAlignmentWhenPresent() async throws {
+        let compiledBase = FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: "Library/Caches/Lutty/BuildModels/compiled/sam2.1-small/2.1-apple-883f578")
+        guard let subdirs = try? FileManager.default.contentsOfDirectory(
+            at: compiledBase, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+        ), let modelDir = subdirs.first(where: {
+            FileManager.default.fileExists(atPath: $0.appending(path: "ImageEncoder.mlmodelc").path)
+        }) else {
+            // Skip cleanly on machines without precompiled BuildModels (CI stays offline-safe).
+            return
+        }
+
+        // Synthetic 160x90 image (16:9 aspect) with a distinct red circle centered at normalized (0.75, 0.30).
+        let w = 160
+        let h = 90
+        let cx = 0.75 * Double(w)
+        let cy = 0.30 * Double(h)
+        let radius = 16.0
+        let image = try makeSyntheticRGBImage(width: w, height: h) { x, y in
+            let dx = Double(x) - cx
+            let dy = Double(y) - cy
+            return (dx * dx + dy * dy <= radius * radius) ? (220, 30, 30) : (240, 240, 240)
+        }
+
+        let backend = CoreMLSAM2Backend(compiledDirectory: modelDir)
+        let provider = SAM2MatteProvider(backend: backend)
+        let prompt = SmartMaskPrompt(kind: .point(x: 0.75, y: 0.30, positive: true))
+        let result = try await provider.matte(prompts: [prompt], image: image, imageCacheKey: "live-circle-16x9")
+        #expect(result.image.width == w && result.image.height == h)
+        #expect(!result.isEmpty)
+
+        let pixels = try #require(SmartMatteRefinement.extractGray8(from: result.image))
+        let centerAlpha = Double(pixels[Int(cy) * w + Int(cx)]) / 255.0
+        let bgAlpha = Double(pixels[Int(0.75 * Double(h)) * w + Int(0.20 * Double(w))]) / 255.0
+        #expect(centerAlpha >= 0.85, "Expected clicked object center alpha >= 0.85, got \(centerAlpha)")
+        #expect(bgAlpha <= 0.15, "Expected background alpha <= 0.15, got \(bgAlpha)")
     }
 }

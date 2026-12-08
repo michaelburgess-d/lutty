@@ -121,7 +121,7 @@ struct MultiPreviewCellTests {
         let size = CGSize(width: 64, height: 36)
         let cell = try #require(MultiPreviewCell.cgImage(for: .init(source: source, grade: grade, time: nil, size: size),
                                                          using: engine))
-        let plan = ViewerParityTests.plan(width: 64, height: 36, normalizedCrop: CropGeometry.full)
+        let plan = ViewerParityFixtures.plan(width: 64, height: 36, normalizedCrop: CropGeometry.full)
         let export = try #require(engine.context.createCGImage(
             ProductionExport.render(source, plan: plan, grade: grade, engine: engine, opaque: true),
             from: CGRect(origin: .zero, size: size), format: .RGBA8, colorSpace: GradeEngine.sRGB))

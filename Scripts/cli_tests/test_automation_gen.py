@@ -1,5 +1,7 @@
 """Automation moments, enhance, workflow graph, generation contract, cleanup quotes, and preview/tutorial scenarios."""
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
 import shutil
@@ -7,9 +9,10 @@ import subprocess
 from uuid import uuid4
 
 from .fixtures import write_solid_png
-from .harness import CHART, SAMPLES, digest
+from .harness import CHART, SAMPLES, digest, scenario
 
 
+@scenario(name="automation_moments", tier="full", needs_samples=True, needs_ffmpeg=False, tags=("automation", "moments"))
 def automation_moments(cli, root):
     clip = root / "workflow-moments.mp4"
     shutil.copy2(CHART, clip)
@@ -98,6 +101,7 @@ def automation_moments(cli, root):
     assert digest(cli.workspace) == before_batch
 
 
+@scenario(name="automation_enhance", tier="full", needs_samples=True, needs_extra_samples=True, needs_ffmpeg=False, tags=("automation",))
 def automation_enhance(cli, root):
     first = root / "auto.jpg"
     other = root / "off.jpg"
@@ -135,6 +139,7 @@ def automation_enhance(cli, root):
     assert digest(cli.workspace) == before
 
 
+@scenario(name="automation_workflow_graph", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("automation",))
 def automation_workflow_graph(cli, root):
     import fcntl
 
@@ -768,6 +773,7 @@ def automation_workflow_graph(cli, root):
     cli.call("history", "undo")
 
 
+@scenario(name="generation_contract", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("generation",))
 def generation_contract(cli, root):
     env = {"OPENROUTER_API_KEY": "", "LUTTY_GENERATION_DIR": str(root / "generation")}
 
@@ -816,6 +822,7 @@ def generation_contract(cli, root):
     assert generate("budget", "--per-job-usd", "off") == {"periodUSD": 2.50, "periodDays": 7}
 
 
+@scenario(name="cleanup_quotes", tier="full", needs_samples=True, needs_extra_samples=True, needs_ffmpeg=False, tags=("generation",))
 def cleanup_quotes(cli, root):
     ledger = root / "generation"
     ledger.mkdir()
@@ -867,6 +874,7 @@ def cleanup_quotes(cli, root):
     assert generate("jobs") == {"jobs": []}
 
 
+@scenario(name="preview_and_tutorial", tier="full", needs_samples=True, needs_ffmpeg=False, tags=("tutorial",))
 def preview_and_tutorial(cli, root):
     cli.call("workspace", "init")
     cli.call("view", "fullscreen", "on", expected=("E_USAGE", 2))
@@ -929,16 +937,16 @@ def preview_and_tutorial(cli, root):
     events.write_text(json.dumps(["unknown"]))
     tutorial("verify", "video", events, expected=("E_USAGE", 2))
     batch = tutorial("show", "batch")
-    assert batch["title"] == "Edit Many at Once" and batch["stepCount"] == 6
+    assert batch["title"] == "Edit Many at Once" and batch["stepCount"] == 7
     assert [step["action"] for step in batch["steps"]] == [
-        "tab:batch", "select:2", "apply-kind:Enhance", "apply", "batch-preset:whatsapp-480p", "batch-export",
+        "tab:batch", "select:2", "apply-kind:Enhance", "apply", "tab:export", "preset:whatsapp-480p", "export",
     ]
     assert batch["steps"][1]["samples"] == ["Lavender-Rec709", "Pacific-Arena-Cove-Stereo"]
     assert batch["steps"][1]["page"] == "batch" and "samples" not in batch["steps"][0]
     events.write_text(json.dumps([step["action"] for step in batch["steps"]]))
     result = tutorial("verify", "batch", events)
-    assert result == {"guide": "batch", "complete": True, "completedSteps": 6, "skippedSteps": 0, "totalSteps": 6, "ignoredEvents": 0}
-    events.write_text(json.dumps(["tab:batch", "apply", "select:2", "batch-export"]))
+    assert result == {"guide": "batch", "complete": True, "completedSteps": 7, "skippedSteps": 0, "totalSteps": 7, "ignoredEvents": 0}
+    events.write_text(json.dumps(["tab:batch", "apply", "select:2", "export"]))
     result = tutorial("verify", "batch", events)
     assert not result["complete"] and result["completedSteps"] == 2 and result["ignoredEvents"] == 2
     assert result["nextStep"]["action"] == "apply-kind:Enhance"

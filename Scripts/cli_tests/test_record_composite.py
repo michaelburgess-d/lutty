@@ -1,5 +1,7 @@
 """Record, record tray, layout studio, composite, composite regions, and streaming CLI scenarios."""
 
+from __future__ import annotations
+
 import json
 import os
 from pathlib import Path
@@ -16,9 +18,10 @@ from .fixtures import (
     write_solid_rgba_png,
     write_tone_wav,
 )
-from .harness import CLI, ROOT, probe
+from .harness import CLI, ROOT, probe, scenario
 
 
+@scenario(name="record_cli", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("record",))
 def record_cli(cli, root):
     # 1. composite layouts returns all 9 built-in layouts without a workspace
     layouts_res = cli.call("composite", "layouts", without_workspace=True)
@@ -460,7 +463,7 @@ def record_cli(cli, root):
         capture_output=True,
         text=True,
         timeout=30,
-        env={**os.environ, **quick_env},
+        env=cli.env(quick_env),
     )
     plan_envelope = json.loads(plan_proc.stdout)
     assert plan_envelope["version"] == 1, plan_envelope
@@ -499,6 +502,7 @@ def record_cli(cli, root):
     assert quick_status_disabled["menuBar"]["enabled"] is False, quick_status_disabled["menuBar"]
 
 
+@scenario(name="record_tray_integration", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("record",))
 def record_tray_integration(cli, root):
     assert shutil.which("ffmpeg"), "ffmpeg is required to generate tiny record_tray_integration fixtures."
 
@@ -827,6 +831,7 @@ def record_tray_integration(cli, root):
     assert stream_pal and not stream_pal[0]["enabled"] and stream_pal[0]["disabledReason"] == "Not used while streaming.", stream_pal
 
 
+@scenario(name="record_layout_studio_cli", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("record",))
 def record_layout_studio_cli(cli, root):
     import zlib
 
@@ -1167,6 +1172,7 @@ def record_layout_studio_cli(cli, root):
         cli.call("record", "screen-preview", "--display", "1", "--duration", "0.2", expected=("E_PERMISSION", 1), without_workspace=True)
 
 
+@scenario(name="composite_cli", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("composite",))
 def composite_cli(cli, root):
     assert shutil.which("ffmpeg"), "ffmpeg is required to generate tiny composite_cli fixtures."
 
@@ -1535,6 +1541,7 @@ def composite_cli(cli, root):
     cli.call("view", "page", "media", "--section", "composite", expected=("E_USAGE", 2))
 
 
+@scenario(name="composite_regions_cli", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("composite",))
 def composite_regions_cli(cli, root):
     import zlib
 
@@ -1942,6 +1949,7 @@ def composite_regions_cli(cli, root):
     assert pal_state["paletteDestination"] == "control:compositeRegions" and pal_state["inspector"], pal_state
 
 
+@scenario(name="stream_cli", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("stream",))
 def stream_cli(cli, root):
     # 1. stream sizes (works without workspace)
     sizes = cli.call("stream", "sizes", without_workspace=True)

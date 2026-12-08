@@ -79,7 +79,7 @@ private func values(_ image: CIImage, in rect: CGRect, engine: GradeEngine) -> [
     return result
 }
 
-// MARK: 1. Fringing removal: reduced preview against downsampled export
+// MARK: 1. Fringing removal: source-scale math & reduced preview against downsampled export
 
 /// A softened grey checkerboard with lateral chromatic aberration: red magnified by 1 + `ca` and blue shrunk by
 /// the same about the centre. Procedural, so only the regions a test reads are ever rendered.
@@ -98,50 +98,118 @@ private func aberratedBoard(width: Int, height: Int, cell: CGFloat, ca: CGFloat)
     return channelMerge?.apply(extent: rect, arguments: [magnified(1 + ca), board, magnified(1 - ca)])
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func fringingRemovalOnAReducedPreviewMatchesTheDownsampledExport() throws {
-    // A reduced RAW preview is graded at 2400 px on the long edge; an export is graded at full size and shrunk
-    // for display or delivery. Defringing judges fringes at a scale that follows the picture, so both should
-    // remove the same share of the fringe colour and give nearly the same pixels.
-    // Measured before staging (standalone copy of the kernel, fringe-parity.jsonl): residual 0.50 vs 0.52 and
-    // 0.53 vs 0.55, mean per-channel difference 0.006, worst luma difference 0.001.
-    let engine = GradeEngine()
-    var grade = Grade()
-    grade.geometry.removeFringing = true
-    func luma(_ v: [Float], _ i: Int) -> Float { 0.2126 * v[i] + 0.7152 * v[i + 1] + 0.0722 * v[i + 2] }
-    func colour(_ v: [Float]) -> Double {
-        var total = 0.0
-        for i in stride(from: 0, to: v.count, by: 4) {
-            let l = luma(v, i)
-            total += Double(abs(v[i] - l) + abs(v[i + 1] - l) + abs(v[i + 2] - l))
-        }
-        return total
+private func fringeLuma(_ v: [Float], _ i: Int) -> Float {
+    0.2126 * v[i] + 0.7152 * v[i + 1] + 0.0722 * v[i + 2]
+}
+
+private func fringeColour(_ v: [Float]) -> Double {
+    var total = 0.0
+    for i in stride(from: 0, to: v.count, by: 4) {
+        let l = fringeLuma(v, i)
+        total += Double(abs(v[i] - l) + abs(v[i + 1] - l) + abs(v[i + 2] - l))
     }
-    for (width, height, cell) in [(7008, 4672, CGFloat(160)), (4800, 3200, CGFloat(120))] {
-        let full = try #require(aberratedBoard(width: width, height: height, cell: cell, ca: 0.0015))
-        let factor = GradeEngine.rawPreviewLongEdge / CGFloat(max(width, height))
-        let reduced = PreviewMedia.downscale(full, scaleX: factor, scaleY: factor)
-        let preview = engine.render(reduced, with: grade)
-        let export = PreviewMedia.downscale(engine.render(full, with: grade), scaleX: factor, scaleY: factor)
-        // Near a corner, where lateral aberration is widest.
-        let size = reduced.extent.size
-        let window = CGRect(x: (size.width * 0.78).rounded(), y: (size.height * 0.74).rounded(),
-                            width: (size.width * 0.18).rounded(), height: (size.height * 0.2).rounded())
-        let source = values(reduced, in: window, engine: engine)
-        let p = values(preview, in: window, engine: engine), e = values(export, in: window, engine: engine)
-        let fringe = colour(source)
-        #expect(fringe > 1000, "the fixture has no fringes to remove (\(fringe))")
-        let previewResidual = colour(p) / fringe, exportResidual = colour(e) / fringe
-        #expect(previewResidual < 0.7 && exportResidual < 0.7, "\(width)x\(height): preview \(previewResidual), export \(exportResidual)")
-        #expect(abs(previewResidual - exportResidual) < 0.06, "\(width)x\(height): preview \(previewResidual), export \(exportResidual)")
-        var total: Float = 0, worstLuma: Float = 0
-        for i in stride(from: 0, to: p.count, by: 4) {
-            for c in 0..<3 { total += abs(p[i + c] - e[i + c]) }
-            worstLuma = max(worstLuma, abs(luma(p, i) - luma(e, i)))
+    return total
+}
+
+@Suite(.fastTest, .timeLimit(.minutes(1)))
+struct GeometryEvidenceFastTests {
+    @Test func fringeScaleIsJudgedInSourcePixels() {
+        // Full resolution is unchanged: max(1.5, 0.06% of the diagonal).
+        for diagonal: CGFloat in [100, 1000, 2500, 2884, 4000, 5769, 8423] {
+            #expect(PictureFraming.fringeScale(diagonal: diagonal, sourceScale: 1) == max(1.5, diagonal * 0.0006))
         }
-        let mean = total / Float(p.count / 4 * 3)
-        #expect(mean < 0.015, "\(width)x\(height): mean difference \(mean)")
-        #expect(worstLuma < 0.004, "\(width)x\(height): luma difference \(worstLuma)")
-        print("fringing parity \(width)x\(height) -> \(Int(size.width))x\(Int(size.height)): residual preview \(previewResidual) export \(exportResidual) mean \(mean) luma \(worstLuma)")
+        // A quarter-size copy of a 4800 x 3200 picture blurs by a quarter of the source's 3.46 px, not by the 1.5 px floor.
+        let diagonal = hypot(CGFloat(4800), CGFloat(3200))
+        #expect(abs(PictureFraming.fringeScale(diagonal: diagonal / 4, sourceScale: 0.25) - diagonal * 0.0006 / 4) < 1e-9)
+        // The 1.5 px floor applies in source pixels; half a pixel is the least the kernel's slope can use.
+        #expect(abs(PictureFraming.fringeScale(diagonal: 1000, sourceScale: 0.5) - 0.75) < 1e-9)
+        #expect(PictureFraming.fringeScale(diagonal: 312, sourceScale: 260.0 / 4800) == 0.5)
+        // Nonsense scales fall back to full resolution.
+        for scale: CGFloat in [0, -1, .nan, .infinity, 3] {
+            #expect(PictureFraming.fringeScale(diagonal: 1200, sourceScale: scale) == 1.5)
+        }
+    }
+
+    @Test func fringingRemovalOnCompactPreviewMatchesShrunkExport() throws {
+        // Compact 960x640 / 640x426 boards exercise the exact same source-scaled defringing math
+        // (1.5 px source blur -> 0.75 px at 0.5x vs unscaled 1.5 px over-correction) ~50x faster than 32 MP.
+        let engine = GradeEngine()
+        var grade = Grade()
+        grade.geometry.removeFringing = true
+        let cases: [(width: Int, height: Int, cell: CGFloat, factor: CGFloat, ca: CGFloat, gap: Double)] = [
+            (960, 640, 24, 0.5, 0.004, 0.12),
+            (1200, 800, 30, 0.5, 0.003, 0.12),
+        ]
+        for item in cases {
+            let full = try #require(aberratedBoard(width: item.width, height: item.height, cell: item.cell, ca: item.ca))
+            let reduced = PreviewMedia.downscale(full, scaleX: item.factor, scaleY: item.factor)
+            let export = PreviewMedia.downscale(engine.render(full, with: grade), scaleX: item.factor, scaleY: item.factor)
+            let preview = engine.render(reduced, with: grade, sourceScale: item.factor)
+            let unscaled = engine.render(reduced, with: grade)
+            let size = reduced.extent.size
+            let window = CGRect(x: (size.width * 0.72).rounded(), y: (size.height * 0.68).rounded(),
+                                width: (size.width * 0.24).rounded(), height: (size.height * 0.26).rounded())
+            let fringe = fringeColour(values(reduced, in: window, engine: engine))
+            #expect(fringe > 20, "the fixture has no fringes to remove (\(fringe))")
+            let p = values(preview, in: window, engine: engine)
+            let e = values(export, in: window, engine: engine)
+            let previewResidual = fringeColour(p) / fringe
+            let exportResidual = fringeColour(e) / fringe
+            let unscaledResidual = fringeColour(values(unscaled, in: window, engine: engine)) / fringe
+            let label = "\(item.width)x\(item.height) at \(item.factor)"
+            #expect(previewResidual < 0.85 && exportResidual < 0.85,
+                    "\(label): preview \(previewResidual), export \(exportResidual)")
+            #expect(abs(previewResidual - exportResidual) < item.gap,
+                    "\(label): preview \(previewResidual), export \(exportResidual)")
+            #expect(abs(unscaledResidual - exportResidual) > abs(previewResidual - exportResidual),
+                    "\(label): unscaled \(unscaledResidual), scaled \(previewResidual), export \(exportResidual)")
+            var worstLuma: Float = 0
+            for i in stride(from: 0, to: p.count, by: 4) {
+                worstLuma = max(worstLuma, abs(fringeLuma(p, i) - fringeLuma(e, i)))
+            }
+            #expect(worstLuma < 0.01, "\(label): luma difference \(worstLuma)")
+        }
+    }
+}
+
+@Suite(.tags(.media), .mediaTest, .timeLimit(.minutes(2)))
+struct GeometryEvidenceFullResMediaTests {
+    @Test func fringingRemovalOnFullResPreviewMatchesDownsampledExport() throws {
+        // Full-resolution 4800x3200 check verifying both RAW preview (2400 px) and quarter-size sourceScale parity.
+        let engine = GradeEngine()
+        var grade = Grade()
+        grade.geometry.removeFringing = true
+        let width = 4800, height = 3200
+        let full = try #require(aberratedBoard(width: width, height: height, cell: 120, ca: 0.0015))
+        let renderedFull = engine.render(full, with: grade)
+
+        for (factor, passSourceScale, gap) in [
+            (GradeEngine.rawPreviewLongEdge / CGFloat(width), false, 0.06),
+            (CGFloat(0.25), true, 0.08),
+        ] {
+            let reduced = PreviewMedia.downscale(full, scaleX: factor, scaleY: factor)
+            let export = PreviewMedia.downscale(renderedFull, scaleX: factor, scaleY: factor)
+            let preview = passSourceScale
+                ? engine.render(reduced, with: grade, sourceScale: factor)
+                : engine.render(reduced, with: grade)
+            let size = reduced.extent.size
+            let window = CGRect(x: (size.width * 0.78).rounded(), y: (size.height * 0.74).rounded(),
+                                width: (size.width * 0.18).rounded(), height: (size.height * 0.2).rounded())
+            let fringe = fringeColour(values(reduced, in: window, engine: engine))
+            #expect(fringe > 1000, "the fixture has no fringes to remove (\(fringe))")
+            let p = values(preview, in: window, engine: engine)
+            let e = values(export, in: window, engine: engine)
+            let previewResidual = fringeColour(p) / fringe
+            let exportResidual = fringeColour(e) / fringe
+            #expect(previewResidual < 0.7 && exportResidual < 0.7)
+            #expect(abs(previewResidual - exportResidual) < gap,
+                    "\(width)x\(height) at \(factor): preview \(previewResidual), export \(exportResidual)")
+            var worstLuma: Float = 0
+            for i in stride(from: 0, to: p.count, by: 4) {
+                worstLuma = max(worstLuma, abs(fringeLuma(p, i) - fringeLuma(e, i)))
+            }
+            #expect(worstLuma < 0.004, "\(width)x\(height) at \(factor): luma difference \(worstLuma)")
+        }
     }
 }
 

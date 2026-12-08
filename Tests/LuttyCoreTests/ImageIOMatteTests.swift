@@ -224,7 +224,7 @@ struct ImageIOMatteTests {
         let plainURL = dir.appending(path: "plain.png")
         let engine = GradeEngine()
         try engine.context.writePNGRepresentation(
-            of: ViewerParityTests.chart(width: 64, height: 36),
+            of: ViewerParityFixtures.chart(width: 64, height: 36),
             to: plainURL, format: .RGBA8, colorSpace: GradeEngine.sRGB
         )
 

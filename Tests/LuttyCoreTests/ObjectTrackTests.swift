@@ -6,7 +6,7 @@ import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct ObjectTrackTests {
-    private static func makeMinimalTrack(
+    fileprivate static func makeMinimalTrack(
         trackID: UUID = UUID(),
         name: String = "Red Car",
         label: String = "Car",
@@ -553,27 +553,6 @@ struct ObjectTrackTests {
 
     // MARK: (h) ObjectDetectionEngine detect() and segment() on synthetic 64x36 CGImage
 
-    @Test func detectAndSegmentOnSyntheticImageReturnValidBoundedResults() async throws {
-        let image = try Self.makeSyntheticImage(width: 64, height: 36)
-        let engine = ObjectDetectionEngine()
-
-        // Vision behaviour on synthetic images is environment-dependent: assert only no throw, validity, and cap.
-        let detections = try await engine.detect(in: image, at: 0.5)
-        #expect(detections.count <= ObjectDetectionEngine.maximumDetections)
-        #expect(detections.allSatisfy { $0.isValid })
-
-        let probeObject = DetectedObject(
-            label: "Object 1",
-            confidence: ObjectDetectionEngine.foregroundInstanceConfidenceHint,
-            bounds: ObjectBox(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
-            sourceTime: 0.5,
-            instanceIndex: nil
-        )
-        let segmented = try await engine.segment(object: probeObject, in: image)
-        #expect(segmented.image.width == 64)
-        #expect(segmented.image.height == 36)
-    }
-
     // MARK: (i) SmartMaskResolver .object guards, cache digests, and single-frame resolution
 
     @Test func resolverObjectMaskGuardsCacheDigestAndSingleFrameResolution() async throws {
@@ -691,46 +670,6 @@ struct ObjectTrackTests {
         objectGrade.styleLayers = [objectLayer]
         let resolvedObjectGrade = try await resolver.resolve(objectGrade, source: fileURL)
         #expect(resolvedObjectGrade.smartMattes.matte(for: configA)?.key == digestA)
-
-        // 5. SAM failure falls back cleanly to ObjectDetectionEngine without crashing.
-        let failingResolver = SmartMaskResolver(
-            samProvider: SAM2MatteProvider(backend: StubObjectSAM2Backend(modelID: "stub.sam2.1", shouldThrow: true)),
-            cache: nil
-        )
-        let fallback = try await failingResolver.matteStatus(for: configA, source: fileURL, grade: Grade())
-        #expect(fallback.cacheHit == false)
-        #expect(fallback.matte.modelID == ObjectDetectionEngine.fallbackModelID)
-        #expect(fallback.matte.image.width == 64)
-        #expect(fallback.matte.image.height == 36)
-    }
-
-    // MARK: (j) SmartMaskResolver.detectObjects on a tiny generated still file
-
-    @Test func resolverDetectObjectsReturnsValidResultsWithMonotoneConfidenceFilter() async throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appending(path: "lutty-object-detect-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let image = try Self.makeSyntheticImage(width: 64, height: 36)
-        let fileURL = dir.appending(path: "still.png")
-        try SmartMaskResolver.encodePNG(image).write(to: fileURL)
-
-        let resolver = SmartMaskResolver(cache: nil, objectDetectionEngine: ObjectDetectionEngine())
-        let all = try await resolver.detectObjects(source: fileURL, grade: Grade(), sourceTime: nil, minConfidence: 0)
-        let mid = try await resolver.detectObjects(source: fileURL, grade: Grade(), sourceTime: nil, minConfidence: 0.5)
-        let high = try await resolver.detectObjects(source: fileURL, grade: Grade(), sourceTime: nil, minConfidence: 0.99)
-        let aboveOne = try await resolver.detectObjects(source: fileURL, grade: Grade(), sourceTime: nil, minConfidence: 1.01)
-
-        #expect(all.count <= ObjectDetectionEngine.maximumDetections)
-        #expect(all.allSatisfy { $0.isValid })
-        #expect(all.allSatisfy { $0.sourceTime == nil })
-        #expect(mid.allSatisfy { $0.isValid && $0.confidence >= 0.5 })
-        #expect(high.allSatisfy { $0.isValid && $0.confidence >= 0.99 })
-        #expect(aboveOne.isEmpty)
-        #expect(all.count >= mid.count)
-        #expect(mid.count >= high.count)
-        #expect(high.count >= aboveOne.count)
     }
 
     // MARK: (k) ObjectDetectionEngine.stickyPrompts pure derivation
@@ -921,87 +860,6 @@ struct ObjectTrackTests {
         #expect(abs(mixedResult.box.y - 0.35) < 1e-12)
         #expect(abs(mixedResult.box.height - 0.3) < 1e-12)
         #expect(mixedResult.prompts.allSatisfy { $0.isValid })
-    }
-
-    // MARK: (l) segmentSticky on synthetic 64x36 image & resolver sticky-stroke branch
-
-    @Test func segmentStickyOnSyntheticImageAndResolverStickyPath() async throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appending(path: "lutty-sticky-resolver-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let image = try Self.makeSyntheticImage(width: 64, height: 36)
-        let fileURL = dir.appending(path: "still.png")
-        try SmartMaskResolver.encodePNG(image).write(to: fileURL)
-
-        let posStroke = StyleBrushStroke(
-            points: [
-                StyleMaskPoint(x: 0.3, y: 0.4),
-                StyleMaskPoint(x: 0.5, y: 0.5),
-                StyleMaskPoint(x: 0.7, y: 0.6),
-            ],
-            radius: 0.04
-        )
-        let eraseStroke = StyleBrushStroke(
-            points: [StyleMaskPoint(x: 0.1, y: 0.1)],
-            radius: 0.03,
-            erases: true
-        )
-
-        // Direct Vision-only segmentSticky on synthetic 64x36 image returns valid/empty without throwing.
-        let engine = ObjectDetectionEngine()
-        let stickyMatte = try await engine.segmentSticky(
-            strokes: [posStroke],
-            eraseStrokes: [eraseStroke],
-            in: image
-        )
-        #expect(stickyMatte.image.width == 64)
-        #expect(stickyMatte.image.height == 36)
-
-        let emptyStickyMatte = try await engine.segmentSticky(strokes: [], eraseStrokes: [], in: image)
-        #expect(emptyStickyMatte.isEmpty)
-        #expect(emptyStickyMatte.image.width == 64)
-        #expect(emptyStickyMatte.image.height == 36)
-
-        // Resolver uses derived stickyPrompts (ignoring decoy keyframe.prompts) for .stickyStroke keyframes.
-        let decoyPrompt = SmartMaskPrompt(kind: .point(x: 0.05, y: 0.05, positive: true))
-        let stickyTrack = Self.makeMinimalTrack(
-            name: "Sticky Object",
-            label: "Object 1",
-            seed: .stickyStroke,
-            prompts: [decoyPrompt],
-            stickyStrokes: [posStroke, eraseStroke],
-            box: ObjectBox(x: 0.2, y: 0.35, width: 0.6, height: 0.3)
-        )
-        let stickyConfig = SmartMaskConfig(kind: .object, objectTrack: stickyTrack)
-        let derivedForResolver = SmartMaskResolver.objectPrompts(for: stickyTrack.keyframes[0])
-        let expectedSticky = try #require(
-            ObjectDetectionEngine.stickyPrompts(strokes: [posStroke], eraseStrokes: [eraseStroke])
-        )
-        #expect(derivedForResolver.map { $0.canonical } == expectedSticky.prompts.map { $0.canonical })
-
-        let stubBackend = StubObjectSAM2Backend(modelID: "stub.sam2.1", shouldThrow: false)
-        let resolver = SmartMaskResolver(
-            samProvider: SAM2MatteProvider(backend: stubBackend),
-            cache: nil
-        )
-        let resolved = try await resolver.matteStatus(for: stickyConfig, source: fileURL, grade: Grade())
-        #expect(resolved.matte.modelID == "stub.sam2.1")
-        let stats = await stubBackend.stats()
-        #expect(stats.decodes == 1)
-        #expect(stats.lastTokens.count == expectedSticky.prompts.reduce(0) { $0 + $1.tokenCount })
-        #expect(stats.lastTokens.first?.label == Float(2.0)) // derived box top-left, not decoy point
-
-        // SAM failure on a sticky keyframe falls back cleanly to segmentSticky.
-        let failingResolver = SmartMaskResolver(
-            samProvider: SAM2MatteProvider(backend: StubObjectSAM2Backend(modelID: "stub.sam2.1", shouldThrow: true)),
-            cache: nil
-        )
-        let fallback = try await failingResolver.matteStatus(for: stickyConfig, source: fileURL, grade: Grade())
-        #expect(fallback.matte.modelID == ObjectDetectionEngine.fallbackModelID)
-        #expect(fallback.matte.image.width == 64)
-        #expect(fallback.matte.image.height == 36)
     }
 
     // MARK: (m) Canonical & cache digest distinguish sticky keyframes with same bounds but different interior points
@@ -1332,7 +1190,7 @@ struct ObjectTrackTests {
 
     // MARK: - Synthetic Test Fixtures
 
-    private static func makeSyntheticImage(width: Int = 64, height: Int = 36) throws -> CGImage {
+    fileprivate static func makeSyntheticImage(width: Int = 64, height: Int = 36) throws -> CGImage {
         let bytesPerRow = width * 4
         var rgba = [UInt8](repeating: 0, count: height * bytesPerRow)
         for y in 0..<height {
@@ -1511,6 +1369,159 @@ private final class LockedFrameRecorder: @unchecked Sendable {
 
 @Suite(.serialized, .mediaTest, .tags(.media), .timeLimit(.minutes(2)))
 struct ObjectTrackMediaTests {
+    @Test func detectAndSegmentOnSyntheticImageReturnValidBoundedResults() async throws {
+        let image = try ObjectTrackTests.makeSyntheticImage(width: 64, height: 36)
+        let engine = ObjectDetectionEngine()
+
+        // Vision behaviour on synthetic images is environment-dependent: assert only no throw, validity, and cap.
+        let detections = try await engine.detect(in: image, at: 0.5)
+        #expect(detections.count <= ObjectDetectionEngine.maximumDetections)
+        #expect(detections.allSatisfy { $0.isValid })
+
+        let probeObject = DetectedObject(
+            label: "Object 1",
+            confidence: ObjectDetectionEngine.foregroundInstanceConfidenceHint,
+            bounds: ObjectBox(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
+            sourceTime: 0.5,
+            instanceIndex: nil
+        )
+        let segmented = try await engine.segment(object: probeObject, in: image)
+        #expect(segmented.image.width == 64)
+        #expect(segmented.image.height == 36)
+    }
+
+    @Test func resolverSAMFailureFallsBackToVisionObjectDetectionEngine() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-object-fallback-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let image = try ObjectTrackTests.makeSyntheticImage(width: 64, height: 36)
+        let fileURL = dir.appending(path: "still.png")
+        try SmartMaskResolver.encodePNG(image).write(to: fileURL)
+
+        let track = ObjectTrackTests.makeMinimalTrack(
+            name: "Car",
+            label: "Car",
+            box: ObjectBox(x: 0.1, y: 0.2, width: 0.4, height: 0.3)
+        )
+        let config = SmartMaskConfig(kind: .object, objectTrack: track)
+        let failingResolver = SmartMaskResolver(
+            samProvider: SAM2MatteProvider(backend: StubObjectSAM2Backend(modelID: "stub.sam2.1", shouldThrow: true)),
+            cache: nil
+        )
+        let fallback = try await failingResolver.matteStatus(for: config, source: fileURL, grade: Grade())
+        #expect(fallback.cacheHit == false)
+        #expect(fallback.matte.modelID == ObjectDetectionEngine.fallbackModelID)
+        #expect(fallback.matte.image.width == 64)
+        #expect(fallback.matte.image.height == 36)
+    }
+
+    @Test func resolverDetectObjectsReturnsValidResultsWithMonotoneConfidenceFilter() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-object-detect-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let image = try ObjectTrackTests.makeSyntheticImage(width: 64, height: 36)
+        let fileURL = dir.appending(path: "still.png")
+        try SmartMaskResolver.encodePNG(image).write(to: fileURL)
+
+        let resolver = SmartMaskResolver(cache: nil, objectDetectionEngine: ObjectDetectionEngine())
+        let all = try await resolver.detectObjects(source: fileURL, grade: Grade(), sourceTime: nil, minConfidence: 0)
+        let mid = try await resolver.detectObjects(source: fileURL, grade: Grade(), sourceTime: nil, minConfidence: 0.5)
+        let high = try await resolver.detectObjects(source: fileURL, grade: Grade(), sourceTime: nil, minConfidence: 0.99)
+        let aboveOne = try await resolver.detectObjects(source: fileURL, grade: Grade(), sourceTime: nil, minConfidence: 1.01)
+
+        #expect(all.count <= ObjectDetectionEngine.maximumDetections)
+        #expect(all.allSatisfy { $0.isValid })
+        #expect(all.allSatisfy { $0.sourceTime == nil })
+        #expect(mid.allSatisfy { $0.isValid && $0.confidence >= 0.5 })
+        #expect(high.allSatisfy { $0.isValid && $0.confidence >= 0.99 })
+        #expect(aboveOne.isEmpty)
+        #expect(all.count >= mid.count)
+        #expect(mid.count >= high.count)
+        #expect(high.count >= aboveOne.count)
+    }
+
+    @Test func segmentStickyOnSyntheticImageAndResolverStickyPath() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-sticky-resolver-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let image = try ObjectTrackTests.makeSyntheticImage(width: 64, height: 36)
+        let fileURL = dir.appending(path: "still.png")
+        try SmartMaskResolver.encodePNG(image).write(to: fileURL)
+
+        let posStroke = StyleBrushStroke(
+            points: [
+                StyleMaskPoint(x: 0.3, y: 0.4),
+                StyleMaskPoint(x: 0.5, y: 0.5),
+                StyleMaskPoint(x: 0.7, y: 0.6),
+            ],
+            radius: 0.04
+        )
+        let eraseStroke = StyleBrushStroke(
+            points: [StyleMaskPoint(x: 0.1, y: 0.1)],
+            radius: 0.03,
+            erases: true
+        )
+
+        // Direct Vision-only segmentSticky on synthetic 64x36 image returns valid/empty without throwing.
+        let engine = ObjectDetectionEngine()
+        let stickyMatte = try await engine.segmentSticky(
+            strokes: [posStroke],
+            eraseStrokes: [eraseStroke],
+            in: image
+        )
+        #expect(stickyMatte.image.width == 64)
+        #expect(stickyMatte.image.height == 36)
+
+        let emptyStickyMatte = try await engine.segmentSticky(strokes: [], eraseStrokes: [], in: image)
+        #expect(emptyStickyMatte.isEmpty)
+        #expect(emptyStickyMatte.image.width == 64)
+        #expect(emptyStickyMatte.image.height == 36)
+
+        // Resolver uses derived stickyPrompts (ignoring decoy keyframe.prompts) for .stickyStroke keyframes.
+        let decoyPrompt = SmartMaskPrompt(kind: .point(x: 0.05, y: 0.05, positive: true))
+        let stickyTrack = ObjectTrackTests.makeMinimalTrack(
+            name: "Sticky Object",
+            label: "Object 1",
+            seed: .stickyStroke,
+            prompts: [decoyPrompt],
+            stickyStrokes: [posStroke, eraseStroke],
+            box: ObjectBox(x: 0.2, y: 0.35, width: 0.6, height: 0.3)
+        )
+        let stickyConfig = SmartMaskConfig(kind: .object, objectTrack: stickyTrack)
+        let derivedForResolver = SmartMaskResolver.objectPrompts(for: stickyTrack.keyframes[0])
+        let expectedSticky = try #require(
+            ObjectDetectionEngine.stickyPrompts(strokes: [posStroke], eraseStrokes: [eraseStroke])
+        )
+        #expect(derivedForResolver.map { $0.canonical } == expectedSticky.prompts.map { $0.canonical })
+
+        let stubBackend = StubObjectSAM2Backend(modelID: "stub.sam2.1", shouldThrow: false)
+        let resolver = SmartMaskResolver(
+            samProvider: SAM2MatteProvider(backend: stubBackend),
+            cache: nil
+        )
+        let resolved = try await resolver.matteStatus(for: stickyConfig, source: fileURL, grade: Grade())
+        #expect(resolved.matte.modelID == "stub.sam2.1")
+        let stats = await stubBackend.stats()
+        #expect(stats.decodes == 1)
+        #expect(stats.lastTokens.count == expectedSticky.prompts.reduce(0) { $0 + $1.tokenCount })
+        #expect(stats.lastTokens.first?.label == Float(2.0)) // derived box top-left, not decoy point
+
+        // SAM failure on a sticky keyframe falls back cleanly to segmentSticky.
+        let failingResolver = SmartMaskResolver(
+            samProvider: SAM2MatteProvider(backend: StubObjectSAM2Backend(modelID: "stub.sam2.1", shouldThrow: true)),
+            cache: nil
+        )
+        let fallback = try await failingResolver.matteStatus(for: stickyConfig, source: fileURL, grade: Grade())
+        #expect(fallback.matte.modelID == ObjectDetectionEngine.fallbackModelID)
+        #expect(fallback.matte.image.width == 64)
+        #expect(fallback.matte.image.height == 36)
+    }
     private static func makeTempDir(_ prefix: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "\(prefix)-\(UUID().uuidString)", directoryHint: .isDirectory)

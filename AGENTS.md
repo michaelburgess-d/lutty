@@ -11,14 +11,26 @@ The repo builds with Command Line Tools and no Xcode. That needs one workaround:
 The wrappers pass the same four-job limit and Swift Testing plugin path to builds and tests. Changing compiler flags between commands can force SwiftPM to recompile unchanged targets. RNNoise weights ship as a separate compressed resource.
 
 ```sh
-Scripts/build.sh core
-Scripts/build.sh all
-Scripts/test.sh fast
-Scripts/test.sh all --filter 'GeometryTests|PictureControlsTests'
+# Unified developer CLI (Plans 137–139; defaults in lutty-dev.toml, local overrides in .lutty-dev.local.toml)
+Scripts/dev build                       # Default `fast` profile: Lutty.app ONLY (no lutty-cli, ~5-6s incremental)
+Scripts/dev build --profile complete    # Lutty.app + lutty-cli + Lutty_Models.bundle
+Scripts/dev build --profile core        # LuttyCore library only
+Scripts/dev check                       # All 6 static checkers in one shared-lexer pass (~1s)
+Scripts/dev test                        # Default Swift `fast` tier (11 modular targets; never builds lutty-cli or probes)
+Scripts/dev test --changed              # Only build & run Swift test targets affected by git diff
+Scripts/dev test all --filter 'GeometryTests|PictureControlsTests'
+Scripts/dev test cli                    # Default `smoke` tier (13 scenarios, <5s, zero Samples/FFmpeg; builds lutty-cli on demand)
+Scripts/dev test parity                 # Strict 318/318 CLI parity check
 # Coordinator only
-Scripts/test.sh media
-Scripts/test.sh all
+Scripts/dev test media
+Scripts/dev test all
+Scripts/dev test cli --tier full        # All 136 headless CLI scenarios (parallel --jobs 4)
+Scripts/dev test probes                 # Opt-in LuttyProbesTests (sets LUTTY_INCLUDE_PROBES=1)
+Scripts/dev release shared vX.Y.Z       # Locked atomic ~/Shared/lutty publish + auto verification
+Scripts/dev release github vX.Y.Z       # Fail-fast preflight + atomic gh release create (Lutty.app only)
 ```
+
+Legacy wrappers (`Scripts/build.sh`, `Scripts/build-app.sh`, `Scripts/test.sh`, `Scripts/fetch-models.sh`, `Scripts/test_cli.py`, `Scripts/check_*.py`, `release.sh`) remain as thin backward-compatible shims delegating to `Scripts/dev` / `Scripts/lutty_dev/`.
 
 - **Use the worktree's default `.build` folder.** Don't pass `--scratch-path` to a private folder. When two processes use the same `.build`, SwiftPM makes the second wait, which serialises builds for free. The build and test wrappers share a worktree lock. A private folder per agent forces a full 3–8 minute build for each one, all at the same time.
 - **Cap `--jobs`.** `FLAGS` uses `--jobs 4` on this 8-core machine. Don't change it per command, because that changes the flag set too. Wait for other builds instead.

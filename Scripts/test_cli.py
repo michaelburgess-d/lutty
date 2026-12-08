@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Black-box tests for the versioned Lutty command contract."""
 
+from __future__ import annotations
+
 import argparse
 from pathlib import Path
-import re
 import shutil
 import sys
 
@@ -22,8 +23,11 @@ from cli_tests import (  # noqa: E402, F401
     PROTOTYPE,
     ROOT,
     SAMPLES,
+    SCENARIO_REGISTRY,
+    VALID_TIERS,
     WARM,
     Pending,
+    ScenarioSpec,
     adjustment_brushes,
     analyse_on_open,
     audio_editing,
@@ -53,6 +57,7 @@ from cli_tests import (  # noqa: E402, F401
     exports,
     ffprobe_movie,
     generation_contract,
+    get_scenarios,
     grade_and_view,
     hardening,
     history_compound,
@@ -74,6 +79,7 @@ from cli_tests import (  # noqa: E402, F401
     photo_export_presets,
     preview_and_tutorial,
     probe,
+    project_lifecycle,
     record_cli,
     record_layout_studio_cli,
     record_tray_integration,
@@ -100,63 +106,115 @@ from cli_tests import (  # noqa: E402, F401
 )
 
 
-def build_parser():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", choices=("prototype", "full", "visual"), default="prototype")
+    parser.add_argument(
+        "--tier",
+        choices=VALID_TIERS,
+        default=None,
+        help="Scenario tier to run: smoke (<15s, no Samples/ffmpeg), full (all headless), or visual (GUI, serial).",
+    )
+    parser.add_argument(
+        "--suite",
+        choices=("prototype", "full", "visual"),
+        default=None,
+        help="Legacy suite selector (use --tier smoke|full|visual instead).",
+    )
     parser.add_argument(
         "--with-ui",
         action="store_true",
-        help="Include the native GUI tests in the full suite. Opens app windows.",
+        help="Include the native GUI visual tests in the full tier/suite. Forces --jobs 1.",
     )
-    parser.add_argument("--match", help="Run scenarios whose name contains this string.")
-    parser.add_argument("--cli", type=Path)
+    parser.add_argument("--match", help="Run scenarios whose name matches this regex.")
+    parser.add_argument("--cli", type=Path, help="Path to lutty-cli binary (built on demand if omitted).")
     parser.add_argument("--app", type=Path, default=ROOT / "dist/Lutty.app")
     parser.add_argument("--output", type=Path, default=ROOT / "dist/cli-visual")
     parser.add_argument(
         "--jobs",
         type=int,
-        default=1,
-        help="Number of isolated scenarios to run concurrently (default: 1; forced to 1 with --with-ui or --suite visual).",
+        default=None,
+        help="Number of parallel scenarios (default: 4 for smoke/full/prototype; 1 for visual or --with-ui).",
+    )
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        dest="list_only",
+        help="List selected scenarios with their tier and dependency metadata without executing them.",
+    )
+    parser.add_argument(
+        "--keep-temp",
+        action="store_true",
+        help="Keep per-scenario temporary directories on disk and print their paths.",
     )
     return parser
 
 
-def main(argv=None):
+def _format_scenario_row(spec: ScenarioSpec) -> str:
+    return (
+        f"{spec.name:<44} "
+        f"tier={spec.tier:<6} "
+        f"needs_samples={str(spec.needs_samples):<5} "
+        f"needs_extra={str(spec.needs_extra_samples):<5} "
+        f"needs_ffmpeg={str(spec.needs_ffmpeg):<5} "
+        f"needs_ffprobe={str(spec.needs_ffprobe):<5} "
+        f"serial={str(spec.serial):<5}"
+    )
+
+
+def main(argv=None) -> int:
     parser = build_parser()
     options = parser.parse_args(argv)
-    if options.jobs < 1:
+    if options.tier is not None and options.suite is not None:
+        parser.error("Pass either --tier or --suite, not both.")
+    if options.jobs is not None and options.jobs < 1:
         parser.error("--jobs must be >= 1.")
-    if options.cli is None:
-        options.cli = build_cli()
 
-    cases = [(case.__name__, case) for case in PROTOTYPE]
-    if options.suite == "full":
-        from cli_acceptance import scenarios
-        from cli_unify import scenarios as unify_scenarios
-        from cli_unify_automation import scenarios as unify_automation_scenarios
-        from cli_recipe_fidelity import scenarios as recipe_fidelity_scenarios
+    tier = options.tier
+    suite = options.suite
+    if tier is None and suite is None:
+        tier = "smoke"
 
-        cases += scenarios() + unify_scenarios() + unify_automation_scenarios() + recipe_fidelity_scenarios()
-        if options.with_ui:
-            cases.append(("visual", lambda cli, root: visual(cli, root, options.app.resolve())))
-    if options.suite == "visual":
-        cases = [("visual", lambda cli, root: visual(cli, root, options.app.resolve()))]
+    selected = get_scenarios(tier=tier, suite=suite, match=options.match, with_ui=options.with_ui)
+    if not selected:
+        parser.error("No test scenarios matched.")
 
-    if options.match:
-        pattern = re.compile(options.match)
-        cases = [(name, case) for name, case in cases if pattern.search(name)]
-        if not cases:
-            parser.error("No test scenarios matched.")
+    if options.list_only:
+        for spec in selected:
+            print(_format_scenario_row(spec))
+        print(f"Total: {len(selected)} scenarios")
+        return 0
 
-    if not PHOTO.is_file() and any(name not in NO_SAMPLES_SCENARIOS for name, _ in cases):
+    if not PHOTO.is_file() and any(spec.needs_samples for spec in selected):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
-    needs_ffprobe = any(name not in NO_FFMPEG_TOOLS_SCENARIOS for name, _ in cases)
-    needs_ffmpeg = options.suite == "full" or any(name in NEEDS_FFMPEG_SCENARIOS for name, _ in cases)
+    if any(spec.needs_extra_samples for spec in selected) and not (SAMPLES / "Extra").is_dir():
+        parser.error("Run Scripts/fetch-extra-samples.sh to download the extra media fixtures.")
+    needs_ffmpeg = any(spec.needs_ffmpeg for spec in selected)
+    needs_ffprobe = any(spec.needs_any_ffmpeg_tool for spec in selected)
     if (needs_ffprobe and not shutil.which("ffprobe")) or (needs_ffmpeg and not shutil.which("ffmpeg")):
         parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the required fixtures.")
 
-    jobs = 1 if (options.with_ui or options.suite == "visual" or any(name == "visual" for name, _ in cases)) else options.jobs
-    _, pending, failures = run_scenarios(cases, options.cli, jobs=jobs, output_dir=options.output)
+    if options.cli is None:
+        options.cli = build_cli()
+
+    is_visual_run = (
+        tier == "visual"
+        or suite == "visual"
+        or options.with_ui
+        or any(spec.tier == "visual" for spec in selected)
+    )
+    if is_visual_run:
+        jobs = 1
+    else:
+        jobs = options.jobs if options.jobs is not None else 4
+
+    _, pending, failures = run_scenarios(
+        selected,
+        options.cli,
+        jobs=jobs,
+        output_dir=options.output,
+        keep_temp=options.keep_temp,
+        app_path=options.app,
+    )
     return 1 if failures or pending else 0
 
 

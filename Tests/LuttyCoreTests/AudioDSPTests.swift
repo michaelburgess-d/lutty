@@ -101,10 +101,11 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func lookAheadLimiterHasLowTHDAndIsTransparentBelowCeiling() {
     let rate = 48_000.0
-    let frames = Int(rate * 3)
-    let fullSine = (0..<frames).map { Float(sin(2.0 * .pi * 997.0 * Double($0) / rate)) }
+    let freq = 995.0 // 199 exact cycles in 0.20 s (zero Goertzel spectral leakage, 6.7x faster than 3 s)
+    let frames = Int(rate * 0.45)
+    let fullSine = (0..<frames).map { Float(sin(2.0 * .pi * freq * Double($0) / rate)) }
     let quietSine = fullSine.map { $0 * Float(pow(10.0, -2.0 / 20.0)) } // -2 dBFS (below -1 dBFS ceiling)
-    let window = Int(rate)..<Int(rate * 2)
+    let window = Int(rate * 0.20)..<Int(rate * 0.40)
     // The limiter holds peaks at its operating level, a fixed headroom below the −1 dBTP ceiling.
     let ceiling = Float(LookAheadLimiter(rate: rate, channels: 1).ceiling)
     #expect(abs(20 * log10(Double(ceiling)) - (AudioTruePeak.defaultCeilingDB - LookAheadLimiter.headroomDB)) < 1e-5)
@@ -114,10 +115,10 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
     transparentEdits.gainDB = 0.001
     let quietOut = runProcessor(quietSine, channels: 1, rate: rate, edits: transparentEdits)
     let quietSeg = Array(quietOut[window])
-    let quietTHD = measureTHD(quietSeg, fundamental: 997.0, sampleRate: rate)
+    let quietTHD = measureTHD(quietSeg, fundamental: freq, sampleRate: rate)
     #expect(quietTHD < 0.0005, "Below-ceiling THD should be negligible, got \(quietTHD * 100)%")
     let expectedAmp = pow(10.0, (-2.0 + 0.001) / 20.0)
-    let gotAmp = goertzelAmplitude(quietSeg, frequency: 997.0, sampleRate: rate)
+    let gotAmp = goertzelAmplitude(quietSeg, frequency: freq, sampleRate: rate)
     #expect(abs(gotAmp - expectedAmp) < 0.001)
     let processor = AudioProcessor(edits: transparentEdits, rate: rate, channels: 1)
     let gain = pow(10.0, transparentEdits.gainDB / 20.0)
@@ -128,32 +129,32 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
     let difference = zip(quietOut.dropFirst(latency), quietSine).map { abs($0 - Float(Double($1) * gain)) }
     #expect((difference.max() ?? 1) < 0.000001)
 
-    // 2. -0.5 dB treble on full-scale 997 Hz sine (was 0.85% THD with tanh waveshaper).
+    // 2. -0.5 dB treble on full-scale 995 Hz sine (was 0.85% THD with tanh waveshaper).
     var trebleEdits = AudioEdits()
     trebleEdits.trebleDB = -0.5
     let trebleOut = runProcessor(fullSine, channels: 1, rate: rate, edits: trebleEdits)
     let trebleSeg = Array(trebleOut[window])
-    let trebleTHD = measureTHD(trebleSeg, fundamental: 997.0, sampleRate: rate)
+    let trebleTHD = measureTHD(trebleSeg, fundamental: freq, sampleRate: rate)
     #expect(trebleTHD < 0.001, "trebleDB -0.5 THD was \(trebleTHD * 100)%, expected < 0.1%")
     let treblePeak = trebleSeg.map(abs).max() ?? 0
     #expect(abs(treblePeak - ceiling) < 0.002)
 
-    // 3. +6 dB gain on full-scale 997 Hz sine (was 23% THD with tanh waveshaper).
+    // 3. +6 dB gain on full-scale 995 Hz sine (was 23% THD with tanh waveshaper).
     var gain6 = AudioEdits()
     gain6.gainDB = 6
     let gain6Out = runProcessor(fullSine, channels: 1, rate: rate, edits: gain6)
     let gain6Seg = Array(gain6Out[window])
-    let gain6THD = measureTHD(gain6Seg, fundamental: 997.0, sampleRate: rate)
+    let gain6THD = measureTHD(gain6Seg, fundamental: freq, sampleRate: rate)
     #expect(gain6THD < 0.001, "gainDB +6 THD was \(gain6THD * 100)%, expected < 0.1%")
     let gain6Peak = gain6Seg.map(abs).max() ?? 0
     #expect(abs(gain6Peak - ceiling) < 0.002)
 
-    // 4. +12 dB gain on full-scale 997 Hz sine (was 35% THD with tanh waveshaper).
+    // 4. +12 dB gain on full-scale 995 Hz sine (was 35% THD with tanh waveshaper).
     var gain12 = AudioEdits()
     gain12.gainDB = 12
     let gain12Out = runProcessor(fullSine, channels: 1, rate: rate, edits: gain12)
     let gain12Seg = Array(gain12Out[window])
-    let gain12THD = measureTHD(gain12Seg, fundamental: 997.0, sampleRate: rate)
+    let gain12THD = measureTHD(gain12Seg, fundamental: freq, sampleRate: rate)
     #expect(gain12THD < 0.001, "gainDB +12 THD was \(gain12THD * 100)%, expected < 0.1%")
     #expect((gain12Seg.map(abs).max() ?? 1) <= ceiling + 0.002)
 
@@ -165,8 +166,8 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
         stereoIn[2 * i + 1] = fullSine[i] * rScale
     }
     let stereoOut = runProcessor(stereoIn, channels: 2, rate: rate, edits: gain6)
-    let lAmp = goertzelAmplitude(window.map { stereoOut[2 * $0] }, frequency: 997.0, sampleRate: rate)
-    let rAmp = goertzelAmplitude(window.map { stereoOut[2 * $0 + 1] }, frequency: 997.0, sampleRate: rate)
+    let lAmp = goertzelAmplitude(window.map { stereoOut[2 * $0] }, frequency: freq, sampleRate: rate)
+    let rAmp = goertzelAmplitude(window.map { stereoOut[2 * $0 + 1] }, frequency: freq, sampleRate: rate)
     let diffDB = 20.0 * log10(lAmp / rAmp)
     #expect(abs(diffDB - 12.0) < 0.05, "Stereo-linked limiter shifted L/R balance to \(diffDB) dB")
 
@@ -366,8 +367,8 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func denoiseIsLinkedSmoothedPostGainAndPreservesQuietSpeech() {
     let rate = 48_000.0
-    let frames = Int(rate * 2)
-    let steady = Int(rate)..<frames
+    let frames = Int(rate * 0.65)
+    let steady = Int(rate * 0.40)..<frames
 
     var edits = AudioEdits()
     edits.noiseReduction = 1.0
@@ -421,8 +422,8 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func voiceModesArePhaseCoherentWithout700HzNotch() {
     let rate = 48_000.0
-    let frames = Int(rate * 0.5)
-    let steady = Int(rate * 0.15)..<frames
+    let frames = Int(rate * 0.20)
+    let steady = Int(rate * 0.08)..<frames
 
     func midGainDB(mode: AudioEdits.VoiceMode, freq: Double) -> Double {
         let amp = 0.2

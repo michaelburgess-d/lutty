@@ -6,3 +6,4 @@ dist/
 /Samples/Media/Lutty Export/
 __pycache__/
 .claude/
+.lutty-dev.local.toml

@@ -1,0 +1,31 @@
+# Checked-in repository defaults for `Scripts/dev` (`Scripts/lutty_dev`).
+# Override locally in `.lutty-dev.local.toml` (gitignored), via `LUTTY_*` env vars,
+# or via CLI flags. Precedence: defaults < lutty-dev.toml < .lutty-dev.local.toml < env < CLI.
+
+[build]
+profile = "fast"
+backend = "native"
+output_dir = "dist"
+bundle_models = true
+strip = true
+debug_info = "none"
+sign_identity = "-"
+verify_sign_in_fast = false
+load_limit = 12.0
+
+[toolchain]
+clt_path = "/Library/Developer/CommandLineTools"
+release_compiler = "swiftlang-6.4.2.1.9 clang-2100.4.1.1"
+release_sdk_build = "26B118"
+
+[release]
+repo = "michaelburgess-d/lutty"
+shared_dir = "~/Shared/lutty"
+keep_releases = 3
+default_with_cli = false
+
+[test]
+default_tier = "fast"
+cli_default_tier = "smoke"
+cli_jobs = 4
+timeout_seconds = 300

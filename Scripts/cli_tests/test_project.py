@@ -1,9 +1,12 @@
 """Black-box CLI lifecycle tests for .luttyproj packages and --project commands."""
 
+from __future__ import annotations
+
 from pathlib import Path
 import shutil
 
 from .fixtures import tiny_png
+from .harness import scenario
 
 
 def _pcall(cli, project_path, *args, expected=None, env_overrides=None):
@@ -17,6 +20,7 @@ def _pcall(cli, project_path, *args, expected=None, env_overrides=None):
     )
 
 
+@scenario(name="project_lifecycle", tier="smoke", needs_samples=False, needs_ffmpeg=False, tags=("project",), legacy_suite="prototype")
 def project_lifecycle(cli, root):
     media_dir = root / "media"
     media_dir.mkdir()

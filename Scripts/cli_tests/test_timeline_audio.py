@@ -1,5 +1,7 @@
 """Transport, NLE timeline, speed ramps/conform, moments, and audio editing/matching scenarios."""
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
 import re
@@ -8,9 +10,10 @@ import subprocess
 from uuid import uuid4
 
 from .fixtures import write_solid_png
-from .harness import CHART, CLI, PHOTO, SAMPLES, digest, setup
+from .harness import CHART, CLI, PHOTO, SAMPLES, digest, scenario, setup
 
 
+@scenario(name="transport", tier="full", needs_samples=True, needs_ffmpeg=False, tags=("transport",))
 def transport(cli, root):
     setup(cli)
     assert cli.call("transport", "status")["fps"] == 24
@@ -29,6 +32,7 @@ def transport(cli, root):
     assert cli.call("transport", "pause")["playing"] is False
 
 
+@scenario(name="nle_timeline", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("timeline",))
 def nle_timeline(cli, root):
     still = root / "nle-still.png"
     clip = root / "nle-clip.mov"
@@ -245,6 +249,7 @@ def nle_timeline(cli, root):
     assert any(seg["isGap"] for seg in cli.call("timeline", "list")["segments"])
 
 
+@scenario(name="speed_ramps_conform", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("timeline",))
 def speed_ramps_conform(cli, root):
     clip30 = root / "clip30.mov"
     clip120 = root / "clip120.mov"
@@ -361,6 +366,7 @@ def speed_ramps_conform(cli, root):
     assert tut["id"] == "speed" and tut["title"] == "Slow Motion & Freeze Frames", tut
 
 
+@scenario(name="manual_moments", tier="full", needs_samples=True, needs_ffmpeg=False, tags=("moments",))
 def manual_moments(cli, root):
     clip = root / "manual-moments.mp4"
     shutil.copy2(CHART, clip)
@@ -415,6 +421,7 @@ def manual_moments(cli, root):
     cli.call("media", "moments", "remove", moment_id, expected=("E_MOMENT", 1))
 
 
+@scenario(name="auto_moments", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("moments",))
 def auto_moments(cli, root):
     import zlib
 
@@ -571,6 +578,7 @@ def auto_moments(cli, root):
     assert tl_workflow["duration"] < tl_workflow["sourceDuration"]
 
 
+@scenario(name="audio_editing", tier="full", needs_samples=True, needs_extra_samples=True, needs_ffprobe=True, tags=("audio",))
 def audio_editing(cli, root):
     source = SAMPLES / "Extra/Lavender-Stereo-Demo.mp4"
     cli.call("workspace", "init")
@@ -645,6 +653,7 @@ def audio_editing(cli, root):
     assert not tracks.strip()
 
 
+@scenario(name="audio_match", tier="full", needs_samples=True, needs_ffmpeg=True, tags=("audio",))
 def audio_match(cli, root):
     assert shutil.which("ffmpeg"), "ffmpeg is required to generate tiny audio_match fixtures."
 

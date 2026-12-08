@@ -1,5 +1,7 @@
 """Export pipeline, quick export, export sets, photo presets, Instagram workflows, and bundled examples scenarios."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import os
@@ -8,10 +10,19 @@ import shutil
 import subprocess
 from uuid import uuid4
 
-from .fixtures import decode_rgba_pixels, write_png, write_solid_png
-from .harness import CHART, PHOTO, SAMPLES, WARM, digest, probe, setup
+from .fixtures import (
+    decode_rgba_pixels,
+    image_size,
+    inspect_still_metadata,
+    make_noisy_jpeg,
+    write_jpeg_with_exif,
+    write_png,
+    write_solid_png,
+)
+from .harness import CHART, PHOTO, SAMPLES, WARM, digest, probe, scenario, setup
 
 
+@scenario(name="exports", tier="full", needs_samples=True, needs_ffprobe=True, tags=("export",))
 def exports(cli, root):
     setup(cli)
     cli.call("look", "select", "Cool")
@@ -49,6 +60,7 @@ def exports(cli, root):
     assert probe(direct)["width"] == 7008
 
 
+@scenario(name="export_quick", tier="smoke", needs_samples=False, needs_ffmpeg=False, tags=("export",))
 def export_quick(cli, root):
     import fcntl
     import time
@@ -100,7 +112,7 @@ def export_quick(cli, root):
     assert run_result["failures"] == 0 and len(run_result["jobs"]) == 1, run_result
     first_out = Path(run_result["jobs"][0]["output"])
     assert first_out.resolve().parent == custom_dir.resolve() and first_out.suffix == ".png", first_out
-    first_info = probe(first_out)
+    first_info = image_size(first_out)
     assert first_info["width"] == 64 and first_info["height"] == 43, first_info
 
     saved_before_quick = json.loads(cli.workspace.read_text())["state"]["lastExport"]
@@ -143,7 +155,7 @@ def export_quick(cli, root):
     assert quick_result["failures"] == 0 and len(quick_result["jobs"]) == 1, quick_result
     second_out = Path(quick_result["jobs"][0]["output"])
     assert second_out.resolve().parent == custom_dir.resolve() and second_out.suffix == ".png", second_out
-    second_info = probe(second_out)
+    second_info = image_size(second_out)
     assert second_info["width"] == 64 and second_info["height"] == 32, second_info
     saved_after_quick = json.loads(cli.workspace.read_text())["state"]["lastExport"]
     assert saved_after_quick == saved_before_quick, (saved_after_quick, saved_before_quick)
@@ -188,7 +200,7 @@ def export_quick(cli, root):
     cli.call("media", "select", first)
     social_run = cli.call("export", "run", social_dir, "--preset", "instagram-feed", "--aspect", "set")
     assert social_run["failures"] == 0 and len(social_run["jobs"]) == 1, social_run
-    social_first = probe(Path(social_run["jobs"][0]["output"]))
+    social_first = image_size(Path(social_run["jobs"][0]["output"]))
     assert social_first["width"] == 1080 and social_first["height"] == 1350, social_first
 
     cli.call("media", "select", second)
@@ -196,7 +208,7 @@ def export_quick(cli, root):
     assert social_quick["failures"] == 0 and len(social_quick["jobs"]) == 1, social_quick
     social_second_path = Path(social_quick["jobs"][0]["output"])
     assert social_second_path.resolve().parent == social_dir.resolve() and "__instagram-feed" in social_second_path.stem
-    social_second = probe(social_second_path)
+    social_second = image_size(social_second_path)
     assert social_second["width"] == 1080 and social_second["height"] == 1350, social_second
 
     # Unwritable explicit destination must fail with E_EXPORT on both normal and --dry-run calls.
@@ -232,6 +244,7 @@ def export_quick(cli, root):
     assert "lastExport" not in resaved_state, resaved_state
 
 
+@scenario(name="export_sets", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export",))
 def export_sets(cli, root):
     def sample_center_rgb(media_path):
         info = probe(media_path)
@@ -541,6 +554,7 @@ def export_sets(cli, root):
     assert sets_file.read_bytes() == corrupt_bytes
 
 
+@scenario(name="photo_export_presets", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export",))
 def photo_export_presets(cli, root):
     presets_env = {"LUTTY_EXPORT_PRESETS_PATH": str(root / "ExportPresets.json")}
 
@@ -583,7 +597,7 @@ def photo_export_presets(cli, root):
     assert all_by_id["prototype"]["category"] == "utility"
     cli.call("export", "presets", "--kind", "audio", without_workspace=True, expected=("E_USAGE", 2), env_overrides=presets_env)
 
-    # 2. Synthesize test fixtures via CoreGraphics / ImageIO in one fast pass
+    # 2. Synthesize test fixtures without spawning `swift -`
     media_dir = root / "media"
     media_dir.mkdir()
     landscape_jpg = media_dir / "landscape_gps.jpg"
@@ -591,97 +605,25 @@ def photo_export_presets(cli, root):
     alpha_png = media_dir / "alpha.png"
     noisy_jpg = media_dir / "noisy.jpg"
 
-    synth_script = """
-import CoreGraphics
-import Foundation
-import ImageIO
-import UniformTypeIdentifiers
-
-let outLandscape = URL(fileURLWithPath: CommandLine.arguments[1])
-let outPortrait = URL(fileURLWithPath: CommandLine.arguments[2])
-let outAlpha = URL(fileURLWithPath: CommandLine.arguments[3])
-let outNoisy = URL(fileURLWithPath: CommandLine.arguments[4])
-let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
-
-func makeImage(w: Int, h: Int, pixel: (Int, Int) -> (UInt8, UInt8, UInt8, UInt8)) -> CGImage {
-    var rgba = [UInt8](repeating: 0, count: w * h * 4)
-    for y in 0..<h {
-        for x in 0..<w {
-            let (r, g, b, a) = pixel(x, y)
-            let idx = (y * w + x) * 4
-            rgba[idx] = r; rgba[idx + 1] = g; rgba[idx + 2] = b; rgba[idx + 3] = a
-        }
-    }
-    let provider = CGDataProvider(data: Data(rgba) as CFData)!
-    return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
-                   space: srgb, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                   provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
-}
-
-func write(_ image: CGImage, to url: URL, type: UTType, props: [CFString: Any]? = nil) {
-    let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil)!
-    CGImageDestinationAddImage(dest, image, props as CFDictionary?)
-    guard CGImageDestinationFinalize(dest) else { exit(1) }
-}
-
-// 120x80 landscape JPEG with EXIF DateTimeOriginal, TIFF Make/Model, and GPS
-let landscape = makeImage(w: 120, h: 80) { x, y in
-    (UInt8((x * 2) % 256), UInt8((y * 3) % 256), 140, 255)
-}
-let metaProps: [CFString: Any] = [
-    kCGImageDestinationLossyCompressionQuality: 0.92,
-    kCGImagePropertyTIFFDictionary: [
-        kCGImagePropertyTIFFMake: "LuttyCam",
-        kCGImagePropertyTIFFModel: "Lutty M1",
-    ],
-    kCGImagePropertyExifDictionary: [
-        kCGImagePropertyExifDateTimeOriginal: "2026:12:05 10:30:00",
-    ],
-    kCGImagePropertyGPSDictionary: [
-        kCGImagePropertyGPSLatitudeRef: "N",
-        kCGImagePropertyGPSLatitude: 37.7749,
-        kCGImagePropertyGPSLongitudeRef: "W",
-        kCGImagePropertyGPSLongitude: 122.4194,
-    ],
-]
-write(landscape, to: outLandscape, type: .jpeg, props: metaProps)
-
-// 48x64 portrait PNG
-let portrait = makeImage(w: 48, h: 64) { x, y in
-    (120, UInt8((x * 5) % 256), UInt8((y * 3) % 256), 255)
-}
-write(portrait, to: outPortrait, type: .png)
-
-// 64x48 PNG with transparent border
-let alpha = makeImage(w: 64, h: 48) { x, y in
-    if x < 16 || x >= 48 || y < 12 || y >= 36 { return (0, 0, 0, 0) }
-    return (200, 120, 60, 255)
-}
-write(alpha, to: outAlpha, type: .png)
-
-// 1600x1200 high-frequency deterministic noise JPEG so web-email exercises <= 500 KB budget
-var state: UInt64 = 0x1234_5678_9abc_def0
-let nw = 1600, nh = 1200
-var nrgba = [UInt8](repeating: 255, count: nw * nh * 4)
-for i in 0..<(nw * nh) {
-    state = state &* 6364136223846793005 &+ 1442695040888963407
-    let v = state >> 32
-    nrgba[i * 4] = UInt8(v & 0xff)
-    nrgba[i * 4 + 1] = UInt8((v >> 8) & 0xff)
-    nrgba[i * 4 + 2] = UInt8((v >> 16) & 0xff)
-    nrgba[i * 4 + 3] = 255
-}
-let nProvider = CGDataProvider(data: Data(nrgba) as CFData)!
-let noisy = CGImage(width: nw, height: nh, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: nw * 4,
-                    space: srgb, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                    provider: nProvider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
-write(noisy, to: outNoisy, type: .jpeg, props: [kCGImageDestinationLossyCompressionQuality: 0.98])
-"""
-    synth = subprocess.run(
-        ["swift", "-", str(landscape_jpg), str(portrait_png), str(alpha_png), str(noisy_jpg)],
-        input=synth_script, text=True, capture_output=True, timeout=60,
+    write_jpeg_with_exif(
+        landscape_jpg,
+        width=120,
+        height=80,
+        make="LuttyCam",
+        model="Lutty M1",
+        date_original="2026:12:05 10:30:00",
+        latitude=37.7749,
+        longitude=-122.4194,
     )
-    assert synth.returncode == 0, synth.stderr
+    write_png(portrait_png, 48, 64, lambda x, y: (120, (x * 5) % 256, (y * 3) % 256))
+    write_png(
+        alpha_png,
+        64,
+        48,
+        lambda x, y: (0, 0, 0, 0) if (x < 16 or x >= 48 or y < 12 or y >= 36) else (200, 120, 60, 255),
+        rgba=True,
+    )
+    make_noisy_jpeg(noisy_jpg, width=1600, height=1200)
 
     # Synthetic 1s 60fps clip
     clip = media_dir / "clip60.mp4"
@@ -692,43 +634,7 @@ write(noisy, to: outNoisy, type: .jpeg, props: [kCGImageDestinationLossyCompress
     )
 
     def inspect_images(paths):
-        inspect_script = """
-import Foundation
-import ImageIO
-
-var out: [String: [String: Any]] = [:]
-for path in CommandLine.arguments.dropFirst() {
-    let url = URL(fileURLWithPath: path)
-    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-          let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any] else {
-        out[path] = ["error": "unreadable"]
-        continue
-    }
-    var info: [String: Any] = [:]
-    if let w = props[kCGImagePropertyPixelWidth as String] { info["width"] = w }
-    if let h = props[kCGImagePropertyPixelHeight as String] { info["height"] = h }
-    if let dw = props[kCGImagePropertyDPIWidth as String] { info["dpiWidth"] = dw }
-    if let dh = props[kCGImagePropertyDPIHeight as String] { info["dpiHeight"] = dh }
-    if let d = props[kCGImagePropertyDepth as String] { info["depth"] = d }
-    info["hasAlpha"] = (props[kCGImagePropertyHasAlpha as String] as? Bool) ?? false
-    info["hasGPS"] = (props[kCGImagePropertyGPSDictionary as String] as? [String: Any])?.isEmpty == false
-    if let tiff = props[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
-        if let model = tiff[kCGImagePropertyTIFFModel as String] { info["model"] = model }
-    }
-    if let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any] {
-        if let dto = exif[kCGImagePropertyExifDateTimeOriginal as String] { info["dateTimeOriginal"] = dto }
-    }
-    out[path] = info
-}
-let data = try JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])
-FileHandle.standardOutput.write(data)
-"""
-        proc = subprocess.run(
-            ["swift", "-", *[str(p) for p in paths]],
-            input=inspect_script, text=True, capture_output=True, timeout=60,
-        )
-        assert proc.returncode == 0, proc.stderr
-        return json.loads(proc.stdout)
+        return inspect_still_metadata(paths)
 
     cli.call("workspace", "init", env_overrides=presets_env)
     cli.call("media", "add", landscape_jpg, portrait_png, alpha_png, noisy_jpg, clip, env_overrides=presets_env)
@@ -1094,6 +1000,7 @@ FileHandle.standardOutput.write(data)
     cli.call("export", "preset", "My Display Name", without_workspace=True, expected=("E_EXPORT", 1), env_overrides=v2_env)
 
 
+@scenario(name="instagram_workflow", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export", "instagram"))
 def instagram_workflow(cli, root):
     import struct
     import zlib
@@ -1247,6 +1154,7 @@ def instagram_workflow(cli, root):
     assert layout_reset["safeZoneGuide"] == "off" and layout_reset["safeZoneActive"] is False
 
 
+@scenario(name="instagram_carousel", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export", "instagram"))
 def instagram_carousel(cli, root):
     import fcntl
     import hashlib
@@ -1604,6 +1512,7 @@ def instagram_carousel(cli, root):
     )
 
 
+@scenario(name="instagram_grid_cover_notes", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export", "instagram"))
 def instagram_grid_cover_notes(cli, root):
     import fcntl
     import struct
@@ -1871,6 +1780,7 @@ def instagram_grid_cover_notes(cli, root):
     assert run_settings("settings", "get", "export.copyCaptionAfterExport")["value"] is False
 
 
+@scenario(name="bundled_examples", tier="full", needs_samples=True, needs_extra_samples=True, needs_ffprobe=True, tags=("samples",))
 def bundled_examples(cli, root):
     cli.call("workspace", "init")
     folder = SAMPLES / "Extra"

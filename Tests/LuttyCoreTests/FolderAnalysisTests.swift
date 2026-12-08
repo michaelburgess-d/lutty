@@ -236,8 +236,8 @@ struct FolderAnalysisTests {
         let watcher = FolderWatcher(
             folder: dir,
             includeSubfolders: false,
-            debounceInterval: .milliseconds(80),
-            settleInterval: .milliseconds(60),
+            debounceInterval: .milliseconds(25),
+            settleInterval: .milliseconds(25),
             onNewFiles: { urls in
                 continuation.yield(urls)
             }
@@ -277,8 +277,8 @@ struct FolderAnalysisTests {
         let recursiveWatcher = FolderWatcher(
             folder: dir,
             includeSubfolders: true,
-            debounceInterval: .milliseconds(80),
-            settleInterval: .milliseconds(60),
+            debounceInterval: .milliseconds(25),
+            settleInterval: .milliseconds(25),
             onNewFiles: { urls in
                 recCont.yield(urls)
             }
@@ -331,9 +331,9 @@ struct FolderAnalysisTests {
         }
 
         // Wait until the Combine waiter has suspended once under active playback.
-        for _ in 0..<100 {
+        for _ in 0..<250 {
             if await MainActor.run(body: { waiter.installCount >= 1 }) { break }
-            try await Task.sleep(for: .milliseconds(10))
+            try await Task.sleep(for: .milliseconds(2))
         }
         #expect(await MainActor.run { waiter.installCount } == 1)
 
@@ -341,7 +341,7 @@ struct FolderAnalysisTests {
         // must NOT busy-spin or re-install the waiter while the pause reason is unchanged.
         for tick in 1...6 {
             await MainActor.run { state.exportProgressTick = tick }
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: .milliseconds(5))
         }
         #expect(await MainActor.run { waiter.installCount } == 1)
 
@@ -349,7 +349,7 @@ struct FolderAnalysisTests {
         await MainActor.run {
             waiter.release(forRequest: 99, throwing: CancellationError())
         }
-        try await Task.sleep(for: .milliseconds(30))
+        try await Task.sleep(for: .milliseconds(10))
         #expect(await MainActor.run { waiter.installCount } == 1)
 
         // Transition from playback pause to export pause: should wake once, announce new reason,
@@ -358,13 +358,13 @@ struct FolderAnalysisTests {
             state.exporting = true
             state.playing = false
         }
-        for _ in 0..<100 {
+        for _ in 0..<250 {
             if await MainActor.run(body: { waiter.installCount >= 2 }) { break }
-            try await Task.sleep(for: .milliseconds(10))
+            try await Task.sleep(for: .milliseconds(2))
         }
         for tick in 7...12 {
             await MainActor.run { state.exportProgressTick = tick }
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: .milliseconds(5))
         }
         #expect(await MainActor.run { waiter.installCount } == 2)
         let reasons = observedReasons.withLock { $0.compactMap { $0 } }
@@ -407,10 +407,10 @@ struct FolderAnalysisTests {
                 }
             )
         }
-        for _ in 0..<150 {
+        for _ in 0..<300 {
             let ready = metadataDone.withLock { $0 } && cullPauseObserved.withLock { $0 }
             if ready { break }
-            try await Task.sleep(for: .milliseconds(15))
+            try await Task.sleep(for: .milliseconds(3))
         }
         #expect(metadataDone.withLock { $0 })
         #expect(cullPauseObserved.withLock { $0 })
@@ -502,8 +502,8 @@ struct FolderAnalysisTests {
         let expWatcher = FolderWatcher(
             folder: exportRoot,
             includeSubfolders: true,
-            debounceInterval: .milliseconds(60),
-            settleInterval: .milliseconds(50),
+            debounceInterval: .milliseconds(25),
+            settleInterval: .milliseconds(25),
             onNewFiles: { expCont.yield($0) }
         )
         #expect(expWatcher.start())
@@ -536,9 +536,9 @@ struct FolderAnalysisTests {
         let slowWatcher = FolderWatcher(
             folder: slowRoot,
             includeSubfolders: false,
-            debounceInterval: .milliseconds(50),
-            settleInterval: .milliseconds(350),
-            maxSettleChecks: 2, // 700 ms stalled cap; active writes run ~750+ ms with 25 ms ticks
+            debounceInterval: .milliseconds(20),
+            settleInterval: .milliseconds(80),
+            maxSettleChecks: 2, // 160 ms stalled cap; active writes run ~240 ms with 20 ms ticks
             onNewFiles: { urls in
                 if writingActive.withLock({ $0 }),
                    urls.contains(where: { $0.lastPathComponent == "slow.png" }) {
@@ -557,9 +557,9 @@ struct FolderAnalysisTests {
         let slowFile = slowRoot.appending(path: "slow.png")
         FileManager.default.createFile(atPath: slowFile.path, contents: nil)
         let handle = try FileHandle(forWritingTo: slowFile)
-        for chunkIndex in 0..<30 {
+        for chunkIndex in 0..<12 {
             try handle.write(contentsOf: Data(repeating: UInt8(chunkIndex + 1), count: 512))
-            try await Task.sleep(for: .milliseconds(25))
+            try await Task.sleep(for: .milliseconds(20))
         }
         try handle.seek(toOffset: 0)
         try handle.truncate(atOffset: 0)
@@ -582,14 +582,14 @@ struct FolderAnalysisTests {
         let delWatcher = FolderWatcher(
             folder: delRoot,
             includeSubfolders: false,
-            debounceInterval: .milliseconds(100),
-            settleInterval: .milliseconds(100),
+            debounceInterval: .milliseconds(40),
+            settleInterval: .milliseconds(40),
             onNewFiles: { delCont.yield($0) }
         )
         #expect(delWatcher.start())
         let ephemeral = delRoot.appending(path: "ephemeral.png")
         try writeTinyPNG(ephemeral, seed: 60)
-        try await Task.sleep(for: .milliseconds(30))
+        try await Task.sleep(for: .milliseconds(10))
         try FileManager.default.removeItem(at: ephemeral)
         try writeTinyPNG(delRoot.appending(path: "keeper.png"), seed: 61)
 
@@ -612,8 +612,8 @@ struct FolderAnalysisTests {
         let symWatcher = FolderWatcher(
             folder: linkRoot,
             includeSubfolders: false,
-            debounceInterval: .milliseconds(60),
-            settleInterval: .milliseconds(50),
+            debounceInterval: .milliseconds(25),
+            settleInterval: .milliseconds(25),
             onNewFiles: { symCont.yield($0) }
         )
         #expect(symWatcher.start())
@@ -687,8 +687,8 @@ struct FolderAnalysisMediaTests {
         let watcher = FolderWatcher(
             folder: watchDir,
             includeSubfolders: false,
-            debounceInterval: .milliseconds(80),
-            settleInterval: .milliseconds(60),
+            debounceInterval: .milliseconds(25),
+            settleInterval: .milliseconds(25),
             onNewFiles: { urls in continuation.yield(urls) }
         )
         #expect(watcher.start())

@@ -309,8 +309,8 @@ struct SafeZoneGuideTests {
         let exportedStillCI = try engine.openStill(stillOut)
         #expect(Int(exportedStillCI.extent.width) == stillPlan.width && Int(exportedStillCI.extent.height) == stillPlan.height)
         let interior = stillPreviewCI.extent.insetBy(dx: 24, dy: 24)
-        let stillMeanDiff = ViewerParityTests.meanDifference(stillPreviewCI, exportedStillCI, in: stillPreviewCI.extent, engine: engine)
-        let stillInteriorDiff = ViewerParityTests.maximumDifference(stillPreviewCI, exportedStillCI, in: interior, engine: engine)
+        let stillMeanDiff = ViewerParityFixtures.meanDifference(stillPreviewCI, exportedStillCI, in: stillPreviewCI.extent, engine: engine)
+        let stillInteriorDiff = ViewerParityFixtures.maximumDifference(stillPreviewCI, exportedStillCI, in: interior, engine: engine)
         #expect(stillMeanDiff <= 0.005, "Still export mean diff \(stillMeanDiff)")
         #expect(stillInteriorDiff <= 0.02, "Still export interior diverged from renderPreview by \(stillInteriorDiff)")
 
@@ -327,14 +327,14 @@ struct SafeZoneGuideTests {
         let reelPreviewCI = ProductionExport.renderPreview(rawClipFrame, plan: reelPlan, grade: grade, engine: engine)
         let exportedClipFrame = try await engine.firstVideoFrame(from: clipOut, input: .display)
         #expect(Int(exportedClipFrame.extent.width) == reelPlan.width && Int(exportedClipFrame.extent.height) == reelPlan.height)
-        let videoMeanDiff = ViewerParityTests.meanDifference(reelPreviewCI, exportedClipFrame, in: reelPreviewCI.extent, engine: engine)
-        let videoInteriorDiff = ViewerParityTests.maximumDifference(reelPreviewCI, exportedClipFrame, in: interior, engine: engine)
+        let videoMeanDiff = ViewerParityFixtures.meanDifference(reelPreviewCI, exportedClipFrame, in: reelPreviewCI.extent, engine: engine)
+        let videoInteriorDiff = ViewerParityFixtures.maximumDifference(reelPreviewCI, exportedClipFrame, in: interior, engine: engine)
         #expect(videoMeanDiff <= 0.005, "Video export mean diff \(videoMeanDiff)")
         #expect(videoInteriorDiff <= 0.02, "Video export interior diverged from renderPreview by \(videoInteriorDiff)")
 
         // FrameCapture and AVAssetImageGenerator agree with the graded source clip
         let capturedFrame = try await engine.captureVideoFrame(from: clipOut, at: 0.2, with: grade)
-        let captureInteriorDiff = ViewerParityTests.maximumDifference(reelPreviewCI, capturedFrame.image, in: interior, engine: engine)
+        let captureInteriorDiff = ViewerParityFixtures.maximumDifference(reelPreviewCI, capturedFrame.image, in: interior, engine: engine)
         #expect(captureInteriorDiff <= 0.02, "FrameCapture interior diverged from renderPreview by \(captureInteriorDiff)")
 
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: clipOut))
@@ -343,7 +343,7 @@ struct SafeZoneGuideTests {
         generator.requestedTimeToleranceAfter = .zero
         let (cgFrame, _) = try await generator.image(at: CMTime(seconds: 0.2, preferredTimescale: 600))
         let avGenCI = CIImage(cgImage: cgFrame)
-        let avGenInteriorDiff = ViewerParityTests.maximumDifference(avGenCI, capturedFrame.image, in: interior, engine: engine)
+        let avGenInteriorDiff = ViewerParityFixtures.maximumDifference(avGenCI, capturedFrame.image, in: interior, engine: engine)
         #expect(avGenInteriorDiff <= 0.02, "AVAssetImageGenerator interior diverged from FrameCapture by \(avGenInteriorDiff)")
 
         // 3. LayoutPreferences carrying safeZoneGuide never alters Grade, ProductionExport.Plan, or ViewerRenderFrame pixels

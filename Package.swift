@@ -1,5 +1,6 @@
 // swift-tools-version: 6.0
 
+import Foundation
 import PackageDescription
 
 let package = Package(
@@ -250,6 +251,59 @@ let package = Package(
             dependencies: ["LuttyFoundation", "LuttyFoundationTestSupport"]
         ),
         .testTarget(
+            name: "LuttyMLRuntimeTests",
+            dependencies: ["LuttyFoundation", "LuttySettings", "LuttyMLRuntime", "LuttyFoundationTestSupport"]
+        ),
+        .testTarget(
+            name: "LuttyCoreTests",
+            dependencies: [
+                "LuttyFoundation",
+                "LuttyAudio",
+                "LuttySettings",
+                "LuttyMLRuntime",
+                "LuttyCore",
+                "LuttyTestSupport",
+            ]
+        ),
+        .testTarget(
+            name: "LuttySemanticTests",
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttySemantic", "LuttyTestSupport"]
+        ),
+        .testTarget(
+            name: "LuttyCompositeTests",
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite", "LuttyTestSupport"]
+        ),
+        .testTarget(
+            name: "LuttyUnifyTests",
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyUnify", "LuttyTestSupport"]
+        ),
+        .testTarget(
+            name: "LuttyProjectTests",
+            dependencies: [
+                "LuttyFoundation",
+                "LuttyCore",
+                "LuttyComposite",
+                "LuttyUnify",
+                "LuttyProject",
+                "LuttyTestSupport",
+            ]
+        ),
+        .testTarget(
+            name: "LuttyWorkflowTests",
+            dependencies: [
+                "LuttyFoundation",
+                "LuttyCore",
+                "LuttyComposite",
+                "LuttyUnify",
+                "LuttyProject",
+                "LuttyWorkflow",
+                "LuttyGeneration",
+                "LuttyTimeline",
+                "LuttyRecord",
+                "LuttyTestSupport",
+            ]
+        ),
+        .testTarget(
             name: "LuttyGenerationTests",
             dependencies: ["LuttyFoundation", "LuttyCore", "LuttyGeneration", "LuttyTestSupport"]
         ),
@@ -261,22 +315,19 @@ let package = Package(
             name: "LuttyRecordTests",
             dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite", "LuttyRecord", "LuttyTestSupport"]
         ),
-        .testTarget(
-            name: "LuttyCoreTests",
-            dependencies: [
-                "LuttyFoundation",
-                "LuttyMLRuntime",
-                "LuttyCore",
-                "LuttySemantic",
-                "LuttyUnify",
-                "LuttyComposite",
-                "LuttyProject",
-                "LuttyWorkflow",
-                "LuttyGeneration",
-                "LuttyTimeline",
-                "LuttyRecord",
-                "LuttyTestSupport",
-            ]
-        ),
     ]
 )
+
+if ProcessInfo.processInfo.environment["LUTTY_INCLUDE_PROBES"] == "1" {
+    package.targets.append(
+        .testTarget(
+            name: "LuttyProbesTests",
+            dependencies: [
+                "LuttyFoundation",
+                "LuttyCore",
+                "LuttyComposite",
+                "LuttyTestSupport",
+            ]
+        )
+    )
+}
