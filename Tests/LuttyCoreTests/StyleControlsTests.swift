@@ -4,6 +4,7 @@ import Foundation
 import Testing
 import simd
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 // MARK: - Slider scale
 

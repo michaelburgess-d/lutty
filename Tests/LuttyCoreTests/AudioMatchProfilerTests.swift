@@ -4,6 +4,7 @@ import AudioToolbox
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct AudioMatchProfilerTests {

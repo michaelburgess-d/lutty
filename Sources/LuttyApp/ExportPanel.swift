@@ -1,6 +1,7 @@
 import AppKit
 import LuttyCore
 import SwiftUI
+import LuttyWorkflow
 
 enum ExportTarget: String, CaseIterable, Identifiable {
     // Photo & Dual-mode Social

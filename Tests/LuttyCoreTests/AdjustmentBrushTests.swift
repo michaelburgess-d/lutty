@@ -7,6 +7,7 @@ import Testing
 import UniformTypeIdentifiers
 import simd
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 private func makePatchImage(_ patches: [SIMD3<Float>], height: Int = 4) -> CIImage {
     let width = patches.count

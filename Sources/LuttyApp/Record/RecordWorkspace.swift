@@ -8,6 +8,8 @@ import os
 import SwiftUI
 import UniformTypeIdentifiers
 import LuttyRecord
+import LuttyComposite
+import LuttyProject
 
 /// UI titles, shortcuts, and descriptions for `LuttyCore.RecordSection` (plan 82).
 extension RecordSection {
@@ -416,60 +418,6 @@ final class RecordReviewPlaybackController: ObservableObject {
             }
         }
         teardownBox.setReverseShuttleTask(task)
-    }
-}
-
-/// What the Screen picker chose. Saved as text in `RecordPreferences.screen`.
-enum RecordScreenSelection: Hashable {
-    case none
-    /// Ephemeral per-session selection from macOS `SCContentSharingPicker`. Never persisted across launches.
-    case picker
-    case display(UInt32)
-    case window(UInt32)
-    case application(String, displayID: UInt32? = nil)
-
-    init(saved: String?) {
-        guard let saved, let colon = saved.firstIndex(of: ":") else {
-            self = .none
-            return
-        }
-        let kind = saved[..<colon]
-        let value = String(saved[saved.index(after: colon)...])
-        switch kind {
-        case "display": self = UInt32(value).map(Self.display) ?? .none
-        case "window": self = UInt32(value).map(Self.window) ?? .none
-        case "app":
-            if value.isEmpty {
-                self = .none
-            } else if let at = value.lastIndex(of: "@"),
-                      let parsedDisplay = UInt32(value[value.index(after: at)...]) {
-                let bundle = String(value[..<at])
-                self = bundle.isEmpty ? .none : .application(bundle, displayID: parsedDisplay)
-            } else {
-                self = .application(value, displayID: nil)
-            }
-        default: self = .none
-        }
-    }
-
-    var saved: String {
-        switch self {
-        case .none, .picker: RecordPreferences.none
-        case .display(let id): "display:\(id)"
-        case .window(let id): "window:\(id)"
-        case .application(let bundle, let displayID):
-            if let displayID { "app:\(bundle)@\(displayID)" } else { "app:\(bundle)" }
-        }
-    }
-
-    var choice: RecordScreenChoice? {
-        switch self {
-        case .none, .picker: nil
-        case .display(let id): .display(id: id)
-        case .window(let id): .window(id: id)
-        case .application(let bundle, let displayID):
-            .application(bundleIdentifier: bundle, displayID: displayID)
-        }
     }
 }
 

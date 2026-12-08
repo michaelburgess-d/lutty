@@ -6,6 +6,8 @@ import ImageIO
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyProject
+import LuttyWorkflow
 
 /// Recording edits, undo and redo, text overlays, and applying styles, recipes and
 /// workflows to many files.

@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyUnify
 
 /// Pure input state for projecting a planned `UnifyPlan` into an `NLETimelineSnapshot`.
 public struct UnifyNLEInput: Sendable {

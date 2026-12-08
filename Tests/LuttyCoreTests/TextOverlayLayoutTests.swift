@@ -3,6 +3,7 @@ import CoreImage
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func smallTextOverlayChoosesTheNearestResizeHandle() {
     let frame = CGRect(x: 12, y: 34, width: 6, height: 6)

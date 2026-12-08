@@ -5,6 +5,7 @@ import Foundation
 import os
 import Testing
 @testable import LuttyCore
+@testable import LuttyMLRuntime
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct ModelRuntimeTests {

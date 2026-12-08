@@ -1,5 +1,6 @@
 import LuttyCore
 import SwiftUI
+import LuttyProject
 
 /// Which edits the History popover lists (plan 65 UX-009). Current File is the default, so the next Undo is read
 /// against the file on screen; All Edits and the per-tab scopes stay one click away in the same picker. The

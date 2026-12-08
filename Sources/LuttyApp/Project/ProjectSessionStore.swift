@@ -1,6 +1,8 @@
 import Foundation
 import LuttyCore
 import Observation
+import LuttyComposite
+import LuttyProject
 
 /// The one project currently mounted in this window (Plan 101.2).
 ///

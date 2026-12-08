@@ -23,6 +23,15 @@ import sys
 import tempfile
 
 APP = "Sources/LuttyApp"
+UI_DIRS = (
+    "Sources/LuttyApp",
+    "Sources/LuttyDesignSystem",
+    "Sources/LuttyAppServices",
+    "Sources/LuttyTimelineUI",
+    "Sources/LuttyRecordCaptureUI",
+    "Sources/LuttyWorkflowUI",
+    "Sources/LuttyMLUI",
+)
 # The id prefixes each scope owns. A new tab or Settings subsection fails the check until it is added here.
 PREFIXES = {
     "page.media": ("media.",), "page.looks": ("styles.", "styleLayers."), "page.touchUp": ("picture.", "touchup."), "page.picture": ("picture.",),
@@ -140,8 +149,13 @@ def head(m, s, e):
 class Source:
     def __init__(self, root):
         self.root = pathlib.Path(root)
-        # Recursive: tab folders such as Sources/LuttyApp/Record hold their panels too.
-        self.files = {p: p.read_text() for p in sorted((self.root / APP).rglob("*.swift"))}
+        # Recursive: scan LuttyApp and all extracted UI library targets.
+        self.files = {}
+        for sub in UI_DIRS:
+            sub_dir = self.root / sub
+            if sub_dir.is_dir():
+                for p in sorted(sub_dir.rglob("*.swift")):
+                    self.files[p] = p.read_text()
         self.masked = {p: mask(t) for p, t in self.files.items()}
         self.types = {}
         for path, m in self.masked.items():
@@ -409,8 +423,14 @@ def self_test(root):
     failures = 0
     for name, file, old, new, expected in MUTATIONS:
         with tempfile.TemporaryDirectory() as tmp:
-            for sub in ("Sources/LuttyApp", "Sources/LuttyFoundation", "Sources/LuttyCore",
-                        "Sources/LuttyGeneration", "Sources/LuttyTimeline", "Sources/LuttyRecord"):
+            for sub in (
+                *UI_DIRS,
+                "Sources/LuttyFoundation",
+                "Sources/LuttyCore",
+                "Sources/LuttyGeneration",
+                "Sources/LuttyTimeline",
+                "Sources/LuttyRecord",
+            ):
                 src_sub = pathlib.Path(root) / sub
                 if src_sub.exists():
                     shutil.copytree(src_sub, pathlib.Path(tmp) / sub)

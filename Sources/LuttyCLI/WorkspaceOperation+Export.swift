@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import Foundation
 import LuttyCore
+import LuttyWorkflow
 
 extension WorkspaceOperation {
     func cache() -> PreviewCache {

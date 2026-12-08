@@ -2,6 +2,7 @@ import AppKit
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyWorkflow
 
 /// Pinned UXP-2 Run primary action header for Workflows (`UX-108`, Plan 116 §2.2).
 /// Mounted inside `AutomationPanel` when `showsPinnedHeader` is true, or pinned above the scroll view in `WorkspacePane`.

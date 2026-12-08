@@ -5,6 +5,7 @@ import Testing
 import simd
 @testable import LuttyCore
 @testable import LuttyGeneration
+@testable import LuttyWorkflow
 
 // Picture controls, the scene spine, RAW scene development, texture placement and export fill.
 // Fixtures are generated rows and small flat frames; only the RAW development test reads a sample file.

@@ -6,6 +6,8 @@ import ImageIO
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyUnify
+import LuttyProject
 
 @MainActor
 struct WorkspaceView: View {
@@ -20,7 +22,7 @@ struct WorkspaceView: View {
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
     }
 
-    @MainActor private final class Navigation: ObservableObject {
+    @MainActor fileprivate final class Navigation: ObservableObject {
         @Published var settingsSection: SettingsSection
         @Published var windowNumber: Int?
         /// True only when the hosting window uses `.fullSizeContentView` outside native full screen,
@@ -122,108 +124,20 @@ struct WorkspaceView: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
         }
-        .background(LuttyTheme.canvas)
-        .tint(LuttyTheme.accent)
-        .foregroundStyle(LuttyTheme.primary)
-        .font(LuttyTheme.bodyFont)
-        .luttyFormControls()
-        .overlayPreferenceValue(TutorialTargetPreference.self) { targets in
-            ZStack {
-                TutorialCoach(workspace: workspace, anchors: targets)
-                PaletteHighlight(jump: workspace.paletteJump, anchors: targets, page: workspace.page,
-                                 selection: workspace.selection,
-                                 inspectorShown: effectiveShowsInspector)
-            }
-        }
-        .overlay { CommandPaletteOverlay(workspace: workspace, palette: workspace.commandPalette) }
-        .environmentObject(workspace)
-        .environment(\.guidedTutorials, workspace.tutorials)
-        // Captures never show developer labels.
-        .environment(\.luttyCaptureSession, workspace.isCaptureSession)
-        .environment(\.luttyStartingSectionState, workspace.startingSectionState)
-        .environment(\.paletteJump, workspace.paletteJump)
-        .environment(\.workspaceChromeBleed, chromeBleed)
-        .environment(\.inspectorPopoverEdge, isLeft ? .trailing : .leading)
-        .onChange(of: navigation.settingsSection, initial: true) { _, next in
-            workspace.activeSettingsSection = next
-        }
-        .onChange(of: navigation.settingsSection) { _, next in
-            guard !workspace.isCaptureSession else { return }
-            if LuttySettings.shared.lastSettingsSection == nil && next == .interface { return }
-            LuttySettings.shared.lastSettingsSection = next.identifierKey
-        }
-        .onReceive(LuttySettings.shared.$sectionCommand) { command in
-            guard command?.action == .reset else { return }
-            if navigation.settingsSection != .interface {
-                navigation.settingsSection = .interface
-            }
-        }
-        .onReceive(LuttySettingsFocusBus.shared.$pendingSettingJumpSerial) { _ in
-            guard let key = LuttySettingsFocusBus.shared.pendingSettingKey else { return }
-            if workspace.paletteJump.highlightedSettingKey != key {
-                workspace.beginSettingJump(key)
-            }
-        }
-        .onReceive(workspace.paletteJump.$request) { request in
-            // A palette jump to a Settings entry opens that section, as choosing it in Settings does.
-            guard let request, request.id != navigation.appliedJump else { return }
-            navigation.appliedJump = request.id
-            if let section = request.destination.settingsSection {
-                LuttySettingsFocusBus.shared.clearSearchFilter()
-                if navigation.settingsSection != section {
-                    navigation.settingsSection = section
-                }
-            }
-        }
-        .onChange(of: workspace.requestedSettingsSection) { _, target in
-            guard let target else { return }
-            LuttySettingsFocusBus.shared.clearSearchFilter()
-            if navigation.settingsSection != target { navigation.settingsSection = target }
-            workspace.requestedSettingsSection = nil
-        }
-        // A transient tool hint belongs to the tab that posted it; none survives onto the next tab (UX-006, UX-115).
-        .onChange(of: workspace.page) { _, next in
-            workspace.clearTransientToolHintForTabSwitch()
-            workspace.recordLastUsedPage(next)
-            if next == .record, !workspace.isCaptureSession {
-                LuttySettings.shared.markRecordUsed()
-            }
-        }
-        // HCI-A19: hiding the Inspector while on a Hub utility tab (Settings/Help/Updates) returns to Projects
-        // so the rail never shows a dead highlighted Settings tab above the Project Hub.
-        .onChange(of: workspace.layout.inspector) { _, shown in
-            if !shown, !workspace.hasActiveProject,
-               workspace.page == .settings || workspace.page == .help || workspace.page == .updates {
-                workspace.page = .media
-            }
-        }
-        .ignoresSafeArea(.container, edges: workspace.nativeFullscreen ? .top : [])
-        .onAppear {
-            if !workspace.isCaptureSession,
-               AppVersion.current.isPackagedRelease,
-               settings.lastSeenWhatsNewVersion == nil {
-                settings.markWhatsNewSeen(AppVersion.current.rawVersion)
-            }
-        }
-        .background(TimelyTipObserver(workspace: workspace))
-        .background(PreviewWindowProbe(workspace: workspace) { window in
-            navigation.windowNumber = window.windowNumber
-            // HCI-A9: only reserve traffic-light clearance when content actually overlaps a transparent hidden titlebar.
-            let fullSize = window.styleMask.contains(.fullSizeContentView)
-                && window.titlebarAppearsTransparent
-                && window.titleVisibility == .hidden
-                && !window.styleMask.contains(.fullScreen)
-            if navigation.usesFullSizeContentView != fullSize {
-                navigation.usesFullSizeContentView = fullSize
-            }
-        })
-        .dropDestination(for: URL.self) { urls, _ in workspace.dropFiles(urls) }
-        .sheet(item: pasteSpecialRequest) { request in
-            PasteSpecialSheet(workspace: workspace, request: request)
-        }
-        .sheet(isPresented: projectSettingsBinding) {
-            ProjectSettingsSheet(workspace: workspace)
-        }
+        .modifier(WorkspaceEnvironmentModifier(
+            workspace: workspace,
+            tutorials: workspace.tutorials,
+            effectiveShowsInspector: effectiveShowsInspector,
+            chromeBleed: chromeBleed,
+            isLeft: isLeft
+        ))
+        .modifier(WorkspaceLifecycleModifier(
+            workspace: workspace,
+            navigation: navigation,
+            settings: settings,
+            pasteSpecialRequest: pasteSpecialRequest,
+            projectSettingsBinding: projectSettingsBinding
+        ))
     }
 
     @ViewBuilder
@@ -628,6 +542,137 @@ struct WorkspaceView: View {
         case .record:
             RecordPanel(workspace: workspace, record: workspace.record).devLabel("RecordPanel", .above)
         }
+    }
+}
+
+/// Theme styling, tutorial/palette overlays, and environment values for `WorkspaceView`.
+@MainActor
+private struct WorkspaceEnvironmentModifier: ViewModifier {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var tutorials: GuidedTutorials
+    let effectiveShowsInspector: Bool
+    let chromeBleed: Edge.Set
+    let isLeft: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .background(LuttyTheme.canvas)
+            .tint(LuttyTheme.accent)
+            .foregroundStyle(LuttyTheme.primary)
+            .font(LuttyTheme.bodyFont)
+            .luttyFormControls()
+            .overlayPreferenceValue(TutorialTargetPreference.self) { targets in
+                ZStack {
+                    TutorialCoach(workspace: workspace, anchors: targets)
+                    PaletteHighlight(jump: workspace.paletteJump, anchors: targets, page: workspace.page,
+                                     selection: workspace.selection,
+                                     inspectorShown: effectiveShowsInspector)
+                }
+            }
+            .overlay { CommandPaletteOverlay(workspace: workspace, palette: workspace.commandPalette) }
+            .environmentObject(workspace)
+            .environment(\.guidedTutorials, workspace.tutorials)
+            .environment(\.luttyTooltipsSuppressed, tutorials.run != nil)
+            // Captures never show developer labels.
+            .environment(\.luttyCaptureSession, workspace.isCaptureSession)
+            .environment(\.luttyStartingSectionState, workspace.startingSectionState)
+            .environment(\.paletteJump, workspace.paletteJump)
+            .environment(\.workspaceChromeBleed, chromeBleed)
+            .environment(\.inspectorPopoverEdge, isLeft ? .trailing : .leading)
+    }
+}
+
+/// Lifecycle observers, drop destination, window probes, and root sheets for `WorkspaceView`.
+@MainActor
+private struct WorkspaceLifecycleModifier: ViewModifier {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var navigation: WorkspaceView.Navigation
+    @ObservedObject var settings: LuttySettings
+    let pasteSpecialRequest: Binding<EditClipboard.SpecialRequest?>
+    let projectSettingsBinding: Binding<Bool>
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: navigation.settingsSection, initial: true) { _, next in
+                workspace.activeSettingsSection = next
+            }
+            .onChange(of: navigation.settingsSection) { _, next in
+                guard !workspace.isCaptureSession else { return }
+                if LuttySettings.shared.lastSettingsSection == nil && next == .interface { return }
+                LuttySettings.shared.lastSettingsSection = next.identifierKey
+            }
+            .onReceive(LuttySettings.shared.$sectionCommand) { command in
+                guard command?.action == .reset else { return }
+                if navigation.settingsSection != .interface {
+                    navigation.settingsSection = .interface
+                }
+            }
+            .onReceive(LuttySettingsFocusBus.shared.$pendingSettingJumpSerial) { _ in
+                guard let key = LuttySettingsFocusBus.shared.pendingSettingKey else { return }
+                if workspace.paletteJump.highlightedSettingKey != key {
+                    workspace.beginSettingJump(key)
+                }
+            }
+            .onReceive(workspace.paletteJump.$request) { request in
+                // A palette jump to a Settings entry opens that section, as choosing it in Settings does.
+                guard let request, request.id != navigation.appliedJump else { return }
+                navigation.appliedJump = request.id
+                if let section = request.destination.settingsSection {
+                    LuttySettingsFocusBus.shared.clearSearchFilter()
+                    if navigation.settingsSection != section {
+                        navigation.settingsSection = section
+                    }
+                }
+            }
+            .onChange(of: workspace.requestedSettingsSection) { _, target in
+                guard let target else { return }
+                LuttySettingsFocusBus.shared.clearSearchFilter()
+                if navigation.settingsSection != target { navigation.settingsSection = target }
+                workspace.requestedSettingsSection = nil
+            }
+            // A transient tool hint belongs to the tab that posted it; none survives onto the next tab (UX-006, UX-115).
+            .onChange(of: workspace.page) { _, next in
+                workspace.clearTransientToolHintForTabSwitch()
+                workspace.recordLastUsedPage(next)
+                if next == .record, !workspace.isCaptureSession {
+                    LuttySettings.shared.markRecordUsed()
+                }
+            }
+            // HCI-A19: hiding the Inspector while on a Hub utility tab (Settings/Help/Updates) returns to Projects
+            // so the rail never shows a dead highlighted Settings tab above the Project Hub.
+            .onChange(of: workspace.layout.inspector) { _, shown in
+                if !shown, !workspace.hasActiveProject,
+                   workspace.page == .settings || workspace.page == .help || workspace.page == .updates {
+                    workspace.page = .media
+                }
+            }
+            .ignoresSafeArea(.container, edges: workspace.nativeFullscreen ? .top : [])
+            .onAppear {
+                if !workspace.isCaptureSession,
+                   AppVersion.current.isPackagedRelease,
+                   settings.lastSeenWhatsNewVersion == nil {
+                    settings.markWhatsNewSeen(AppVersion.current.rawVersion)
+                }
+            }
+            .background(TimelyTipObserver(workspace: workspace))
+            .background(PreviewWindowProbe(workspace: workspace) { window in
+                navigation.windowNumber = window.windowNumber
+                // HCI-A9: only reserve traffic-light clearance when content actually overlaps a transparent hidden titlebar.
+                let fullSize = window.styleMask.contains(.fullSizeContentView)
+                    && window.titlebarAppearsTransparent
+                    && window.titleVisibility == .hidden
+                    && !window.styleMask.contains(.fullScreen)
+                if navigation.usesFullSizeContentView != fullSize {
+                    navigation.usesFullSizeContentView = fullSize
+                }
+            })
+            .dropDestination(for: URL.self) { urls, _ in workspace.dropFiles(urls) }
+            .sheet(item: pasteSpecialRequest) { request in
+                PasteSpecialSheet(workspace: workspace, request: request)
+            }
+            .sheet(isPresented: projectSettingsBinding) {
+                ProjectSettingsSheet(workspace: workspace)
+            }
     }
 }
 

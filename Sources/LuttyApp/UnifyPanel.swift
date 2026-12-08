@@ -2,6 +2,7 @@ import AppKit
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyUnify
 
 /// Pinned UXP-2 primary action header for `UnifyPanel`, mounted above the inspector scroll container by
 /// `WorkspaceInspectorHost` so the Export Reel action and consequence line survive every expanded state (`HCI-B7`).

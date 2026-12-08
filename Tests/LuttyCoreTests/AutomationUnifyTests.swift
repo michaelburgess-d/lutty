@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyUnify
+@testable import LuttyWorkflow
 
 // Unify steps in Automation workflows, version 1 compatibility, and the shared Unify undo history.
 // All fast: no media is decoded. Files that `sources` steps name are empty placeholders in a temporary folder.

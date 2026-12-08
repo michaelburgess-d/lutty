@@ -6,6 +6,7 @@ import Foundation
 import os
 import Testing
 @testable import LuttyCore
+@testable import LuttyComposite
 
 private func makeCompositionScratchDirectory(_ name: String) throws -> URL {
     let dir = FileManager.default.temporaryDirectory.appending(path: "\(name)-\(UUID().uuidString)")

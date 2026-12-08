@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 // Channel routing, mono EQ and AAC calibration choices, exercised through the shipping renderer and
 // export. Signals are generated tones and impulses of a few seconds at most.

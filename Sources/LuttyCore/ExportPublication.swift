@@ -14,7 +14,7 @@ package enum ExportPublication {
         guard let file = UnifyObservedFile.regularFile(at: staged), file.identity == expected, file.size > 0 else {
             throw error(ESTALE, at: staged)
         }
-        switch try Unify.publishExclusively(staged, movie: expected, to: destination, using: fileSystem) {
+        switch try AtomicPublication.publishExclusively(staged, movie: expected, to: destination, using: fileSystem) {
         case let .published(identity, _): return identity
         case let .failed(code): throw error(code, at: destination)
         }
@@ -87,12 +87,12 @@ package final class ExportStaging: Sendable {
     }
 
     /// Called synchronously around AVAssetWriter.startWriting(), before progress callbacks.
-    func writerEntries() throws -> Set<String> {
+    package func writerEntries() throws -> Set<String> {
         guard folder.isIntact else { throw ExportPublication.error(ESTALE, at: url) }
         return try Set(FileManager.default.contentsOfDirectory(atPath: url.path))
     }
 
-    func recordMovie(_ file: URL, since beforeStart: Set<String>) throws {
+    package func recordMovie(_ file: URL, since beforeStart: Set<String>) throws {
         try recordWritten(file)
         let remakers = try writerEntries().subtracting(beforeStart).filter { name in
             guard name.hasPrefix("Remaker-") else { return false }
@@ -104,7 +104,7 @@ package final class ExportStaging: Sendable {
         }
     }
 
-    func holdsRecordedFile(_ file: URL) -> Bool {
+    package func holdsRecordedFile(_ file: URL) -> Bool {
         guard file.deletingLastPathComponent().path == url.path,
               let identity = owned.withLock({ $0[file.lastPathComponent] }) else { return false }
         return folder.regularFile(file.lastPathComponent)?.identity == identity

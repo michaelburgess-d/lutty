@@ -64,33 +64,6 @@ public enum PreviewArrangement: String, Codable, CaseIterable, Sendable {
     case single, multi
 }
 
-/// Which side of the window holds the Inspector and outer navigation rail (`UX-134`).
-///
-/// - `.left` (default): `[ Rail ] | [ Inspector ] | [ Preview + Tray ]`
-/// - `.right`: `[ Preview + Tray ] | [ Inspector ] | [ Rail ]`
-public enum LayoutSide: String, Codable, CaseIterable, Sendable {
-    case left, right
-}
-
-/// The nine points a preview overlay snaps to.
-public enum OverlayAnchor: String, Codable, CaseIterable, Sendable {
-    case topLeading, top, topTrailing
-    case leading, center, trailing
-    case bottomLeading, bottom, bottomTrailing
-
-    /// The anchor as a unit point with the origin at the top left and Y pointing down (SwiftUI's `UnitPoint`).
-    public var unitPoint: CGPoint {
-        let index = Self.allCases.firstIndex(of: self)!
-        return CGPoint(x: CGFloat(index % 3) / 2, y: CGFloat(index / 3) / 2)
-    }
-
-    /// The anchor's position in an area of `size`, from its top-left corner.
-    public func point(in size: CGSize) -> CGPoint {
-        CGPoint(x: unitPoint.x * size.width, y: unitPoint.y * size.height)
-    }
-
-}
-
 /// Preview chrome that the user can move and hide. Text overlays and crop handles are edits, not these.
 ///
 /// The preview's controls (Single | Multi, Enhance, Clean Up, Expand Preview and Full Screen) are not an overlay:

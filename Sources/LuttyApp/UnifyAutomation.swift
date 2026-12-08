@@ -1,6 +1,8 @@
 import AppKit
 import LuttyCore
 import SwiftUI
+import LuttyUnify
+import LuttyWorkflow
 
 // Automation on the Unify tab: replaying a workflow's Unify steps, the tab's undo/redo and workflow controls, reel
 // recipes for the CLI, and Edit menu routing. Recording is in AutomationWorkspace; the step model is in LuttyCore.

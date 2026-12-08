@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyUnify
 
 struct UnifyReleaseTimelineTests {
     @Test(.fastTest, .timeLimit(.minutes(1)))

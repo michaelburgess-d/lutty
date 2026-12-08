@@ -4,6 +4,7 @@ import CoreGraphics
 import Foundation
 import LuttyCore
 import LuttyRecord
+import LuttyProject
 
 /// Extensible live-session menu hook for future live-educator controls (Plans 119, 122, 124).
 /// Items whose feature has not landed are simply absent until registered here.

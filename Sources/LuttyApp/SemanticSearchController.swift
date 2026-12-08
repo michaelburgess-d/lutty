@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import LuttyCore
+import LuttySemantic
 
 /// On-device visual similarity, env-gated semantic text search, and style suggestion browsing state
 /// (Plan 50 Stages 1, 3, and 4).

@@ -1,6 +1,7 @@
 import AppKit
 import LuttyCore
 import SwiftUI
+import LuttyUnify
 
 @Observable @MainActor
 final class MediaPosters {

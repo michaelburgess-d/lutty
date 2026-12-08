@@ -1446,7 +1446,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
 
     // Scrub positions use edited time. Recorded cuts are stored in source time so earlier
     // deletions do not change the location of a later cut during replay.
-    struct AutomationChange: Codable, Sendable {
+    package struct AutomationChange: Codable, Sendable {
         fileprivate struct DispositionChange: Codable, Sendable {
             let start: Double
             let end: Double?
@@ -1627,21 +1627,21 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             self.transitionChanges = transitionChanges
         }
 
-        var resetsCuts: Bool { reset }
+        package var resetsCuts: Bool { reset }
 
-        var usesExactTimes: Bool { retime != nil }
+        package var usesExactTimes: Bool { retime != nil }
 
-        var usesSpeedRampOrConform: Bool { retime?.usesV14Features == true }
+        package var usesSpeedRampOrConform: Bool { retime?.usesV14Features == true }
 
-        var usesTransitions: Bool { !(transitionChanges?.isEmpty ?? true) }
+        package var usesTransitions: Bool { !(transitionChanges?.isEmpty ?? true) }
 
-        var requiresSourceDuration: Bool {
+        package var requiresSourceDuration: Bool {
             usesExactTimes || usesTransitions || !addedBoundaries.isEmpty || !removedBoundaries.isEmpty || !dispositions.isEmpty
         }
 
         fileprivate var isEmpty: Bool { !reset && rippleDelete == nil && !requiresSourceDuration }
 
-        func validate() throws {
+        package func validate() throws {
             let boundaries = addedBoundaries + removedBoundaries + dispositions.map(\.start)
             guard boundaries.count <= 4_096,
                   boundaries.allSatisfy({ $0.isFinite && $0 >= 0 }),
@@ -1696,7 +1696,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         }
     }
 
-    func automationChange(from original: Self, resetCuts: Bool) -> AutomationChange? {
+    package func automationChange(from original: Self, resetCuts: Bool) -> AutomationChange? {
         let resetsCuts = resetCuts && !hasEdits && (original.sections.count > 1 || original.hasRetimeEdits || original.hasTransitions)
         let startingSections = resetsCuts ? Self().sections : original.sections
         let startingConform = resetsCuts ? nil : original.conformedFrameRate
@@ -1847,7 +1847,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         return patch.isEmpty ? nil : patch
     }
 
-    mutating func applyAutomationChange(_ change: AutomationChange, sourceDuration: Double?) throws {
+    package mutating func applyAutomationChange(_ change: AutomationChange, sourceDuration: Double?) throws {
         if change.usesExactTimes || change.usesTransitions { try change.validate() }
         var next = self
         if change.reset { next.reset() }

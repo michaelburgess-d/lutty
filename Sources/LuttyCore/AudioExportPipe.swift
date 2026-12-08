@@ -89,7 +89,7 @@ struct AudioTrackPlan {
 }
 
 /// Decoded sample buffers for one audio track.
-protocol AudioSampleSource: AnyObject {
+package protocol AudioSampleSource: AnyObject {
     func start() throws
     /// The next buffer, or nil at the end, on failure or after cancellation.
     func next() -> CMSampleBuffer?
@@ -100,23 +100,23 @@ protocol AudioSampleSource: AnyObject {
     func cancel()
 }
 
-final class AssetReaderAudioSource: AudioSampleSource {
+package final class AssetReaderAudioSource: AudioSampleSource {
     private let reader: AVAssetReader
     private let output: AVAssetReaderOutput
 
-    init(reader: AVAssetReader, output: AVAssetReaderOutput) {
+    package init(reader: AVAssetReader, output: AVAssetReaderOutput) {
         self.reader = reader
         self.output = output
     }
 
-    func start() throws {
+    package func start() throws {
         guard reader.startReading() else { throw reader.error ?? LuttyError.message("Could not start audio decoding.") }
     }
 
-    func next() -> CMSampleBuffer? { output.copyNextSampleBuffer() }
-    var completed: Bool { reader.status == .completed }
-    var error: Error? { reader.error }
-    func cancel() { if reader.status == .reading { reader.cancelReading() } }
+    package func next() -> CMSampleBuffer? { output.copyNextSampleBuffer() }
+    package var completed: Bool { reader.status == .completed }
+    package var error: Error? { reader.error }
+    package func cancel() { if reader.status == .reading { reader.cancelReading() } }
 }
 
 /// Pulls a track's audio for the writer, through the renderer when the track is processed.

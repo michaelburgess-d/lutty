@@ -7,6 +7,7 @@ import LuttyCore
 import os
 import SwiftUI
 import LuttyRecord
+import LuttyComposite
 
 /// State and orchestration controller for `Record › Stream` (Plan 83).
 ///

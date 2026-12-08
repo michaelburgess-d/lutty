@@ -1,6 +1,8 @@
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyUnify
+import LuttyWorkflow
 
 /// Right-hand inspector for the currently selected node in Workflows › Graph (`workflows.nodeInspector`).
 struct WorkflowNodeInspectorView: View {

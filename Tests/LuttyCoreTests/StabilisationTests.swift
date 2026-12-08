@@ -8,6 +8,7 @@ import os
 import simd
 import Testing
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 @Suite(.timeLimit(.minutes(2)))
 struct StabilisationTests {

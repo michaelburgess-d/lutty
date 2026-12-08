@@ -671,38 +671,38 @@ public extension Grade {
 }
 
 extension ShotGrades {
-    struct AutomationChange: Codable, Equatable, Sendable {
-        struct RecordedTime: Codable, Equatable, Hashable, Sendable {
-            let value: Int64
-            let timescale: Int32
+    package struct AutomationChange: Codable, Equatable, Sendable {
+        package struct RecordedTime: Codable, Equatable, Hashable, Sendable {
+            package let value: Int64
+            package let timescale: Int32
 
-            init(_ time: CMTime) {
+            package init(_ time: CMTime) {
                 self.value = time.value
                 self.timescale = time.timescale
             }
 
-            var time: CMTime { CMTime(value: value, timescale: timescale) }
-            var isValid: Bool { value >= 0 && timescale > 0 }
+            package var time: CMTime { CMTime(value: value, timescale: timescale) }
+            package var isValid: Bool { value >= 0 && timescale > 0 }
         }
 
-        struct SectionChange: Codable, Equatable, Sendable {
-            let start: RecordedTime
+        package struct SectionChange: Codable, Equatable, Sendable {
+            package let start: RecordedTime
             /// Absence identifies the trailing section, extending to the target clip's duration.
-            let end: RecordedTime?
+            package let end: RecordedTime?
             /// Nil clears the shot's manual Picture override when `updatesPictureDelta` is not `false`.
-            let pictureDelta: ShotPictureDelta?
+            package let pictureDelta: ShotPictureDelta?
             /// Omitted (treated as `true`) in v9 workflows and whenever `pictureDelta` changed.
             /// Set to `false` in v11 workflows when only `shotMatch` changed on this section.
-            let updatesPictureDelta: Bool?
+            package let updatesPictureDelta: Bool?
             /// Present in v11 workflows when this shot's Shot Match changed (`layer == nil` clears it).
-            let shotMatch: ShotMatchAutomation?
+            package let shotMatch: ShotMatchAutomation?
 
             private enum CodingKeys: String, CodingKey {
                 case start, end, pictureDelta, updatesPictureDelta, shotMatch
             }
 
-            init(start: RecordedTime, end: RecordedTime?, pictureDelta: ShotPictureDelta?,
-                 updatesPictureDelta: Bool? = nil, shotMatch: ShotMatchAutomation? = nil) {
+            package init(start: RecordedTime, end: RecordedTime?, pictureDelta: ShotPictureDelta?,
+                         updatesPictureDelta: Bool? = nil, shotMatch: ShotMatchAutomation? = nil) {
                 self.start = start
                 self.end = end
                 self.pictureDelta = pictureDelta?.isEmpty == true ? nil : pictureDelta
@@ -710,7 +710,7 @@ extension ShotGrades {
                 self.shotMatch = shotMatch
             }
 
-            init(from decoder: Decoder) throws {
+            package init(from decoder: Decoder) throws {
                 let raw = try decoder.container(keyedBy: ShotGradingCodingKey.self)
                 if let unknown = raw.allKeys.first(where: { CodingKeys(rawValue: $0.stringValue) == nil }) {
                     throw DecodingError.dataCorrupted(.init(codingPath: raw.codingPath + [unknown],
@@ -725,7 +725,7 @@ extension ShotGrades {
                 shotMatch = fields.contains(.shotMatch) ? try fields.decode(ShotMatchAutomation.self, forKey: .shotMatch) : nil
             }
 
-            func encode(to encoder: Encoder) throws {
+            package func encode(to encoder: Encoder) throws {
                 var fields = encoder.container(keyedBy: CodingKeys.self)
                 try fields.encode(start, forKey: .start)
                 try fields.encodeIfPresent(end, forKey: .end)
@@ -734,21 +734,21 @@ extension ShotGrades {
                 try fields.encodeIfPresent(shotMatch, forKey: .shotMatch)
             }
 
-            var appliesPictureDelta: Bool { updatesPictureDelta ?? true }
-            var changesShotMatch: Bool { shotMatch != nil || updatesPictureDelta != nil }
+            package var appliesPictureDelta: Bool { updatesPictureDelta ?? true }
+            package var changesShotMatch: Bool { shotMatch != nil || updatesPictureDelta != nil }
         }
 
-        let sections: [SectionChange]
+        package let sections: [SectionChange]
 
         private enum CodingKeys: String, CodingKey {
             case sections
         }
 
-        init(sections: [SectionChange]) {
+        package init(sections: [SectionChange]) {
             self.sections = sections
         }
 
-        init(from decoder: Decoder) throws {
+        package init(from decoder: Decoder) throws {
             let raw = try decoder.container(keyedBy: ShotGradingCodingKey.self)
             if let unknown = raw.allKeys.first(where: { CodingKeys(rawValue: $0.stringValue) == nil }) {
                 throw DecodingError.dataCorrupted(.init(codingPath: raw.codingPath + [unknown],
@@ -758,17 +758,17 @@ extension ShotGrades {
             sections = try fields.decode([SectionChange].self, forKey: .sections)
         }
 
-        var requiresSourceDuration: Bool {
+        package var requiresSourceDuration: Bool {
             sections.contains { $0.start.value > 0 || $0.end != nil }
         }
 
-        var changesShotMatch: Bool {
+        package var changesShotMatch: Bool {
             sections.contains(where: \.changesShotMatch)
         }
 
-        static func capture(before: ShotGrades, beforeTimeline: TimelineEdits,
-                            after: ShotGrades, afterTimeline: TimelineEdits,
-                            resetCuts: Bool) -> Self? {
+        package static func capture(before: ShotGrades, beforeTimeline: TimelineEdits,
+                                    after: ShotGrades, afterTimeline: TimelineEdits,
+                                    resetCuts: Bool) -> Self? {
             var baseline = before
             if resetCuts, !afterTimeline.hasEdits, beforeTimeline.hasEdits {
                 baseline.resetAll()
@@ -794,7 +794,7 @@ extension ShotGrades {
             return changes.isEmpty ? nil : Self(sections: changes)
         }
 
-        func validate() throws {
+        package func validate() throws {
             guard !sections.isEmpty, sections.count <= 4_096 else {
                 throw LuttyError.message("The workflow contains invalid per-shot Picture edits.")
             }
@@ -818,7 +818,7 @@ extension ShotGrades {
             }
         }
 
-        func apply(to shotGrades: inout ShotGrades, timeline: TimelineEdits, sourceDuration: Double?) throws {
+        package func apply(to shotGrades: inout ShotGrades, timeline: TimelineEdits, sourceDuration: Double?) throws {
             try validate()
             let duration: CMTime?
             if let sourceDuration {
@@ -855,7 +855,7 @@ extension ShotGrades {
             shotGrades = next
         }
 
-        func applyResolvingShotMatch(
+        package func applyResolvingShotMatch(
             to grade: inout Grade,
             source: URL,
             engine: () -> GradeEngine,

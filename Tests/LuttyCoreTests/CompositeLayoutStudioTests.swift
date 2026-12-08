@@ -9,6 +9,9 @@ import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
 @testable import LuttyRecord
+@testable import LuttyComposite
+@testable import LuttyProject
+@testable import LuttyWorkflow
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct CompositeLayoutStudioTests {

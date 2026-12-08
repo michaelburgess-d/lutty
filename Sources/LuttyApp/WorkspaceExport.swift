@@ -6,6 +6,10 @@ import ImageIO
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyUnify
+import LuttyComposite
+import LuttyProject
+import LuttyWorkflow
 
 /// Export: the preview plan, the export queue, scheduling and job progress.
 @MainActor

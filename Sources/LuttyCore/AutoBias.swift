@@ -110,3 +110,27 @@ public struct AutoBias: Codable, Equatable, Sendable {
         try container.encode(Dictionary(uniqueKeysWithValues: offsets.map { ($0.key.rawValue, $0.value) }))
     }
 }
+
+/// Shared by workflows and recipes. An omitted field keeps the target offset, null clears it,
+/// and a sparse slider object replaces it.
+package struct AutoBiasChange: Encodable, Equatable, Sendable {
+    package let value: AutoBias?
+
+    package init(value: AutoBias?) {
+        self.value = value
+    }
+
+    package init?<Key: CodingKey>(from fields: KeyedDecodingContainer<Key>, forKey key: Key) throws {
+        guard fields.contains(key) else { return nil }
+        value = try fields.decodeIfPresent(AutoBias.self, forKey: key)
+    }
+
+    package func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        if let value {
+            try container.encode(value)
+        } else {
+            try container.encodeNil()
+        }
+    }
+}

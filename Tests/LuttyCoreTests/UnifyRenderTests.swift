@@ -5,6 +5,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
+@testable import LuttyUnify
 
 // MARK: Fixtures
 

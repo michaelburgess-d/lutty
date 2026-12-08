@@ -2,6 +2,8 @@ import AppKit
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyUnify
+import LuttyProject
 
 /// Profile Grid ordering, Reel Cover editing & export, Post Notes persistence/undo, and Phone Handoff helpers
 /// (Plans 86 & 88).

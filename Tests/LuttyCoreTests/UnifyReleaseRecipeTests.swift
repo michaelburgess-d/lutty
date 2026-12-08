@@ -3,6 +3,7 @@ import Dispatch
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyUnify
 
 struct UnifyReleaseRecipeTests {
     @Test(.fastTest, .timeLimit(.minutes(1)), arguments: [true, false], [1, 2, 3])

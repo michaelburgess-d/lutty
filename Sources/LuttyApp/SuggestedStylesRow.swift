@@ -1,6 +1,7 @@
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttySemantic
 
 /// Collapsible "Suggested for this shot" shelf shown at the top of Style Library when
 /// env-gated semantic style suggestions are available (Plan 50 Stage 4, inert without model).

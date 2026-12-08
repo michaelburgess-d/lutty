@@ -2,6 +2,7 @@
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyUnify
 
 private func temporaryDirectory() throws -> URL {
     let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyUnifyDeterminism-\(UUID())")

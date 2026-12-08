@@ -6,6 +6,8 @@ import ImageIO
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyUnify
+import LuttyProject
 
 enum Page: String, CaseIterable {
     case media = "Media"
@@ -408,6 +410,53 @@ enum Page: String, CaseIterable {
         case .settings: .settingsTab
         case .help: .helpTab
         case .updates: .updatesTab
+        }
+    }
+}
+
+extension LuttyTheme {
+    /// Per-tab accents (`DESIGN-GUIDE.md §2.3`): luminous neon hues in Neon mode, calm pastels otherwise.
+    static func railAccent(for page: Page) -> Color {
+        if isNeon {
+            switch page {
+            case .media: rgb(0x35D6FF)       // Neon Cyan
+            case .looks: looksRailAccent   // Electric Violet
+            case .touchUp: rgb(0x2BE8C8)     // Neon Mint
+            case .picture: rgb(0x2BE8C8)     // Neon Mint
+            case .video: rgb(0x3DE3FF)       // Aqua Pulse
+            case .videoEffects: rgb(0x3DE3FF)
+            case .audio: rgb(0x3DE3FF)       // Aqua Pulse
+            case .text: rgb(0xFFD25A)        // Luminous Gold
+            case .record: rgb(0xFF5484)      // Neon Coral
+            case .unify: rgb(0x6B9CFF)       // Electric Cobalt
+            case .batch: rgb(0x88A6FF)       // Electric Periwinkle
+            case .export: rgb(0xFFA142)      // Solar Amber
+            case .settings: rgb(0x52EB8C)    // Neon Emerald
+            case .help: rgb(0x6BB6FF)        // Electric Sky
+            case .generation: rgb(0x7AB8FF)  // Luminous Cloud Blue
+            case .automation: rgb(0x4EE6B8)  // Neon Mint-Sage
+            case .updates: rgb(0x6BB6FF)
+            }
+        } else {
+            switch page {
+            case .media: rgb(0x82ABC5)      // TabMedia.svg cerulean
+            case .looks: looksRailAccent   // TabStyles.svg lavender
+            case .touchUp: rgb(0x81ABAA)    // TabPicture.svg sea-glass teal
+            case .picture: rgb(0x81ABAA)    // TabPicture.svg sea-glass teal
+            case .video: rgb(0x8AC4CE)      // Video aqua-cyan
+            case .videoEffects: rgb(0x8AC4CE)
+            case .audio: rgb(0x8AC4CE)      // TabAudio.svg aqua-cyan
+            case .text: rgb(0xAF9D7F)       // TabText.svg warm parchment
+            case .record: rgb(0xD98282)     // Record muted coral-rose
+            case .unify: rgb(0x7FA1C3)      // TabUnify.svg steel blue
+            case .batch: rgb(0x96A6C9)      // TabBatch.svg periwinkle slate
+            case .export: rgb(0xC19D78)     // TabExport.svg warm amber
+            case .settings: rgb(0xA0B197)   // TabSettings.svg sage green
+            case .help: rgb(0x8CA9DB)       // TabHelp.svg cornflower blue
+            case .generation: rgb(0x8CB6E3) // TabGeneration.svg cloud sky-periwinkle
+            case .automation: rgb(0x90B6AC) // TabAutomation.svg mint sage
+            case .updates: rgb(0x8CA9DB)    // TabHelp.svg cornflower blue
+            }
         }
     }
 }

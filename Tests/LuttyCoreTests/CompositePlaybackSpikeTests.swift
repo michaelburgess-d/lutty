@@ -11,6 +11,7 @@ import QuartzCore
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
+@testable import LuttyComposite
 
 // Plan 80 Stage 0 Spike: Route A (multi-AVPlayer + Core Image/Metal) vs Route B
 // (single AVMutableComposition + custom AVVideoCompositing).

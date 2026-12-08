@@ -227,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     byte_limit = int(meta["byteLimit"])
     models = meta["models"]
 
-    notices = parse_notices(repo_root / "Sources/LuttyCore/ML/ModelNotices.swift")
+    notices = parse_notices(repo_root / "Sources/LuttyMLRuntime/ModelNotices.swift")
 
     product_version = normalize_macos_version(
         subprocess.check_output(["/usr/bin/sw_vers", "-productVersion"], text=True)

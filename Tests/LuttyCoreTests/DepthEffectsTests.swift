@@ -10,6 +10,7 @@ import Testing
 import UniformTypeIdentifiers
 import simd
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 // MARK: - Deterministic Test Helpers & Stub Backend
 

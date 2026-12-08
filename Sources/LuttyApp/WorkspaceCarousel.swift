@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyProject
 
 enum BatchExportMode: String, CaseIterable, Identifiable {
     case files = "Files"

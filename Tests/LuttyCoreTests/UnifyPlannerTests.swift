@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyUnify
 
 private func photo(_ name: String, luma: Double = 0.45, date: Date? = nil, edited: Bool = false) -> UnifyItem {
     UnifyItem(url: URL(fileURLWithPath: "/media/\(name).jpg"), kind: .photo, width: 4000, height: 3000,

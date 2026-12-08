@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyComposite
 
 /// Parses a CLI boolean option accepting `true`/`yes`/`on`/`1` and `false`/`no`/`off`/`0`.
 func parseCLIBool(_ raw: String, option: String, command: Invocation? = nil, isFlag: Bool = true) throws -> Bool {

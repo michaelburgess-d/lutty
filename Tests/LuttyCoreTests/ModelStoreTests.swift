@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyMLRuntime
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct ModelStoreTests {

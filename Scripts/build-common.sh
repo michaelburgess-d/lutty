@@ -3,10 +3,23 @@
 lutty_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 lutty_clt=/Library/Developer/CommandLineTools
 lutty_testing_plugins="$lutty_clt/usr/lib/swift/host/plugins/testing"
-lutty_swift_flags=(--jobs 4 -Xswiftc -plugin-path -Xswiftc "$lutty_testing_plugins")
+# Plan 132 (Tier 1): scale build parallelism to Apple Silicon core count (10 on >=12-core Macs, 4 on <=8-core Macs)
+# while staying deterministic across build.sh / test.sh / build-app.sh so SwiftPM flags never churn.
+if [[ -z ${LUTTY_BUILD_JOBS:-} ]]; then
+    _lutty_ncpu=$(/usr/sbin/sysctl -n hw.ncpu 2>/dev/null || echo 8)
+    if [[ "$_lutty_ncpu" -ge 12 ]]; then
+        LUTTY_BUILD_JOBS=10
+    else
+        LUTTY_BUILD_JOBS=4
+    fi
+    unset _lutty_ncpu
+fi
+lutty_swift_flags=(--jobs "$LUTTY_BUILD_JOBS" -Xswiftc -plugin-path -Xswiftc "$lutty_testing_plugins")
 lutty_release_compiler='swiftlang-6.4.2.1.9 clang-2100.4.1.1'
 lutty_release_sdk_build=26B118
-lutty_release_build_args=(-c release --arch arm64)
+# Native SwiftPM supports per-target `-no-whole-module-optimization -incremental` in release (eliminating
+# Swift Build's single-core WMO stalls and enabling 2-5s incremental release builds) plus `-debug-info-format none`.
+lutty_release_build_args=(--build-system native -c release --arch arm64 -debug-info-format none)
 
 # Preserve an existing native debug build tree when the caller did not set
 # LUTTY_NATIVE_DEBUG explicitly, so helper scripts (test_cli.py, cli_unify.py,

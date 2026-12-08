@@ -7,6 +7,9 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 import LuttyGeneration
+import LuttySemantic
+import LuttyUnify
+import LuttyProject
 
 @Observable @MainActor
 private final class PlaybackPosition {

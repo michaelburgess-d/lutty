@@ -1,6 +1,7 @@
 import AppKit
 import LuttyCore
 import SwiftUI
+import LuttyProject
 
 /// Per-project configuration sheet (Plan 102 §4.2): rename, change project type with explicit inline
 /// confirmation, customise optional visible tabs, inspect package storage/disk usage, and consolidate

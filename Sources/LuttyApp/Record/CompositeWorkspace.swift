@@ -7,6 +7,8 @@ import LuttyCore
 import os
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyComposite
+import LuttyWorkflow
 
 /// Scope controlling whether region edits in the Regions inspector apply to the active stretch or every stretch.
 enum CompositeRegionApplyScope: String, CaseIterable, Identifiable {

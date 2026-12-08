@@ -1,5 +1,6 @@
 import LuttyCore
 import SwiftUI
+import LuttyProject
 
 extension ProjectKind {
     /// Tab-harmonised accent tint for Project Hub cards, badges, and top-strip chrome.

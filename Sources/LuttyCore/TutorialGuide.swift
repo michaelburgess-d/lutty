@@ -241,6 +241,12 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         "Enhance", "Copied Edits", "Recipe", "Match",
     ]
 
+    /// Known Unify style identifiers (`UnifyStyle.rawValue`) validated by `checkIntegrity(guides:)`.
+    public static let knownUnifyStyles: Set<String> = [
+        "slideshow", "screensaver", "day-vibe", "night-vibe", "party-vibe",
+        "cinematic", "memories", "noir", "highlights", "before-after", "beat-sync",
+    ]
+
     /// Known bundled example base names validated by `checkIntegrity(guides:)`.
     public static let knownBundledSamples: Set<String> = [
         "Lavender-Rec709",
@@ -441,7 +447,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
     private static let unifySteps: [TutorialStep] = [
         .init(.init(.tab, "unify"), "Open Unify", "Click Compose in the rail and open Unify to build one reel from several files."),
         .init(.init(.reelAdd, "3"), on: "unify", samples: ["Sony-RX100V-Flower", "Lavender-Rec709", "Pacific-Arena-Cove-Stereo"], "Add three samples", "In the tray, click the highlighted Sony RX100 V · RAW, Lavender · Rec.709 and Pacific Ocean · Stereo. Each click adds the shot to the end of the reel; clicking it again removes it."),
-        .init(.init(.reelStyle, UnifyStyle.memories.rawValue), on: "unify", "Choose Memories", "Under Template, click Memories for warm tones, soft vignettes and slow dissolves."),
+        .init(.init(.reelStyle, "memories"), on: "unify", "Choose Memories", "Under Template, click Memories for warm tones, soft vignettes and slow dissolves."),
         .init(.init(.reelDraft), on: "unify", "Play the draft", "When the reel is ready, click Play to render a half-size preview and watch your reel."),
         .init(.init(.reelExport), on: "unify", "Export the reel", "Watch the preview, then click Export Reel… and choose where to save. The tutorial finishes when the MP4 is ready.")
     ]
@@ -675,7 +681,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
                     continue
                 }
             case .reelStyle:
-                guard let raw = value, UnifyStyle(rawValue: raw) != nil else {
+                guard let raw = value, knownUnifyStyles.contains(raw) else {
                     problems.append(.init(guide: guideID, step: stepNumber, message: "Unknown Unify style '\(value ?? "<nil>")'."))
                     continue
                 }

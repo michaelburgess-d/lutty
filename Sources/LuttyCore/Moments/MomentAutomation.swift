@@ -1,7 +1,7 @@
 import CoreMedia
 import Foundation
 
-struct MomentAutomation: Codable, Sendable {
+package struct MomentAutomation: Codable, Sendable {
     private enum Field: String, Codable, CaseIterable, Sendable {
         case range, state, label
     }
@@ -30,7 +30,7 @@ struct MomentAutomation: Codable, Sendable {
             }
         }
 
-        init(from decoder: Decoder) throws {
+        package init(from decoder: Decoder) throws {
             let object = try decoder.container(keyedBy: Key.self)
             let kind = try object.decode(Kind.self, forKey: .kind)
             let id = try object.decode(UUID.self, forKey: .id)
@@ -63,7 +63,7 @@ struct MomentAutomation: Codable, Sendable {
             }
         }
 
-        func encode(to encoder: Encoder) throws {
+        package func encode(to encoder: Encoder) throws {
             var object = encoder.container(keyedBy: Key.self)
             try object.encode(id, forKey: .id)
             switch self {
@@ -102,7 +102,7 @@ struct MomentAutomation: Codable, Sendable {
 
     private init(operations: [Operation]) { self.operations = operations }
 
-    init(from decoder: Decoder) throws {
+    package init(from decoder: Decoder) throws {
         let object = try decoder.container(keyedBy: Key.self)
         let operations = try object.decode([Operation].self, forKey: .operations)
         guard object.allKeys == [.operations], !operations.isEmpty,
@@ -113,14 +113,14 @@ struct MomentAutomation: Codable, Sendable {
         self.operations = operations
     }
 
-    func encode(to encoder: Encoder) throws {
+    package func encode(to encoder: Encoder) throws {
         var object = encoder.container(keyedBy: Key.self)
         try object.encode(operations, forKey: .operations)
     }
 
-    var requiresSourceDuration: Bool { operations.contains(where: \.requiresSourceDuration) }
+    package var requiresSourceDuration: Bool { operations.contains(where: \.requiresSourceDuration) }
 
-    static func capture(before: ClipMoments, after: ClipMoments) -> Self? {
+    package static func capture(before: ClipMoments, after: ClipMoments) -> Self? {
         guard before != after else { return nil }
         let previous = Dictionary(uniqueKeysWithValues: before.moments.map { ($0.id, $0) })
         let nextIDs = Set(after.moments.map(\.id))
@@ -138,7 +138,7 @@ struct MomentAutomation: Codable, Sendable {
         return operations.isEmpty ? nil : Self(operations: operations)
     }
 
-    func apply(to moments: inout ClipMoments, timeline: TimelineEdits, sourceDuration: CMTime?) throws -> Int {
+    package func apply(to moments: inout ClipMoments, timeline: TimelineEdits, sourceDuration: CMTime?) throws -> Int {
         func clipped(_ moment: Moment) throws -> Moment {
             guard let sourceDuration else {
                 throw LuttyError.message("The clip's exact source duration is needed to replay its moment ranges.")

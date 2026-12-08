@@ -2,6 +2,9 @@ import Combine
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyComposite
+import LuttyProject
+import LuttyWorkflow
 
 /// Clean Workspace bridge for Record › Composite (Plan 80 Stage 1):
 /// connects `LibrarySnapshot.compositeProjects`, per-file saved edit lookup (`CompositeSourceEditOverrides`),

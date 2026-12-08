@@ -2,6 +2,8 @@ import AppKit
 import Combine
 import LuttyCore
 import SwiftUI
+import LuttyUnify
+import LuttyComposite
 
 /// The media selector at the bottom of the shared tray. It is one view for every tab: it lists the library in the
 /// same place with the same size, and only the click action and badges follow the tab (`TraySelectorRole`): on
@@ -55,29 +57,14 @@ struct MediaSelector: View {
         self.maximumGridHeight = maximumGridHeight
     }
 
-    /// The Unify workspace while the selector edits its sources; nil on every other tab.
-    private var unify: UnifyWorkspace? {
-        workspace.traySelectorRole == .storyboardMembership ? workspace.unify : nil
-    }
-
     /// The Record workspace while the selector acts in Composite mode; nil on every other tab.
     private var record: RecordWorkspace? {
-        workspace.traySelectorRole == .compositeSources ? workspace.record : nil
+        MediaSelectorHelpers.record(workspace: workspace, role: workspace.traySelectorRole)
     }
 
     /// Standardized URL of the currently focused Composite source when on `Record › Composite`.
     private var compositeFocusedURL: URL? {
-        workspace.traySelectorRole == .compositeSources ? record?.composite.focusedSourceURL : nil
-    }
-
-    private func selectedCompositeSlotRole() -> CompositeSlotRole? {
-        guard let composite = record?.composite,
-              let partID = composite.selectedStudioPartID else { return nil }
-        let aspect = CompositeAspectClass.classify(
-            width: Double(max(2, composite.project.output.width)),
-            height: Double(max(2, composite.project.output.height))
-        )
-        return composite.activeEditableLayout.slot(id: partID, aspectClass: aspect)?.role
+        MediaSelectorHelpers.compositeFocusedURL(workspace: workspace, role: workspace.traySelectorRole)
     }
 
     var body: some View {
@@ -92,7 +79,20 @@ struct MediaSelector: View {
         let media = tiles?.map(\.url) ?? rawMedia
         Group {
             if size == .grid {
-                grid(rawMedia, role: role, tiles: tiles)
+                MediaSelectorGridBody(
+                    workspace: workspace,
+                    tutorials: tutorials,
+                    cull: cull,
+                    versions: versions,
+                    moments: moments,
+                    interaction: interaction,
+                    unifyChanges: unifyChanges,
+                    recordChanges: recordChanges,
+                    rawMedia: rawMedia,
+                    role: role,
+                    tiles: tiles,
+                    gridSearchFocused: $gridSearchFocused
+                )
             } else {
                 strip(media, role: role, tiles: tiles)
             }
@@ -106,10 +106,13 @@ struct MediaSelector: View {
         }
         // The whole tray is the `select` or `reelAdd` step's target. A background marker keeps the tray's identity,
         // and its scroll position, when the step starts and ends.
-        .background { Color.clear.tutorialTarget(tutorialTarget(role)) }
+        .background { Color.clear.tutorialTarget(MediaSelectorHelpers.tutorialTarget(role, tutorials: tutorials)) }
         .onChange(of: role, initial: true) {
-            unifyChanges.track(unify)
-            recordChanges.track(record, trayState: role == .compositeSources ? workspace.recordTrayState : nil)
+            unifyChanges.track(MediaSelectorHelpers.unify(workspace: workspace, role: role))
+            recordChanges.track(
+                MediaSelectorHelpers.record(workspace: workspace, role: role),
+                trayState: role == .compositeSources ? workspace.recordTrayState : nil
+            )
             interaction.compositeRolePopoverURL = nil
         }
         .onChange(of: size) { _, _ in
@@ -128,27 +131,6 @@ struct MediaSelector: View {
         DispatchQueue.main.async {
             if workspace.columnRegions.selector == .grid { gridSearchFocused = true } else { interaction.showsFilters = true }
         }
-    }
-
-    /// The tutorial step this tray completes on the current tab: choosing files selects them; on Unify, adds them.
-    private func tutorialTarget(_ role: TraySelectorRole) -> TutorialTarget? {
-        switch (tutorials.expected, role) {
-        case (.select(let count)?, .choose): .select(count)
-        case (.reelAdd(let count)?, .storyboardMembership): .reelAdd(count)
-        default: nil
-        }
-    }
-
-    /// Whether a tile is one of the samples the current step asks the user to click.
-    private func isGuided(_ url: URL, role: TraySelectorRole) -> Bool {
-        tutorialTarget(role) != nil && tutorials.isTutorialSample(url)
-    }
-
-    /// Scrolls the first sample the step asks for into view, when the step starts or the tray changes role.
-    private func revealTutorialSample(in media: [URL], role: TraySelectorRole, proxy: ScrollViewProxy,
-                                      anchor: UnitPoint? = .center) {
-        guard tutorialTarget(role) != nil, let first = media.first(where: { tutorials.isTutorialSample($0) }) else { return }
-        proxy.scrollTo(first, anchor: anchor)
     }
 
     /// Space above the tiles, below the tray's divider.
@@ -175,12 +157,12 @@ struct MediaSelector: View {
             ? workspace.versionStackedURLs(for: media)
             : media
         let index = workspace.selection.flatMap { displayedMedia.firstIndex(of: $0) }
-        let total = unfilteredTotal(for: role, shown: displayedMedia.count)
+        let total = MediaSelectorHelpers.unfilteredTotal(for: role, shown: displayedMedia.count, workspace: workspace)
         let showsFilteredChip = workspace.activeFiltersIncludeCull
         let showsCatalogProgress = role == .choose
             && (versions.confirming || (workspace.mediaCatalogMetadataNeeded && workspace.mediaCatalog.isReading))
         let showsLargeFolderHint = total > 40 && !interaction.dismissedLargeFolderHint
-        let revealTarget = currentRevealTarget(in: displayedMedia, role: role)
+        let revealTarget = MediaSelectorHelpers.currentRevealTarget(in: displayedMedia, role: role, workspace: workspace)
         let showsSelectionChip = (role == .choose && (!workspace.batchSelection.isEmpty || revealTarget != nil))
             || (role == .compositeSources && revealTarget != nil)
         let showsStripBar = showsFilteredChip || showsCatalogProgress || showsLargeFolderHint || showsSelectionChip
@@ -214,7 +196,13 @@ struct MediaSelector: View {
                               showsSelectionChip: Bool, revealTarget: URL?) -> some View {
         let hasTopBar = showsFilteredChip || showsCatalogProgress || showsLargeFolderHint || showsSelectionChip
         return HStack(alignment: .top, spacing: 0) {
-            edgeColumn(role, topInset: 3)
+            MediaSelectorEdgeColumn(
+                workspace: workspace,
+                interaction: interaction,
+                role: role,
+                topInset: 3,
+                gridSearchFocused: $gridSearchFocused
+            )
             VStack(alignment: .leading, spacing: 2) {
                 if hasTopBar {
                     stripStatusBar(displayedMedia: displayedMedia, role: role, index: index, total: total,
@@ -230,7 +218,7 @@ struct MediaSelector: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(accessibilityLabel(role))
+        .accessibilityLabel(MediaSelectorHelpers.accessibilityLabel(role, workspace: workspace))
     }
 
     private func stripStatusBar(displayedMedia: [URL], role: TraySelectorRole, index: Int?, total: Int,
@@ -239,7 +227,7 @@ struct MediaSelector: View {
                                 showsSelectionChip: Bool, revealTarget: URL?) -> some View {
         HStack(spacing: 6) {
             if showsFilteredChip {
-                filteredChip(shown: displayedMedia.count, total: total)
+                MediaSelectorFilteredChip(workspace: workspace, shown: displayedMedia.count, total: total)
             }
             if showsCatalogProgress {
                 SelectorStripProgressChip(catalog: workspace.mediaCatalog, versions: versions)
@@ -385,9 +373,22 @@ struct MediaSelector: View {
                             }
                         } else {
                             ForEach(media, id: \.self) { url in
-                                stripTile(url, in: displayedMedia, isExample: exampleSet.contains(url), role: role,
-                                          size: thumbnail,
-                                          versionMember: role == .choose ? versions.member(for: url) : nil).id(url)
+                                MediaSelectorStripTile(
+                                    workspace: workspace,
+                                    tutorials: tutorials,
+                                    cull: cull,
+                                    moments: moments,
+                                    interaction: interaction,
+                                    unifyChanges: unifyChanges,
+                                    recordChanges: recordChanges,
+                                    url: url,
+                                    shown: displayedMedia,
+                                    isExample: exampleSet.contains(url),
+                                    role: role,
+                                    size: thumbnail,
+                                    versionMember: role == .choose ? versions.member(for: url) : nil
+                                )
+                                .id(url)
                             }
                         }
                     }
@@ -413,16 +414,18 @@ struct MediaSelector: View {
                     proxy.scrollTo(match, anchor: .center)
                 }
                 .onChange(of: interaction.revealCurrentToken) { _, _ in
-                    if let target = currentRevealTarget(in: displayedMedia, role: role) {
+                    if let target = MediaSelectorHelpers.currentRevealTarget(in: displayedMedia, role: role, workspace: workspace) {
                         withAnimation(.easeOut(duration: 0.18)) {
                             proxy.scrollTo(target, anchor: .center)
                         }
                     }
                 }
                 .onChange(of: tutorials.expected, initial: true) { _, _ in
-                    revealTutorialSample(in: displayedMedia, role: role, proxy: proxy)
+                    MediaSelectorHelpers.revealTutorialSample(in: displayedMedia, role: role, tutorials: tutorials, proxy: proxy)
                 }
-                .onChange(of: role) { _, role in revealTutorialSample(in: displayedMedia, role: role, proxy: proxy) }
+                .onChange(of: role) { _, role in
+                    MediaSelectorHelpers.revealTutorialSample(in: displayedMedia, role: role, tutorials: tutorials, proxy: proxy)
+                }
             }
             .frame(height: height + clearance)
             if displayedMedia.count > 1 && role == .choose {
@@ -469,10 +472,37 @@ struct MediaSelector: View {
                                                               mark: workspace.workflow.mark(for: url)),
                            kind: .burst,
                            toggle: { cull.toggleExpanded(key) }) {
-                stripTile(url, in: shown, isExample: isExample, role: role, size: size, stackHead: true)
+                MediaSelectorStripTile(
+                    workspace: workspace,
+                    tutorials: tutorials,
+                    cull: cull,
+                    moments: moments,
+                    interaction: interaction,
+                    unifyChanges: unifyChanges,
+                    recordChanges: recordChanges,
+                    url: url,
+                    shown: shown,
+                    isExample: isExample,
+                    role: role,
+                    size: size,
+                    stackHead: true
+                )
             }
         } else {
-            stripTile(url, in: shown, isExample: isExample, role: role, size: size)
+            MediaSelectorStripTile(
+                workspace: workspace,
+                tutorials: tutorials,
+                cull: cull,
+                moments: moments,
+                interaction: interaction,
+                unifyChanges: unifyChanges,
+                recordChanges: recordChanges,
+                url: url,
+                shown: shown,
+                isExample: isExample,
+                role: role,
+                size: size
+            )
         }
     }
 
@@ -502,86 +532,39 @@ struct MediaSelector: View {
                 kind: .version,
                 toggle: { versions.toggleExpanded(key) }
             ) {
-                stripTile(tile.url, in: shown, isExample: isExample, role: role, size: size, stackHead: true)
+                MediaSelectorStripTile(
+                    workspace: workspace,
+                    tutorials: tutorials,
+                    cull: cull,
+                    moments: moments,
+                    interaction: interaction,
+                    unifyChanges: unifyChanges,
+                    recordChanges: recordChanges,
+                    url: tile.url,
+                    shown: shown,
+                    isExample: isExample,
+                    role: role,
+                    size: size,
+                    stackHead: true
+                )
             }
         } else {
-            stripTile(tile.url, in: shown, isExample: isExample, role: role, size: size, versionMember: tile.member)
+            MediaSelectorStripTile(
+                workspace: workspace,
+                tutorials: tutorials,
+                cull: cull,
+                moments: moments,
+                interaction: interaction,
+                unifyChanges: unifyChanges,
+                recordChanges: recordChanges,
+                url: tile.url,
+                shown: shown,
+                isExample: isExample,
+                role: role,
+                size: size,
+                versionMember: tile.member
+            )
         }
-    }
-
-    // MARK: - Edge column
-
-    /// The selector's controls, in one column flush with its left edge: the size toggle (Strip | Grid), then the
-    /// filter. Every cell is one width (`WorkspaceTray.edgeColumnWidth`). Both Strip and Grid use it.
-    private func edgeColumn(_ role: TraySelectorRole, topInset: CGFloat) -> some View {
-        let effective = workspace.columnRegions.selector
-        let current: SelectorSize = effective == .rows ? .strip : effective
-        return VStack(spacing: 4) {
-            VStack(spacing: 2) {
-                ForEach([SelectorSize.strip, .grid], id: \.self) { sizeButton($0, current: current) }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Media Selector Size")
-            .accessibilityValue(Self.title(current))
-            .accessibilityIdentifier("lutty.tray.selectorSize")
-            filterButton(role)
-        }
-        .padding(.top, topInset)
-        .frame(width: WorkspaceTray.edgeColumnWidth)
-        .frame(maxHeight: .infinity, alignment: .top)
-    }
-
-    /// One choice of the size toggle. The current size is accented; Hide is the tray's shared hide icon.
-    private func sizeButton(_ size: SelectorSize, current: SelectorSize) -> some View {
-        let selected = size == current
-        return TrayIconButton(title: size == .hidden ? "Hide Media Selector" : "Media Selector: \(Self.title(size))",
-                              systemImage: Self.symbol(size), detail: Self.detail(size),
-                              shortcut: size == .hidden ? .toggleMediaSelector : nil, active: selected,
-                              size: WorkspaceTray.edgeCellSize) {
-            workspace.setSelectorSize(size)
-        }
-        .accessibilityLabel(size == .hidden ? "Hide Media Selector" : Self.title(size))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    /// The library filter: search, kind and mark, which every tab shares. In the strip and rows it opens them in a
-    /// popover; in the grid it puts the cursor in the header's search field. A filter is never hidden: while it
-    /// hides files the icon is filled and accented, and the popover, the grid's header and a right-click clear it.
-    private func filterButton(_ role: TraySelectorRole) -> some View {
-        let active = workspace.activeFiltersIncludeCull
-        let hidden = role == .choose ? workspace.hiddenSelectionCount : 0
-        let detail = active
-            ? "The filter hides part of the library on every tab. Click to change it, or right-click to clear it; the "
-                + "selection does not change." + (hidden > 0 ? " \(hidden) selected file\(hidden == 1 ? " is" : "s are") hidden." : "")
-            : "Search by name or place and show one kind or mark. The filter applies on every tab; the selection does "
-                + "not change."
-        return TrayIconButton(title: active ? "Filter Media · Filtered" : "Filter Media",
-                              systemImage: active ? "line.3.horizontal.decrease.circle.fill"
-                                  : "line.3.horizontal.decrease.circle",
-                              detail: detail, shortcut: .focusSearch, active: active, size: WorkspaceTray.edgeCellSize) {
-            if workspace.columnRegions.selector == .grid { gridSearchFocused = true } else { interaction.showsFilters.toggle() }
-        }
-        .popover(isPresented: $interaction.showsFilters, arrowEdge: .top) {
-            SelectorFilterPopover(workspace: workspace)
-        }
-        .luttyContextMenu {
-            let menu = LuttyNativeMenu.menu(title: "Filter Media")
-            LuttyNativeMenu.addItem(
-                to: menu,
-                title: "Clear Filters",
-                symbol: "line.3.horizontal.decrease.circle",
-                enabled: active,
-                toolTip: active ? "Show every file in the library. The selection does not change." : "No filters are active."
-            ) {
-                workspace.clearAllMediaFilters()
-            }
-            return menu
-        }
-        .accessibilityLabel("Filter Media")
-        .accessibilityValue(!active ? "Showing all media"
-                            : hidden > 0 ? "Library filtered, \(hidden) selected hidden" : "Library filtered")
-        .accessibilityAction(named: "Clear Filters") { workspace.clearAllMediaFilters() }
-        .accessibilityIdentifier("lutty.tray.filter")
     }
 
     private func arrow(_ title: String, detail: String, icon: String, enabled: Bool,
@@ -591,455 +574,7 @@ struct MediaSelector: View {
             .disabled(!enabled)
     }
 
-    private func stripTile(_ url: URL, in shown: [URL], isExample: Bool, role: TraySelectorRole, size: CGSize,
-                           stackHead: Bool = false, versionMember: MediaVersions.Member? = nil) -> some View {
-        let title = workspace.mediaTitle(url)
-        let origin = EditorLabels.mediaOrigin(url, isExample: isExample)
-        let selected = isSelected(url, role: role)
-        let video = GradeEngine.isVideo(url)
-        let mark = workspace.workflow.mark(for: url)
-        let edited = role == .choose && workspace.isEdited(url)
-        let cullActive = role == .choose && workspace.cullActive
-        let analysis = role == .choose ? cull.analyses[url] : nil
-        let isBest = role == .choose && cull.isBest(url)
-        let dimReject = cullActive && mark == .reject
-        // Current marks the file in the preview (`.choose`) or the focused source (`.compositeSources`).
-        let current = role == .choose
-            ? (workspace.selection == url)
-            : (role == .compositeSources && compositeFocusedURL == url.standardizedFileURL)
-        // A tutorial sample the current step asks for carries an accent ring, as Media's guided example does.
-        let guided = isGuided(url, role: role)
-        return ZStack(alignment: .topTrailing) {
-            Button { activate(url, role: role, shown: shown) } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    ZStack {
-                        Color.black
-                        thumbnail(url, video: video)
-                            .opacity(dimReject ? 0.55 : 1)
-                    }
-                    .frame(width: size.width, height: size.height)
-                    .clipped()
-                    .overlay(alignment: .topLeading) {
-                        if role == .storyboardMembership {
-                            issueGlyph(url, role: role)
-                                .padding(3)
-                        } else if cullActive {
-                            CullQualityBadges(analysis: analysis, isBest: !stackHead && isBest, compact: true)
-                                .padding(3)
-                        } else if role == .choose && !stackHead && isBest && mark == .unmarked {
-                            bestStarPill
-                                .padding(3)
-                        }
-                    }
-                    .overlay(alignment: .bottomLeading) {
-                        HStack(spacing: 3) {
-                            if role == .choose && mark != .unmarked {
-                                cornerGlyph(mark.icon, color: mark == .pick ? LuttyTheme.success : LuttyTheme.error)
-                            }
-                            if cullActive {
-                                cullScoreBadge(analysis: analysis)
-                            }
-                            if role == .choose && !stackHead, let versionMember {
-                                MediaVersionMemberPill(member: versionMember)
-                            }
-                        }
-                        .padding(3)
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        if video {
-                            if role == .choose, let formatted = matchedVideoTimestamp(for: url) {
-                                matchedTimestampPill(formatted)
-                                    .padding(3)
-                            } else {
-                                MediaDurationBadge(catalog: workspace.mediaCatalog, url: url)
-                            }
-                        }
-                    }
-                    .overlay(alignment: .bottom) {
-                        if role == .choose && video,
-                           let bins = moments.interest(for: url, committed: workspace.clipMoments(for: url))?.heatBins,
-                           !bins.isEmpty {
-                            MomentHeatStripView(bins: bins)
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-                    // Middle truncation keeps the end of similar names, such as "-Demo" or "-2", visible.
-                    HStack(spacing: 3) {
-                        Text(title)
-                            .font(current ? LuttyTheme.secondaryFont.weight(.semibold) : LuttyTheme.secondaryFont)
-                            .lineLimit(1).truncationMode(.middle)
-                            .opacity(dimReject ? 0.7 : 1)
-                        if edited { editedDot }
-                    }
-                    .frame(width: size.width, alignment: .leading)
-                    .padding(.trailing, stackHead ? 44 : 0)
-                }
-                .padding(EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4))
-                .background { tileSurface(role: role, selected: selected, current: current, grid: false) }
-                .overlay { guideRing(guided) }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .simultaneousGesture(TapGesture(count: 2).onEnded {
-                guard role == .choose else { return }
-                openTileForEditing(url, isExample: isExample)
-            })
-            .onDrag { NSItemProvider(object: url as NSURL) }
-            .popover(isPresented: Binding(
-                get: { role == .compositeSources && interaction.compositeRolePopoverURL == url },
-                set: { if !$0, interaction.compositeRolePopoverURL == url { interaction.compositeRolePopoverURL = nil } }
-            ), arrowEdge: .top) {
-                compositeRolePopover(for: url)
-            }
-            .luttyContextMenu(isEnabled: role != .storyboardMembership) {
-                tileNativeMenu(url, role: role, selected: selected, current: current)
-            }
-            .accessibilityLabel(title)
-            .accessibilityHint(accessibilityHint(url, role: role, selected: selected))
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, placeNames: workspace.placeNames,
-                                        moments: role == .choose ? moments : nil,
-                                        committedMoments: role == .choose ? workspace.clipMoments(for: url) : ClipMoments(),
-                                        url: url, title: title,
-                                        detail: tooltip(url, origin: origin, role: role, selected: selected,
-                                                        stackHead: stackHead, versionMember: versionMember),
-                                        value: accessibilityValue(url, role: role, origin: origin, guided: guided,
-                                                                  versionMember: versionMember)))
-            badge(url, role: role, selected: selected, large: false, shown: shown)
-                .padding(.top, 3)
-                .padding(.trailing, 4)
-        }
-        .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
-    }
-
-    // MARK: - Grid
-
-    private func grid(_ rawMedia: [URL], role: TraySelectorRole, tiles: [CullTile]?) -> some View {
-        gridBody(rawMedia, role: role, tiles: tiles)
-    }
-
-    private func gridBody(_ rawMedia: [URL], role: TraySelectorRole, tiles: [CullTile]?) -> some View {
-        let exampleSet = Set(workspace.examples)
-        let displayedMedia: [URL] = if role == .choose && workspace.cullActive {
-            (tiles ?? []).map(\.url)
-        } else if role == .choose && workspace.versionStacksActive {
-            workspace.versionStackedURLs(for: rawMedia)
-        } else {
-            rawMedia
-        }
-        let chooseVisible: [URL] = if role == .choose && workspace.cullActive {
-            cull.tiles(for: rawMedia, stacksEnabled: false).map(\.url)
-        } else {
-            rawMedia
-        }
-        let filtering = !workspace.mediaFilter.isEmpty
-        return GeometryReader { geometry in
-            HStack(alignment: .top, spacing: 0) {
-                // The same column as the strip's, below the resize handle on the grid's top edge.
-                edgeColumn(role, topInset: 9)
-                VStack(spacing: 0) {
-                    gridHeader(displayedMedia, role: role, compact: geometry.size.width < Self.compactHeaderWidth)
-                    LuttyDivider()
-                    if displayedMedia.isEmpty {
-                        noMatches(role: role)
-                    } else {
-                        ScrollViewReader { proxy in
-                            ScrollView {
-                                VStack(alignment: .leading, spacing: 0) {
-                                    if role == .choose {
-                                        SelectorGridStatusBanner(
-                                            catalog: workspace.mediaCatalog,
-                                            versions: versions,
-                                            metadataNeeded: workspace.mediaCatalogMetadataNeeded,
-                                            files: filtering ? workspace.media : rawMedia,
-                                            filtering: filtering
-                                        )
-                                    }
-                                    if role == .choose, workspace.isHybridTextSearchActive {
-                                        let search = workspace.mediaSearch
-                                        let filenameMatches = chooseVisible.filter { url in
-                                            let source = workspace.semantic.hybridMatchSource(
-                                                for: url,
-                                                matchesFilename: workspace.filenameOrPlaceMatches(url, search: search)
-                                            )
-                                            return source == .filename || source == .both
-                                        }
-                                        let visualMatches = chooseVisible.filter { url in
-                                            let source = workspace.semantic.hybridMatchSource(
-                                                for: url,
-                                                matchesFilename: workspace.filenameOrPlaceMatches(url, search: search)
-                                            )
-                                            return source == .semantic
-                                        }
-                                        VStack(alignment: .leading, spacing: 10) {
-                                            if !filenameMatches.isEmpty {
-                                                hybridMatchSubheading("Filename matches (\(filenameMatches.count))")
-                                                chooseGrid(filenameMatches, shown: displayedMedia,
-                                                           exampleSet: exampleSet, role: role)
-                                            }
-                                            if !visualMatches.isEmpty {
-                                                hybridMatchSubheading("Visual matches (\(visualMatches.count))")
-                                                chooseGrid(visualMatches, shown: displayedMedia,
-                                                           exampleSet: exampleSet, role: role)
-                                            }
-                                        }
-                                    } else if role == .choose,
-                                              let sections = workspace.mediaSections(chooseVisible) {
-                                        VStack(alignment: .leading, spacing: 10) {
-                                            ForEach(sections) { section in
-                                                MediaSectionHeader(
-                                                    workspace: workspace,
-                                                    collapse: workspace.mediaCatalog.collapse,
-                                                    section: section,
-                                                    unreadable: section.urls.filter {
-                                                        workspace.mediaCatalog.unreadable.contains($0)
-                                                    }.count
-                                                )
-                                                SelectorSectionContent(
-                                                    collapse: workspace.mediaCatalog.collapse,
-                                                    sectionID: section.id
-                                                ) {
-                                                    chooseGrid(section.urls, shown: displayedMedia,
-                                                               exampleSet: exampleSet, role: role)
-                                                }
-                                            }
-                                        }
-                                    } else if role == .choose {
-                                        chooseGrid(chooseVisible, shown: displayedMedia,
-                                                   exampleSet: exampleSet, role: role)
-                                    } else {
-                                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 236), spacing: 10)],
-                                                  alignment: .leading, spacing: 10) {
-                                            ForEach(displayedMedia, id: \.self) { url in
-                                                gridTile(url, shown: displayedMedia, isExample: exampleSet.contains(url),
-                                                         role: role).id(url)
-                                            }
-                                        }
-                                    }
-                                }
-                                .padding(10)
-                            }
-                            .scrollBounceBehavior(.basedOnSize)
-                            .onChange(of: workspace.selection, initial: true) { _, selection in
-                                // No anchor: the grid scrolls only when the current file is out of view.
-                                if role == .choose, let selection, displayedMedia.contains(selection) {
-                                    proxy.scrollTo(selection)
-                                }
-                            }
-                            .onChange(of: compositeFocusedURL) { _, focused in
-                                guard role == .compositeSources, let focused,
-                                      let match = displayedMedia.first(where: { $0.standardizedFileURL == focused }) else { return }
-                                proxy.scrollTo(match)
-                            }
-                            .onChange(of: interaction.revealCurrentToken) { _, _ in
-                                if let target = currentRevealTarget(in: displayedMedia, role: role) {
-                                    withAnimation(.easeOut(duration: 0.18)) {
-                                        proxy.scrollTo(target, anchor: .center)
-                                    }
-                                }
-                            }
-                            .onChange(of: tutorials.expected, initial: true) { _, _ in
-                                revealTutorialSample(in: displayedMedia, role: role, proxy: proxy, anchor: nil)
-                            }
-                            .onChange(of: role) { _, role in
-                                revealTutorialSample(in: displayedMedia, role: role, proxy: proxy, anchor: nil)
-                            }
-                        }
-                    }
-                }
-            }
-            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(accessibilityLabel(role))
-    }
-
-    /// Calm grid header (`A1-15`): `LuttySearchField` + `Filters` popover button + optional `Filtered` chip
-    /// + clickable count summary + compact actions menu (`Select Shown`, `Clear Selection`, `Stacks`, Composite actions).
-    /// Kind, mark, sort, group, and scope live consistently inside `SelectorFilterPopover`.
-    private func gridHeader(_ media: [URL], role: TraySelectorRole, compact: Bool) -> some View {
-        // One layout holds both groups, so the search field keeps its identity and focus when the column narrows.
-        let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-            : AnyLayout(HStackLayout(spacing: LuttyTheme.rowSpacing))
-        let summary = summary(visible: media, role: role)
-        let activeFilters = workspace.activeFiltersIncludeCull
-        return layout {
-            HStack(spacing: LuttyTheme.rowSpacing) {
-                LuttySearchField(
-                    "Search filenames or places",
-                    text: $workspace.mediaSearch,
-                    accessibilityIdentifier: "lutty.tray.search",
-                    focusBinding: $gridSearchFocused
-                )
-                .frame(minWidth: 120, maxWidth: compact ? .infinity : 220)
-                .optionTooltip(
-                    "Search Media",
-                    detail: "Show only files whose names or saved place names contain this text. Every tab uses the same filter.",
-                    action: .focusSearch
-                )
-
-                LuttyChip(
-                    "Filters",
-                    icon: activeFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle",
-                    detail: "Filter by kind, mark, sort, group, or metadata. Applies on every tab.",
-                    isSelected: activeFilters || interaction.showsGridFilters
-                ) {
-                    interaction.showsGridFilters.toggle()
-                }
-                .popover(isPresented: $interaction.showsGridFilters, arrowEdge: .bottom) {
-                    SelectorFilterPopover(workspace: workspace, includeSearch: false)
-                }
-                .accessibilityIdentifier("lutty.tray.gridFilters")
-            }
-            HStack(spacing: LuttyTheme.rowSpacing) {
-                if activeFilters {
-                    filteredChip(shown: media.count, total: unfilteredTotal(for: role, shown: media.count))
-                }
-                let canReveal = currentRevealTarget(in: media, role: role) != nil
-                if canReveal {
-                    Button {
-                        interaction.revealCurrentToken &+= 1
-                    } label: {
-                        Text(summary)
-                            .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                            .lineLimit(1)
-                    }
-                    .buttonStyle(.plain)
-                    .optionTooltip("Reveal Current", detail: "\(summary). Click to scroll the current file into view.")
-                    .accessibilityLabel("Reveal Current")
-                    .accessibilityValue(summary)
-                } else {
-                    Text(summary)
-                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(1)
-                        .help(summary)
-                }
-                Spacer(minLength: 0)
-                if role == .choose && !workspace.media.isEmpty {
-                    MediaVersionsAccessory(workspace: workspace, versions: versions, hideStacksToggle: workspace.cullActive)
-                }
-                if role == .choose || role == .compositeSources {
-                    gridHeaderActionsMenu(media: media, role: role)
-                }
-            }
-        }
-        .padding(.leading, 4)
-        .padding(.trailing, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("lutty.tray.selectorHeader")
-    }
-
-    @ViewBuilder
-    private func gridHeaderActionsMenu(media: [URL], role: TraySelectorRole) -> some View {
-        let selectedCount = workspace.batchSelection.count
-        let singleRegionVideoURL = role == .compositeSources ? singleVideoForRegions() : nil
-        LuttyIconMenu(
-            title: "Media Actions",
-            systemImage: "ellipsis.circle",
-            detail: role == .compositeSources
-                ? "Add selected files to Composite or carve Screen & Camera regions."
-                : "Select shown files, clear selection, or toggle version stacks."
-        ) {
-            if role == .choose {
-                Button("Select Shown", systemImage: "checklist", action: workspace.selectShown)
-                    .disabled(media.isEmpty)
-                Button("Clear Selection", systemImage: "xmark", action: workspace.clearSelection)
-                    .disabled(selectedCount == 0)
-                if !workspace.cullActive, !versions.stacks.isEmpty {
-                    Divider()
-                    Button {
-                        versions.stacksEnabled.toggle()
-                    } label: {
-                        if versions.stacksEnabled {
-                            Label("Version Stacks", systemImage: "checkmark")
-                        } else {
-                            Text("Version Stacks")
-                        }
-                    }
-                }
-            } else if role == .compositeSources {
-                Button(
-                    selectedCount > 0 ? "Compose Selected (\(selectedCount))…" : "Add Selected to Composite",
-                    systemImage: "plus.rectangle.on.rectangle"
-                ) {
-                    workspace.composeSelectedInComposite()
-                }
-                .disabled(selectedCount == 0)
-
-                Button("Open Regions…", systemImage: "viewfinder.rectangular") {
-                    if let videoURL = singleRegionVideoURL {
-                        workspace.openInComposite(videoURL)
-                    }
-                }
-                .disabled(singleRegionVideoURL == nil)
-            }
-        }
-    }
-
-    /// Files shown and selected, or on Unify the files in the video. Selected files the filters hide are still
-    /// applied to and exported, so the count says so.
-    private func summary(visible: [URL], role: TraySelectorRole) -> String {
-        switch role {
-        case .choose:
-            return "\(visible.count) shown · " + (workspace.batchSelection.isEmpty ? "none selected" : workspace.selectionSummary)
-        case .storyboardMembership:
-            return "\(visible.count) shown · \(unify?.selection.count ?? 0) in the reel"
-        case .compositeSources:
-            let compositeCount = record?.composite.project.sources.count ?? 0
-            return "\(visible.count) shown · \(compositeCount) in Composite"
-        case .recordAttachments:
-            return "\(visible.count) shown"
-        }
-    }
-
-    private func singleVideoForRegions() -> URL? {
-        if workspace.batchSelection.count == 1,
-           let only = workspace.batchSelection.first,
-           MediaFormats.isVideo(only) {
-            return only
-        }
-        if workspace.batchSelection.isEmpty,
-           let focused = compositeFocusedURL,
-           MediaFormats.isVideo(focused) {
-            return focused
-        }
-        return nil
-    }
-
-    private func noMatches(role: TraySelectorRole) -> some View {
-        VStack {
-            if role == .choose {
-                MediaFilterEmptyStatus(
-                    workspace: workspace,
-                    catalog: workspace.mediaCatalog,
-                    cull: cull,
-                    flagFilter: workspace.mediaFilter.flag
-                )
-            } else {
-                LuttyEmptyState(
-                    "No files match the active filters.",
-                    title: "No Matching Media",
-                    systemImage: "line.3.horizontal.decrease.circle"
-                ) {
-                    LuttyIconButton(
-                        title: "Clear Filters",
-                        systemImage: "line.3.horizontal.decrease.circle",
-                        detail: "Show every file in the library. The selection does not change.",
-                        showsTitle: true,
-                        action: workspace.clearAllMediaFilters
-                    )
-                }
-                .fixedSize()
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("No matching media")
-    }
+    // MARK: - Grid Resize Handle
 
     /// The grid's top edge. Dragging it sets the grid's share of the column; double-clicking toggles between
     /// half and full allowed height while keeping the preview's 120 pt minimum height (`UX-037`).
@@ -1107,399 +642,6 @@ struct MediaSelector: View {
         workspace.setGridHeight(height, columnHeight: columnHeight, maximumHeight: maximumGridHeight)
     }
 
-    /// Grid cells for `.choose`: renders burst stacks in Cull mode, or clip-version stacks in Browse mode.
-    @ViewBuilder
-    private func chooseGrid(_ urls: [URL], shown: [URL], exampleSet: Set<URL>, role: TraySelectorRole) -> some View {
-        if workspace.cullActive {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 236), spacing: 10)],
-                      alignment: .leading, spacing: 10) {
-                ForEach(cull.tiles(for: urls), id: \.url) { tile in
-                    gridCell(tile.url, shown: shown, isExample: exampleSet.contains(tile.url),
-                             role: role, stack: tile.isStackHead ? tile : nil).id(tile.url)
-                }
-            }
-        } else {
-            versionAwareGrid(urls, shown: shown, exampleSet: exampleSet, role: role)
-        }
-    }
-
-    private func hybridMatchSubheading(_ title: String) -> some View {
-        Text(title)
-            .font(LuttyTheme.captionFont.weight(.semibold))
-            .foregroundStyle(LuttyTheme.secondary)
-            .padding(.top, 4)
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    /// Grid cells for `.choose` outside Cull mode: wraps clip-version stack heads when enabled.
-    @ViewBuilder
-    private func versionAwareGrid(_ urls: [URL], shown: [URL], exampleSet: Set<URL>, role: TraySelectorRole) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 236), spacing: 10)],
-                  alignment: .leading, spacing: 10) {
-            if versions.stacksEnabled {
-                ForEach(versions.tiles(for: urls), id: \.url) { tile in
-                    versionGridCell(tile, shown: shown, isExample: exampleSet.contains(tile.url), role: role).id(tile.url)
-                }
-            } else {
-                ForEach(urls, id: \.self) { url in
-                    gridTile(url, shown: shown, isExample: exampleSet.contains(url), role: role,
-                             versionMember: versions.member(for: url)).id(url)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func versionGridCell(_ tile: MediaVersionTile, shown: [URL], isExample: Bool, role: TraySelectorRole) -> some View {
-        if tile.isStackHead, let key = tile.stackKey {
-            let stack = versions.stack(for: tile.url)
-            let confirmedTrims = stack?.members.filter(\.isConfirmedTrim).count ?? 0
-            let duplicates = stack.map { s in
-                s.members.filter { MediaVersions.isFlaggedDuplicate($0, in: s) }.count
-            } ?? 0
-            let badge: MediaStackBadge? = tile.isKeeper
-                ? .custom(title: "Keeper", systemImage: "film.stack", color: LuttyTheme.accent)
-                : nil
-            MediaStackTile(
-                count: tile.memberCount,
-                badge: badge,
-                expanded: tile.isExpanded,
-                summary: MediaVersions.stackSummary(
-                    count: tile.memberCount,
-                    keeperTitle: workspace.mediaTitle(stack?.keeperURL ?? tile.url),
-                    mark: workspace.workflow.mark(for: tile.url),
-                    confirmedTrims: confirmedTrims,
-                    duplicates: duplicates
-                ),
-                kind: .version,
-                toggle: { versions.toggleExpanded(key) }
-            ) {
-                gridTile(tile.url, shown: shown, isExample: isExample, role: role, stackHead: true)
-            }
-        } else {
-            gridTile(tile.url, shown: shown, isExample: isExample, role: role, versionMember: tile.member)
-        }
-    }
-
-    /// A grid tile, or in Cull mode a burst stack's head with its count and expand pill.
-    @ViewBuilder
-    private func gridCell(_ url: URL, shown: [URL], isExample: Bool, role: TraySelectorRole, stack: CullTile?) -> some View {
-        if let stack, let key = stack.groupKey {
-            let best = cull.isBest(url)
-            MediaStackTile(count: stack.memberCount, badge: best ? .best : nil, expanded: stack.isExpanded,
-                           summary: CullBrowsing.stackSummary(count: stack.memberCount, isBest: best,
-                                                              mark: workspace.workflow.mark(for: url)),
-                           kind: .burst,
-                           toggle: { cull.toggleExpanded(key) }) {
-                gridTile(url, shown: shown, isExample: isExample, role: role, stackHead: true)
-            }
-        } else {
-            gridTile(url, shown: shown, isExample: isExample, role: role)
-        }
-    }
-
-    private func gridTile(_ url: URL, shown: [URL]? = nil, isExample: Bool, role: TraySelectorRole, stackHead: Bool = false,
-                          versionMember: MediaVersions.Member? = nil) -> some View {
-        let title = workspace.mediaTitle(url)
-        let origin = EditorLabels.mediaOrigin(url, isExample: isExample)
-        let selected = isSelected(url, role: role)
-        // Current marks the file in the preview (`.choose`) or the focused source (`.compositeSources`).
-        let current = role == .choose
-            ? (workspace.selection == url)
-            : (role == .compositeSources && compositeFocusedURL == url.standardizedFileURL)
-        let mark = workspace.workflow.mark(for: url)
-        let edited = role == .choose && workspace.isEdited(url)
-        let cullActive = role == .choose && workspace.cullActive
-        let analysis = role == .choose ? cull.analyses[url] : nil
-        let isBest = role == .choose && cull.isBest(url)
-        let dimReject = cullActive && mark == .reject
-        let video = GradeEngine.isVideo(url)
-        let guided = isGuided(url, role: role)
-        return ZStack(alignment: .topTrailing) {
-            Button { activate(url, role: role, shown: shown) } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    Color.black
-                        .aspectRatio(3 / 2, contentMode: .fit)
-                        .overlay { thumbnail(url, video: video).opacity(dimReject ? 0.55 : 1) }
-                        .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-                        .overlay(alignment: .topLeading) {
-                            if role == .storyboardMembership {
-                                issueGlyph(url, role: role)
-                                    .padding(4)
-                            } else if cullActive {
-                                CullQualityBadges(analysis: analysis, isBest: !stackHead && isBest, compact: true)
-                                    .padding(4)
-                            } else if role == .choose && !stackHead && isBest && mark == .unmarked {
-                                bestStarPill
-                                    .padding(4)
-                            }
-                        }
-                        .overlay(alignment: .bottomLeading) {
-                            HStack(spacing: 3) {
-                                if mark != .unmarked {
-                                    cornerGlyph(mark.icon, color: mark == .pick ? LuttyTheme.success : LuttyTheme.error)
-                                }
-                                if cullActive {
-                                    cullScoreBadge(analysis: analysis)
-                                }
-                                if role == .choose && !stackHead, let versionMember {
-                                    MediaVersionMemberPill(member: versionMember)
-                                }
-                            }
-                            .padding(4)
-                        }
-                        .overlay(alignment: .bottomTrailing) {
-                            if video {
-                                if role == .choose, let formatted = matchedVideoTimestamp(for: url) {
-                                    matchedTimestampPill(formatted)
-                                        .padding(4)
-                                } else {
-                                    HStack(spacing: 3) {
-                                        MediaDurationBadge(catalog: workspace.mediaCatalog, url: url, fontSize: 10, inset: 0)
-                                        Image(systemName: "film").font(LuttyTheme.microFont.weight(.semibold))
-                                    }
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 5).padding(.vertical, 3)
-                                    .background(.black.opacity(0.65), in: Capsule())
-                                    .padding(4)
-                                    .accessibilityHidden(true)
-                                }
-                            }
-                        }
-                        .overlay(alignment: .bottom) {
-                            if role == .choose && video,
-                               let bins = moments.interest(for: url, committed: workspace.clipMoments(for: url))?.heatBins,
-                               !bins.isEmpty {
-                                MomentHeatStripView(bins: bins)
-                                    .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-                            }
-                        }
-                    // Middle truncation keeps the end of similar names, such as "-Demo" or "-2", visible.
-                    HStack(spacing: 4) {
-                        Text(title)
-                            .font(current ? LuttyTheme.secondaryFont.weight(.semibold) : LuttyTheme.secondaryFont)
-                            .opacity(dimReject ? 0.7 : 1)
-                            .lineLimit(1).truncationMode(.middle)
-                        if edited { editedDot }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    // Room for a stack's count pill.
-                    .padding(.trailing, stackHead ? 44 : 0)
-                }
-                .padding(6)
-                .background { tileSurface(role: role, selected: selected, current: current, grid: true) }
-                .overlay { guideRing(guided) }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .simultaneousGesture(TapGesture(count: 2).onEnded {
-                guard role == .choose else { return }
-                openTileForEditing(url, isExample: isExample)
-            })
-            .onDrag { NSItemProvider(object: url as NSURL) }
-            .popover(isPresented: Binding(
-                get: { role == .compositeSources && interaction.compositeRolePopoverURL == url },
-                set: { if !$0, interaction.compositeRolePopoverURL == url { interaction.compositeRolePopoverURL = nil } }
-            ), arrowEdge: .top) {
-                compositeRolePopover(for: url)
-            }
-            .luttyContextMenu(isEnabled: role != .storyboardMembership) {
-                tileNativeMenu(url, role: role, selected: selected, current: current)
-            }
-            .accessibilityLabel(title)
-            .accessibilityHint(accessibilityHint(url, role: role, selected: selected))
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, placeNames: workspace.placeNames,
-                                        moments: role == .choose ? moments : nil,
-                                        committedMoments: role == .choose ? workspace.clipMoments(for: url) : ClipMoments(),
-                                        url: url, title: title,
-                                        detail: tooltip(url, origin: origin, role: role, selected: selected,
-                                                        stackHead: stackHead, versionMember: versionMember),
-                                        value: accessibilityValue(url, role: role, origin: origin, guided: guided,
-                                                                  versionMember: versionMember)))
-            badge(url, role: role, selected: selected, large: true, shown: shown)
-                .padding(6)
-        }
-        .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
-    }
-
-    @ViewBuilder
-    private func cullScoreBadge(analysis: CullAnalysis?) -> some View {
-        if let analysis, !analysis.analysisFailed {
-            Text(CullBrowsing.displayScore(analysis))
-                .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.white)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(Color.black.opacity(0.72),
-                            in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-                .accessibilityHidden(true)
-        } else if analysis == nil && cull.progress.running {
-            Text("…")
-                .font(LuttyTheme.microFont.weight(.semibold))
-                .foregroundStyle(LuttyTheme.secondary)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(Color.black.opacity(0.72),
-                            in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-                .accessibilityLabel("Analysing")
-        }
-    }
-
-    private var bestStarPill: some View {
-        Image(systemName: "star.fill")
-            .font(LuttyTheme.microFont.weight(.semibold))
-            .foregroundStyle(LuttyTheme.warning)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
-            .background(.black.opacity(0.7), in: Capsule())
-            .accessibilityHidden(true)
-    }
-
-    private func matchedVideoTimestamp(for url: URL) -> String? {
-        guard workspace.semanticLoaded,
-              let bestTime = workspace.semantic.bestTime(for: url) else { return nil }
-        return SemanticSearchController.formatTimestamp(bestTime)
-    }
-
-    private func matchedTimestampPill(_ formatted: String) -> some View {
-        Text(formatted)
-            .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
-            .foregroundStyle(.white)
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
-            .background(LuttyTheme.accent.opacity(0.88),
-                        in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-            .allowsHitTesting(false)
-            .accessibilityLabel("Matched frame at \(formatted)")
-    }
-
-    /// Double-clicking a `.choose` tile while on Media jumps straight into editing (`Styles › Look` or `Frame`)
-    /// without altering batch selection or violating the active project's tab policy.
-    private func openTileForEditing(_ url: URL, isExample: Bool) {
-        guard workspace.page == .media,
-              workspace.tutorials.expected == nil,
-              MediaTileClick.modifiers().isEmpty else { return }
-        let policy = workspace.activeTabPolicy
-        let destination: Page? = if policy.isVisible(.styles) {
-            .looks
-        } else if policy.isVisible(.picture) {
-            .picture
-        } else {
-            nil
-        }
-        guard let destination else { return }
-        if isExample {
-            workspace.openExample(url)
-        } else if workspace.selection != url {
-            workspace.chooseMedia(url, modifiers: [])
-        }
-        workspace.page = destination
-    }
-
-    private var editedDot: some View {
-        Circle()
-            .fill(LuttyTheme.accent)
-            .frame(width: 5, height: 5)
-            .accessibilityLabel("Edited")
-    }
-
-    /// Single focus ring for Current in `.choose` (dropping the competing second outline so Current, Selected,
-    /// Picked/Rejected and Edited each own one visual channel, `UX-035`). Record/Unify membership modes keep
-    /// `optionSurface(selected:)`'s accent ring when not focused.
-    @ViewBuilder
-    private func tileSurface(role: TraySelectorRole, selected: Bool, current: Bool, grid: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-        switch role {
-        case .choose:
-            ZStack {
-                if selected {
-                    shape.fill(LuttyTheme.accent.opacity(0.08))
-                }
-                shape.strokeBorder(
-                    current ? LuttyTheme.primary : LuttyTheme.divider,
-                    lineWidth: current ? (grid ? 2 : 1.5) : 1
-                )
-            }
-        case .compositeSources, .recordAttachments, .storyboardMembership:
-            if current {
-                ZStack {
-                    if selected {
-                        shape.fill(LuttyTheme.accent.opacity(0.07))
-                    }
-                    shape.strokeBorder(LuttyTheme.primary, lineWidth: grid ? 2 : 1.5)
-                }
-            } else {
-                LuttyTheme.optionSurface(selected: selected)
-            }
-        }
-    }
-
-    /// Shared compact Filtered chip shown in both Strip and Grid whenever filters hide files (`UX-036`).
-    private func filteredChip(shown: Int, total: Int) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: "line.3.horizontal.decrease.circle.fill")
-                .font(LuttyTheme.microFont.weight(.semibold))
-                .foregroundStyle(LuttyTheme.accent)
-                .accessibilityHidden(true)
-            Text("Filtered · \(shown) of \(total) shown")
-                .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
-                .foregroundStyle(LuttyTheme.primary)
-                .lineLimit(1)
-            LuttyMiddleDot(font: LuttyTheme.captionFont)
-            Button("Clear Filters", action: workspace.clearAllMediaFilters)
-                .buttonStyle(.plain)
-                .font(LuttyTheme.captionFont.weight(.semibold))
-                .foregroundStyle(LuttyTheme.accent)
-                .optionTooltip("Clear Filters",
-                               detail: "Show every file in the library. The selection does not change.")
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 2)
-        .background { LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius) }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("lutty.tray.filtered")
-    }
-
-    private func unfilteredTotal(for role: TraySelectorRole, shown: Int) -> Int {
-        switch role {
-        case .choose:
-            return max(shown, workspace.media.count)
-        case .storyboardMembership:
-            let base = workspace.media.count + (workspace.showExamples ? workspace.examples.count : 0)
-            return max(shown, base)
-        case .compositeSources:
-            if workspace.recordTrayState.scope == .takes {
-                return max(shown, record?.sessionTakeMediaURLs.count ?? 0)
-            }
-            return max(shown, workspace.media.count)
-        case .recordAttachments:
-            return max(shown, workspace.media.count)
-        }
-    }
-
-    private func currentRevealTarget(in displayedMedia: [URL], role: TraySelectorRole) -> URL? {
-        switch role {
-        case .choose:
-            guard let selection = workspace.selection, displayedMedia.contains(selection) else { return nil }
-            return selection
-        case .compositeSources:
-            guard let focused = compositeFocusedURL else { return nil }
-            return displayedMedia.first { $0.standardizedFileURL == focused }
-        case .storyboardMembership, .recordAttachments:
-            return nil
-        }
-    }
-
-    private func cornerGlyph(_ symbol: String, color: Color) -> some View {
-        Image(systemName: symbol).font(LuttyTheme.microFont.weight(.semibold))
-            .foregroundStyle(color)
-            .padding(4).background(.black.opacity(0.65), in: Circle())
-            .accessibilityHidden(true)
-    }
-
     // MARK: - Shared parts
 
     static func title(_ size: SelectorSize) -> String {
@@ -1531,325 +673,309 @@ struct MediaSelector: View {
         case .grid: "rectangle.split.3x3"
         }
     }
+}
 
-    private func accessibilityLabel(_ role: TraySelectorRole) -> String {
-        let size = Self.title(workspace.columnRegions.selector).lowercased()
-        return switch role {
-        case .choose, .recordAttachments: "Media selector, \(size)"
-        case .storyboardMembership: "Media selector, Unify sources, \(size)"
-        case .compositeSources: "Media selector, Composite sources, \(size)"
+// MARK: - Extracted Selector Subviews
+
+/// The selector's controls, in one column flush with its left edge: the size toggle (Strip | Grid), then the
+/// filter. Every cell is one width (`WorkspaceTray.edgeColumnWidth`). Both Strip and Grid use it.
+private struct MediaSelectorEdgeColumn: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var interaction: SelectorInteraction
+    let role: TraySelectorRole
+    let topInset: CGFloat
+    let gridSearchFocused: FocusState<Bool>.Binding
+
+    var body: some View {
+        let effective = workspace.columnRegions.selector
+        let current: SelectorSize = effective == .rows ? .strip : effective
+        VStack(spacing: 4) {
+            VStack(spacing: 2) {
+                ForEach([SelectorSize.strip, .grid], id: \.self) { sizeButton($0, current: current) }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Media Selector Size")
+            .accessibilityValue(MediaSelector.title(current))
+            .accessibilityIdentifier("lutty.tray.selectorSize")
+            filterButton
         }
+        .padding(.top, topInset)
+        .frame(width: WorkspaceTray.edgeColumnWidth)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func sizeButton(_ size: SelectorSize, current: SelectorSize) -> some View {
+        let selected = size == current
+        return TrayIconButton(title: size == .hidden ? "Hide Media Selector" : "Media Selector: \(MediaSelector.title(size))",
+                              systemImage: MediaSelector.symbol(size), detail: MediaSelector.detail(size),
+                              shortcut: size == .hidden ? .toggleMediaSelector : nil, active: selected,
+                              size: WorkspaceTray.edgeCellSize) {
+            workspace.setSelectorSize(size)
+        }
+        .accessibilityLabel(size == .hidden ? "Hide Media Selector" : MediaSelector.title(size))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var filterButton: some View {
+        let active = workspace.activeFiltersIncludeCull
+        let hidden = role == .choose ? workspace.hiddenSelectionCount : 0
+        let detail = active
+            ? "The filter hides part of the library on every tab. Click to change it, or right-click to clear it; the "
+                + "selection does not change." + (hidden > 0 ? " \(hidden) selected file\(hidden == 1 ? " is" : "s are") hidden." : "")
+            : "Search by name or place and show one kind or mark. The filter applies on every tab; the selection does "
+                + "not change."
+        return TrayIconButton(title: active ? "Filter Media · Filtered" : "Filter Media",
+                              systemImage: active ? "line.3.horizontal.decrease.circle.fill"
+                                  : "line.3.horizontal.decrease.circle",
+                              detail: detail, shortcut: .focusSearch, active: active, size: WorkspaceTray.edgeCellSize) {
+            if workspace.columnRegions.selector == .grid { gridSearchFocused.wrappedValue = true } else { interaction.showsFilters.toggle() }
+        }
+        .popover(isPresented: $interaction.showsFilters, arrowEdge: .top) {
+            SelectorFilterPopover(workspace: workspace)
+        }
+        .luttyContextMenu {
+            let menu = LuttyNativeMenu.menu(title: "Filter Media")
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Clear Filters",
+                symbol: "line.3.horizontal.decrease.circle",
+                enabled: active,
+                toolTip: active ? "Show every file in the library. The selection does not change." : "No filters are active."
+            ) {
+                workspace.clearAllMediaFilters()
+            }
+            return menu
+        }
+        .accessibilityLabel("Filter Media")
+        .accessibilityValue(!active ? "Showing all media"
+                            : hidden > 0 ? "Library filtered, \(hidden) selected hidden" : "Library filtered")
+        .accessibilityAction(named: "Clear Filters") { workspace.clearAllMediaFilters() }
+        .accessibilityIdentifier("lutty.tray.filter")
+    }
+}
+
+/// Shared compact Filtered chip shown in both Strip and Grid whenever filters hide files (`UX-036`).
+private struct MediaSelectorFilteredChip: View {
+    @ObservedObject var workspace: Workspace
+    let shown: Int
+    let total: Int
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                .font(LuttyTheme.microFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.accent)
+                .accessibilityHidden(true)
+            Text("Filtered · \(shown) of \(total) shown")
+                .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
+                .foregroundStyle(LuttyTheme.primary)
+                .lineLimit(1)
+            LuttyMiddleDot(font: LuttyTheme.captionFont)
+            Button("Clear Filters", action: workspace.clearAllMediaFilters)
+                .buttonStyle(.plain)
+                .font(LuttyTheme.captionFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.accent)
+                .optionTooltip("Clear Filters",
+                               detail: "Show every file in the library. The selection does not change.")
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background { LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.tray.filtered")
+    }
+}
+
+/// Shared four-corner overlays for Strip and Grid media thumbnails.
+private struct MediaSelectorTileThumbnailOverlays: View {
+    let url: URL
+    let role: TraySelectorRole
+    let isGrid: Bool
+    let video: Bool
+    let mark: MediaMark
+    let cullActive: Bool
+    let analysis: CullAnalysis?
+    let isBest: Bool
+    let stackHead: Bool
+    let cullRunning: Bool
+    let hasStoryboardIssue: Bool
+    let versionMember: MediaVersions.Member?
+    let matchedTimestamp: String?
+    let heatBins: [Float]?
+    let catalog: MediaCatalog
+
+    var body: some View {
+        let inset: CGFloat = isGrid ? 4 : 3
+        Color.clear
+            .overlay(alignment: .topLeading) {
+                if role == .storyboardMembership {
+                    if hasStoryboardIssue {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(LuttyTheme.microFont)
+                            .foregroundStyle(.yellow)
+                            .padding(3)
+                            .background(.black.opacity(0.65), in: Circle())
+                            .padding(3)
+                            .accessibilityHidden(true)
+                            .padding(inset)
+                    }
+                } else if cullActive {
+                    CullQualityBadges(analysis: analysis, isBest: !stackHead && isBest, compact: true)
+                        .padding(inset)
+                } else if role == .choose && !stackHead && isBest && mark == .unmarked {
+                    Image(systemName: "star.fill")
+                        .font(LuttyTheme.microFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.warning)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.7), in: Capsule())
+                        .accessibilityHidden(true)
+                        .padding(inset)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                HStack(spacing: 3) {
+                    if (isGrid || role == .choose) && mark != .unmarked {
+                        Image(systemName: mark.icon)
+                            .font(LuttyTheme.microFont.weight(.semibold))
+                            .foregroundStyle(mark == .pick ? LuttyTheme.success : LuttyTheme.error)
+                            .padding(4)
+                            .background(.black.opacity(0.65), in: Circle())
+                            .accessibilityHidden(true)
+                    }
+                    if cullActive {
+                        cullScoreBadge
+                    }
+                    if role == .choose && !stackHead, let versionMember {
+                        MediaVersionMemberPill(member: versionMember)
+                    }
+                }
+                .padding(inset)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if video {
+                    if role == .choose, let formatted = matchedTimestamp {
+                        Text(formatted)
+                            .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(LuttyTheme.accent.opacity(0.88),
+                                        in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                            .allowsHitTesting(false)
+                            .accessibilityLabel("Matched frame at \(formatted)")
+                            .padding(inset)
+                    } else if isGrid {
+                        HStack(spacing: 3) {
+                            MediaDurationBadge(catalog: catalog, url: url, fontSize: 10, inset: 0)
+                            Image(systemName: "film").font(LuttyTheme.microFont.weight(.semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5).padding(.vertical, 3)
+                        .background(.black.opacity(0.65), in: Capsule())
+                        .padding(4)
+                        .accessibilityHidden(true)
+                    } else {
+                        MediaDurationBadge(catalog: catalog, url: url)
+                    }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if role == .choose && video, let bins = heatBins, !bins.isEmpty {
+                    if isGrid {
+                        MomentHeatStripView(bins: bins)
+                            .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                    } else {
+                        MomentHeatStripView(bins: bins)
+                    }
+                }
+            }
+            .allowsHitTesting(false)
     }
 
     @ViewBuilder
-    private func thumbnail(_ url: URL, video: Bool) -> some View {
-        if let image = workspace.posters.images[url] {
+    private var cullScoreBadge: some View {
+        if let analysis, !analysis.analysisFailed {
+            Text(CullBrowsing.displayScore(analysis))
+                .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(Color.black.opacity(0.72),
+                            in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                .accessibilityHidden(true)
+        } else if analysis == nil && cullRunning {
+            Text("…")
+                .font(LuttyTheme.microFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.secondary)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(Color.black.opacity(0.72),
+                            in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                .accessibilityLabel("Analysing")
+        }
+    }
+}
+
+private struct MediaSelectorThumbnailImage: View {
+    let image: CGImage?
+    let video: Bool
+
+    var body: some View {
+        if let image {
             Image(decorative: image, scale: 1).resizable().scaledToFill()
         } else {
             Image(systemName: video ? "film" : "photo").foregroundStyle(LuttyTheme.secondary)
         }
     }
+}
 
-    @ViewBuilder
-    private func guideRing(_ guided: Bool) -> some View {
-        if guided {
-            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius).strokeBorder(LuttyTheme.accent, lineWidth: 2)
-                .allowsHitTesting(false)
-        }
-    }
+private struct MediaSelectorTileSurface: View {
+    let role: TraySelectorRole
+    let selected: Bool
+    let current: Bool
+    let grid: Bool
 
-    @ViewBuilder
-    private func issueGlyph(_ url: URL, role: TraySelectorRole) -> some View {
-        if role == .storyboardMembership, unify?.issues[url] != nil {
-            Image(systemName: "exclamationmark.triangle.fill").font(LuttyTheme.microFont)
-                .foregroundStyle(.yellow)
-                .padding(3).background(.black.opacity(0.65), in: Circle()).padding(3)
-                .accessibilityHidden(true)
-        }
-    }
-
-    private func isSelected(_ url: URL, role: TraySelectorRole) -> Bool {
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
         switch role {
         case .choose:
-            workspace.batchSelection.contains(url)
-        case .storyboardMembership:
-            unify?.contains(url) ?? false
-        case .compositeSources:
-            !(record?.composite.sources(matching: url).isEmpty ?? true)
-        case .recordAttachments:
-            false
-        }
-    }
-
-    private func activate(_ url: URL, role: TraySelectorRole, shown: [URL]? = nil) {
-        switch role {
-        case .choose:
-            // A plain click previews the file; command toggles it and shift adds a range, as in Media's catalogue.
-            // The check badge toggles without changing the preview.
-            let modifiers = MediaTileClick.modifiers()
-            if let shown, modifiers.contains(.shift) {
-                workspace.toggleSelection(url, extends: true, shown: shown)
-                workspace.select(url)
-            } else {
-                if modifiers.isEmpty && workspace.selection == url {
-                    interaction.revealCurrentToken &+= 1
+            ZStack {
+                if selected {
+                    shape.fill(LuttyTheme.accent.opacity(0.08))
                 }
-                workspace.chooseMedia(url, modifiers: modifiers)
+                shape.strokeBorder(
+                    current ? LuttyTheme.primary : LuttyTheme.divider,
+                    lineWidth: current ? (grid ? 2 : 1.5) : 1
+                )
             }
-        case .storyboardMembership:
-            unify?.toggle(url)
-        case .compositeSources:
-            let composite = workspace.record.composite
-            let modifiers = MediaTileClick.modifiers()
-            if modifiers.contains(.option) {
-                interaction.compositeRolePopoverURL = url
-                return
-            }
-            let existing = composite.sources(matching: url)
-            if modifiers.contains(.command) {
-                if !existing.isEmpty {
-                    composite.removeSources(matching: url)
-                } else {
-                    interaction.compositeRolePopoverURL = url
-                }
-            } else if let first = existing.first {
-                composite.selectedSourceID = first.id
-            } else {
-                // UX-246: clicking a non-member opens the anchored role menu with the inferred role first
-                // tagged "Suggested" rather than adding silently.
-                interaction.compositeRolePopoverURL = url
-            }
-        case .recordAttachments:
-            break
-        }
-    }
-
-    private func compositeRolePopover(for url: URL) -> some View {
-        let composite = workspace.record.composite
-        let existing = composite.sources(matching: url)
-        let firstSource = existing.first
-        let isSuggested = firstSource.map { composite.isRoleSuggested(for: $0.id) } ?? false
-        let orderedChoices = composite.orderedRolesForMenu(for: url)
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(workspace.mediaTitle(url))
-                .font(LuttyTheme.secondaryFont.weight(.semibold))
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Divider()
-            if let firstSource {
-                if isSuggested {
-                    Button {
-                        composite.acceptSuggestedRole(for: firstSource.id)
-                        interaction.compositeRolePopoverURL = nil
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(LuttyTheme.accent)
-                                .frame(width: 16)
-                            Text("Accept Suggested Role")
-                                .font(LuttyTheme.secondaryFont.weight(.semibold))
-                            Spacer(minLength: 0)
-                        }
+        case .compositeSources, .recordAttachments, .storyboardMembership:
+            if current {
+                ZStack {
+                    if selected {
+                        shape.fill(LuttyTheme.accent.opacity(0.07))
                     }
-                    .buttonStyle(.plain)
-                    Divider()
-                }
-                ForEach(CompositeSourceRole.allCases, id: \.self) { sourceRole in
-                    Button {
-                        composite.setSourceRole(id: firstSource.id, role: sourceRole)
-                        interaction.compositeRolePopoverURL = nil
-                    } label: {
-                        HStack {
-                            Image(systemName: CompositeWorkspace.roleSymbol(sourceRole))
-                                .frame(width: 16)
-                            Text(CompositeWorkspace.roleTitle(sourceRole))
-                            Spacer(minLength: 8)
-                            if firstSource.role == sourceRole {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
+                    shape.strokeBorder(LuttyTheme.primary, lineWidth: grid ? 2 : 1.5)
                 }
             } else {
-                ForEach(orderedChoices, id: \.role) { choice in
-                    Button {
-                        composite.addSourceURL(url, preferredRole: choice.role)
-                        interaction.compositeRolePopoverURL = nil
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: CompositeWorkspace.roleSymbol(choice.role))
-                                .frame(width: 16)
-                            Text("Add as \(choice.title)")
-                            Spacer(minLength: 8)
-                            if choice.isSuggested {
-                                Text("Suggested")
-                                    .font(LuttyTheme.captionFont.weight(.semibold))
-                                    .foregroundStyle(LuttyTheme.accent)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(LuttyTheme.accent.opacity(0.14), in: Capsule())
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            if MediaFormats.isStill(url) {
-                Button {
-                    composite.addStudioImagePart(from: url)
-                    interaction.compositeRolePopoverURL = nil
-                } label: {
-                    HStack {
-                        Image(systemName: "photo.badge.plus").frame(width: 16)
-                        Text("Add as Image Overlay")
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-            if !existing.isEmpty {
-                Divider()
-                Button(role: .destructive) {
-                    composite.removeSources(matching: url)
-                    interaction.compositeRolePopoverURL = nil
-                } label: {
-                    HStack {
-                        Image(systemName: "trash").frame(width: 16)
-                        Text("Remove from Composite")
-                    }
-                }
-                .buttonStyle(.plain)
+                LuttyTheme.optionSurface(selected: selected)
             }
         }
-        .padding(10)
-        .frame(width: 240)
     }
+}
 
-    private func tileNativeMenu(_ url: URL, role: TraySelectorRole, selected: Bool, current: Bool) -> NSMenu? {
-        switch role {
-        case .choose:
-            return CanonicalMediaThumbnailMenu.nsMenu(
-                workspace: workspace,
-                url: url,
-                inCull: workspace.cullActive,
-                selectable: true
-            )
-        case .storyboardMembership:
-            return nil
-        case .compositeSources:
-            let composite = workspace.record.composite
-            let existing = composite.sources(matching: url)
-            let firstSource = existing.first
-            let inComposite = firstSource != nil
-            let isSuggested = firstSource.map { composite.isRoleSuggested(for: $0.id) } ?? false
-            let menu = LuttyNativeMenu.menu(title: workspace.mediaTitle(url))
-            if let source = firstSource {
-                if isSuggested {
-                    LuttyNativeMenu.addItem(to: menu, title: "Accept Suggested Role", symbol: "checkmark.circle") {
-                        composite.acceptSuggestedRole(for: source.id)
-                    }
-                }
-                LuttyNativeMenu.addSubmenu(to: menu, title: "Change Role") { submenu in
-                    for sourceRole in CompositeSourceRole.allCases {
-                        LuttyNativeMenu.addItem(
-                            to: submenu,
-                            title: CompositeWorkspace.roleTitle(sourceRole),
-                            symbol: CompositeWorkspace.roleSymbol(sourceRole),
-                            checked: source.role == sourceRole
-                        ) {
-                            composite.setSourceRole(id: source.id, role: sourceRole)
-                        }
-                    }
-                }
-            } else {
-                LuttyNativeMenu.addSubmenu(to: menu, title: "Add to Composite as") { submenu in
-                    for choice in composite.orderedRolesForMenu(for: url) {
-                        let itemTitle = choice.isSuggested ? "\(choice.title) (Suggested)" : choice.title
-                        LuttyNativeMenu.addItem(
-                            to: submenu,
-                            title: itemTitle,
-                            symbol: CompositeWorkspace.roleSymbol(choice.role)
-                        ) {
-                            composite.addSourceURL(url, preferredRole: choice.role)
-                        }
-                    }
-                    if MediaFormats.isStill(url) {
-                        LuttyNativeMenu.addSeparator(to: submenu)
-                        LuttyNativeMenu.addItem(to: submenu, title: "Image Overlay", symbol: "photo.badge.plus") {
-                            composite.addStudioImagePart(from: url)
-                        }
-                    }
-                }
-            }
-            if let slotRole = selectedCompositeSlotRole() {
-                LuttyNativeMenu.addItem(to: menu, title: "Assign to Selected Layout Slot") {
-                    composite.addSourceURL(url, assignToSlotRole: slotRole)
-                }
-            }
-            if MediaFormats.isVideo(url) {
-                LuttyNativeMenu.addItem(to: menu, title: "Open Regions…", symbol: "viewfinder.rectangular") {
-                    workspace.openInComposite(url)
-                }
-            }
-            if inComposite {
-                LuttyNativeMenu.addItem(to: menu, title: "Remove from Composite", symbol: "trash") {
-                    composite.removeSources(matching: url)
-                }
-            }
-            if let source = firstSource,
-               MediaFormats.isVideo(url) || MediaFormats.isStill(url) || source.role.isAudioOnly {
-                LuttyNativeMenu.addSeparator(to: menu)
-                LuttyNativeMenu.addSubmenu(to: menu, title: "Fix in Editor…") { submenu in
-                    LuttyNativeMenu.addItem(to: submenu, title: "Styles › Look", symbol: Page.looks.icon) {
-                        composite.requestFixSourceInEditor(source: source, targetPage: .looks)
-                    }
-                    LuttyNativeMenu.addItem(to: submenu, title: "Styles › TouchUp", symbol: Page.touchUp.icon) {
-                        composite.requestFixSourceInEditor(source: source, targetPage: .touchUp)
-                    }
-                    LuttyNativeMenu.addItem(to: submenu, title: "Styles › Frame", symbol: Page.picture.icon) {
-                        composite.requestFixSourceInEditor(source: source, targetPage: .picture)
-                    }
-                    let isVideoSource = MediaFormats.isVideo(url)
-                    let hasAudioTrack = isVideoSource || source.role.isAudioOnly
-                    LuttyNativeMenu.addSeparator(to: submenu)
-                    LuttyNativeMenu.addItem(
-                        to: submenu,
-                        title: isVideoSource ? "Video › Edit" : "Video › Edit (video only)",
-                        symbol: Page.video.icon,
-                        enabled: isVideoSource,
-                        toolTip: isVideoSource ? "Open this clip in Video › Edit." : "Video editing applies to video clips."
-                    ) {
-                        composite.requestFixSourceInEditor(source: source, targetPage: .video)
-                    }
-                    LuttyNativeMenu.addItem(
-                        to: submenu,
-                        title: isVideoSource ? "Video › Effects" : "Video › Effects (video only)",
-                        symbol: Page.videoEffects.icon,
-                        enabled: isVideoSource,
-                        toolTip: isVideoSource ? "Open this clip in Video › Effects." : "Video effects apply to video clips."
-                    ) {
-                        composite.requestFixSourceInEditor(source: source, targetPage: .videoEffects)
-                    }
-                    LuttyNativeMenu.addItem(
-                        to: submenu,
-                        title: hasAudioTrack ? "Video › Audio" : "Video › Audio (video or audio only)",
-                        symbol: Page.audio.icon,
-                        enabled: hasAudioTrack,
-                        toolTip: hasAudioTrack ? "Open this source in Video › Audio." : "Audio editing applies to video or audio clips."
-                    ) {
-                        composite.requestFixSourceInEditor(source: source, targetPage: .audio)
-                    }
-                }
-            }
-            return menu
-        case .recordAttachments:
-            return nil
-        }
-    }
+private struct MediaSelectorTileBadge: View {
+    @ObservedObject var workspace: Workspace
+    let unify: UnifyWorkspace?
+    let url: URL
+    let role: TraySelectorRole
+    let selected: Bool
+    let large: Bool
+    let shown: [URL]?
 
-    @ViewBuilder
-    private func badge(_ url: URL, role: TraySelectorRole, selected: Bool, large: Bool,
-                       shown: [URL]? = nil) -> some View {
+    var body: some View {
         switch role {
         case .choose:
             Button {
@@ -1950,9 +1076,1217 @@ struct MediaSelector: View {
             EmptyView()
         }
     }
+}
 
-    private func accessibilityValue(_ url: URL, role: TraySelectorRole, origin: String, guided: Bool,
-                                    versionMember: MediaVersions.Member? = nil) -> String {
+private struct MediaSelectorStripTile: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var tutorials: GuidedTutorials
+    @ObservedObject var cull: CullController
+    @ObservedObject var moments: MomentsController
+    @ObservedObject var interaction: SelectorInteraction
+    @ObservedObject var unifyChanges: UnifyChanges
+    @ObservedObject var recordChanges: RecordChanges
+    let url: URL
+    let shown: [URL]
+    let isExample: Bool
+    let role: TraySelectorRole
+    let size: CGSize
+    var stackHead: Bool = false
+    var versionMember: MediaVersions.Member? = nil
+
+    var body: some View {
+        let title = workspace.mediaTitle(url)
+        let origin = EditorLabels.mediaOrigin(url, isExample: isExample)
+        let selected = MediaSelectorHelpers.isSelected(url, role: role, workspace: workspace)
+        let video = GradeEngine.isVideo(url)
+        let mark = workspace.workflow.mark(for: url)
+        let edited = role == .choose && workspace.isEdited(url)
+        let cullActive = role == .choose && workspace.cullActive
+        let analysis = role == .choose ? cull.analyses[url] : nil
+        let isBest = role == .choose && cull.isBest(url)
+        let dimReject = cullActive && mark == .reject
+        let compositeFocusedURL = MediaSelectorHelpers.compositeFocusedURL(workspace: workspace, role: role)
+        let current = role == .choose
+            ? (workspace.selection == url)
+            : (role == .compositeSources && compositeFocusedURL == url.standardizedFileURL)
+        let guided = MediaSelectorHelpers.isGuided(url, role: role, tutorials: tutorials)
+        let unify = MediaSelectorHelpers.unify(workspace: workspace, role: role)
+        let hasStoryboardIssue = role == .storyboardMembership && unify?.issues[url] != nil
+        let matchedTimestamp = (video && role == .choose)
+            ? MediaSelectorHelpers.matchedVideoTimestamp(for: url, workspace: workspace)
+            : nil
+        let committedMoments = role == .choose ? workspace.clipMoments(for: url) : ClipMoments()
+        let heatBins = (role == .choose && video)
+            ? moments.interest(for: url, committed: committedMoments)?.heatBins
+            : nil
+
+        ZStack(alignment: .topTrailing) {
+            Button { MediaSelectorHelpers.activate(url, role: role, shown: shown, workspace: workspace, interaction: interaction) } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    ZStack {
+                        Color.black
+                        MediaSelectorThumbnailImage(image: workspace.posters.images[url], video: video)
+                            .opacity(dimReject ? 0.55 : 1)
+                    }
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+                    .overlay {
+                        MediaSelectorTileThumbnailOverlays(
+                            url: url,
+                            role: role,
+                            isGrid: false,
+                            video: video,
+                            mark: mark,
+                            cullActive: cullActive,
+                            analysis: analysis,
+                            isBest: isBest,
+                            stackHead: stackHead,
+                            cullRunning: cull.progress.running,
+                            hasStoryboardIssue: hasStoryboardIssue,
+                            versionMember: versionMember,
+                            matchedTimestamp: matchedTimestamp,
+                            heatBins: heatBins,
+                            catalog: workspace.mediaCatalog
+                        )
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                    // Middle truncation keeps the end of similar names, such as "-Demo" or "-2", visible.
+                    HStack(spacing: 3) {
+                        Text(title)
+                            .font(current ? LuttyTheme.secondaryFont.weight(.semibold) : LuttyTheme.secondaryFont)
+                            .lineLimit(1).truncationMode(.middle)
+                            .opacity(dimReject ? 0.7 : 1)
+                        if edited {
+                            Circle()
+                                .fill(LuttyTheme.accent)
+                                .frame(width: 5, height: 5)
+                                .accessibilityLabel("Edited")
+                        }
+                    }
+                    .frame(width: size.width, alignment: .leading)
+                    .padding(.trailing, stackHead ? 44 : 0)
+                }
+                .padding(EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4))
+                .background { MediaSelectorTileSurface(role: role, selected: selected, current: current, grid: false) }
+                .overlay {
+                    if guided {
+                        RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                            .strokeBorder(LuttyTheme.accent, lineWidth: 2)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .simultaneousGesture(TapGesture(count: 2).onEnded {
+                guard role == .choose else { return }
+                MediaSelectorHelpers.openTileForEditing(url, isExample: isExample, workspace: workspace)
+            })
+            .onDrag { NSItemProvider(object: url as NSURL) }
+            .popover(isPresented: Binding(
+                get: { role == .compositeSources && interaction.compositeRolePopoverURL == url },
+                set: { if !$0, interaction.compositeRolePopoverURL == url { interaction.compositeRolePopoverURL = nil } }
+            ), arrowEdge: .top) {
+                CompositeRolePopoverContent(workspace: workspace, url: url) {
+                    interaction.compositeRolePopoverURL = nil
+                }
+            }
+            .luttyContextMenu(isEnabled: role != .storyboardMembership) {
+                MediaSelectorHelpers.tileNativeMenu(url, role: role, workspace: workspace)
+            }
+            .accessibilityLabel(title)
+            .accessibilityHint(MediaSelectorHelpers.accessibilityHint(url, role: role, selected: selected, workspace: workspace))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .modifier(MediaFactsTooltip(
+                catalog: workspace.mediaCatalog,
+                placeNames: workspace.placeNames,
+                moments: role == .choose ? moments : nil,
+                committedMoments: committedMoments,
+                url: url,
+                title: title,
+                detail: MediaSelectorHelpers.tooltip(
+                    url, origin: origin, role: role, selected: selected,
+                    stackHead: stackHead, versionMember: versionMember,
+                    workspace: workspace, cull: cull
+                ),
+                value: MediaSelectorHelpers.accessibilityValue(
+                    url, role: role, origin: origin, guided: guided,
+                    versionMember: versionMember, workspace: workspace, cull: cull
+                )
+            ))
+            MediaSelectorTileBadge(
+                workspace: workspace,
+                unify: unify,
+                url: url,
+                role: role,
+                selected: selected,
+                large: false,
+                shown: shown
+            )
+            .padding(.top, 3)
+            .padding(.trailing, 4)
+        }
+        .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
+    }
+}
+
+private struct MediaSelectorGridTile: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var tutorials: GuidedTutorials
+    @ObservedObject var cull: CullController
+    @ObservedObject var moments: MomentsController
+    @ObservedObject var interaction: SelectorInteraction
+    @ObservedObject var unifyChanges: UnifyChanges
+    @ObservedObject var recordChanges: RecordChanges
+    let url: URL
+    var shown: [URL]? = nil
+    let isExample: Bool
+    let role: TraySelectorRole
+    var stackHead: Bool = false
+    var versionMember: MediaVersions.Member? = nil
+
+    var body: some View {
+        let title = workspace.mediaTitle(url)
+        let origin = EditorLabels.mediaOrigin(url, isExample: isExample)
+        let selected = MediaSelectorHelpers.isSelected(url, role: role, workspace: workspace)
+        let compositeFocusedURL = MediaSelectorHelpers.compositeFocusedURL(workspace: workspace, role: role)
+        let current = role == .choose
+            ? (workspace.selection == url)
+            : (role == .compositeSources && compositeFocusedURL == url.standardizedFileURL)
+        let mark = workspace.workflow.mark(for: url)
+        let edited = role == .choose && workspace.isEdited(url)
+        let cullActive = role == .choose && workspace.cullActive
+        let analysis = role == .choose ? cull.analyses[url] : nil
+        let isBest = role == .choose && cull.isBest(url)
+        let dimReject = cullActive && mark == .reject
+        let video = GradeEngine.isVideo(url)
+        let guided = MediaSelectorHelpers.isGuided(url, role: role, tutorials: tutorials)
+        let unify = MediaSelectorHelpers.unify(workspace: workspace, role: role)
+        let hasStoryboardIssue = role == .storyboardMembership && unify?.issues[url] != nil
+        let matchedTimestamp = (video && role == .choose)
+            ? MediaSelectorHelpers.matchedVideoTimestamp(for: url, workspace: workspace)
+            : nil
+        let committedMoments = role == .choose ? workspace.clipMoments(for: url) : ClipMoments()
+        let heatBins = (role == .choose && video)
+            ? moments.interest(for: url, committed: committedMoments)?.heatBins
+            : nil
+
+        ZStack(alignment: .topTrailing) {
+            Button { MediaSelectorHelpers.activate(url, role: role, shown: shown, workspace: workspace, interaction: interaction) } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    Color.black
+                        .aspectRatio(3 / 2, contentMode: .fit)
+                        .overlay {
+                            MediaSelectorThumbnailImage(image: workspace.posters.images[url], video: video)
+                                .opacity(dimReject ? 0.55 : 1)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                        .overlay {
+                            MediaSelectorTileThumbnailOverlays(
+                                url: url,
+                                role: role,
+                                isGrid: true,
+                                video: video,
+                                mark: mark,
+                                cullActive: cullActive,
+                                analysis: analysis,
+                                isBest: isBest,
+                                stackHead: stackHead,
+                                cullRunning: cull.progress.running,
+                                hasStoryboardIssue: hasStoryboardIssue,
+                                versionMember: versionMember,
+                                matchedTimestamp: matchedTimestamp,
+                                heatBins: heatBins,
+                                catalog: workspace.mediaCatalog
+                            )
+                        }
+                    // Middle truncation keeps the end of similar names, such as "-Demo" or "-2", visible.
+                    HStack(spacing: 4) {
+                        Text(title)
+                            .font(current ? LuttyTheme.secondaryFont.weight(.semibold) : LuttyTheme.secondaryFont)
+                            .opacity(dimReject ? 0.7 : 1)
+                            .lineLimit(1).truncationMode(.middle)
+                        if edited {
+                            Circle()
+                                .fill(LuttyTheme.accent)
+                                .frame(width: 5, height: 5)
+                                .accessibilityLabel("Edited")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // Room for a stack's count pill.
+                    .padding(.trailing, stackHead ? 44 : 0)
+                }
+                .padding(6)
+                .background { MediaSelectorTileSurface(role: role, selected: selected, current: current, grid: true) }
+                .overlay {
+                    if guided {
+                        RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                            .strokeBorder(LuttyTheme.accent, lineWidth: 2)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .simultaneousGesture(TapGesture(count: 2).onEnded {
+                guard role == .choose else { return }
+                MediaSelectorHelpers.openTileForEditing(url, isExample: isExample, workspace: workspace)
+            })
+            .onDrag { NSItemProvider(object: url as NSURL) }
+            .popover(isPresented: Binding(
+                get: { role == .compositeSources && interaction.compositeRolePopoverURL == url },
+                set: { if !$0, interaction.compositeRolePopoverURL == url { interaction.compositeRolePopoverURL = nil } }
+            ), arrowEdge: .top) {
+                CompositeRolePopoverContent(workspace: workspace, url: url) {
+                    interaction.compositeRolePopoverURL = nil
+                }
+            }
+            .luttyContextMenu(isEnabled: role != .storyboardMembership) {
+                MediaSelectorHelpers.tileNativeMenu(url, role: role, workspace: workspace)
+            }
+            .accessibilityLabel(title)
+            .accessibilityHint(MediaSelectorHelpers.accessibilityHint(url, role: role, selected: selected, workspace: workspace))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .modifier(MediaFactsTooltip(
+                catalog: workspace.mediaCatalog,
+                placeNames: workspace.placeNames,
+                moments: role == .choose ? moments : nil,
+                committedMoments: committedMoments,
+                url: url,
+                title: title,
+                detail: MediaSelectorHelpers.tooltip(
+                    url, origin: origin, role: role, selected: selected,
+                    stackHead: stackHead, versionMember: versionMember,
+                    workspace: workspace, cull: cull
+                ),
+                value: MediaSelectorHelpers.accessibilityValue(
+                    url, role: role, origin: origin, guided: guided,
+                    versionMember: versionMember, workspace: workspace, cull: cull
+                )
+            ))
+            MediaSelectorTileBadge(
+                workspace: workspace,
+                unify: unify,
+                url: url,
+                role: role,
+                selected: selected,
+                large: true,
+                shown: shown
+            )
+            .padding(6)
+        }
+        .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
+    }
+}
+
+private struct MediaSelectorGridBody: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var tutorials: GuidedTutorials
+    @ObservedObject var cull: CullController
+    @ObservedObject var versions: MediaVersionsController
+    @ObservedObject var moments: MomentsController
+    @ObservedObject var interaction: SelectorInteraction
+    @ObservedObject var unifyChanges: UnifyChanges
+    @ObservedObject var recordChanges: RecordChanges
+    let rawMedia: [URL]
+    let role: TraySelectorRole
+    let tiles: [CullTile]?
+    let gridSearchFocused: FocusState<Bool>.Binding
+
+    private var compositeFocusedURL: URL? {
+        MediaSelectorHelpers.compositeFocusedURL(workspace: workspace, role: role)
+    }
+
+    var body: some View {
+        let exampleSet = Set(workspace.examples)
+        let displayedMedia: [URL] = if role == .choose && workspace.cullActive {
+            (tiles ?? []).map(\.url)
+        } else if role == .choose && workspace.versionStacksActive {
+            workspace.versionStackedURLs(for: rawMedia)
+        } else {
+            rawMedia
+        }
+        let chooseVisible: [URL] = if role == .choose && workspace.cullActive {
+            cull.tiles(for: rawMedia, stacksEnabled: false).map(\.url)
+        } else {
+            rawMedia
+        }
+        let filtering = !workspace.mediaFilter.isEmpty
+        GeometryReader { geometry in
+            HStack(alignment: .top, spacing: 0) {
+                // The same column as the strip's, below the resize handle on the grid's top edge.
+                MediaSelectorEdgeColumn(
+                    workspace: workspace,
+                    interaction: interaction,
+                    role: role,
+                    topInset: 9,
+                    gridSearchFocused: gridSearchFocused
+                )
+                VStack(spacing: 0) {
+                    gridHeader(displayedMedia, compact: geometry.size.width < MediaSelector.compactHeaderWidth)
+                    LuttyDivider()
+                    if displayedMedia.isEmpty {
+                        noMatches
+                    } else {
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    if role == .choose {
+                                        SelectorGridStatusBanner(
+                                            catalog: workspace.mediaCatalog,
+                                            versions: versions,
+                                            metadataNeeded: workspace.mediaCatalogMetadataNeeded,
+                                            files: filtering ? workspace.media : rawMedia,
+                                            filtering: filtering
+                                        )
+                                    }
+                                    if role == .choose, workspace.isHybridTextSearchActive {
+                                        let search = workspace.mediaSearch
+                                        let filenameMatches = chooseVisible.filter { url in
+                                            let source = workspace.semantic.hybridMatchSource(
+                                                for: url,
+                                                matchesFilename: workspace.filenameOrPlaceMatches(url, search: search)
+                                            )
+                                            return source == .filename || source == .both
+                                        }
+                                        let visualMatches = chooseVisible.filter { url in
+                                            let source = workspace.semantic.hybridMatchSource(
+                                                for: url,
+                                                matchesFilename: workspace.filenameOrPlaceMatches(url, search: search)
+                                            )
+                                            return source == .semantic
+                                        }
+                                        VStack(alignment: .leading, spacing: 10) {
+                                            if !filenameMatches.isEmpty {
+                                                hybridMatchSubheading("Filename matches (\(filenameMatches.count))")
+                                                chooseGrid(filenameMatches, shown: displayedMedia, exampleSet: exampleSet)
+                                            }
+                                            if !visualMatches.isEmpty {
+                                                hybridMatchSubheading("Visual matches (\(visualMatches.count))")
+                                                chooseGrid(visualMatches, shown: displayedMedia, exampleSet: exampleSet)
+                                            }
+                                        }
+                                    } else if role == .choose,
+                                              let sections = workspace.mediaSections(chooseVisible) {
+                                        VStack(alignment: .leading, spacing: 10) {
+                                            ForEach(sections) { section in
+                                                MediaSectionHeader(
+                                                    workspace: workspace,
+                                                    collapse: workspace.mediaCatalog.collapse,
+                                                    section: section,
+                                                    unreadable: section.urls.filter {
+                                                        workspace.mediaCatalog.unreadable.contains($0)
+                                                    }.count
+                                                )
+                                                SelectorSectionContent(
+                                                    collapse: workspace.mediaCatalog.collapse,
+                                                    sectionID: section.id
+                                                ) {
+                                                    chooseGrid(section.urls, shown: displayedMedia, exampleSet: exampleSet)
+                                                }
+                                            }
+                                        }
+                                    } else if role == .choose {
+                                        chooseGrid(chooseVisible, shown: displayedMedia, exampleSet: exampleSet)
+                                    } else {
+                                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 236), spacing: 10)],
+                                                  alignment: .leading, spacing: 10) {
+                                            ForEach(displayedMedia, id: \.self) { url in
+                                                MediaSelectorGridTile(
+                                                    workspace: workspace,
+                                                    tutorials: tutorials,
+                                                    cull: cull,
+                                                    moments: moments,
+                                                    interaction: interaction,
+                                                    unifyChanges: unifyChanges,
+                                                    recordChanges: recordChanges,
+                                                    url: url,
+                                                    shown: displayedMedia,
+                                                    isExample: exampleSet.contains(url),
+                                                    role: role
+                                                )
+                                                .id(url)
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(10)
+                            }
+                            .scrollBounceBehavior(.basedOnSize)
+                            .onChange(of: workspace.selection, initial: true) { _, selection in
+                                // No anchor: the grid scrolls only when the current file is out of view.
+                                if role == .choose, let selection, displayedMedia.contains(selection) {
+                                    proxy.scrollTo(selection)
+                                }
+                            }
+                            .onChange(of: compositeFocusedURL) { _, focused in
+                                guard role == .compositeSources, let focused,
+                                      let match = displayedMedia.first(where: { $0.standardizedFileURL == focused }) else { return }
+                                proxy.scrollTo(match)
+                            }
+                            .onChange(of: interaction.revealCurrentToken) { _, _ in
+                                if let target = MediaSelectorHelpers.currentRevealTarget(in: displayedMedia, role: role, workspace: workspace) {
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        proxy.scrollTo(target, anchor: .center)
+                                    }
+                                }
+                            }
+                            .onChange(of: tutorials.expected, initial: true) { _, _ in
+                                MediaSelectorHelpers.revealTutorialSample(in: displayedMedia, role: role, tutorials: tutorials, proxy: proxy, anchor: nil)
+                            }
+                            .onChange(of: role) { _, role in
+                                MediaSelectorHelpers.revealTutorialSample(in: displayedMedia, role: role, tutorials: tutorials, proxy: proxy, anchor: nil)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(MediaSelectorHelpers.accessibilityLabel(role, workspace: workspace))
+    }
+
+    private func gridHeader(_ media: [URL], compact: Bool) -> some View {
+        let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: LuttyTheme.rowSpacing))
+        let summaryText = summary(visible: media)
+        let activeFilters = workspace.activeFiltersIncludeCull
+        return layout {
+            HStack(spacing: LuttyTheme.rowSpacing) {
+                LuttySearchField(
+                    "Search filenames or places",
+                    text: $workspace.mediaSearch,
+                    accessibilityIdentifier: "lutty.tray.search",
+                    focusBinding: gridSearchFocused
+                )
+                .frame(minWidth: 120, maxWidth: compact ? .infinity : 220)
+                .optionTooltip(
+                    "Search Media",
+                    detail: "Show only files whose names or saved place names contain this text. Every tab uses the same filter.",
+                    action: .focusSearch
+                )
+
+                LuttyChip(
+                    "Filters",
+                    icon: activeFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle",
+                    detail: "Filter by kind, mark, sort, group, or metadata. Applies on every tab.",
+                    isSelected: activeFilters || interaction.showsGridFilters
+                ) {
+                    interaction.showsGridFilters.toggle()
+                }
+                .popover(isPresented: $interaction.showsGridFilters, arrowEdge: .bottom) {
+                    SelectorFilterPopover(workspace: workspace, includeSearch: false)
+                }
+                .accessibilityIdentifier("lutty.tray.gridFilters")
+            }
+            HStack(spacing: LuttyTheme.rowSpacing) {
+                if activeFilters {
+                    MediaSelectorFilteredChip(
+                        workspace: workspace,
+                        shown: media.count,
+                        total: MediaSelectorHelpers.unfilteredTotal(for: role, shown: media.count, workspace: workspace)
+                    )
+                }
+                let canReveal = MediaSelectorHelpers.currentRevealTarget(in: media, role: role, workspace: workspace) != nil
+                if canReveal {
+                    Button {
+                        interaction.revealCurrentToken &+= 1
+                    } label: {
+                        Text(summaryText)
+                            .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .optionTooltip("Reveal Current", detail: "\(summaryText). Click to scroll the current file into view.")
+                    .accessibilityLabel("Reveal Current")
+                    .accessibilityValue(summaryText)
+                } else {
+                    Text(summaryText)
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .help(summaryText)
+                }
+                Spacer(minLength: 0)
+                if role == .choose && !workspace.media.isEmpty {
+                    MediaVersionsAccessory(workspace: workspace, versions: versions, hideStacksToggle: workspace.cullActive)
+                }
+                if role == .choose || role == .compositeSources {
+                    gridHeaderActionsMenu(media: media)
+                }
+            }
+        }
+        .padding(.leading, 4)
+        .padding(.trailing, 10)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.tray.selectorHeader")
+    }
+
+    @ViewBuilder
+    private func gridHeaderActionsMenu(media: [URL]) -> some View {
+        let selectedCount = workspace.batchSelection.count
+        let singleRegionVideoURL = role == .compositeSources ? singleVideoForRegions() : nil
+        LuttyIconMenu(
+            title: "Media Actions",
+            systemImage: "ellipsis.circle",
+            detail: role == .compositeSources
+                ? "Add selected files to Composite or carve Screen & Camera regions."
+                : "Select shown files, clear selection, or toggle version stacks."
+        ) {
+            if role == .choose {
+                Button("Select Shown", systemImage: "checklist", action: workspace.selectShown)
+                    .disabled(media.isEmpty)
+                Button("Clear Selection", systemImage: "xmark", action: workspace.clearSelection)
+                    .disabled(selectedCount == 0)
+                if !workspace.cullActive, !versions.stacks.isEmpty {
+                    Divider()
+                    Button {
+                        versions.stacksEnabled.toggle()
+                    } label: {
+                        if versions.stacksEnabled {
+                            Label("Version Stacks", systemImage: "checkmark")
+                        } else {
+                            Text("Version Stacks")
+                        }
+                    }
+                }
+            } else if role == .compositeSources {
+                Button(
+                    selectedCount > 0 ? "Compose Selected (\(selectedCount))…" : "Add Selected to Composite",
+                    systemImage: "plus.rectangle.on.rectangle"
+                ) {
+                    workspace.composeSelectedInComposite()
+                }
+                .disabled(selectedCount == 0)
+
+                Button("Open Regions…", systemImage: "viewfinder.rectangular") {
+                    if let videoURL = singleRegionVideoURL {
+                        workspace.openInComposite(videoURL)
+                    }
+                }
+                .disabled(singleRegionVideoURL == nil)
+            }
+        }
+    }
+
+    private func summary(visible: [URL]) -> String {
+        switch role {
+        case .choose:
+            return "\(visible.count) shown · " + (workspace.batchSelection.isEmpty ? "none selected" : workspace.selectionSummary)
+        case .storyboardMembership:
+            let unify = MediaSelectorHelpers.unify(workspace: workspace, role: role)
+            return "\(visible.count) shown · \(unify?.selection.count ?? 0) in the reel"
+        case .compositeSources:
+            let record = MediaSelectorHelpers.record(workspace: workspace, role: role)
+            let compositeCount = record?.composite.project.sources.count ?? 0
+            return "\(visible.count) shown · \(compositeCount) in Composite"
+        case .recordAttachments:
+            return "\(visible.count) shown"
+        }
+    }
+
+    private func singleVideoForRegions() -> URL? {
+        if workspace.batchSelection.count == 1,
+           let only = workspace.batchSelection.first,
+           MediaFormats.isVideo(only) {
+            return only
+        }
+        if workspace.batchSelection.isEmpty,
+           let focused = compositeFocusedURL,
+           MediaFormats.isVideo(focused) {
+            return focused
+        }
+        return nil
+    }
+
+    private var noMatches: some View {
+        VStack {
+            if role == .choose {
+                MediaFilterEmptyStatus(
+                    workspace: workspace,
+                    catalog: workspace.mediaCatalog,
+                    cull: cull,
+                    flagFilter: workspace.mediaFilter.flag
+                )
+            } else {
+                LuttyEmptyState(
+                    "No files match the active filters.",
+                    title: "No Matching Media",
+                    systemImage: "line.3.horizontal.decrease.circle"
+                ) {
+                    LuttyIconButton(
+                        title: "Clear Filters",
+                        systemImage: "line.3.horizontal.decrease.circle",
+                        detail: "Show every file in the library. The selection does not change.",
+                        showsTitle: true,
+                        action: workspace.clearAllMediaFilters
+                    )
+                }
+                .fixedSize()
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("No matching media")
+    }
+
+    @ViewBuilder
+    private func chooseGrid(_ urls: [URL], shown: [URL], exampleSet: Set<URL>) -> some View {
+        if workspace.cullActive {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 236), spacing: 10)],
+                      alignment: .leading, spacing: 10) {
+                ForEach(cull.tiles(for: urls), id: \.url) { tile in
+                    gridCell(tile.url, shown: shown, isExample: exampleSet.contains(tile.url),
+                             stack: tile.isStackHead ? tile : nil).id(tile.url)
+                }
+            }
+        } else {
+            versionAwareGrid(urls, shown: shown, exampleSet: exampleSet)
+        }
+    }
+
+    private func hybridMatchSubheading(_ title: String) -> some View {
+        Text(title)
+            .font(LuttyTheme.captionFont.weight(.semibold))
+            .foregroundStyle(LuttyTheme.secondary)
+            .padding(.top, 4)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder
+    private func versionAwareGrid(_ urls: [URL], shown: [URL], exampleSet: Set<URL>) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 236), spacing: 10)],
+                  alignment: .leading, spacing: 10) {
+            if versions.stacksEnabled {
+                ForEach(versions.tiles(for: urls), id: \.url) { tile in
+                    versionGridCell(tile, shown: shown, isExample: exampleSet.contains(tile.url)).id(tile.url)
+                }
+            } else {
+                ForEach(urls, id: \.self) { url in
+                    MediaSelectorGridTile(
+                        workspace: workspace,
+                        tutorials: tutorials,
+                        cull: cull,
+                        moments: moments,
+                        interaction: interaction,
+                        unifyChanges: unifyChanges,
+                        recordChanges: recordChanges,
+                        url: url,
+                        shown: shown,
+                        isExample: exampleSet.contains(url),
+                        role: role,
+                        versionMember: versions.member(for: url)
+                    )
+                    .id(url)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func versionGridCell(_ tile: MediaVersionTile, shown: [URL], isExample: Bool) -> some View {
+        if tile.isStackHead, let key = tile.stackKey {
+            let stack = versions.stack(for: tile.url)
+            let confirmedTrims = stack?.members.filter(\.isConfirmedTrim).count ?? 0
+            let duplicates = stack.map { s in
+                s.members.filter { MediaVersions.isFlaggedDuplicate($0, in: s) }.count
+            } ?? 0
+            let badge: MediaStackBadge? = tile.isKeeper
+                ? .custom(title: "Keeper", systemImage: "film.stack", color: LuttyTheme.accent)
+                : nil
+            MediaStackTile(
+                count: tile.memberCount,
+                badge: badge,
+                expanded: tile.isExpanded,
+                summary: MediaVersions.stackSummary(
+                    count: tile.memberCount,
+                    keeperTitle: workspace.mediaTitle(stack?.keeperURL ?? tile.url),
+                    mark: workspace.workflow.mark(for: tile.url),
+                    confirmedTrims: confirmedTrims,
+                    duplicates: duplicates
+                ),
+                kind: .version,
+                toggle: { versions.toggleExpanded(key) }
+            ) {
+                MediaSelectorGridTile(
+                    workspace: workspace,
+                    tutorials: tutorials,
+                    cull: cull,
+                    moments: moments,
+                    interaction: interaction,
+                    unifyChanges: unifyChanges,
+                    recordChanges: recordChanges,
+                    url: tile.url,
+                    shown: shown,
+                    isExample: isExample,
+                    role: role,
+                    stackHead: true
+                )
+            }
+        } else {
+            MediaSelectorGridTile(
+                workspace: workspace,
+                tutorials: tutorials,
+                cull: cull,
+                moments: moments,
+                interaction: interaction,
+                unifyChanges: unifyChanges,
+                recordChanges: recordChanges,
+                url: tile.url,
+                shown: shown,
+                isExample: isExample,
+                role: role,
+                versionMember: tile.member
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func gridCell(_ url: URL, shown: [URL], isExample: Bool, stack: CullTile?) -> some View {
+        if let stack, let key = stack.groupKey {
+            let best = cull.isBest(url)
+            MediaStackTile(count: stack.memberCount, badge: best ? .best : nil, expanded: stack.isExpanded,
+                           summary: CullBrowsing.stackSummary(count: stack.memberCount, isBest: best,
+                                                              mark: workspace.workflow.mark(for: url)),
+                           kind: .burst,
+                           toggle: { cull.toggleExpanded(key) }) {
+                MediaSelectorGridTile(
+                    workspace: workspace,
+                    tutorials: tutorials,
+                    cull: cull,
+                    moments: moments,
+                    interaction: interaction,
+                    unifyChanges: unifyChanges,
+                    recordChanges: recordChanges,
+                    url: url,
+                    shown: shown,
+                    isExample: isExample,
+                    role: role,
+                    stackHead: true
+                )
+            }
+        } else {
+            MediaSelectorGridTile(
+                workspace: workspace,
+                tutorials: tutorials,
+                cull: cull,
+                moments: moments,
+                interaction: interaction,
+                unifyChanges: unifyChanges,
+                recordChanges: recordChanges,
+                url: url,
+                shown: shown,
+                isExample: isExample,
+                role: role
+            )
+        }
+    }
+}
+
+private struct CompositeRolePopoverContent: View {
+    @ObservedObject var workspace: Workspace
+    let url: URL
+    let onDismiss: () -> Void
+
+    var body: some View {
+        let composite = workspace.record.composite
+        let existing = composite.sources(matching: url)
+        let firstSource = existing.first
+        let isSuggested = firstSource.map { composite.isRoleSuggested(for: $0.id) } ?? false
+        let orderedChoices = composite.orderedRolesForMenu(for: url)
+        VStack(alignment: .leading, spacing: 6) {
+            Text(workspace.mediaTitle(url))
+                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Divider()
+            if let firstSource {
+                if isSuggested {
+                    Button {
+                        composite.acceptSuggestedRole(for: firstSource.id)
+                        onDismiss()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(LuttyTheme.accent)
+                                .frame(width: 16)
+                            Text("Accept Suggested Role")
+                                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    Divider()
+                }
+                ForEach(CompositeSourceRole.allCases, id: \.self) { sourceRole in
+                    Button {
+                        composite.setSourceRole(id: firstSource.id, role: sourceRole)
+                        onDismiss()
+                    } label: {
+                        HStack {
+                            Image(systemName: CompositeWorkspace.roleSymbol(sourceRole))
+                                .frame(width: 16)
+                            Text(CompositeWorkspace.roleTitle(sourceRole))
+                            Spacer(minLength: 8)
+                            if firstSource.role == sourceRole {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                ForEach(orderedChoices, id: \.role) { choice in
+                    Button {
+                        composite.addSourceURL(url, preferredRole: choice.role)
+                        onDismiss()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: CompositeWorkspace.roleSymbol(choice.role))
+                                .frame(width: 16)
+                            Text("Add as \(choice.title)")
+                            Spacer(minLength: 8)
+                            if choice.isSuggested {
+                                Text("Suggested")
+                                    .font(LuttyTheme.captionFont.weight(.semibold))
+                                    .foregroundStyle(LuttyTheme.accent)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(LuttyTheme.accent.opacity(0.14), in: Capsule())
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if MediaFormats.isStill(url) {
+                Button {
+                    composite.addStudioImagePart(from: url)
+                    onDismiss()
+                } label: {
+                    HStack {
+                        Image(systemName: "photo.badge.plus").frame(width: 16)
+                        Text("Add as Image Overlay")
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            if !existing.isEmpty {
+                Divider()
+                Button(role: .destructive) {
+                    composite.removeSources(matching: url)
+                    onDismiss()
+                } label: {
+                    HStack {
+                        Image(systemName: "trash").frame(width: 16)
+                        Text("Remove from Composite")
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .frame(width: 240)
+    }
+}
+
+@MainActor
+private enum MediaSelectorHelpers {
+    static func unify(workspace: Workspace, role: TraySelectorRole) -> UnifyWorkspace? {
+        role == .storyboardMembership ? workspace.unify : nil
+    }
+
+    static func record(workspace: Workspace, role: TraySelectorRole) -> RecordWorkspace? {
+        role == .compositeSources ? workspace.record : nil
+    }
+
+    static func compositeFocusedURL(workspace: Workspace, role: TraySelectorRole) -> URL? {
+        role == .compositeSources ? record(workspace: workspace, role: role)?.composite.focusedSourceURL : nil
+    }
+
+    static func selectedCompositeSlotRole(workspace: Workspace, role: TraySelectorRole) -> CompositeSlotRole? {
+        guard let composite = record(workspace: workspace, role: role)?.composite,
+              let partID = composite.selectedStudioPartID else { return nil }
+        let aspect = CompositeAspectClass.classify(
+            width: Double(max(2, composite.project.output.width)),
+            height: Double(max(2, composite.project.output.height))
+        )
+        return composite.activeEditableLayout.slot(id: partID, aspectClass: aspect)?.role
+    }
+
+    static func tutorialTarget(_ role: TraySelectorRole, tutorials: GuidedTutorials) -> TutorialTarget? {
+        switch (tutorials.expected, role) {
+        case (.select(let count)?, .choose): .select(count)
+        case (.reelAdd(let count)?, .storyboardMembership): .reelAdd(count)
+        default: nil
+        }
+    }
+
+    static func isGuided(_ url: URL, role: TraySelectorRole, tutorials: GuidedTutorials) -> Bool {
+        tutorialTarget(role, tutorials: tutorials) != nil && tutorials.isTutorialSample(url)
+    }
+
+    static func revealTutorialSample(in media: [URL], role: TraySelectorRole, tutorials: GuidedTutorials,
+                                     proxy: ScrollViewProxy, anchor: UnitPoint? = .center) {
+        guard tutorialTarget(role, tutorials: tutorials) != nil,
+              let first = media.first(where: { tutorials.isTutorialSample($0) }) else { return }
+        proxy.scrollTo(first, anchor: anchor)
+    }
+
+    static func matchedVideoTimestamp(for url: URL, workspace: Workspace) -> String? {
+        guard workspace.semanticLoaded,
+              let bestTime = workspace.semantic.bestTime(for: url) else { return nil }
+        return SemanticSearchController.formatTimestamp(bestTime)
+    }
+
+    static func unfilteredTotal(for role: TraySelectorRole, shown: Int, workspace: Workspace) -> Int {
+        switch role {
+        case .choose:
+            return max(shown, workspace.media.count)
+        case .storyboardMembership:
+            let base = workspace.media.count + (workspace.showExamples ? workspace.examples.count : 0)
+            return max(shown, base)
+        case .compositeSources:
+            if workspace.recordTrayState.scope == .takes {
+                return max(shown, record(workspace: workspace, role: role)?.sessionTakeMediaURLs.count ?? 0)
+            }
+            return max(shown, workspace.media.count)
+        case .recordAttachments:
+            return max(shown, workspace.media.count)
+        }
+    }
+
+    static func currentRevealTarget(in displayedMedia: [URL], role: TraySelectorRole, workspace: Workspace) -> URL? {
+        switch role {
+        case .choose:
+            guard let selection = workspace.selection, displayedMedia.contains(selection) else { return nil }
+            return selection
+        case .compositeSources:
+            guard let focused = compositeFocusedURL(workspace: workspace, role: role) else { return nil }
+            return displayedMedia.first { $0.standardizedFileURL == focused }
+        case .storyboardMembership, .recordAttachments:
+            return nil
+        }
+    }
+
+    static func accessibilityLabel(_ role: TraySelectorRole, workspace: Workspace) -> String {
+        let size = MediaSelector.title(workspace.columnRegions.selector).lowercased()
+        return switch role {
+        case .choose, .recordAttachments: "Media selector, \(size)"
+        case .storyboardMembership: "Media selector, Unify sources, \(size)"
+        case .compositeSources: "Media selector, Composite sources, \(size)"
+        }
+    }
+
+    static func isSelected(_ url: URL, role: TraySelectorRole, workspace: Workspace) -> Bool {
+        switch role {
+        case .choose:
+            workspace.batchSelection.contains(url)
+        case .storyboardMembership:
+            unify(workspace: workspace, role: role)?.contains(url) ?? false
+        case .compositeSources:
+            !(record(workspace: workspace, role: role)?.composite.sources(matching: url).isEmpty ?? true)
+        case .recordAttachments:
+            false
+        }
+    }
+
+    static func activate(_ url: URL, role: TraySelectorRole, shown: [URL]?, workspace: Workspace, interaction: SelectorInteraction) {
+        switch role {
+        case .choose:
+            // A plain click previews the file; command toggles it and shift adds a range, as in Media's catalogue.
+            // The check badge toggles without changing the preview.
+            let modifiers = MediaTileClick.modifiers()
+            if let shown, modifiers.contains(.shift) {
+                workspace.toggleSelection(url, extends: true, shown: shown)
+                workspace.select(url)
+            } else {
+                if modifiers.isEmpty && workspace.selection == url {
+                    interaction.revealCurrentToken &+= 1
+                }
+                workspace.chooseMedia(url, modifiers: modifiers)
+            }
+        case .storyboardMembership:
+            unify(workspace: workspace, role: role)?.toggle(url)
+        case .compositeSources:
+            let composite = workspace.record.composite
+            let modifiers = MediaTileClick.modifiers()
+            if modifiers.contains(.option) {
+                interaction.compositeRolePopoverURL = url
+                return
+            }
+            let existing = composite.sources(matching: url)
+            if modifiers.contains(.command) {
+                if !existing.isEmpty {
+                    composite.removeSources(matching: url)
+                } else {
+                    interaction.compositeRolePopoverURL = url
+                }
+            } else if let first = existing.first {
+                composite.selectedSourceID = first.id
+            } else {
+                // UX-246: clicking a non-member opens the anchored role menu with the inferred role first
+                // tagged "Suggested" rather than adding silently.
+                interaction.compositeRolePopoverURL = url
+            }
+        case .recordAttachments:
+            break
+        }
+    }
+
+    /// Double-clicking a `.choose` tile while on Media jumps straight into editing (`Styles › Look` or `Frame`)
+    /// without altering batch selection or violating the active project's tab policy.
+    static func openTileForEditing(_ url: URL, isExample: Bool, workspace: Workspace) {
+        guard workspace.page == .media,
+              workspace.tutorials.expected == nil,
+              MediaTileClick.modifiers().isEmpty else { return }
+        let policy = workspace.activeTabPolicy
+        let destination: Page? = if policy.isVisible(.styles) {
+            .looks
+        } else if policy.isVisible(.picture) {
+            .picture
+        } else {
+            nil
+        }
+        guard let destination else { return }
+        if isExample {
+            workspace.openExample(url)
+        } else if workspace.selection != url {
+            workspace.chooseMedia(url, modifiers: [])
+        }
+        workspace.page = destination
+    }
+
+    static func tileNativeMenu(_ url: URL, role: TraySelectorRole, workspace: Workspace) -> NSMenu? {
+        switch role {
+        case .choose:
+            return CanonicalMediaThumbnailMenu.nsMenu(
+                workspace: workspace,
+                url: url,
+                inCull: workspace.cullActive,
+                selectable: true
+            )
+        case .storyboardMembership:
+            return nil
+        case .compositeSources:
+            let composite = workspace.record.composite
+            let existing = composite.sources(matching: url)
+            let firstSource = existing.first
+            let inComposite = firstSource != nil
+            let isSuggested = firstSource.map { composite.isRoleSuggested(for: $0.id) } ?? false
+            let menu = LuttyNativeMenu.menu(title: workspace.mediaTitle(url))
+            if let source = firstSource {
+                if isSuggested {
+                    LuttyNativeMenu.addItem(to: menu, title: "Accept Suggested Role", symbol: "checkmark.circle") {
+                        composite.acceptSuggestedRole(for: source.id)
+                    }
+                }
+                LuttyNativeMenu.addSubmenu(to: menu, title: "Change Role") { submenu in
+                    for sourceRole in CompositeSourceRole.allCases {
+                        LuttyNativeMenu.addItem(
+                            to: submenu,
+                            title: CompositeWorkspace.roleTitle(sourceRole),
+                            symbol: CompositeWorkspace.roleSymbol(sourceRole),
+                            checked: source.role == sourceRole
+                        ) {
+                            composite.setSourceRole(id: source.id, role: sourceRole)
+                        }
+                    }
+                }
+            } else {
+                LuttyNativeMenu.addSubmenu(to: menu, title: "Add to Composite as") { submenu in
+                    for choice in composite.orderedRolesForMenu(for: url) {
+                        let itemTitle = choice.isSuggested ? "\(choice.title) (Suggested)" : choice.title
+                        LuttyNativeMenu.addItem(
+                            to: submenu,
+                            title: itemTitle,
+                            symbol: CompositeWorkspace.roleSymbol(choice.role)
+                        ) {
+                            composite.addSourceURL(url, preferredRole: choice.role)
+                        }
+                    }
+                    if MediaFormats.isStill(url) {
+                        LuttyNativeMenu.addSeparator(to: submenu)
+                        LuttyNativeMenu.addItem(to: submenu, title: "Image Overlay", symbol: "photo.badge.plus") {
+                            composite.addStudioImagePart(from: url)
+                        }
+                    }
+                }
+            }
+            if let slotRole = selectedCompositeSlotRole(workspace: workspace, role: role) {
+                LuttyNativeMenu.addItem(to: menu, title: "Assign to Selected Layout Slot") {
+                    composite.addSourceURL(url, assignToSlotRole: slotRole)
+                }
+            }
+            if MediaFormats.isVideo(url) {
+                LuttyNativeMenu.addItem(to: menu, title: "Open Regions…", symbol: "viewfinder.rectangular") {
+                    workspace.openInComposite(url)
+                }
+            }
+            if inComposite {
+                LuttyNativeMenu.addItem(to: menu, title: "Remove from Composite", symbol: "trash") {
+                    composite.removeSources(matching: url)
+                }
+            }
+            if let source = firstSource,
+               MediaFormats.isVideo(url) || MediaFormats.isStill(url) || source.role.isAudioOnly {
+                LuttyNativeMenu.addSeparator(to: menu)
+                LuttyNativeMenu.addSubmenu(to: menu, title: "Fix in Editor…") { submenu in
+                    LuttyNativeMenu.addItem(to: submenu, title: "Styles › Look", symbol: Page.looks.icon) {
+                        composite.requestFixSourceInEditor(source: source, targetPage: .looks)
+                    }
+                    LuttyNativeMenu.addItem(to: submenu, title: "Styles › TouchUp", symbol: Page.touchUp.icon) {
+                        composite.requestFixSourceInEditor(source: source, targetPage: .touchUp)
+                    }
+                    LuttyNativeMenu.addItem(to: submenu, title: "Styles › Frame", symbol: Page.picture.icon) {
+                        composite.requestFixSourceInEditor(source: source, targetPage: .picture)
+                    }
+                    let isVideoSource = MediaFormats.isVideo(url)
+                    let hasAudioTrack = isVideoSource || source.role.isAudioOnly
+                    LuttyNativeMenu.addSeparator(to: submenu)
+                    LuttyNativeMenu.addItem(
+                        to: submenu,
+                        title: isVideoSource ? "Video › Edit" : "Video › Edit (video only)",
+                        symbol: Page.video.icon,
+                        enabled: isVideoSource,
+                        toolTip: isVideoSource ? "Open this clip in Video › Edit." : "Video editing applies to video clips."
+                    ) {
+                        composite.requestFixSourceInEditor(source: source, targetPage: .video)
+                    }
+                    LuttyNativeMenu.addItem(
+                        to: submenu,
+                        title: isVideoSource ? "Video › Effects" : "Video › Effects (video only)",
+                        symbol: Page.videoEffects.icon,
+                        enabled: isVideoSource,
+                        toolTip: isVideoSource ? "Open this clip in Video › Effects." : "Video effects apply to video clips."
+                    ) {
+                        composite.requestFixSourceInEditor(source: source, targetPage: .videoEffects)
+                    }
+                    LuttyNativeMenu.addItem(
+                        to: submenu,
+                        title: hasAudioTrack ? "Video › Audio" : "Video › Audio (video or audio only)",
+                        symbol: Page.audio.icon,
+                        enabled: hasAudioTrack,
+                        toolTip: hasAudioTrack ? "Open this source in Video › Audio." : "Audio editing applies to video or audio clips."
+                    ) {
+                        composite.requestFixSourceInEditor(source: source, targetPage: .audio)
+                    }
+                }
+            }
+            return menu
+        case .recordAttachments:
+            return nil
+        }
+    }
+
+    static func accessibilityValue(_ url: URL, role: TraySelectorRole, origin: String, guided: Bool,
+                                   versionMember: MediaVersions.Member? = nil,
+                                   workspace: Workspace, cull: CullController) -> String {
         let state: [String]
         switch role {
         case .choose:
@@ -1967,9 +2301,11 @@ struct MediaSelector: View {
                 + (cull.analyses[url].map { [CullQualityBadges.description($0, isBest: cull.isBest(url))] }
                     ?? (pendingCull ? ["Analysing"] : []))
         case .storyboardMembership:
+            let unify = Self.unify(workspace: workspace, role: role)
             let count = unify?.selection.count ?? 0
             state = [unify?.position(of: url).map { "Source \($0) of \(count) in the video" } ?? "Not in the video"]
         case .compositeSources:
+            let record = Self.record(workspace: workspace, role: role)
             if let badge = record?.composite.primaryRoleBadge(for: url) {
                 let suggested = record?.composite.hasSuggestedRole(for: url) == true
                 state = [suggested ? "In Composite as \(badge) (Suggested)" : "In Composite as \(badge)"]
@@ -1982,11 +2318,11 @@ struct MediaSelector: View {
         return (state + [origin, guided ? "Tutorial sample" : ""]).filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
-    private func accessibilityHint(_ url: URL, role: TraySelectorRole, selected: Bool) -> String {
+    static func accessibilityHint(_ url: URL, role: TraySelectorRole, selected: Bool, workspace: Workspace) -> String {
         switch role {
         case .choose: "Shows it in the preview. Command-click selects or deselects it."
         case .storyboardMembership:
-            unify?.issues[url] ?? (selected ? "Removes it from the video." : "Adds it to the end of the video.")
+            unify(workspace: workspace, role: role)?.issues[url] ?? (selected ? "Removes it from the video." : "Adds it to the end of the video.")
         case .compositeSources:
             selected ? "Selects this source in Composite. Command-click removes it; Option-click changes its role."
                 : "Opens a role menu to add this file to Composite."
@@ -1995,8 +2331,9 @@ struct MediaSelector: View {
         }
     }
 
-    private func tooltip(_ url: URL, origin: String, role: TraySelectorRole, selected: Bool,
-                         stackHead: Bool = false, versionMember: MediaVersions.Member? = nil) -> String {
+    static func tooltip(_ url: URL, origin: String, role: TraySelectorRole, selected: Bool,
+                        stackHead: Bool = false, versionMember: MediaVersions.Member? = nil,
+                        workspace: Workspace, cull: CullController) -> String {
         switch role {
         case .choose:
             var lines: [String] = [origin]
@@ -2019,11 +2356,13 @@ struct MediaSelector: View {
                 : "Click to preview. Command-click or the check selects or deselects it; shift-click adds a range.")
             return lines.joined(separator: "\n")
         case .storyboardMembership:
+            let unify = Self.unify(workspace: workspace, role: role)
             let count = unify?.selection.count ?? 0
             let action = unify?.position(of: url).map { "Source \($0) of \(count). Click to remove it from the video." }
                 ?? "Click to add it to the end of the video."
             return [origin, action, unify?.issues[url]].compactMap { $0 }.joined(separator: "\n")
         case .compositeSources:
+            let record = Self.record(workspace: workspace, role: role)
             var lines: [String] = [origin]
             if let roleBadge = record?.composite.primaryRoleBadge(for: url) {
                 let suggested = record?.composite.hasSuggestedRole(for: url) == true

@@ -34,6 +34,12 @@ import tempfile
 
 SCAN_DIRS = (
     "Sources/LuttyApp",
+    "Sources/LuttyDesignSystem",
+    "Sources/LuttyAppServices",
+    "Sources/LuttyTimelineUI",
+    "Sources/LuttyRecordCaptureUI",
+    "Sources/LuttyWorkflowUI",
+    "Sources/LuttyMLUI",
     "Sources/LuttyFoundation",
     "Sources/LuttyCore",
     "Sources/LuttyGeneration",
@@ -88,7 +94,7 @@ ALLOWLIST = {
 # (embedded HTML/CSS templates or third-party legal notices).
 ALLOWLIST_PREFIXES = (
     ("Sources/LuttyApp/ShortcutCheatSheetExporter.swift", "<!doctype html>\n"),  # embedded HTML/CSS (`color-scheme`, `color:`)
-    ("Sources/LuttyCore/ML/ModelNotices.swift", "Apache License\n"),  # verbatim Apache 2.0 legal notice
+    ("Sources/LuttyMLRuntime/ModelNotices.swift", "Apache License\n"),  # verbatim Apache 2.0 legal notice
 )
 
 

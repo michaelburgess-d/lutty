@@ -67,6 +67,15 @@ import sys
 import tempfile
 
 APP = "Sources/LuttyApp"
+UI_DIRS = (
+    "Sources/LuttyApp",
+    "Sources/LuttyDesignSystem",
+    "Sources/LuttyAppServices",
+    "Sources/LuttyTimelineUI",
+    "Sources/LuttyRecordCaptureUI",
+    "Sources/LuttyWorkflowUI",
+    "Sources/LuttyMLUI",
+)
 
 
 # MARK: Explicit domain allowlist (seeded from audited LuttyApp hits)
@@ -83,31 +92,31 @@ class AllowlistEntry:
 
 ALLOWLIST: tuple[AllowlistEntry, ...] = (
     AllowlistEntry(
-        path_suffix="Sources/LuttyApp/AudioVisualizer.swift",
+        path_suffix="Sources/LuttyTimelineUI/AudioVisualizerCanvas.swift",
         categories=frozenset({"raw-color-literal"}),
         bucket="semantic_plot",
         reason="Semantic audio waveform and dB loudness meter plot palette (panel/peak/body/safe/warm/hot).",
     ),
     AllowlistEntry(
-        path_suffix="Sources/LuttyApp/TonalRGBControls.swift",
+        path_suffix="Sources/LuttyDesignSystem/TonalRGBControls.swift",
         categories=frozenset({"raw-color-literal"}),
         bucket="semantic_plot",
         reason="Semantic RGB colour-grading channel indicator colours (red/green/blue).",
     ),
     AllowlistEntry(
-        path_suffix="Sources/LuttyApp/Timeline/NLETimelineView.swift",
+        path_suffix="Sources/LuttyTimelineUI/NLETimelineView.swift",
         categories=frozenset({"raw-color-literal"}),
         bucket="semantic_plot",
         reason="Semantic timeline effect-badge and overlay-lane category plot colours.",
     ),
     AllowlistEntry(
-        path_suffix="Sources/LuttyApp/StyleThumbnailRenderer.swift",
+        path_suffix="Sources/LuttyAppServices/StyleThumbnailRenderer.swift",
         categories=frozenset({"raw-color-literal"}),
         bucket="lut_sample_scene",
         reason="Synthetic fallback landscape sample scene rendered as CIImage input for LUT/style tiles.",
     ),
     AllowlistEntry(
-        path_suffix="Sources/LuttyApp/UnifyTemplateArtwork.swift",
+        path_suffix="Sources/LuttyAppServices/UnifyTemplateArtwork.swift",
         categories=frozenset({"raw-color-literal"}),
         bucket="lut_sample_scene",
         reason="Expressive template palette swatches and stylised miniature scene artwork for Unify template cards.",
@@ -131,7 +140,7 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         reason="SwiftUI Color <-> NSColor / hex sRGB bridge for user-chosen carousel fill and matte colour pickers.",
     ),
     AllowlistEntry(
-        path_suffix="Sources/LuttyApp/CustomExportControls.swift",
+        path_suffix="Sources/LuttyAppServices/CustomExportControls.swift",
         categories=frozenset({"raw-color-literal", "raw-nscolor"}),
         bucket="color_picker_bridge",
         reason="SwiftUI Color <-> NSColor / hex sRGB bridge for user-chosen JPEG matte background colour picker.",
@@ -179,7 +188,7 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         reason="Default text-overlay hex colour for Record scenes (output content, not app chrome).",
     ),
     AllowlistEntry(
-        path_suffix="Sources/LuttyApp/LuttyChromeKit.swift",
+        path_suffix="Sources/LuttyDesignSystem/LuttyChromeKit.swift",
         categories=frozenset({"raw-color-literal"}),
         bucket="user_swatch_preset",
         reason="Default hex placeholder and sRGB hex parser in shared LuttyColorSwatchRow (output content, not chrome).",
@@ -207,7 +216,7 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         line_regex=r"/\s*2\b",
     ),
     AllowlistEntry(
-        path_suffix="Sources/LuttyApp/DockProgressReporter.swift",
+        path_suffix="Sources/LuttyAppServices/DockProgressReporter.swift",
         categories=frozenset({"raw-nscolor"}),
         bucket="appkit_dock_tile",
         reason="AppKit NSView dockTile progress bar draws directly with NSColor outside SwiftUI.",
@@ -585,7 +594,11 @@ def check(root: pathlib.Path) -> ScanResult:
     hard: list[Finding] = []
     candidates: list[Finding] = []
     allowlisted: Counter[str] = Counter()
-    swift_files = sorted(app_dir.rglob("*.swift"))
+    swift_files: list[pathlib.Path] = []
+    for sub in UI_DIRS:
+        sub_dir = root / sub
+        if sub_dir.is_dir():
+            swift_files.extend(sorted(sub_dir.rglob("*.swift")))
     for path in swift_files:
         rel = path.relative_to(root).as_posix()
         scan_file(rel, path.read_text(), hard, candidates, allowlisted)
@@ -728,8 +741,8 @@ SELF_TEST_CASES: list[tuple[str, str, str, int, int, str | None]] = [
         "raw-font-size",
     ),
     (
-        "allowlisted semantic plot colours in AudioVisualizer.swift pass clean",
-        "AudioVisualizer.swift",
+        "allowlisted semantic plot colours in AudioVisualizerCanvas.swift pass clean",
+        "Sources/LuttyTimelineUI/AudioVisualizerCanvas.swift",
         """
         import SwiftUI
         enum Palette {
@@ -792,7 +805,12 @@ def self_test() -> int:
     failures = 0
     for name, rel_name, source, exp_hard, exp_cand, exp_kind in SELF_TEST_CASES:
         with tempfile.TemporaryDirectory() as tmp:
-            target = pathlib.Path(tmp) / APP / rel_name
+            (pathlib.Path(tmp) / APP).mkdir(parents=True, exist_ok=True)
+            target = (
+                pathlib.Path(tmp) / rel_name
+                if rel_name.startswith("Sources/")
+                else pathlib.Path(tmp) / APP / rel_name
+            )
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(source)
             res = check(pathlib.Path(tmp))

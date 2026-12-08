@@ -6,6 +6,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct PhotoExportPresetsTests {

@@ -872,7 +872,7 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
-    static func styleFingerprint(of url: URL) throws -> String {
+    package static func styleFingerprint(of url: URL) throws -> String {
         let attributes = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard attributes.isRegularFile == true, let count = attributes.fileSize, count <= 256 * 1024 * 1024 else {
             throw LuttyError.message("The recipe style is not a supported local file.")

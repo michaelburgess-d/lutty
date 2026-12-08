@@ -1,6 +1,7 @@
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyProject
 
 // Plan 57 C: the section registry. Every inspector is a stack of `LuttyDisclosure` sections. This file knows their
 // ids per tab, so the masthead's Collapse All / Expand All chevron and Reset UI act on a whole tab, or on every tab,

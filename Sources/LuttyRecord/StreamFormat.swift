@@ -4,6 +4,7 @@ import ObjectiveC
 import os
 import LuttyCore
 import LuttyFoundation
+import LuttyComposite
 
 // MARK: - Errors
 

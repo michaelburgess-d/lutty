@@ -7,27 +7,6 @@ import LuttyRecord
 
 private let settingsLogger = Logger(subsystem: "com.lutty.app", category: "LuttySettings")
 
-struct TooltipPreferences: Codable, Equatable {
-    enum Visibility: String, CaseIterable, Codable, Identifiable {
-        case timed, whileHovered, off
-
-        var id: Self { self }
-
-        var title: String {
-            switch self {
-            case .timed: "Timed"
-            case .whileHovered: "While Hovered"
-            case .off: "Off"
-            }
-        }
-    }
-
-    var visibility = Visibility.timed
-    var delay = 0.3
-    var duration = 3.0
-    static let fadeDuration = 0.5
-}
-
 /// The Record tab's last-used setup (plan 82): devices, screen target, formats, layout, sessions folder and name.
 /// A setting, not an edit. Every field is optional, so an older or newer saved copy always decodes; nil means the
 /// default. Background and content files are chosen per session and are not saved.
@@ -65,23 +44,15 @@ struct RecordPreferences: Codable, Equatable {
     var streamConnectApp: String?
 }
 
-enum LuttyAppearance: String, CaseIterable, Codable, Identifiable {
-    case neon, nearBlack, graphite
-
-    var id: Self { self }
-    var title: String {
-        switch self {
-        case .neon: "Neon"
-        case .nearBlack: "Near Black"
-        case .graphite: "Graphite"
-        }
-    }
-}
-
 @MainActor
 final class LuttySettings: ObservableObject {
-    static let shared = LuttySettings()
+    static let shared: LuttySettings = {
+        let settings = LuttySettings()
+        settings.bindDesignPreferences()
+        return settings
+    }()
     static let defaultStylePreviewDelay = 0.5
+    private var isDesignPreferencesBound = false
 
     private struct StoredSettings: Codable {
         var tooltips = TooltipPreferences()
@@ -154,6 +125,9 @@ final class LuttySettings: ObservableObject {
     }
     @Published var appearance: LuttyAppearance {
         didSet {
+            if isDesignPreferencesBound {
+                LuttyDesignPreferences.shared.appearance = appearance
+            }
             guard !syncingFromStore else { return }
             OptionTooltips.dismissAll()
             _ = try? store.set(.string(appearance.rawValue), for: "appearance.theme")
@@ -563,6 +537,9 @@ final class LuttySettings: ObservableObject {
     /// Shows each major component's Swift type name at its corner (`DeveloperLabels.swift`). Off by default.
     @Published var developerMode: Bool {
         didSet {
+            if isDesignPreferencesBound {
+                LuttyDesignPreferences.shared.developerMode = developerMode
+            }
             guard !syncingFromStore else { return }
             _ = try? store.set(.bool(developerMode), for: "tools.developerMode")
             save()
@@ -950,6 +927,20 @@ final class LuttySettings: ObservableObject {
         MediaFormats.setToolPaths(ffmpeg: ffmpegPath, ffprobe: ffprobePath)
         syncModelRuntimeSettings()
         if migratesSections || migratedRetired.changed { save() }
+    }
+
+    private func bindDesignPreferences() {
+        isDesignPreferencesBound = true
+        let prefs = LuttyDesignPreferences.shared
+        prefs.appearance = appearance
+        prefs.developerMode = developerMode
+        prefs.tooltipsProvider = { [weak self] in self?.tooltips ?? TooltipPreferences() }
+        prefs.shortcutDisplayProvider = { [weak self] action in
+            self?.shortcuts.bindings(for: action).first?.display
+        }
+        prefs.stylePreviewDelayProvider = { [weak self] in
+            self?.stylePreviewDelay ?? Self.defaultStylePreviewDelay
+        }
     }
 
     func configureMediaTools(ffmpeg: String, ffprobe: String) {

@@ -2,6 +2,7 @@ import Foundation
 import os
 import Testing
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct EnhanceTests {

@@ -1,6 +1,8 @@
 import Foundation
 import LuttyCore
 import Testing
+import LuttyUnify
+import LuttyProject
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct ProjectModelAndExportTests {

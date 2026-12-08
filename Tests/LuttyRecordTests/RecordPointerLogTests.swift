@@ -5,6 +5,7 @@ import os
 import Testing
 @testable import LuttyCore
 @testable import LuttyRecord
+@testable import LuttyComposite
 
 private func makePointerTempDir(_ prefix: String) throws -> URL {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)

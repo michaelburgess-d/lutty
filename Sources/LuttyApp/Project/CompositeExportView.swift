@@ -1,6 +1,8 @@
 import AppKit
 import LuttyCore
 import SwiftUI
+import LuttyComposite
+import LuttyProject
 
 /// Pinned UXP-2 primary action header for `.composite` projects, mounted directly above the inspector's scroll view.
 struct CompositeExportPinnedHeader: View {

@@ -7,6 +7,7 @@ import Testing
 import UniformTypeIdentifiers
 import simd
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 /// Deterministic stub provider returning two fixed vertically asymmetric ellipses in normalized coordinates
 /// (upper half `ny = 0.25`, instance 1 on the left, instance 2 on the right), counting calls.

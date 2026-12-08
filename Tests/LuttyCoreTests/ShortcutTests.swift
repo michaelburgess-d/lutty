@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import LuttyCore
 import Testing
+import LuttyUnify
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func shortcutProfilesRoundTripDisabledAndScopedBindings() throws {
     var profile = ShortcutProfile()

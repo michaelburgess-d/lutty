@@ -28,7 +28,7 @@ public enum DynamicRange: String, CaseIterable, Codable, Identifiable, Sendable 
     }
 
     /// AVAssetWriter colour properties for the delivery.
-    var videoColorProperties: [String: String] {
+    package var videoColorProperties: [String: String] {
         switch self {
         case .sdr: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
                     AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
@@ -40,7 +40,7 @@ public enum DynamicRange: String, CaseIterable, Codable, Identifiable, Sendable 
     }
 
     /// Tags each rendered frame so Core Image converts RGB to YCbCr with the delivery matrix.
-    func tag(_ buffer: CVPixelBuffer) {
+    package func tag(_ buffer: CVPixelBuffer) {
         switch self {
         case .sdr:
             CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
@@ -222,7 +222,7 @@ public enum StillGamutMapping {
 extension ProductionExport {
     /// Resamples `image` onto `(0, 0, size)`. Shrinking uses Lanczos with clamped edges, as the still
     /// and fit paths do, so video and still downscaling render the same pixels.
-    static func resample(_ image: CIImage, to size: CGSize) -> CIImage {
+    package static func resample(_ image: CIImage, to size: CGSize) -> CIImage {
         let extent = image.extent
         let bounds = CGRect(origin: .zero, size: size)
         guard !extent.isInfinite, extent.width > 0, extent.height > 0, size.width > 0, size.height > 0 else {

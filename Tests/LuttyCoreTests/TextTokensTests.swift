@@ -6,6 +6,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 @Suite(.timeLimit(.minutes(1)))
 struct TextTokensTests {

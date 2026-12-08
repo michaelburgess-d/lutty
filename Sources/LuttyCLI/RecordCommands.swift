@@ -10,6 +10,7 @@ import LuttyCore
 import ScreenCaptureKit
 import UniformTypeIdentifiers
 import LuttyRecord
+import LuttyComposite
 
 enum RecordCommands {
     static func run(_ command: Invocation, workspace: String? = nil) async throws -> Any {

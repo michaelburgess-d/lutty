@@ -1,6 +1,8 @@
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyComposite
+import LuttyProject
 
 /// Main stage for `Record › Composite` (Plan 80 Stage 1 & Plan 64):
 /// Full-width live Metal `CompositeCanvasView` (Route A `CompositeRenderer.compose`) + Studio toolbar +

@@ -44,7 +44,7 @@ public enum ExportFailure {
     }
 
     /// Keep a writer's error and actual scratch path together when the framework omits the path.
-    static func locatingDiskFull(_ error: any Error, writing file: URL) -> any Error {
+    package static func locatingDiskFull(_ error: any Error, writing file: URL) -> any Error {
         guard isDiskFull(error), path(forDiskFull: error) == nil else { return error }
         let original = error as NSError
         var info = original.userInfo

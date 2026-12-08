@@ -822,121 +822,104 @@ private struct CompareControl: View {
         }
         let active = workspace.compareMode != nil
         let highlighted = active || holdState.pulsing
+        let accessibilityValue = workspace.compareMode == "creative"
+            ? "Showing before styles"
+            : (active ? "Showing original" : "Showing edited")
+        let tooltipDetail = disabledReason
+            ?? "Hold to see the original. Hold ⇧ to see it before styles only. Shortcut: hold `."
 
-        HStack(spacing: 4) {
-            Image(systemName: active ? "eye.fill" : "eye")
-                .font(.system(size: LuttyTheme.trayGlyphSize, weight: .regular))
-                .foregroundStyle(highlighted ? LuttyTheme.accent : LuttyTheme.primary)
-                .accessibilityHidden(true)
-            Text("Compare")
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .foregroundStyle(highlighted ? LuttyTheme.accent : LuttyTheme.primary)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 6)
-        .frame(height: TrayIconButton.rowSize.height)
-        .background {
-            if highlighted {
-                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                    .fill(LuttyTheme.accent.opacity(active ? 0.20 : 0.14))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                            .strokeBorder(LuttyTheme.accent.opacity(active ? 0.65 : 0.45), lineWidth: 1)
-                    }
+        CompareControlLabel(active: active, highlighted: highlighted)
+            .opacity(disabledReason != nil ? LuttyTheme.disabledOpacity : 1)
+            .focusable(disabledReason == nil)
+            .onKeyPress(keys: [.return, .space]) { press in
+                guard disabledReason == nil else { return .ignored }
+                let mode = press.modifiers.contains(.shift) ? "creative" : "normalized"
+                toggleLatch(mode: mode)
+                return .handled
             }
-        }
-        .contentShape(Rectangle())
-        .opacity(disabledReason != nil ? LuttyTheme.disabledOpacity : 1)
-        .focusable(disabledReason == nil)
-        .onKeyPress(keys: [.return, .space]) { press in
-            guard disabledReason == nil else { return .ignored }
-            let mode = press.modifiers.contains(.shift) ? "creative" : "normalized"
-            toggleLatch(mode: mode)
-            return .handled
-        }
-        .onKeyPress(.escape) {
-            guard workspace.compareMode != nil || holdState.latched else { return .ignored }
-            holdState.holding = false
-            holdState.latched = false
-            workspace.compareMode = nil
-            announce("Showing edited")
-            return .handled
-        }
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    guard disabledReason == nil else { return }
-                    if !holdState.holding {
-                        holdState.holding = true
-                        holdState.latched = false
-                        let shift = NSEvent.modifierFlags.contains(.shift)
-                        workspace.compareMode = shift ? "creative" : "normalized"
-                    }
-                }
-                .onEnded { _ in
-                    guard holdState.holding else { return }
+            .onKeyPress(.escape) {
+                guard workspace.compareMode != nil || holdState.latched else { return .ignored }
+                holdState.holding = false
+                holdState.latched = false
+                workspace.compareMode = nil
+                announce("Showing edited")
+                return .handled
+            }
+            .gesture(holdGesture(disabledReason: disabledReason))
+            .luttyContextMenu { makeCompareMenu(disabledReason: disabledReason) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Compare")
+            .accessibilityValue(accessibilityValue)
+            .accessibilityAddTraits(active ? [.isButton, .isSelected] : [.isButton])
+            .accessibilityAction {
+                guard disabledReason == nil else { return }
+                let shift = NSEvent.modifierFlags.contains(.shift)
+                toggleLatch(mode: shift ? "creative" : "normalized")
+            }
+            .accessibilityIdentifier("lutty.stage.compare")
+            .optionTooltip("Compare", detail: tooltipDetail)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: holdState.pulsing)
+            .onChange(of: pulseNotifier.pulseToken) { _, _ in
+                guard disabledReason == nil else { return }
+                holdState.triggerPulse()
+            }
+            .onChange(of: workspace.cropEditing) { _, cropping in
+                if cropping, workspace.compareMode != nil {
                     holdState.holding = false
-                    if !holdState.latched {
-                        workspace.compareMode = nil
-                    }
-                }
-        )
-        .luttyContextMenu {
-            let menu = LuttyNativeMenu.menu(title: "Compare")
-            let isDisabled = disabledReason != nil
-            LuttyNativeMenu.addItem(
-                to: menu,
-                title: "Compare to Original (hold `)",
-                enabled: !isDisabled,
-                toolTip: disabledReason
-            ) {
-                toggleLatch(mode: "normalized")
-            }
-            LuttyNativeMenu.addItem(
-                to: menu,
-                title: "Compare Before Styles (hold ⇧`)",
-                enabled: !isDisabled,
-                toolTip: disabledReason
-            ) {
-                toggleLatch(mode: "creative")
-            }
-            if workspace.compareMode != nil {
-                LuttyNativeMenu.addSeparator(to: menu)
-                LuttyNativeMenu.addItem(to: menu, title: "Return to Edited") {
                     holdState.latched = false
                     workspace.compareMode = nil
                 }
             }
-            return menu
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Compare")
-        .accessibilityValue(workspace.compareMode == "creative" ? "Showing before styles"
-                            : workspace.compareMode != nil ? "Showing original" : "Showing edited")
-        .accessibilityAddTraits(active ? [.isButton, .isSelected] : [.isButton])
-        .accessibilityAction {
-            guard disabledReason == nil else { return }
-            let shift = NSEvent.modifierFlags.contains(.shift)
-            toggleLatch(mode: shift ? "creative" : "normalized")
-        }
-        .accessibilityIdentifier("lutty.stage.compare")
-        .optionTooltip(
-            "Compare",
-            detail: disabledReason ?? "Hold to see the original. Hold ⇧ to see it before styles only. Shortcut: hold `."
-        )
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: holdState.pulsing)
-        .onChange(of: pulseNotifier.pulseToken) { _, _ in
-            guard disabledReason == nil else { return }
-            holdState.triggerPulse()
-        }
-        .onChange(of: workspace.cropEditing) { _, cropping in
-            if cropping, workspace.compareMode != nil {
+            .onDisappear { holdState.tearDown() }
+    }
+
+    private func holdGesture(disabledReason: String?) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { _ in
+                guard disabledReason == nil else { return }
+                if !holdState.holding {
+                    holdState.holding = true
+                    holdState.latched = false
+                    let shift = NSEvent.modifierFlags.contains(.shift)
+                    workspace.compareMode = shift ? "creative" : "normalized"
+                }
+            }
+            .onEnded { _ in
+                guard holdState.holding else { return }
                 holdState.holding = false
+                if !holdState.latched {
+                    workspace.compareMode = nil
+                }
+            }
+    }
+
+    private func makeCompareMenu(disabledReason: String?) -> NSMenu {
+        let menu = LuttyNativeMenu.menu(title: "Compare")
+        let isDisabled = disabledReason != nil
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: "Compare to Original (hold `)",
+            enabled: !isDisabled,
+            toolTip: disabledReason
+        ) {
+            toggleLatch(mode: "normalized")
+        }
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: "Compare Before Styles (hold ⇧`)",
+            enabled: !isDisabled,
+            toolTip: disabledReason
+        ) {
+            toggleLatch(mode: "creative")
+        }
+        if workspace.compareMode != nil {
+            LuttyNativeMenu.addSeparator(to: menu)
+            LuttyNativeMenu.addItem(to: menu, title: "Return to Edited") {
                 holdState.latched = false
                 workspace.compareMode = nil
             }
         }
-        .onDisappear { holdState.tearDown() }
+        return menu
     }
 
     private func toggleLatch(mode: String) {
@@ -959,6 +942,41 @@ private struct CompareControl: View {
                 userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue]
             )
         }
+    }
+}
+
+private struct CompareControlLabel: View {
+    let active: Bool
+    let highlighted: Bool
+
+    var body: some View {
+        let foregroundColor = highlighted ? LuttyTheme.accent : LuttyTheme.primary
+        let fillOpacity: Double = active ? 0.20 : 0.14
+        let strokeOpacity: Double = active ? 0.65 : 0.45
+
+        HStack(spacing: 4) {
+            Image(systemName: active ? "eye.fill" : "eye")
+                .font(.system(size: LuttyTheme.trayGlyphSize, weight: .regular))
+                .foregroundStyle(foregroundColor)
+                .accessibilityHidden(true)
+            Text("Compare")
+                .font(LuttyTheme.secondaryFont.weight(.medium))
+                .foregroundStyle(foregroundColor)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 6)
+        .frame(height: TrayIconButton.rowSize.height)
+        .background {
+            if highlighted {
+                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                    .fill(LuttyTheme.accent.opacity(fillOpacity))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                            .strokeBorder(LuttyTheme.accent.opacity(strokeOpacity), lineWidth: 1)
+                    }
+            }
+        }
+        .contentShape(Rectangle())
     }
 }
 

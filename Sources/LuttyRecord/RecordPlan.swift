@@ -4,6 +4,7 @@ import Darwin
 import Foundation
 import LuttyCore
 import LuttyFoundation
+import LuttyComposite
 
 /// Serializable screen target choice for Capture planning (maps directly onto `RecordScreenCaptureTarget`).
 public enum RecordScreenChoice: Codable, Hashable, Sendable {

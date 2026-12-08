@@ -78,6 +78,15 @@ import sys
 import tempfile
 
 APP = "Sources/LuttyApp"
+UI_DIRS = (
+    "Sources/LuttyApp",
+    "Sources/LuttyDesignSystem",
+    "Sources/LuttyAppServices",
+    "Sources/LuttyTimelineUI",
+    "Sources/LuttyRecordCaptureUI",
+    "Sources/LuttyWorkflowUI",
+    "Sources/LuttyMLUI",
+)
 
 # Wrapper definition files where internal forwarding (e.g. `detail ?? ""` inside LuttyIconButton)
 # is expected; call sites across Sources/LuttyApp/ are audited instead.
@@ -857,7 +866,11 @@ def check(root: pathlib.Path) -> ScanResult:
     hard: list[Finding] = []
     candidates: list[Finding] = []
     allowlisted: Counter[str] = Counter()
-    swift_files = sorted(app_dir.rglob("*.swift"))
+    swift_files: list[pathlib.Path] = []
+    for sub in UI_DIRS:
+        sub_dir = root / sub
+        if sub_dir.is_dir():
+            swift_files.extend(sorted(sub_dir.rglob("*.swift")))
     for path in swift_files:
         rel = path.relative_to(root).as_posix()
         scan_file(rel, path.read_text(), hard, candidates, allowlisted)

@@ -6,6 +6,8 @@ import ImageIO
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyUnify
+import LuttyProject
 
 /// Keyboard shortcuts, media navigation, shuttle, crop nudges and viewer zoom.
 @MainActor

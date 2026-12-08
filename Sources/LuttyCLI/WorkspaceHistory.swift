@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyComposite
 
 extension Look: Equatable {
     static func == (lhs: Look, rhs: Look) -> Bool {

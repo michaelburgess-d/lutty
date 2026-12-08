@@ -6,6 +6,8 @@ import ImageIO
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyComposite
+import LuttyProject
 
 /// Saved edits: normalized folder-scoped library state, dirty-row persistence, folder defaults, and relinking.
 @MainActor

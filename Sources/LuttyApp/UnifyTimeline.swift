@@ -2,6 +2,7 @@ import AppKit
 import LuttyCore
 import LuttyTimeline
 import SwiftUI
+import LuttyUnify
 
 // MARK: - UnifyTransportBar
 

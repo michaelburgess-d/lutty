@@ -7,6 +7,7 @@ import os
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
+@testable import LuttyUnify
 
 // Unify must look and sound like the rest of Lutty: the same geometry, log decoding, loudness and limiting
 // as the editor and production export, plus the acceptance behaviour of each style.

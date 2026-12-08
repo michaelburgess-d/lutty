@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func audioEditsRoundTripThroughHistoryRecipeAndAutomation() throws {
     let source = URL(fileURLWithPath: "/clip.mov")

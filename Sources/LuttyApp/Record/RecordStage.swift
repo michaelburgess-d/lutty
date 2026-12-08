@@ -2,6 +2,7 @@ import AVFoundation
 import LuttyCore
 import SwiftUI
 import LuttyRecord
+import LuttyComposite
 
 /// The Record tab's left-hand column (plan 82): the active subtab's stage (Capture or Stream, chosen in the
 /// inspector masthead). For Capture that is the chosen layout with the live camera in its slot while setting up,

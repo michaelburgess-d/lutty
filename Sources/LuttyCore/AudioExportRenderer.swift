@@ -3,28 +3,28 @@ import Foundation
 
 /// The PCM one audio track delivers: resolved once and shared by export and loudness analysis, so
 /// normalization measures the rate, channel map and limiter that produce the writer's samples.
-struct AudioDeliveryFormat: Equatable, Sendable {
+package struct AudioDeliveryFormat: Equatable, Sendable {
     /// What a loudness analysis depends on besides the edits.
-    struct Key: Hashable, Sendable {
-        let sampleRate: Double
-        let outputChannels: Int
-        let ceilingDB: Double
+    package struct Key: Hashable, Sendable {
+        package let sampleRate: Double
+        package let outputChannels: Int
+        package let ceilingDB: Double
     }
 
-    let sampleRate: Double
-    let sourceChannels: Int
-    let outputChannels: Int
+    package let sampleRate: Double
+    package let sourceChannels: Int
+    package let outputChannels: Int
     /// The true-peak ceiling of the delivered audio. For AAC it applies to the decoded file.
-    let ceilingDB: Double
+    package let ceilingDB: Double
     /// The ceiling the limiter holds ahead of the encoder. An AAC codec correction lowers it below `ceilingDB`.
-    var limiterCeilingDB: Double
+    package var limiterCeilingDB: Double
     /// The source's channel layout, for channel labels and the downmix matrix.
-    let sourceLayout: Data?
+    package let sourceLayout: Data?
     /// The encoder settings, or nil for PCM.
-    let aac: AudioExportConfig.AACEncodeSettings?
+    package let aac: AudioExportConfig.AACEncodeSettings?
 
-    init(sampleRate: Double, sourceChannels: Int, outputChannels: Int, ceilingDB: Double,
-         sourceLayout: Data?, aac: AudioExportConfig.AACEncodeSettings?) {
+    package init(sampleRate: Double, sourceChannels: Int, outputChannels: Int, ceilingDB: Double,
+                 sourceLayout: Data?, aac: AudioExportConfig.AACEncodeSettings?) {
         self.sampleRate = sampleRate
         self.sourceChannels = max(1, sourceChannels)
         self.outputChannels = max(1, outputChannels)
@@ -35,8 +35,8 @@ struct AudioDeliveryFormat: Equatable, Sendable {
     }
 
     /// Preview plays the source format, limited to `ceilingDB`.
-    static func preview(of description: CMAudioFormatDescription,
-                        ceilingDB: Double = AudioTruePeak.defaultCeilingDB) -> Self? {
+    package static func preview(of description: CMAudioFormatDescription,
+                                ceilingDB: Double = AudioTruePeak.defaultCeilingDB) -> Self? {
         guard let stream = AudioExportConfig.decodedFormat(of: description),
               stream.mSampleRate > 0, stream.mChannelsPerFrame > 0 else { return nil }
         return Self(sampleRate: stream.mSampleRate, sourceChannels: Int(stream.mChannelsPerFrame),
@@ -44,17 +44,17 @@ struct AudioDeliveryFormat: Equatable, Sendable {
                     sourceLayout: layoutData(of: description), aac: nil)
     }
 
-    static func layoutData(of description: CMAudioFormatDescription) -> Data? {
+    package static func layoutData(of description: CMAudioFormatDescription) -> Data? {
         var size = 0
         return CMAudioFormatDescriptionGetChannelLayout(description, sizeOut: &size)
             .flatMap { size > 0 ? Data(bytes: $0, count: size) : nil }
     }
 
-    var key: Key { Key(sampleRate: sampleRate, outputChannels: outputChannels, ceilingDB: ceilingDB) }
+    package var key: Key { Key(sampleRate: sampleRate, outputChannels: outputChannels, ceilingDB: ceilingDB) }
 
     /// Float32 interleaved PCM at the delivered rate in the source's channel layout. The reader
     /// converts the rate; the renderer maps the channels after the limiter.
-    var decodeSettings: [String: Any] {
+    package var decodeSettings: [String: Any] {
         var settings: [String: Any] = AudioEditing.floatPCM
         settings[AVSampleRateKey] = sampleRate
         settings[AVNumberOfChannelsKey] = sourceChannels
@@ -65,7 +65,7 @@ struct AudioDeliveryFormat: Equatable, Sendable {
     /// Rows of `outputChannels × sourceChannels` gains, or nil when the layout is unchanged.
     /// Downmixes use the headroom-normalised BS.775 matrix; a mono source upmixes to every output
     /// at unity, and other upmixes keep the source channels in order with silent extras.
-    var channelMatrix: [Float]? {
+    package var channelMatrix: [Float]? {
         guard outputChannels != sourceChannels else { return nil }
         if outputChannels < sourceChannels {
             return AudioDownmixer.buildMatrix(sourceChannels: sourceChannels, targetChannels: outputChannels,
@@ -80,7 +80,7 @@ struct AudioDeliveryFormat: Equatable, Sendable {
     }
 
     /// The layout of the delivered channels: the source's when unchanged, otherwise standard mono or stereo.
-    var outputLayout: Data? {
+    package var outputLayout: Data? {
         if outputChannels == sourceChannels { return sourceLayout }
         let tag: AudioChannelLayoutTag
         switch outputChannels {
@@ -103,14 +103,14 @@ struct AudioDeliveryFormat: Equatable, Sendable {
 /// Input timestamps are followed: a hole shorter than `maximumSilenceFill` is rendered as silence
 /// through the chain, a longer one drains the chain and starts a new run at the next timestamp,
 /// and input that overlaps audio already rendered is trimmed.
-final class AudioExportRenderer {
-    static let maximumSilenceSeconds = 1.0
+package final class AudioExportRenderer {
+    package static let maximumSilenceSeconds = 1.0
 
-    let delivery: AudioDeliveryFormat
-    let sampleRate: Double
-    let sourceChannels: Int
-    let outputChannels: Int
-    let latencyFrames: Int
+    package let delivery: AudioDeliveryFormat
+    package let sampleRate: Double
+    package let sourceChannels: Int
+    package let outputChannels: Int
+    package let latencyFrames: Int
 
     private var processor: AudioProcessor
     private let matrix: [Float]?
@@ -129,14 +129,14 @@ final class AudioExportRenderer {
     /// Export fails on a voice block that could not render; preview plays the chain's aligned dry signal.
     private let failsOnVoiceError: Bool
     /// When set, each processed block is metered and its reading is kept for `takeReading`.
-    var measuresOutput = false
+    package var measuresOutput = false
     private var reading: AudioMeterReading?
 
     /// `limitsAlways` defaults to `limits`. `stages`, built for the delivery's rate and source
     /// channels, replaces the stages `engines` would build.
-    init(edits: AudioEdits, gain: Double, delivery: AudioDeliveryFormat, channelLabels: [AudioChannelLabel]?,
-         limits: Bool = true, limitsAlways: Bool? = nil, engines: AudioProcessor.Engines = .automatic,
-         stages: AudioProcessorStages? = nil, failsOnVoiceError: Bool = true) throws {
+    package init(edits: AudioEdits, gain: Double, delivery: AudioDeliveryFormat, channelLabels: [AudioChannelLabel]?,
+                 limits: Bool = true, limitsAlways: Bool? = nil, engines: AudioProcessor.Engines = .automatic,
+                 stages: AudioProcessorStages? = nil, failsOnVoiceError: Bool = true) throws {
         let sampleRate = delivery.sampleRate
         guard sampleRate.isFinite, sampleRate >= 1, sampleRate <= Double(Int32.max) else {
             throw LuttyError.message("Audio sample rate is out of range.")
@@ -189,12 +189,12 @@ final class AudioExportRenderer {
         formatDescription = description
     }
 
-    var usesNeuralDenoise: Bool { processor.usesNeuralDenoise }
-    var usesVoiceIsolation: Bool { processor.usesVoiceIsolation }
-    var voiceFailures: Int { processor.voiceFailures }
+    package var usesNeuralDenoise: Bool { processor.usesNeuralDenoise }
+    package var usesVoiceIsolation: Bool { processor.usesVoiceIsolation }
+    package var voiceFailures: Int { processor.voiceFailures }
 
     /// Clears the chain and the latency accounting so the next input starts a new run.
-    func restart() {
+    package func restart() {
         processor.reset()
         framesToDrop = latencyFrames
         runStart = nil
@@ -205,18 +205,18 @@ final class AudioExportRenderer {
     }
 
     /// Changes the parameters smoothly without resetting the chain.
-    func update(edits: AudioEdits, gain: Double) {
+    package func update(edits: AudioEdits, gain: Double) {
         processor.update(edits: edits, normalizedGain: gain)
     }
 
     /// The meter reading of the block processed most recently, once.
-    func takeReading() -> AudioMeterReading? {
+    package func takeReading() -> AudioMeterReading? {
         defer { reading = nil }
         return reading
     }
 
     /// BS.1770 channel weights of the delivered layout.
-    var outputWeights: [Double] {
+    package var outputWeights: [Double] {
         guard let layout = delivery.outputLayout, !layout.isEmpty else {
             return AudioLoudnessMeter.defaultWeights(for: outputChannels)
         }
@@ -224,10 +224,10 @@ final class AudioExportRenderer {
     }
 
     /// Delivered output: interleaved frames in the output layout and the delivered frame index of the first.
-    typealias Sink = (UnsafeBufferPointer<Float>, Int64) throws -> Void
+    package typealias Sink = (UnsafeBufferPointer<Float>, Int64) throws -> Void
 
     /// Processes one decoded Float32 buffer at the delivered rate with the source's channels.
-    func render(_ sample: CMSampleBuffer, into sink: Sink) throws {
+    package func render(_ sample: CMSampleBuffer, into sink: Sink) throws {
         let frames = sample.numSamples
         guard frames > 0, !finished else { return }
         let start = Self.frameIndex(of: sample.presentationTimeStamp, rate: sampleRate) ?? nextInput ?? 0
@@ -257,7 +257,7 @@ final class AudioExportRenderer {
     }
 
     /// Processes interleaved Float32 frames that start at delivered frame `start`.
-    func render(_ samples: UnsafeBufferPointer<Float>, at start: Int64, into sink: Sink) throws {
+    package func render(_ samples: UnsafeBufferPointer<Float>, at start: Int64, into sink: Sink) throws {
         let frames = samples.count / sourceChannels
         guard frames > 0, !finished else { return }
         if scratch.count < frames * sourceChannels { scratch = [Float](repeating: 0, count: frames * sourceChannels) }
@@ -266,21 +266,21 @@ final class AudioExportRenderer {
     }
 
     /// Convenience for the writer: packages the delivered audio as sample buffers.
-    func render(_ sample: CMSampleBuffer) throws -> [CMSampleBuffer] {
+    package func render(_ sample: CMSampleBuffer) throws -> [CMSampleBuffer] {
         var result: [CMSampleBuffer] = []
         try render(sample) { result.append(try self.package($0, at: $1)) }
         return result
     }
 
     /// Flushes the chain's delayed tail after the decoder finished cleanly. Later calls do nothing.
-    func finish(into sink: Sink) throws {
+    package func finish(into sink: Sink) throws {
         guard !finished else { return }
         finished = true
         guard runStart != nil else { return }
         try drain(into: sink)
     }
 
-    func finish() throws -> [CMSampleBuffer] {
+    package func finish() throws -> [CMSampleBuffer] {
         var result: [CMSampleBuffer] = []
         try finish { result.append(try self.package($0, at: $1)) }
         return result
@@ -434,7 +434,7 @@ final class AudioExportRenderer {
     }
 
     /// The delivered frame a timestamp falls on, rounded to the nearest frame.
-    static func frameIndex(of time: CMTime, rate: Double) -> Int64? {
+    package static func frameIndex(of time: CMTime, rate: Double) -> Int64? {
         guard time.isNumeric, rate > 0 else { return nil }
         let scale = CMTimeScale(rate.rounded())
         if Double(scale) == rate {

@@ -101,7 +101,7 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
         return strict.layer
     }
 
-    static func validateLayerBounds(_ layer: ShotMatchLayer) throws {
+    package static func validateLayerBounds(_ layer: ShotMatchLayer) throws {
         if let path = layer.reference.path, path.utf8.count > 4_096 {
             throw LuttyError.message("Shot Match reference path exceeds the maximum length.")
         }
@@ -158,7 +158,7 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
     }
 
     /// Synchronously applies the recorded layer (or clears it when `layer == nil`).
-    func applyRecorded(to grade: inout Grade) {
+    package func applyRecorded(to grade: inout Grade) {
         grade.shotMatch = layer
     }
 
@@ -171,7 +171,7 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
     ///   to the recorded layer rather than silently re-solving against an ungraded `Grade()`.
     /// - Non-cancellation errors (such as a corrupt or unreadable reference file) fall back cleanly to
     ///   the recorded layer instead of aborting replay.
-    func resolvedLayer(
+    package func resolvedLayer(
         for targetURL: URL,
         targetGrade: Grade,
         shotSectionID: UUID? = nil,
@@ -239,9 +239,9 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
 
 /// Strict un-clamped decoder for `ShotMatchLayer` used by Automation workflows and PortableEditRecipe
 /// validation so out-of-range values are rejected rather than silently clamped.
-struct StrictShotMatchLayer: Decodable, Sendable {
-    let layer: ShotMatchLayer
-    let validationError: String?
+package struct StrictShotMatchLayer: Decodable, Sendable {
+    package let layer: ShotMatchLayer
+    package let validationError: String?
 
     private struct DynamicKey: CodingKey {
         let stringValue: String
@@ -276,7 +276,7 @@ struct StrictShotMatchLayer: Decodable, Sendable {
         case mklMatrix, meanSrcAB, meanRefAB
     }
 
-    init(from decoder: Decoder) throws {
+    package init(from decoder: Decoder) throws {
         let raw = try decoder.container(keyedBy: DynamicKey.self)
         if let unknown = raw.allKeys.first(where: { LayerKey(rawValue: $0.stringValue) == nil }) {
             throw DecodingError.dataCorrupted(.init(

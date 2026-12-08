@@ -5,6 +5,7 @@ import CoreMedia
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 @Suite(.timeLimit(.minutes(2)))
 struct RetouchBrushesTests {

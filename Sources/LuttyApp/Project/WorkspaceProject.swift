@@ -3,6 +3,9 @@ import Foundation
 import ImageIO
 import LuttyCore
 import UniformTypeIdentifiers
+import LuttyUnify
+import LuttyComposite
+import LuttyProject
 
 /// Per-project lifecycle for this window (Plan 101.2): Project Hub state, creating and opening
 /// `.luttyproj` packages (including scratch projects and legacy imports), mounting a package into the

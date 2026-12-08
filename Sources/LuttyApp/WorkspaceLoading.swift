@@ -7,6 +7,7 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 import LuttyGeneration
+import LuttyProject
 
 /// Opening media: restoring the library and examples, folders, drops, imports,
 /// selection and decoding stills and video for the viewer.

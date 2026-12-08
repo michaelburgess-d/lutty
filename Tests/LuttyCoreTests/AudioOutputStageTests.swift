@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 /// Processes `input` in 480-frame blocks. With `flush`, a latency of silence follows, as export
 /// appends, so the output also holds the chain's delayed tail.

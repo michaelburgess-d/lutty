@@ -2,6 +2,8 @@ import AppKit
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyProject
+import LuttyWorkflow
 
 /// Interactive visual DAG editor & Batch pipeline inspector (`List | Graph`).
 struct WorkflowNodeCanvas: View {
@@ -133,7 +135,7 @@ struct WorkflowNodeCanvas: View {
 
     private static let minZoom: CGFloat = 0.35
     private static let maxZoom: CGFloat = 2.0
-    private static let canvasSpace = "luttyWorkflowCanvas"
+    fileprivate static let canvasSpace = "luttyWorkflowCanvas"
 
     private var isEditable: Bool { automation.canEdit && !automation.running }
 
@@ -241,7 +243,11 @@ struct WorkflowNodeCanvas: View {
         compactPreview: Bool
     ) -> some View {
         PreviewTopStripBar {
-            addNodeMenu
+            WorkflowAddNodeMenu(
+                workspace: workspace,
+                automation: automation,
+                isEditable: isEditable
+            )
 
             if let selectedEdgeID = automation.selectedEdgeID {
                 PreviewTopStripButton(
@@ -264,113 +270,19 @@ struct WorkflowNodeCanvas: View {
         } trailing: {
             previewFlowButton(targetCount: targetCount, compact: compactPreview)
 
-            canvasViewMenu
+            WorkflowCanvasViewMenu(
+                automation: automation,
+                zoom: state.zoom,
+                isEditable: isEditable,
+                showMiniMap: $state.showMiniMap,
+                onFitGraph: { fitGraph() },
+                onSetZoom: { setZoom($0) }
+            )
 
             PreviewTopStripDivider()
 
             viewModeToggle
         }
-    }
-
-    private var addNodeMenu: some View {
-        Menu {
-            Menu {
-                ForEach(WorkflowQuickStepPreset.allCases) { preset in
-                    Button {
-                        if let step = try? preset.makeStep() {
-                            automation.addGraphNode(.step(step))
-                        }
-                    } label: {
-                        Label(preset.title, systemImage: preset.symbol)
-                    }
-                }
-                if !workspace.workflow.recipes.isEmpty {
-                    Divider()
-                    Menu {
-                        ForEach(workspace.workflow.recipes) { recipe in
-                            Button(recipe.name) {
-                                if let step = try? workspace.makeWorkflowStep(from: recipe) {
-                                    automation.addGraphNode(.step(step))
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("Apply Saved Recipe…", systemImage: "doc.text")
-                    }
-                }
-                if !workspace.customStyles.isEmpty {
-                    Menu {
-                        ForEach(workspace.customStyles) { customStyle in
-                            Button(customStyle.name) {
-                                if let step = try? workspace.makeWorkflowStep(from: customStyle) {
-                                    automation.addGraphNode(.step(step))
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("Apply Custom Style…", systemImage: "camera.filters")
-                    }
-                }
-                if let selection = workspace.selection {
-                    Divider()
-                    Button {
-                        workspace.beginWorkflowRecording(on: selection)
-                    } label: {
-                        Label("Record Steps…", systemImage: "record.circle")
-                    }
-                }
-            } label: {
-                Label("Add Step…", systemImage: "slider.horizontal.3")
-            }
-
-            Divider()
-
-            Button {
-                automation.addGraphNode(.ifElse(.predicate(.orientation(.equals, .portrait))))
-            } label: {
-                Label("If / Else Branch", systemImage: "arrow.triangle.branch")
-            }
-
-            Button {
-                automation.addGraphNode(.switchRoute([
-                    WorkflowRouteCase(label: "Photo", condition: .predicate(.mediaKind(.equals, .photo))),
-                    WorkflowRouteCase(label: "Video", condition: .predicate(.mediaKind(.equals, .video))),
-                ]))
-            } label: {
-                Label("Switch", systemImage: "point.3.connected.trianglepath.dotted")
-            }
-
-            Button {
-                automation.addGraphNode(.filter(.not(.predicate(.cullMark(.equals, [.reject])))))
-            } label: {
-                Label("Filter", systemImage: "line.3.horizontal.decrease.circle")
-            }
-
-            Button {
-                automation.addGraphNode(.merge)
-            } label: {
-                Label("Merge", systemImage: "arrow.triangle.merge")
-            }
-
-            Button {
-                automation.addGraphNode(
-                    .exportPreset(WorkflowExportTarget(presetID: "youtube-4k", kind: .any)),
-                    title: "Export Preset"
-                )
-            } label: {
-                Label("Export", systemImage: "square.and.arrow.up")
-            }
-        } label: {
-            PreviewTopStripMenuLabel(title: "Add", systemImage: "plus")
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .disabled(!isEditable)
-        .opacity(isEditable ? 1 : 0.38)
-        .accessibilityLabel("Add Node")
-        .help("Add a step, branch, switch, filter, merge, or export node.")
     }
 
     private var scopeStatusLabel: some View {
@@ -418,82 +330,6 @@ struct WorkflowNodeCanvas: View {
               ? "Flow counts are out of date — click to re-evaluate routing across \(targetCount) \(filesUnit)."
               : "Evaluate routing across \(targetCount) \(filesUnit) without changing any files.")
         .accessibilityIdentifier(isDryRunStale ? "lutty.workflows.previewAgain" : "lutty.workflows.previewFlow")
-    }
-
-    private var canvasViewMenu: some View {
-        let percent = Int((state.zoom * 100).rounded())
-        return LuttyTitleMenu(
-            "View",
-            detail: "Undo, Redo, Tidy, Fit, Zoom (\(percent)%), Minimap, and Mini Preview.",
-            accessibilityLabel: "View (\(percent)%)"
-        ) {
-            Button {
-                automation.undoGraph()
-            } label: {
-                Label(automation.undoGraphTitle ?? "Undo", systemImage: "arrow.uturn.backward")
-            }
-            .disabled(!automation.canUndoGraph)
-
-            Button {
-                automation.redoGraph()
-            } label: {
-                Label(automation.redoGraphTitle ?? "Redo", systemImage: "arrow.uturn.forward")
-            }
-            .disabled(!automation.canRedoGraph)
-
-            Divider()
-
-            Button {
-                automation.tidyGraphLayout()
-                fitGraph()
-            } label: {
-                Label("Tidy Layout", systemImage: "rectangle.3.group")
-            }
-            .disabled(!isEditable)
-
-            Button { fitGraph() } label: {
-                Label("Fit Graph", systemImage: "arrow.up.left.and.arrow.down.right")
-            }
-
-            Divider()
-
-            Button { setZoom(state.zoom * 1.2) } label: {
-                Label("Zoom In", systemImage: "plus.magnifyingglass")
-            }
-            Button { setZoom(state.zoom / 1.2) } label: {
-                Label("Zoom Out", systemImage: "minus.magnifyingglass")
-            }
-            Button { setZoom(1.0) } label: {
-                if percent == 100 {
-                    Label("Actual Size (100%)", systemImage: "checkmark")
-                } else {
-                    Text("Actual Size (100%) — now \(percent)%")
-                }
-            }
-
-            Divider()
-
-            Button {
-                state.showMiniMap.toggle()
-            } label: {
-                if state.showMiniMap {
-                    Label("Minimap", systemImage: "checkmark")
-                } else {
-                    Text("Minimap")
-                }
-            }
-
-            Button {
-                automation.showMiniPreview.toggle()
-            } label: {
-                if automation.showMiniPreview {
-                    Label("Mini Preview", systemImage: "checkmark")
-                } else {
-                    Text("Mini Preview")
-                }
-            }
-        }
-        .fixedSize()
     }
 
     private var viewModeToggle: some View {
@@ -780,7 +616,7 @@ struct WorkflowNodeCanvas: View {
                 let isSelectedEdge = selectedEdgeID == edge.id
                 let isActiveTrace = activeEdgeSet.contains(edge.id)
                 let isSourceSkipped = !source.enabled
-                let color = portColor(edge.fromPort)
+                let color = Self.portColor(edge.fromPort)
 
                 if isCandidateInsert {
                     ctx.stroke(
@@ -899,7 +735,7 @@ struct WorkflowNodeCanvas: View {
         case (let label?, nil): label
         case (nil, nil): ""
         }
-        let tint = isSelected ? LuttyTheme.accent : portColor(edge.fromPort)
+        let tint = isSelected ? LuttyTheme.accent : Self.portColor(edge.fromPort)
         return HStack(spacing: 4) {
             if !text.isEmpty {
                 Button {
@@ -1000,20 +836,61 @@ struct WorkflowNodeCanvas: View {
                 y: node.position.y + WorkflowCanvasGeometry.nodeHeight(for: node) / 2.0
             ))
 
-            nodeCard(
+            WorkflowNodeCardView(
                 node: node,
                 width: cardWidth,
                 height: cardHeight,
                 isSelected: isSelected,
                 isVisited: isVisited,
                 isDropTarget: isDropTarget,
+                isEditable: isEditable,
+                summaryText: nodeCardSummary(for: node, styleTitles: titles),
                 itemCount: itemCount,
                 branchSummary: report.flatMap { currentGraph.branchDryRunSummary(for: node, in: $0) },
-                styleTitles: titles
+                isDryRunStale: isDryRunStale,
+                isDryRunRunning: automation.dryRunRunning,
+                onSelect: { setSelectedNodeID(node.id) },
+                onInspect: { inspectNode(node.id) },
+                onToggleEnabled: { automation.toggleGraphNodeEnabled(node.id) },
+                onContextMenu: { makeNodeContextMenu(for: node) },
+                onNodeDragChanged: { handleNodeDragChanged(node: node, value: $0) },
+                onNodeDragEnded: { handleNodeDragEnded(node: node, value: $0) },
+                onWireDragChanged: { handleWireDragChanged(from: node.id, port: $0, value: $1) },
+                onWireDragEnded: { handleWireDragEnded(value: $1) }
             )
             .scaleEffect(state.zoom)
             .position(centerScreen)
         }
+    }
+
+    private func inspectNode(_ nodeID: UUID) {
+        setSelectedNodeID(nodeID)
+        LuttySectionRegistry.open("workflows.nodeInspector")
+        workspace.showLayoutRegion(.inspector)
+        automation.showMiniPreview = true
+        workspace.inspectWorkflowNodePreview(nodeID: nodeID)
+    }
+
+    private func makeNodeContextMenu(for node: WorkflowNode) -> NSMenu {
+        let menu = LuttyNativeMenu.menu(title: node.displayTitle)
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: node.enabled ? "Skip Step (S)" : "Include Step (S)",
+            symbol: node.enabled ? "forward.frame" : "play.circle"
+        ) {
+            automation.toggleGraphNodeEnabled(node.id)
+        }
+        LuttyNativeMenu.addItem(to: menu, title: "Duplicate (⌘D)", symbol: "plus.square.on.square") {
+            automation.duplicateGraphNode(node.id)
+        }
+        LuttyNativeMenu.addItem(to: menu, title: "Delete and Reconnect (⌫)", symbol: "trash") {
+            automation.deleteGraphNode(node.id, healConnections: true)
+        }
+        LuttyNativeMenu.addSeparator(to: menu)
+        LuttyNativeMenu.addItem(to: menu, title: "Rename…", symbol: "pencil") {
+            promptRenameNode(node)
+        }
+        return menu
     }
 
     private func nodeCardSummary(for node: WorkflowNode, styleTitles: [String: String]) -> String {
@@ -1034,232 +911,6 @@ struct WorkflowNodeCanvas: View {
         }
     }
 
-    private func nodeCard(
-        node: WorkflowNode,
-        width: CGFloat,
-        height: CGFloat,
-        isSelected: Bool,
-        isVisited: Bool,
-        isDropTarget: Bool,
-        itemCount: Int?,
-        branchSummary: String?,
-        styleTitles: [String: String]
-    ) -> some View {
-        let preflight = node.preflightStatus
-        let ports = node.allowedOutgoingPorts
-        let summaryText = nodeCardSummary(for: node, styleTitles: styleTitles)
-        let isConditionNode: Bool = {
-            switch node.kind {
-            case .ifElse, .filter: return true
-            default: return false
-            }
-        }()
-        let stale = isDryRunStale
-        let partial = automation.dryRunRunning
-
-        return ZStack(alignment: .topLeading) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 5) {
-                    Image(systemName: nodeIcon(for: node.kind))
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .foregroundStyle(nodeTint(for: node.kind))
-                        .accessibilityHidden(true)
-                    Text(node.displayTitle)
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.primary)
-                        .lineLimit(1)
-                    Spacer(minLength: 2)
-                    if preflight != .bypassed && preflight != .onDevice {
-                        Image(systemName: preflight.symbolName)
-                            .font(LuttyTheme.captionFont)
-                            .foregroundStyle(preflightColor(preflight))
-                            .help(preflight.displayTitle)
-                            .accessibilityLabel(preflight.displayTitle)
-                    }
-                    if !node.isInput {
-                        Button {
-                            automation.toggleGraphNodeEnabled(node.id)
-                        } label: {
-                            Text(node.enabled ? "Skip" : "Skipped")
-                                .font(LuttyTheme.microFont.weight(.semibold))
-                                .foregroundStyle(node.enabled ? LuttyTheme.secondary : LuttyTheme.warning)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background {
-                                    Capsule()
-                                        .fill(node.enabled ? LuttyTheme.raised.opacity(0.6) : LuttyTheme.warning.opacity(0.18))
-                                        .overlay {
-                                            Capsule().strokeBorder(
-                                                node.enabled ? LuttyTheme.divider : LuttyTheme.warning.opacity(0.55),
-                                                lineWidth: 1
-                                            )
-                                        }
-                                }
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!isEditable)
-                        .accessibilityLabel(node.enabled ? "Skip \(node.displayTitle)" : "Include \(node.displayTitle)")
-                        .accessibilityValue(node.enabled ? "Active" : "Skipped")
-                        .help(node.enabled ? "Skip Step (S)" : "Include Step (S)")
-                        .accessibilityIdentifier("lutty.workflows.nodeSkip.\(node.id.uuidString)")
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(summaryText)
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(2)
-                        .truncationMode(isConditionNode ? .middle : .tail)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .help(summaryText)
-                    if let branchSummary {
-                        Text(partial ? "\(branchSummary) · partial" : branchSummary)
-                            .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(LuttyTheme.accent)
-                            .lineLimit(1)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(LuttyTheme.accent.opacity(0.14)))
-                            .opacity(stale ? 0.55 : 1.0)
-                    } else if let itemCount {
-                        let countLabel = "\(itemCount) \(itemCount == 1 ? "file" : "files")" + (partial ? " · partial" : "")
-                        Text(countLabel)
-                            .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(LuttyTheme.accent)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(LuttyTheme.accent.opacity(0.14)))
-                            .opacity(stale ? 0.55 : 1.0)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, ports.count > 1 ? 88 : 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .frame(width: width, height: height, alignment: .topLeading)
-            .background {
-                RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                    .fill(LuttyTheme.inspector)
-                    .overlay {
-                        if !node.enabled {
-                            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                                .strokeBorder(LuttyTheme.divider, style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
-                        } else if isSelected {
-                            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                                .strokeBorder(LuttyTheme.accent, lineWidth: 2)
-                        } else if isVisited {
-                            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                                .strokeBorder(LuttyTheme.success.opacity(0.75), lineWidth: 1.6)
-                        } else {
-                            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                                .strokeBorder(LuttyTheme.divider, lineWidth: 1)
-                        }
-                    }
-                    .shadow(color: isVisited ? LuttyTheme.success.opacity(0.22) : Color.black.opacity(0.32), radius: isVisited ? 8 : 4)
-            }
-            .opacity(node.enabled ? 1.0 : 0.55)
-            .contentShape(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
-            .onTapGesture(count: 2) {
-                setSelectedNodeID(node.id)
-                LuttySectionRegistry.open("workflows.nodeInspector")
-                workspace.showLayoutRegion(.inspector)
-                automation.showMiniPreview = true
-                workspace.inspectWorkflowNodePreview(nodeID: node.id)
-            }
-            .onTapGesture(count: 1) {
-                setSelectedNodeID(node.id)
-            }
-            .accessibilityLabel(node.displayTitle)
-            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction {
-                setSelectedNodeID(node.id)
-            }
-            .accessibilityAction(named: Text("Inspect Node")) {
-                setSelectedNodeID(node.id)
-                LuttySectionRegistry.open("workflows.nodeInspector")
-                workspace.showLayoutRegion(.inspector)
-                automation.showMiniPreview = true
-                workspace.inspectWorkflowNodePreview(nodeID: node.id)
-            }
-            .gesture(nodeDragGesture(for: node))
-            .luttyContextMenu(
-                isEnabled: isEditable && !node.isInput,
-                onOpen: {
-                    setSelectedNodeID(node.id)
-                },
-                makeMenu: {
-                    let menu = LuttyNativeMenu.menu(title: node.displayTitle)
-                    LuttyNativeMenu.addItem(
-                        to: menu,
-                        title: node.enabled ? "Skip Step (S)" : "Include Step (S)",
-                        symbol: node.enabled ? "forward.frame" : "play.circle"
-                    ) {
-                        automation.toggleGraphNodeEnabled(node.id)
-                    }
-                    LuttyNativeMenu.addItem(to: menu, title: "Duplicate (⌘D)", symbol: "plus.square.on.square") {
-                        automation.duplicateGraphNode(node.id)
-                    }
-                    LuttyNativeMenu.addItem(to: menu, title: "Delete and Reconnect (⌫)", symbol: "trash") {
-                        automation.deleteGraphNode(node.id, healConnections: true)
-                    }
-                    LuttyNativeMenu.addSeparator(to: menu)
-                    LuttyNativeMenu.addItem(to: menu, title: "Rename…", symbol: "pencil") {
-                        promptRenameNode(node)
-                    }
-                    return menu
-                }
-            )
-
-            // Input port dot (left center, except `.input`)
-            if !node.isInput {
-                let inputY = height / 2.0
-                Circle()
-                    .fill(isDropTarget ? LuttyTheme.accent : LuttyTheme.raised)
-                    .overlay {
-                        Circle().strokeBorder(isDropTarget ? Color.white : LuttyTheme.secondary, lineWidth: isDropTarget ? 2 : 1.4)
-                    }
-                    .frame(width: isDropTarget ? 15 : 11, height: isDropTarget ? 15 : 11)
-                    .position(x: 0, y: inputY)
-                    .allowsHitTesting(false)
-            }
-
-            // Output port dots (right side, strictly centered on `WorkflowCanvasGeometry.outputPortPosition`)
-            ForEach(ports, id: \.self) { port in
-                let portPos = WorkflowCanvasGeometry.outputPortPosition(for: node, port: port)
-                let localY = CGFloat(portPos.y - node.position.y)
-                let tint = portColor(port)
-                let label = outputPortLabel(port, on: node)
-
-                if ports.count > 1 {
-                    Text(label)
-                        .font(LuttyTheme.microFont.weight(.semibold))
-                        .foregroundStyle(tint)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(width: 84, alignment: .trailing)
-                        .position(x: width - 52, y: localY)
-                        .allowsHitTesting(false)
-                }
-
-                Circle()
-                    .fill(tint)
-                    .overlay { Circle().strokeBorder(Color.black.opacity(0.6), lineWidth: 1) }
-                    .frame(width: 11, height: 11)
-                    .padding(6)
-                    .contentShape(Circle())
-                    .position(x: width, y: localY)
-                    .gesture(wireDragGesture(from: node.id, port: port))
-                    .accessibilityLabel("\(node.displayTitle) \(label) output port")
-            }
-        }
-        .frame(width: width, height: height)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(node.inspectorMastheadTitle), \(node.enabled ? "Active" : "Skipped")")
-        .accessibilityValue(summaryText)
-    }
-
     private func promptRenameNode(_ node: WorkflowNode) {
         let alert = NSAlert()
         alert.messageText = "Rename \(node.kindNoun)"
@@ -1274,83 +925,79 @@ struct WorkflowNodeCanvas: View {
         }
     }
 
-    private func nodeDragGesture(for node: WorkflowNode) -> some Gesture {
-        DragGesture(minimumDistance: 3, coordinateSpace: .named(Self.canvasSpace))
-            .onChanged { value in
-                guard isEditable, state.activeWireFrom == nil else { return }
-                let baseGraph = graph
-                if state.draggingNodeID == nil {
-                    state.draggingNodeID = node.id
-                    state.dragStartNodeOrigin = baseGraph.node(id: node.id)?.position ?? node.position
-                    setSelectedNodeID(node.id)
-                }
-                guard state.draggingNodeID == node.id, let startOrigin = state.dragStartNodeOrigin else { return }
-                let proposed = WorkflowPoint(
-                    x: startOrigin.x + Double(value.translation.width / state.zoom),
-                    y: startOrigin.y + Double(value.translation.height / state.zoom)
-                )
-                let snapped = WorkflowCanvasSnapping.snappedPosition(proposed, draggingNodeID: node.id, in: baseGraph)
-                state.activeGuides = snapped.guides
-                state.draggingPosition = snapped.position
+    private func handleNodeDragChanged(node: WorkflowNode, value: DragGesture.Value) {
+        guard isEditable, state.activeWireFrom == nil else { return }
+        let baseGraph = graph
+        if state.draggingNodeID == nil {
+            state.draggingNodeID = node.id
+            state.dragStartNodeOrigin = baseGraph.node(id: node.id)?.position ?? node.position
+            setSelectedNodeID(node.id)
+        }
+        guard state.draggingNodeID == node.id, let startOrigin = state.dragStartNodeOrigin else { return }
+        let proposed = WorkflowPoint(
+            x: startOrigin.x + Double(value.translation.width / state.zoom),
+            y: startOrigin.y + Double(value.translation.height / state.zoom)
+        )
+        let snapped = WorkflowCanvasSnapping.snappedPosition(proposed, draggingNodeID: node.id, in: baseGraph)
+        state.activeGuides = snapped.guides
+        state.draggingPosition = snapped.position
 
-                if !node.isInput {
-                    let center = WorkflowPoint(
-                        x: snapped.position.x + WorkflowCanvasGeometry.nodeWidth / 2.0,
-                        y: snapped.position.y + WorkflowCanvasGeometry.nodeHeight(for: node) / 2.0
-                    )
-                    let nearest = WorkflowCanvasGeometry.nearestEdge(
-                        to: center,
-                        in: baseGraph,
-                        excludingIncidentTo: node.id
-                    )
-                    state.hoveredInsertEdgeID = nearest?.edge.id
-                } else {
-                    state.hoveredInsertEdgeID = nil
-                }
-            }
-            .onEnded { value in
-                guard isEditable, state.draggingNodeID == node.id else { return }
-                let baseGraph = graph
-                let startOrigin = state.dragStartNodeOrigin ?? baseGraph.node(id: node.id)?.position ?? node.position
-                let proposed = WorkflowPoint(
-                    x: startOrigin.x + Double(value.translation.width / state.zoom),
-                    y: startOrigin.y + Double(value.translation.height / state.zoom)
-                )
-                let snapped = WorkflowCanvasSnapping.snappedPosition(proposed, draggingNodeID: node.id, in: baseGraph)
-                let spliceEdge = state.hoveredInsertEdgeID
-
-                state.resetTransientDrag()
-
-                if let spliceEdge, !node.isInput {
-                    automation.spliceExistingGraphNodeOntoEdge(
-                        node.id,
-                        ontoEdge: spliceEdge,
-                        position: snapped.position
-                    )
-                } else {
-                    automation.commitMoveGraphNode(node.id, to: snapped.position)
-                }
-            }
+        if !node.isInput {
+            let center = WorkflowPoint(
+                x: snapped.position.x + WorkflowCanvasGeometry.nodeWidth / 2.0,
+                y: snapped.position.y + WorkflowCanvasGeometry.nodeHeight(for: node) / 2.0
+            )
+            let nearest = WorkflowCanvasGeometry.nearestEdge(
+                to: center,
+                in: baseGraph,
+                excludingIncidentTo: node.id
+            )
+            state.hoveredInsertEdgeID = nearest?.edge.id
+        } else {
+            state.hoveredInsertEdgeID = nil
+        }
     }
 
-    private func wireDragGesture(from sourceNodeID: UUID, port: WorkflowPort) -> some Gesture {
-        DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.canvasSpace))
-            .onChanged { value in
-                guard isEditable else { return }
-                state.activeWireFrom = (sourceNodeID, port)
-                state.activeWireCursorScreen = value.location
-                state.hoveredTargetNodeID = findDropInputNode(nearScreen: value.location, excluding: sourceNodeID)
-            }
-            .onEnded { value in
-                guard isEditable, let from = state.activeWireFrom else { return }
-                let targetID = findDropInputNode(nearScreen: value.location, excluding: from.nodeID)
-                state.activeWireFrom = nil
-                state.activeWireCursorScreen = nil
-                state.hoveredTargetNodeID = nil
-                if let targetID {
-                    automation.connectGraphPort(from: from.nodeID, port: from.port, to: targetID)
-                }
-            }
+    private func handleNodeDragEnded(node: WorkflowNode, value: DragGesture.Value) {
+        guard isEditable, state.draggingNodeID == node.id else { return }
+        let baseGraph = graph
+        let startOrigin = state.dragStartNodeOrigin ?? baseGraph.node(id: node.id)?.position ?? node.position
+        let proposed = WorkflowPoint(
+            x: startOrigin.x + Double(value.translation.width / state.zoom),
+            y: startOrigin.y + Double(value.translation.height / state.zoom)
+        )
+        let snapped = WorkflowCanvasSnapping.snappedPosition(proposed, draggingNodeID: node.id, in: baseGraph)
+        let spliceEdge = state.hoveredInsertEdgeID
+
+        state.resetTransientDrag()
+
+        if let spliceEdge, !node.isInput {
+            automation.spliceExistingGraphNodeOntoEdge(
+                node.id,
+                ontoEdge: spliceEdge,
+                position: snapped.position
+            )
+        } else {
+            automation.commitMoveGraphNode(node.id, to: snapped.position)
+        }
+    }
+
+    private func handleWireDragChanged(from sourceNodeID: UUID, port: WorkflowPort, value: DragGesture.Value) {
+        guard isEditable else { return }
+        state.activeWireFrom = (sourceNodeID, port)
+        state.activeWireCursorScreen = value.location
+        state.hoveredTargetNodeID = findDropInputNode(nearScreen: value.location, excluding: sourceNodeID)
+    }
+
+    private func handleWireDragEnded(value: DragGesture.Value) {
+        guard isEditable, let from = state.activeWireFrom else { return }
+        let targetID = findDropInputNode(nearScreen: value.location, excluding: from.nodeID)
+        state.activeWireFrom = nil
+        state.activeWireCursorScreen = nil
+        state.hoveredTargetNodeID = nil
+        if let targetID {
+            automation.connectGraphPort(from: from.nodeID, port: from.port, to: targetID)
+        }
     }
 
     private func findDropInputNode(nearScreen screenPoint: CGPoint, excluding sourceID: UUID) -> UUID? {
@@ -1418,9 +1065,23 @@ struct WorkflowNodeCanvas: View {
             }
 
             if automation.showMiniPreview, let selection = workspace.selection {
-                miniPreviewCard(for: selection)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .padding(12)
+                let preview: WorkflowNodeMiniPreview? = {
+                    guard let p = automation.inspectedNodePreview,
+                          p.source == selection,
+                          p.workflowID == displayedWorkflow?.id,
+                          p.nodeID == selectedNodeID else { return nil }
+                    return p
+                }()
+                WorkflowMiniPreviewCard(
+                    selection: selection,
+                    preview: preview,
+                    fallbackImage: workspace.posters.images[selection],
+                    selectedNodeID: selectedNodeID,
+                    onRefresh: { workspace.inspectWorkflowNodePreview(nodeID: $0) },
+                    onHide: { automation.showMiniPreview = false }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .padding(12)
             }
             if state.showMiniMap {
                 miniMapView(viewportSize: size, currentGraph: currentGraph, nodesByID: nodesByID)
@@ -1428,94 +1089,6 @@ struct WorkflowNodeCanvas: View {
                     .padding(12)
             }
         }
-    }
-
-    private func miniPreviewCard(for selection: URL) -> some View {
-        let preview: WorkflowNodeMiniPreview? = {
-            guard let p = automation.inspectedNodePreview,
-                  p.source == selection,
-                  p.workflowID == displayedWorkflow?.id,
-                  p.nodeID == selectedNodeID else { return nil }
-            return p
-        }()
-        let image = preview?.image ?? workspace.posters.images[selection]
-        let statusText: String = if let preview {
-            "\(preview.nodeTitle): \(preview.statusLabel)"
-        } else {
-            selectedNodeID != nil ? "Double-click node to inspect" : "Active media"
-        }
-
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Text(selection.lastPathComponent)
-                    .font(LuttyTheme.microFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 2)
-                if let nodeID = selectedNodeID {
-                    Button {
-                        workspace.inspectWorkflowNodePreview(nodeID: nodeID)
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(LuttyTheme.microFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .frame(width: 22, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Refresh node preview")
-                    .optionTooltip("Refresh Node Preview", detail: "Re-render the mini preview for the selected workflow node.")
-                }
-                Button {
-                    automation.showMiniPreview = false
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(LuttyTheme.microFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Hide mini preview")
-                .help("Hide mini preview")
-            }
-
-            ZStack {
-                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                    .fill(Color.black.opacity(0.65))
-                if let image {
-                    Image(decorative: image, scale: 1)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
-                } else {
-                    Image(systemName: GradeEngine.isVideo(selection) ? "film" : "photo")
-                        .font(LuttyTheme.sectionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(LuttyTheme.accent)
-                    .frame(width: 6, height: 6)
-                Text(statusText)
-                    .font(LuttyTheme.microFont.weight(.medium))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-            }
-        }
-        .padding(LuttyTheme.rowSpacing)
-        .frame(width: 208, height: 140)
-        .background {
-            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                .fill(LuttyTheme.inspector.opacity(0.94))
-                .overlay { RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius).strokeBorder(LuttyTheme.divider, lineWidth: 1) }
-                .shadow(color: Color.black.opacity(0.45), radius: 8)
-        }
-        .contentShape(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
-        .onTapGesture {}
-        .gesture(DragGesture(minimumDistance: 2))
     }
 
     private func miniMapView(
@@ -1593,7 +1166,7 @@ struct WorkflowNodeCanvas: View {
 
     // MARK: - Visual Styling Helpers
 
-    private func portColor(_ port: WorkflowPort) -> Color {
+    fileprivate static func portColor(_ port: WorkflowPort) -> Color {
         switch port {
         case .trueBranch: return LuttyTheme.success
         case .falseBranch: return LuttyTheme.warning
@@ -1606,7 +1179,7 @@ struct WorkflowNodeCanvas: View {
         }
     }
 
-    private func outputPortLabel(_ port: WorkflowPort, on node: WorkflowNode) -> String {
+    fileprivate static func outputPortLabel(_ port: WorkflowPort, on node: WorkflowNode) -> String {
         switch port {
         case .out, .in: return "Out"
         case .trueBranch: return "True"
@@ -1626,7 +1199,7 @@ struct WorkflowNodeCanvas: View {
         }
     }
 
-    private func nodeIcon(for kind: WorkflowNode.Kind) -> String {
+    fileprivate static func nodeIcon(for kind: WorkflowNode.Kind) -> String {
         switch kind {
         case .input: "tray.and.arrow.down"
         case .step: "slider.horizontal.3"
@@ -1641,7 +1214,7 @@ struct WorkflowNodeCanvas: View {
         }
     }
 
-    private func nodeTint(for kind: WorkflowNode.Kind) -> Color {
+    fileprivate static func nodeTint(for kind: WorkflowNode.Kind) -> Color {
         switch kind {
         case .input: LuttyTheme.accent
         case .step: LuttyTheme.primary
@@ -1656,12 +1229,560 @@ struct WorkflowNodeCanvas: View {
         }
     }
 
-    private func preflightColor(_ status: WorkflowNodePreflight) -> Color {
+    fileprivate static func preflightColor(_ status: WorkflowNodePreflight) -> Color {
         switch status {
         case .onDevice: LuttyTheme.success
         case .requiresVideo: LuttyTheme.accent
         case .warning: LuttyTheme.warning
         case .bypassed: LuttyTheme.secondary
         }
+    }
+}
+
+// MARK: - Extracted Toolbar Menus
+
+private struct WorkflowAddNodeMenu: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var automation: AutomationWorkspace
+    let isEditable: Bool
+
+    var body: some View {
+        Menu {
+            Menu {
+                ForEach(WorkflowQuickStepPreset.allCases) { preset in
+                    Button {
+                        if let step = try? preset.makeStep() {
+                            automation.addGraphNode(.step(step))
+                        }
+                    } label: {
+                        Label(preset.title, systemImage: preset.symbol)
+                    }
+                }
+                if !workspace.workflow.recipes.isEmpty {
+                    Divider()
+                    Menu {
+                        ForEach(workspace.workflow.recipes) { recipe in
+                            Button(recipe.name) {
+                                if let step = try? workspace.makeWorkflowStep(from: recipe) {
+                                    automation.addGraphNode(.step(step))
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("Apply Saved Recipe…", systemImage: "doc.text")
+                    }
+                }
+                if !workspace.customStyles.isEmpty {
+                    Menu {
+                        ForEach(workspace.customStyles) { customStyle in
+                            Button(customStyle.name) {
+                                if let step = try? workspace.makeWorkflowStep(from: customStyle) {
+                                    automation.addGraphNode(.step(step))
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("Apply Custom Style…", systemImage: "camera.filters")
+                    }
+                }
+                if let selection = workspace.selection {
+                    Divider()
+                    Button {
+                        workspace.beginWorkflowRecording(on: selection)
+                    } label: {
+                        Label("Record Steps…", systemImage: "record.circle")
+                    }
+                }
+            } label: {
+                Label("Add Step…", systemImage: "slider.horizontal.3")
+            }
+
+            Divider()
+
+            Button {
+                automation.addGraphNode(.ifElse(.predicate(.orientation(.equals, .portrait))))
+            } label: {
+                Label("If / Else Branch", systemImage: "arrow.triangle.branch")
+            }
+
+            Button {
+                automation.addGraphNode(.switchRoute([
+                    WorkflowRouteCase(label: "Photo", condition: .predicate(.mediaKind(.equals, .photo))),
+                    WorkflowRouteCase(label: "Video", condition: .predicate(.mediaKind(.equals, .video))),
+                ]))
+            } label: {
+                Label("Switch", systemImage: "point.3.connected.trianglepath.dotted")
+            }
+
+            Button {
+                automation.addGraphNode(.filter(.not(.predicate(.cullMark(.equals, [.reject])))))
+            } label: {
+                Label("Filter", systemImage: "line.3.horizontal.decrease.circle")
+            }
+
+            Button {
+                automation.addGraphNode(.merge)
+            } label: {
+                Label("Merge", systemImage: "arrow.triangle.merge")
+            }
+
+            Button {
+                automation.addGraphNode(
+                    .exportPreset(WorkflowExportTarget(presetID: "youtube-4k", kind: .any)),
+                    title: "Export Preset"
+                )
+            } label: {
+                Label("Export", systemImage: "square.and.arrow.up")
+            }
+        } label: {
+            PreviewTopStripMenuLabel(title: "Add", systemImage: "plus")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(!isEditable)
+        .opacity(isEditable ? 1 : 0.38)
+        .accessibilityLabel("Add Node")
+        .help("Add a step, branch, switch, filter, merge, or export node.")
+    }
+}
+
+private struct WorkflowCanvasViewMenu: View {
+    @ObservedObject var automation: AutomationWorkspace
+    let zoom: CGFloat
+    let isEditable: Bool
+    @Binding var showMiniMap: Bool
+    let onFitGraph: () -> Void
+    let onSetZoom: (CGFloat) -> Void
+
+    var body: some View {
+        let percent = Int((zoom * 100).rounded())
+        LuttyTitleMenu(
+            "View",
+            detail: "Undo, Redo, Tidy, Fit, Zoom (\(percent)%), Minimap, and Mini Preview.",
+            accessibilityLabel: "View (\(percent)%)"
+        ) {
+            Button {
+                automation.undoGraph()
+            } label: {
+                Label(automation.undoGraphTitle ?? "Undo", systemImage: "arrow.uturn.backward")
+            }
+            .disabled(!automation.canUndoGraph)
+
+            Button {
+                automation.redoGraph()
+            } label: {
+                Label(automation.redoGraphTitle ?? "Redo", systemImage: "arrow.uturn.forward")
+            }
+            .disabled(!automation.canRedoGraph)
+
+            Divider()
+
+            Button {
+                automation.tidyGraphLayout()
+                onFitGraph()
+            } label: {
+                Label("Tidy Layout", systemImage: "rectangle.3.group")
+            }
+            .disabled(!isEditable)
+
+            Button(action: onFitGraph) {
+                Label("Fit Graph", systemImage: "arrow.up.left.and.arrow.down.right")
+            }
+
+            Divider()
+
+            Button { onSetZoom(zoom * 1.2) } label: {
+                Label("Zoom In", systemImage: "plus.magnifyingglass")
+            }
+            Button { onSetZoom(zoom / 1.2) } label: {
+                Label("Zoom Out", systemImage: "minus.magnifyingglass")
+            }
+            Button { onSetZoom(1.0) } label: {
+                if percent == 100 {
+                    Label("Actual Size (100%)", systemImage: "checkmark")
+                } else {
+                    Text("Actual Size (100%) — now \(percent)%")
+                }
+            }
+
+            Divider()
+
+            Button {
+                showMiniMap.toggle()
+            } label: {
+                if showMiniMap {
+                    Label("Minimap", systemImage: "checkmark")
+                } else {
+                    Text("Minimap")
+                }
+            }
+
+            Button {
+                automation.showMiniPreview.toggle()
+            } label: {
+                if automation.showMiniPreview {
+                    Label("Mini Preview", systemImage: "checkmark")
+                } else {
+                    Text("Mini Preview")
+                }
+            }
+        }
+        .fixedSize()
+    }
+}
+
+// MARK: - Extracted Node Card
+
+private struct WorkflowNodeCardView: View {
+    let node: WorkflowNode
+    let width: CGFloat
+    let height: CGFloat
+    let isSelected: Bool
+    let isVisited: Bool
+    let isDropTarget: Bool
+    let isEditable: Bool
+    let summaryText: String
+    let itemCount: Int?
+    let branchSummary: String?
+    let isDryRunStale: Bool
+    let isDryRunRunning: Bool
+    let onSelect: @MainActor () -> Void
+    let onInspect: () -> Void
+    let onToggleEnabled: () -> Void
+    let onContextMenu: @MainActor () -> NSMenu
+    let onNodeDragChanged: (DragGesture.Value) -> Void
+    let onNodeDragEnded: (DragGesture.Value) -> Void
+    let onWireDragChanged: (WorkflowPort, DragGesture.Value) -> Void
+    let onWireDragEnded: (WorkflowPort, DragGesture.Value) -> Void
+
+    var body: some View {
+        let ports = node.allowedOutgoingPorts
+        let isConditionNode: Bool = switch node.kind {
+        case .ifElse, .filter: true
+        default: false
+        }
+
+        ZStack(alignment: .topLeading) {
+            VStack(alignment: .leading, spacing: 5) {
+                WorkflowNodeCardHeader(
+                    node: node,
+                    isEditable: isEditable,
+                    onToggleEnabled: onToggleEnabled
+                )
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(summaryText)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(2)
+                        .truncationMode(isConditionNode ? .middle : .tail)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(summaryText)
+                    if let branchSummary {
+                        Text(isDryRunRunning ? "\(branchSummary) · partial" : branchSummary)
+                            .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(LuttyTheme.accent)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(LuttyTheme.accent.opacity(0.14)))
+                            .opacity(isDryRunStale ? 0.55 : 1.0)
+                    } else if let itemCount {
+                        let countLabel = "\(itemCount) \(itemCount == 1 ? "file" : "files")" + (isDryRunRunning ? " · partial" : "")
+                        Text(countLabel)
+                            .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(LuttyTheme.accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(LuttyTheme.accent.opacity(0.14)))
+                            .opacity(isDryRunStale ? 0.55 : 1.0)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, ports.count > 1 ? 88 : 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(width: width, height: height, alignment: .topLeading)
+            .background {
+                WorkflowNodeCardBackground(
+                    isEnabled: node.enabled,
+                    isSelected: isSelected,
+                    isVisited: isVisited
+                )
+            }
+            .opacity(node.enabled ? 1.0 : 0.55)
+            .contentShape(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+            .onTapGesture(count: 2, perform: onInspect)
+            .onTapGesture(count: 1, perform: onSelect)
+            .accessibilityLabel(node.displayTitle)
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction {
+                onSelect()
+            }
+            .accessibilityAction(named: Text("Inspect Node")) {
+                onInspect()
+            }
+            .gesture(
+                DragGesture(minimumDistance: 3, coordinateSpace: .named(WorkflowNodeCanvas.canvasSpace))
+                    .onChanged(onNodeDragChanged)
+                    .onEnded(onNodeDragEnded)
+            )
+            .luttyContextMenu(
+                isEnabled: isEditable && !node.isInput,
+                onOpen: onSelect,
+                makeMenu: onContextMenu
+            )
+
+            WorkflowNodePortsOverlay(
+                node: node,
+                ports: ports,
+                width: width,
+                height: height,
+                isDropTarget: isDropTarget,
+                onWireDragChanged: onWireDragChanged,
+                onWireDragEnded: onWireDragEnded
+            )
+        }
+        .frame(width: width, height: height)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(node.inspectorMastheadTitle), \(node.enabled ? "Active" : "Skipped")")
+        .accessibilityValue(summaryText)
+    }
+}
+
+private struct WorkflowNodeCardHeader: View {
+    let node: WorkflowNode
+    let isEditable: Bool
+    let onToggleEnabled: () -> Void
+
+    var body: some View {
+        let preflight = node.preflightStatus
+        let pillForeground: Color = node.enabled ? LuttyTheme.secondary : LuttyTheme.warning
+        let pillFill: Color = node.enabled ? LuttyTheme.raised.opacity(0.6) : LuttyTheme.warning.opacity(0.18)
+        let pillStroke: Color = node.enabled ? LuttyTheme.divider : LuttyTheme.warning.opacity(0.55)
+
+        HStack(spacing: 5) {
+            Image(systemName: WorkflowNodeCanvas.nodeIcon(for: node.kind))
+                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                .foregroundStyle(WorkflowNodeCanvas.nodeTint(for: node.kind))
+                .accessibilityHidden(true)
+            Text(node.displayTitle)
+                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.primary)
+                .lineLimit(1)
+            Spacer(minLength: 2)
+            if preflight != .bypassed && preflight != .onDevice {
+                Image(systemName: preflight.symbolName)
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(WorkflowNodeCanvas.preflightColor(preflight))
+                    .help(preflight.displayTitle)
+                    .accessibilityLabel(preflight.displayTitle)
+            }
+            if !node.isInput {
+                Button(action: onToggleEnabled) {
+                    Text(node.enabled ? "Skip" : "Skipped")
+                        .font(LuttyTheme.microFont.weight(.semibold))
+                        .foregroundStyle(pillForeground)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background {
+                            Capsule()
+                                .fill(pillFill)
+                                .overlay {
+                                    Capsule().strokeBorder(pillStroke, lineWidth: 1)
+                                }
+                        }
+                }
+                .buttonStyle(.plain)
+                .disabled(!isEditable)
+                .accessibilityLabel(node.enabled ? "Skip \(node.displayTitle)" : "Include \(node.displayTitle)")
+                .accessibilityValue(node.enabled ? "Active" : "Skipped")
+                .help(node.enabled ? "Skip Step (S)" : "Include Step (S)")
+                .accessibilityIdentifier("lutty.workflows.nodeSkip.\(node.id.uuidString)")
+            }
+        }
+    }
+}
+
+private struct WorkflowNodeCardBackground: View {
+    let isEnabled: Bool
+    let isSelected: Bool
+    let isVisited: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+        let shadowColor: Color = isVisited ? LuttyTheme.success.opacity(0.22) : Color.black.opacity(0.32)
+        shape
+            .fill(LuttyTheme.inspector)
+            .overlay {
+                if !isEnabled {
+                    shape.strokeBorder(LuttyTheme.divider, style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                } else if isSelected {
+                    shape.strokeBorder(LuttyTheme.accent, lineWidth: 2)
+                } else if isVisited {
+                    shape.strokeBorder(LuttyTheme.success.opacity(0.75), lineWidth: 1.6)
+                } else {
+                    shape.strokeBorder(LuttyTheme.divider, lineWidth: 1)
+                }
+            }
+            .shadow(color: shadowColor, radius: isVisited ? 8 : 4)
+    }
+}
+
+private struct WorkflowNodePortsOverlay: View {
+    let node: WorkflowNode
+    let ports: [WorkflowPort]
+    let width: CGFloat
+    let height: CGFloat
+    let isDropTarget: Bool
+    let onWireDragChanged: (WorkflowPort, DragGesture.Value) -> Void
+    let onWireDragEnded: (WorkflowPort, DragGesture.Value) -> Void
+
+    var body: some View {
+        let inputFill: Color = isDropTarget ? LuttyTheme.accent : LuttyTheme.raised
+        let inputStroke: Color = isDropTarget ? Color.white : LuttyTheme.secondary
+        let inputSize: CGFloat = isDropTarget ? 15 : 11
+        let inputStrokeWidth: CGFloat = isDropTarget ? 2 : 1.4
+
+        ZStack(alignment: .topLeading) {
+            // Input port dot (left center, except `.input`)
+            if !node.isInput {
+                Circle()
+                    .fill(inputFill)
+                    .overlay {
+                        Circle().strokeBorder(inputStroke, lineWidth: inputStrokeWidth)
+                    }
+                    .frame(width: inputSize, height: inputSize)
+                    .position(x: 0, y: height / 2.0)
+                    .allowsHitTesting(false)
+            }
+
+            // Output port dots (right side, strictly centered on `WorkflowCanvasGeometry.outputPortPosition`)
+            ForEach(ports, id: \.self) { port in
+                let portPos = WorkflowCanvasGeometry.outputPortPosition(for: node, port: port)
+                let localY = CGFloat(portPos.y - node.position.y)
+                let tint = WorkflowNodeCanvas.portColor(port)
+                let label = WorkflowNodeCanvas.outputPortLabel(port, on: node)
+
+                if ports.count > 1 {
+                    Text(label)
+                        .font(LuttyTheme.microFont.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(width: 84, alignment: .trailing)
+                        .position(x: width - 52, y: localY)
+                        .allowsHitTesting(false)
+                }
+
+                Circle()
+                    .fill(tint)
+                    .overlay { Circle().strokeBorder(Color.black.opacity(0.6), lineWidth: 1) }
+                    .frame(width: 11, height: 11)
+                    .padding(6)
+                    .contentShape(Circle())
+                    .position(x: width, y: localY)
+                    .gesture(
+                        DragGesture(minimumDistance: 2, coordinateSpace: .named(WorkflowNodeCanvas.canvasSpace))
+                            .onChanged { onWireDragChanged(port, $0) }
+                            .onEnded { onWireDragEnded(port, $0) }
+                    )
+                    .accessibilityLabel("\(node.displayTitle) \(label) output port")
+            }
+        }
+        .frame(width: width, height: height)
+    }
+}
+
+// MARK: - Extracted Mini Preview Card
+
+private struct WorkflowMiniPreviewCard: View {
+    let selection: URL
+    let preview: WorkflowNodeMiniPreview?
+    let fallbackImage: CGImage?
+    let selectedNodeID: UUID?
+    let onRefresh: (UUID) -> Void
+    let onHide: () -> Void
+
+    var body: some View {
+        let image = preview?.image ?? fallbackImage
+        let statusText: String = if let preview {
+            "\(preview.nodeTitle): \(preview.statusLabel)"
+        } else {
+            selectedNodeID != nil ? "Double-click node to inspect" : "Active media"
+        }
+
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Text(selection.lastPathComponent)
+                    .font(LuttyTheme.microFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 2)
+                if let nodeID = selectedNodeID {
+                    Button {
+                        onRefresh(nodeID)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(LuttyTheme.microFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Refresh node preview")
+                    .optionTooltip("Refresh Node Preview", detail: "Re-render the mini preview for the selected workflow node.")
+                }
+                Button(action: onHide) {
+                    Image(systemName: "xmark")
+                        .font(LuttyTheme.microFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Hide mini preview")
+                .help("Hide mini preview")
+            }
+
+            ZStack {
+                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                    .fill(Color.black.opacity(0.65))
+                if let image {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
+                } else {
+                    Image(systemName: GradeEngine.isVideo(selection) ? "film" : "photo")
+                        .font(LuttyTheme.sectionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(LuttyTheme.accent)
+                    .frame(width: 6, height: 6)
+                Text(statusText)
+                    .font(LuttyTheme.microFont.weight(.medium))
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(LuttyTheme.rowSpacing)
+        .frame(width: 208, height: 140)
+        .background {
+            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                .fill(LuttyTheme.inspector.opacity(0.94))
+                .overlay { RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius).strokeBorder(LuttyTheme.divider, lineWidth: 1) }
+                .shadow(color: Color.black.opacity(0.45), radius: 8)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+        .onTapGesture {}
+        .gesture(DragGesture(minimumDistance: 2))
     }
 }

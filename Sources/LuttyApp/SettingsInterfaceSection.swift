@@ -1,6 +1,7 @@
 import LuttyCore
 import LuttyRecord
 import SwiftUI
+import LuttyUnify
 
 /// Settings › Interface tab (`UX-118`, `UX-121`, `UX-122`, `UX-125`, `UX-256`):
 /// Appearance, General, Tooltips, Workspace Layout (with Overlays), and Advanced.

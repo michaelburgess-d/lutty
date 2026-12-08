@@ -3,6 +3,7 @@ import Foundation
 import os
 import Testing
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 // MARK: - Test doubles
 

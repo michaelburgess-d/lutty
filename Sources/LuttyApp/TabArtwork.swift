@@ -2,6 +2,8 @@ import AppKit
 import ImageIO
 import LuttyCore
 import SwiftUI
+import LuttyUnify
+import LuttyProject
 
 /// The inspector's top header: the tab's title / sub-tab switcher aligned right at the very top of the pane and,
 /// when Tab Artwork is on, subtle tab art on the trailing side. Every tab uses this same compact single-row height

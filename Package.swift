@@ -24,51 +24,212 @@ let package = Package(
         .target(
             name: "LuttyFoundation"
         ),
-        // Layer 1 — Media, grading, ML, export, library, composite, unify, and workflow kernel.
+        // Layer 0.5a — Self-contained audio DSP & settings store modules below LuttyCore.
+        .target(
+            name: "LuttyAudio",
+            dependencies: ["CRNNoise", "LuttyFoundation"],
+            swiftSettings: [
+                .unsafeFlags(["-Xcc", "-DACCELERATE_NEW_LAPACK"]),
+            ]
+        ),
+        .target(
+            name: "LuttySettings",
+            dependencies: ["LuttyFoundation"]
+        ),
+        // Layer 0.5b — Model download, runtime, cache, and scheduler infrastructure below LuttyCore.
+        .target(
+            name: "LuttyMLRuntime",
+            dependencies: ["LuttyFoundation", "LuttySettings"]
+        ),
+        // Layer 1 — Media, grading, ML, export, and editing kernel.
         .target(
             name: "LuttyCore",
-            dependencies: ["CRNNoise", "LuttyFoundation"],
+            dependencies: ["LuttyFoundation", "LuttyAudio", "LuttySettings", "LuttyMLRuntime"],
             // Core Image Kernel Language (`CIColorKernel(source:)`) is deprecated but ships on every supported
             // macOS and keeps the core free of compiled Metal resources. `ACCELERATE_NEW_LAPACK` opts into
             // the current Accelerate BLAS/LAPACK interfaces without legacy CBLAS deprecation warnings.
-            swiftSettings: [.unsafeFlags([
-                "-Xcc", "-DCI_SILENCE_GL_DEPRECATION",
-                "-Xcc", "-DACCELERATE_NEW_LAPACK",
-            ])]
+            swiftSettings: [
+                .unsafeFlags([
+                    "-Xcc", "-DCI_SILENCE_GL_DEPRECATION",
+                    "-Xcc", "-DACCELERATE_NEW_LAPACK",
+                ]),
+                .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
+            ]
         ),
-        // Layer 2 — Independent compile-time feature-plugin modules sitting on top of LuttyCore.
+        // Layer 2 — Independent compile-time feature and subsystem modules sitting on top of LuttyCore.
+        .target(
+            name: "LuttySemantic",
+            dependencies: ["LuttyFoundation", "LuttyMLRuntime", "LuttyCore"]
+        ),
+        .target(
+            name: "LuttyUnify",
+            dependencies: ["LuttyFoundation", "LuttyAudio", "LuttyMLRuntime", "LuttyCore"],
+            swiftSettings: [
+                .unsafeFlags(["-Xcc", "-DACCELERATE_NEW_LAPACK"]),
+            ]
+        ),
+        .target(
+            name: "LuttyComposite",
+            dependencies: ["LuttyFoundation", "LuttyAudio", "LuttyMLRuntime", "LuttyCore"],
+            swiftSettings: [
+                .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
+            ]
+        ),
+        .target(
+            name: "LuttyProject",
+            dependencies: [
+                "LuttyFoundation",
+                "LuttySettings",
+                "LuttyMLRuntime",
+                "LuttyAudio",
+                "LuttyCore",
+                "LuttyComposite",
+                "LuttyUnify",
+            ],
+            swiftSettings: [
+                .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
+            ]
+        ),
+        .target(
+            name: "LuttyWorkflow",
+            dependencies: [
+                "LuttyFoundation",
+                "LuttySettings",
+                "LuttyMLRuntime",
+                "LuttyAudio",
+                "LuttyCore",
+                "LuttyComposite",
+                "LuttyUnify",
+            ],
+            swiftSettings: [
+                .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
+            ]
+        ),
         .target(
             name: "LuttyGeneration",
             dependencies: ["LuttyFoundation", "LuttyCore"]
         ),
         .target(
             name: "LuttyTimeline",
-            dependencies: ["LuttyFoundation", "LuttyCore"]
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite", "LuttyUnify"]
         ),
         .target(
             name: "LuttyRecord",
-            dependencies: ["LuttyFoundation", "LuttyCore"]
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite"]
         ),
-        // Layer 3 — Host executables composing core + built-in feature plugins.
+        // Layer 2.5 — Acyclic UI library targets extracted from LuttyApp for parallel/incremental builds.
+        .target(
+            name: "LuttyDesignSystem",
+            dependencies: [
+                "LuttyFoundation",
+                "LuttyAudio",
+                "LuttySettings",
+                "LuttyMLRuntime",
+                "LuttyCore",
+                "LuttyComposite",
+            ],
+            swiftSettings: [
+                .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
+            ]
+        ),
+        .target(
+            name: "LuttyAppServices",
+            dependencies: [
+                "LuttyFoundation",
+                "LuttyCore",
+                "LuttyUnify",
+                "LuttyDesignSystem",
+            ],
+            swiftSettings: [
+                .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
+            ]
+        ),
+        .target(
+            name: "LuttyTimelineUI",
+            dependencies: [
+                "LuttyFoundation",
+                "LuttyCore",
+                "LuttyAudio",
+                "LuttyComposite",
+                "LuttyUnify",
+                "LuttyTimeline",
+                "LuttyDesignSystem",
+            ],
+            swiftSettings: [
+                .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
+            ]
+        ),
+        .target(
+            name: "LuttyRecordCaptureUI",
+            dependencies: [
+                "LuttyFoundation",
+                "LuttyCore",
+                "LuttyComposite",
+                "LuttyRecord",
+                "LuttyDesignSystem",
+            ]
+        ),
+        .target(
+            name: "LuttyWorkflowUI",
+            dependencies: [
+                "LuttyFoundation",
+                "LuttyCore",
+                "LuttyWorkflow",
+                "LuttyDesignSystem",
+            ]
+        ),
+        .target(
+            name: "LuttyMLUI",
+            dependencies: [
+                "LuttyFoundation",
+                "LuttyMLRuntime",
+                "LuttyCore",
+                "LuttyDesignSystem",
+                "LuttyAppServices",
+            ]
+        ),
+        // Layer 3 — Host executables composing core + built-in feature modules.
         .executableTarget(
             name: "LuttyApp",
             dependencies: [
                 "LuttyFoundation",
                 "LuttyCore",
+                "LuttySemantic",
+                "LuttyUnify",
+                "LuttyComposite",
+                "LuttyProject",
+                "LuttyWorkflow",
                 "LuttyGeneration",
                 "LuttyTimeline",
                 "LuttyRecord",
+                "LuttyDesignSystem",
+                "LuttyAppServices",
+                "LuttyTimelineUI",
+                "LuttyRecordCaptureUI",
+                "LuttyWorkflowUI",
+                "LuttyMLUI",
             ],
-            exclude: ["Resources"]
+            exclude: ["Resources"],
+            swiftSettings: [
+                .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
+            ]
         ),
         .executableTarget(
             name: "LuttyCLI",
             dependencies: [
                 "LuttyFoundation",
                 "LuttyCore",
+                "LuttySemantic",
+                "LuttyUnify",
+                "LuttyComposite",
+                "LuttyProject",
+                "LuttyWorkflow",
                 "LuttyGeneration",
                 "LuttyTimeline",
                 "LuttyRecord",
+            ],
+            swiftSettings: [
+                .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
             ]
         ),
         // Shared test fixture/support libraries (never linked into LuttyApp or LuttyCLI;
@@ -94,17 +255,23 @@ let package = Package(
         ),
         .testTarget(
             name: "LuttyTimelineTests",
-            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyTimeline", "LuttyTestSupport"]
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite", "LuttyUnify", "LuttyTimeline", "LuttyTestSupport"]
         ),
         .testTarget(
             name: "LuttyRecordTests",
-            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyRecord", "LuttyTestSupport"]
+            dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite", "LuttyRecord", "LuttyTestSupport"]
         ),
         .testTarget(
             name: "LuttyCoreTests",
             dependencies: [
                 "LuttyFoundation",
+                "LuttyMLRuntime",
                 "LuttyCore",
+                "LuttySemantic",
+                "LuttyUnify",
+                "LuttyComposite",
+                "LuttyProject",
+                "LuttyWorkflow",
                 "LuttyGeneration",
                 "LuttyTimeline",
                 "LuttyRecord",

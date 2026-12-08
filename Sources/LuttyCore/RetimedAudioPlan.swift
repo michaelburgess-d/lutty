@@ -1,31 +1,31 @@
 import CoreMedia
 
 /// One track's coverage of the edited timeline on the delivered PCM grid.
-struct RetimedAudioPlan: Sendable {
-    struct Run: Equatable, Sendable {
-        struct Anchor: Equatable, Sendable {
-            let edited: CMTime
-            let source: CMTime
+package struct RetimedAudioPlan: Sendable {
+    package struct Run: Equatable, Sendable {
+        package struct Anchor: Equatable, Sendable {
+            package let edited: CMTime
+            package let source: CMTime
         }
 
-        let editedFrames: Range<Int64>
+        package let editedFrames: Range<Int64>
         /// Absolute source PCM indices at the plan's sample rate. Nil denotes silence.
-        let sourceFrames: Range<Int64>?
+        package let sourceFrames: Range<Int64>?
         /// Nil denotes a direct PCM copy, a speed ramp, or silence.
-        let rate: RationalRate?
-        let ramp: SpeedRamp?
+        package let rate: RationalRate?
+        package let ramp: SpeedRamp?
         /// Normalized edited sub-range `[eStart, eEnd] ⊆ [0, 1]` within the segment's full ramp span
         /// when track clipping trims a ramped run. Defaults to `0...1` for unclipped runs.
-        let rampEditedFractionRange: ClosedRange<Double>
-        let audioMode: SegmentAudioSpeedMode
-        let anchor: Anchor?
-        let fadeInFrames: Int
-        let fadeOutFrames: Int
+        package let rampEditedFractionRange: ClosedRange<Double>
+        package let audioMode: SegmentAudioSpeedMode
+        package let anchor: Anchor?
+        package let fadeInFrames: Int
+        package let fadeOutFrames: Int
 
-        init(editedFrames: Range<Int64>, sourceFrames: Range<Int64>?, rate: RationalRate?,
-             ramp: SpeedRamp? = nil, rampEditedFractionRange: ClosedRange<Double> = 0.0...1.0,
-             audioMode: SegmentAudioSpeedMode = .keepPitch,
-             anchor: Anchor?, fadeInFrames: Int, fadeOutFrames: Int) {
+        package init(editedFrames: Range<Int64>, sourceFrames: Range<Int64>?, rate: RationalRate?,
+                     ramp: SpeedRamp? = nil, rampEditedFractionRange: ClosedRange<Double> = 0.0...1.0,
+                     audioMode: SegmentAudioSpeedMode = .keepPitch,
+                     anchor: Anchor?, fadeInFrames: Int, fadeOutFrames: Int) {
             self.editedFrames = editedFrames
             self.sourceFrames = sourceFrames
             self.rate = rate
@@ -37,7 +37,7 @@ struct RetimedAudioPlan: Sendable {
             self.fadeOutFrames = fadeOutFrames
         }
 
-        func sourceFrame(at editedFrame: Int64, sampleRate: Int32, in source: Range<Int64>) throws -> Int64 {
+        package func sourceFrame(at editedFrame: Int64, sampleRate: Int32, in source: Range<Int64>) throws -> Int64 {
             guard editedFrame > editedFrames.lowerBound else { return source.lowerBound }
             if let ramp {
                 let totalEdited = Double(editedFrames.upperBound - editedFrames.lowerBound)
@@ -64,11 +64,11 @@ struct RetimedAudioPlan: Sendable {
         }
     }
 
-    let sampleRate: Int32
-    let totalFrames: Int64
-    let runs: [Run]
+    package let sampleRate: Int32
+    package let totalFrames: Int64
+    package let runs: [Run]
 
-    init(segments: [TimelineSegment], trackRange: CMTimeRange, sampleRate: Double) throws {
+    package init(segments: [TimelineSegment], trackRange: CMTimeRange, sampleRate: Double) throws {
         guard let scale = Int32(exactly: sampleRate), scale > 0 else {
             throw LuttyError.message("Retimed audio requires a positive integer sample rate.")
         }

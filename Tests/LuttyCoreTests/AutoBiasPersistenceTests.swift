@@ -2,6 +2,8 @@ import CoreMedia
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyUnify
+@testable import LuttyWorkflow
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct AutoBiasPersistenceTests {

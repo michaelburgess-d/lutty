@@ -2,6 +2,7 @@ import CoreGraphics
 import Darwin
 import Foundation
 import LuttyCore
+import LuttyComposite
 
 struct Decision: Codable, Equatable {
     var input: String

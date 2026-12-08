@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 
 /// Creates a fresh decoder for a finite range in the original track's PCM frame grid.
-typealias RetimedAudioReaderFactory = (Range<Int64>) throws -> AudioSampleSource
+package typealias RetimedAudioReaderFactory = (Range<Int64>) throws -> AudioSampleSource
 
 /// Original-track audio and the full snapped timeline on one delivery's sample grid.
 struct RetimedAudioExportInput: @unchecked Sendable {
@@ -38,25 +38,25 @@ struct RetimedAudioExportInput: @unchecked Sendable {
 }
 
 /// Edited PCM for the export chain. Its format is the delivery's decode format, before channel mapping.
-final class RetimedAudioSampleSource: AudioSampleSource {
+package final class RetimedAudioSampleSource: AudioSampleSource {
     private let cursor: RetimedPCMCursor
     private let format: CMAudioFormatDescription
     private var started = false
     private var cancelled = false
-    private(set) var error: Error?
+    package private(set) var error: Error?
 
-    var completed: Bool { started && !cancelled && error == nil && cursor.isAtEnd }
+    package var completed: Bool { started && !cancelled && error == nil && cursor.isAtEnd }
 
-    convenience init(asset: AVAsset, track: AVAssetTrack, plan: RetimedAudioPlan,
-                     delivery: AudioDeliveryFormat) throws {
+    package convenience init(asset: AVAsset, track: AVAssetTrack, plan: RetimedAudioPlan,
+                             delivery: AudioDeliveryFormat) throws {
         try self.init(plan: plan, delivery: delivery,
                       sourceURL: (asset as? AVURLAsset)?.url, trackID: track.trackID,
                       makeReader: RetimedPCMConfiguration.assetReader(asset: asset, track: track, delivery: delivery))
     }
 
-    init(plan: RetimedAudioPlan, delivery: AudioDeliveryFormat,
-         sourceURL: URL? = nil, trackID: CMPersistentTrackID? = nil,
-         makeReader: @escaping RetimedAudioReaderFactory) throws {
+    package init(plan: RetimedAudioPlan, delivery: AudioDeliveryFormat,
+                 sourceURL: URL? = nil, trackID: CMPersistentTrackID? = nil,
+                 makeReader: @escaping RetimedAudioReaderFactory) throws {
         let configuration = try RetimedPCMConfiguration(plan: plan, delivery: delivery,
                                                         sourceURL: sourceURL, trackID: trackID,
                                                         makeReader: makeReader)
@@ -64,9 +64,9 @@ final class RetimedAudioSampleSource: AudioSampleSource {
         format = try configuration.formatDescription()
     }
 
-    func start() throws { started = true }
+    package func start() throws { started = true }
 
-    func next() -> CMSampleBuffer? {
+    package func next() -> CMSampleBuffer? {
         guard started, !cancelled, error == nil else { return nil }
         do {
             var sample: CMSampleBuffer?
@@ -81,7 +81,7 @@ final class RetimedAudioSampleSource: AudioSampleSource {
         }
     }
 
-    func cancel() {
+    package func cancel() {
         if !completed { cancelled = true }
         cursor.cancel()
     }
@@ -274,7 +274,7 @@ private final class RetimedPCMCursor: AudioPreviewFeedReader {
         }
     }
 
-    func cancel() {
+    package func cancel() {
         stopped = true
         retireRun()
     }
@@ -421,7 +421,7 @@ private final class RetimedPCMInput {
 
     deinit { cancel() }
 
-    func cancel() {
+    package func cancel() {
         reader?.cancel()
         reader = nil
         span = nil

@@ -7,6 +7,7 @@ import Testing
 import UniformTypeIdentifiers
 import simd
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 @Test(.fastTest, .timeLimit(.minutes(1)))
 func complexityProbeDeadlineCleansUpStalledWriter() async throws {

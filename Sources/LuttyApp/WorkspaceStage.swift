@@ -1,6 +1,7 @@
 import AppKit
 import LuttyCore
 import SwiftUI
+import LuttyProject
 
 /// The shared preview canvas: the primary content of every editing tab, Batch, AI Generation, Workflows, Settings
 /// and Help. It sits inside `WorkspaceColumnHost` above any standalone controls row, the Media photo style shelf,

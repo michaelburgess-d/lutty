@@ -7,6 +7,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
+@testable import LuttyComposite
 
 private func makeRenderTempDir(_ prefix: String) throws -> URL {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)

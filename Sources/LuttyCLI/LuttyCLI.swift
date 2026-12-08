@@ -1,6 +1,7 @@
 import CoreImage
 import Foundation
 import LuttyCore
+import LuttyUnify
 
 @main
 struct LuttyCLI {

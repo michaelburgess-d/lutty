@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyProject
 
 // Enhance on Open (Plans/90-one-press-enhance.md, stage 2). An opt-in setting on the open folder runs the ticked
 // Enhance steps on files in that folder that have never been edited, once per file revision. It uses the Enhance

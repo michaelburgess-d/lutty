@@ -1,6 +1,8 @@
 import AppKit
 import LuttyCore
 import SwiftUI
+import LuttyUnify
+import LuttyProject
 
 /// View-only NLE timeline commands surfaced in the Command Palette (`⌘K`).
 enum NLETimelineCommand: String, CaseIterable, Sendable {
@@ -1624,11 +1626,20 @@ struct CommandPaletteOverlay: View {
     }
 
     private var results: some View {
-        ScrollViewReader { proxy in
+        let selectedID = palette.selectedID ?? palette.results.first?.id
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(palette.results) { entry in
-                        row(entry).id(entry.id)
+                        CommandPaletteRow(
+                            entry: entry,
+                            kindTitle: Self.kindTitle(entry),
+                            selected: entry.id == selectedID
+                        ) {
+                            workspace.runPaletteEntry(entry, keepOpen: NSEvent.modifierFlags.contains(.command))
+                            if palette.isPresented { palette.requestFocus() }
+                        }
+                        .id(entry.id)
                     }
                 }
                 .padding(6)
@@ -1640,24 +1651,51 @@ struct CommandPaletteOverlay: View {
         }
     }
 
-    private func row(_ entry: PaletteEntry) -> some View {
-        let selected = entry.id == (palette.selectedID ?? palette.results.first?.id)
-        return Button {
-            workspace.runPaletteEntry(entry, keepOpen: NSEvent.modifierFlags.contains(.command))
-            if palette.isPresented { palette.requestFocus() }
-        } label: {
-            let secondaryLine: String = if let reason = entry.disabledReason {
-                reason
-            } else if let subtitle = entry.subtitle, !subtitle.isEmpty {
-                "\(Self.kindTitle(entry)) · \(subtitle)"
-            } else {
-                Self.kindTitle(entry)
-            }
+    static func kindTitle(_ entry: PaletteEntry) -> String {
+        switch entry.kind {
+        case .action: "Action"
+        case .tab: "Tab"
+        case .style: "Style"
+        case .recipe: "Recipe"
+        case .exportPreset: "Export"
+        case .textPreset: "Text"
+        case .unifyStyle: "Unify"
+        case .control: "Control"
+        case .setting: "Setting"
+        case .tutorial: "Tutorial"
+        case .helpTopic: "Help"
+        case .whatsNew: "What's New"
+        case .media: "Media"
+        case .recentFolder: "Folder"
+        }
+    }
+}
+
+private struct CommandPaletteRow: View {
+    let entry: PaletteEntry
+    let kindTitle: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let secondaryLine: String = if let reason = entry.disabledReason {
+            reason
+        } else if let subtitle = entry.subtitle, !subtitle.isEmpty {
+            "\(kindTitle) · \(subtitle)"
+        } else {
+            kindTitle
+        }
+        let accessibilityValue = entry.disabledReason.map { "Unavailable: \($0)" } ?? entry.suggestedAction
+        let accessibilityHint = entry.shortcutText.map { "Shortcut \($0)" } ?? ""
+        let fillColor: Color = selected ? LuttyTheme.accent.opacity(0.16) : .clear
+        let titleColor = entry.isEnabled ? LuttyTheme.primary : LuttyTheme.secondary
+
+        Button(action: action) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.title)
                         .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .medium))
-                        .foregroundStyle(entry.isEnabled ? LuttyTheme.primary : LuttyTheme.secondary)
+                        .foregroundStyle(titleColor)
                         .lineLimit(1)
                     Text(secondaryLine)
                         .font(LuttyTheme.captionFont)
@@ -1681,34 +1719,15 @@ struct CommandPaletteOverlay: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                    .fill(selected ? LuttyTheme.accent.opacity(0.16) : .clear)
+                    .fill(fillColor)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .accessibilityLabel("\(Self.kindTitle(entry)), \(entry.title)")
-        .accessibilityValue(entry.disabledReason.map { "Unavailable: \($0)" } ?? entry.suggestedAction)
-        .accessibilityHint(entry.shortcutText.map { "Shortcut \($0)" } ?? "")
+        .accessibilityLabel("\(kindTitle), \(entry.title)")
+        .accessibilityValue(accessibilityValue)
+        .accessibilityHint(accessibilityHint)
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    static func kindTitle(_ entry: PaletteEntry) -> String {
-        switch entry.kind {
-        case .action: "Action"
-        case .tab: "Tab"
-        case .style: "Style"
-        case .recipe: "Recipe"
-        case .exportPreset: "Export"
-        case .textPreset: "Text"
-        case .unifyStyle: "Unify"
-        case .control: "Control"
-        case .setting: "Setting"
-        case .tutorial: "Tutorial"
-        case .helpTopic: "Help"
-        case .whatsNew: "What's New"
-        case .media: "Media"
-        case .recentFolder: "Folder"
-        }
     }
 }

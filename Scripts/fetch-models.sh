@@ -3,7 +3,7 @@ set -euo pipefail
 
 script_dir=$(cd "$(dirname "$0")" && pwd -P)
 repo_root=$(cd "$script_dir/.." && pwd -P)
-manifest_path="$repo_root/Sources/LuttyCore/ML/ModelManifest.swift"
+manifest_path="$repo_root/Sources/LuttyMLRuntime/ModelManifest.swift"
 cache_root=${LUTTY_BUILD_MODELS_CACHE:-"$HOME/Library/Caches/Lutty/BuildModels"}
 
 exec /usr/bin/python3 -I - "$manifest_path" "$cache_root" "$@" <<'PY'
@@ -31,7 +31,7 @@ def usage():
         "Usage: Scripts/fetch-models.sh [--model <id>]... [--print-json] [--check-only]\n"
         "\n"
         "Downloads and SHA-256-verifies all <= 100 MB Core ML models declared in\n"
-        "Sources/LuttyCore/ML/ModelManifest.swift into:\n"
+        "Sources/LuttyMLRuntime/ModelManifest.swift into:\n"
         "  ${LUTTY_BUILD_MODELS_CACHE:-$HOME/Library/Caches/Lutty/BuildModels}\n",
         file=sys.stderr,
     )

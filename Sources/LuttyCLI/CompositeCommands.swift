@@ -7,6 +7,8 @@ import Foundation
 import ImageIO
 import LuttyCore
 import UniformTypeIdentifiers
+import LuttyComposite
+import LuttyWorkflow
 
 enum CompositeCommands {
     static func run(_ command: Invocation, workspace: String?) async throws -> Any {

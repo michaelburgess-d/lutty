@@ -6,6 +6,7 @@ import ImageIO
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyUnify
 
 /// Stable lifetime owner for `Workspace` with zero `@Published` properties so `LuttyApp.body`
 /// (its `WindowGroup` scene and `.commands` hierarchy) never re-evaluates on `Workspace.objectWillChange`.

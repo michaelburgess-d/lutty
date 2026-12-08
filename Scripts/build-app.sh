@@ -38,8 +38,12 @@ release_cache_entry() {
     [[ -z $changes && -x $binaries/Lutty && -x $binaries/lutty-cli ]] || return 1
     printf '%s\n' "$commit" "$lutty_release_compiler" "$lutty_release_sdk_build" \
         "${lutty_release_build_args[@]}" "${lutty_swift_flags[@]}"
+    local model_res="$model_bundle/Contents/Resources"
+    if [[ ! -f "$model_res/rnnoise-model.lzfse" ]]; then
+        model_res="$model_bundle"
+    fi
     /usr/bin/shasum -a 256 "$binaries/Lutty" "$binaries/lutty-cli" \
-        "$model_bundle/Contents/Resources/rnnoise-model.lzfse" "$model_bundle/Contents/Resources/COPYING"
+        "$model_res/rnnoise-model.lzfse" "$model_res/COPYING"
 }
 
 # Swift Build 27.0 may invalidate unchanged objects when its CLT toolchain
@@ -68,6 +72,9 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 install -m 755 "$binaries/Lutty" "$bundle/Contents/MacOS/Lutty"
 install -m 755 "$binaries/lutty-cli" "$output_dir/lutty-cli"
+# Plan 132 (Tier 1): strip local non-global symbols from release executables before ad-hoc signing.
+/usr/bin/strip -x "$bundle/Contents/MacOS/Lutty"
+/usr/bin/strip -x "$output_dir/lutty-cli"
 /usr/bin/ditto "$model_bundle" "$bundle/Contents/Resources/Lutty_CRNNoise.bundle"
 /usr/bin/ditto "$model_bundle" "$output_dir/Lutty_CRNNoise.bundle"
 install -m 644 CHANGELOG.md "$bundle/Contents/Resources/CHANGELOG.md"

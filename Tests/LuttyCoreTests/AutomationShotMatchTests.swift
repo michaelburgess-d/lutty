@@ -4,6 +4,7 @@ import CoreMedia
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 @Suite("Shot Match Persistence, History, Recipe & Automation", .fastTest, .timeLimit(.minutes(2)))
 struct AutomationShotMatchTests {

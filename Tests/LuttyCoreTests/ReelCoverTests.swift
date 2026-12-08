@@ -5,6 +5,7 @@ import Foundation
 import ImageIO
 import Testing
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 @Suite(.timeLimit(.minutes(2)))
 struct ReelCoverTests {

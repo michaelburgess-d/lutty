@@ -1,6 +1,8 @@
 import CoreGraphics
 import Foundation
 import LuttyCore
+import LuttyComposite
+import LuttyProject
 
 /// Bridges `.luttyproj` directory packages with `LuttyCLI`'s `WorkspaceState` and `WorkspaceOperation`
 /// under cross-process `.project.lock` locking, enforcing `ProjectKind` guardrails and persisting

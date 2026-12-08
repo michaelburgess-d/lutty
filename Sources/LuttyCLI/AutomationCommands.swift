@@ -1,6 +1,8 @@
 import CoreMedia
 import Foundation
 import LuttyCore
+import LuttyUnify
+import LuttyWorkflow
 
 enum AutomationCommands {
     private static let librarySizeLimit = 32 * 1024 * 1024

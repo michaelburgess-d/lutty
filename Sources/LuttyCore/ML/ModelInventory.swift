@@ -1,4 +1,3 @@
-import CRNNoise
 import CryptoKit
 import Foundation
 
@@ -49,8 +48,8 @@ package enum ModelInventory {
         }
     }
 
-    static var bundledWeightsURL: URL? { lutty_rnnoise_copy_weights_url().map { $0 as URL } }
-    static var bundledNoticeURL: URL? { lutty_rnnoise_copy_notice_url().map { $0 as URL } }
+    static var bundledWeightsURL: URL? { AudioNeuralDenoiser.bundledWeightsURL }
+    static var bundledNoticeURL: URL? { AudioNeuralDenoiser.bundledNoticeURL }
 
     package static func verify(_ resource: ModelDescriptor.BundledResource) throws(VerificationFailure) {
         try verify(resource, weightsAt: bundledWeightsURL, noticeAt: bundledNoticeURL,

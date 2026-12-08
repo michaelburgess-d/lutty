@@ -42,7 +42,7 @@ public enum UnifyInterruption: Equatable, Sendable {
 
     /// The operating system's reason for a POSIX or Cocoa file error, looking through underlying errors.
     /// `ECANCELED` is a cancellation, not a file-system reason.
-    static func fileSystemReason(_ error: Error) -> String? {
+    package static func fileSystemReason(_ error: Error) -> String? {
         var current: NSError? = error as NSError
         var depth = 0
         while let error = current, depth < 4 {
@@ -69,7 +69,7 @@ public struct UnifyPublicationFailure: LocalizedError, CustomNSError, Equatable,
     public let errnoCode: Int32
     let context: String
 
-    init(_ context: String, url: URL, code: Int32) {
+    package init(_ context: String, url: URL, code: Int32) {
         self.context = context
         self.url = url
         errnoCode = code

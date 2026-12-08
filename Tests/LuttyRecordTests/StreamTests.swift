@@ -9,6 +9,7 @@ import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
 @testable import LuttyRecord
+@testable import LuttyComposite
 
 @Suite(.serialized, .fastTest, .timeLimit(.minutes(1)))
 struct StreamTests {

@@ -177,45 +177,20 @@ private struct FaceLoupeStrip: View {
     var body: some View {
         let faces = Array(analysis.faces.sorted { $0.area > $1.area }.prefix(3))
         let cropsState = cull.faceCrops?.url == url ? cull.faceCrops?.images : nil
+        let tooltipDetail = "Faces at 100% to check eye focus and blinks."
+            + (reason.map { " Opened because: \($0.lowercased())." } ?? "")
+
         HStack(spacing: 6) {
             ForEach(faces.indices, id: \.self) { index in
                 let face = faces[index]
-                VStack(spacing: 3) {
-                    ZStack {
-                        Color.black
-                        if let crops = cropsState {
-                            if crops.indices.contains(index), let crop = crops[index] {
-                                Image(decorative: crop, scale: 2)
-                                    .resizable()
-                                    .interpolation(crop.width <= 176 ? .none : .medium)
-                                    .scaledToFill()
-                            } else {
-                                Image(systemName: "person.crop.square")
-                                    .font(LuttyTheme.largeIconCompactFont)
-                                    .foregroundStyle(LuttyTheme.secondary)
-                            }
-                        } else {
-                            ProgressView().controlSize(.small)
-                        }
-                    }
-                    .frame(width: Self.side, height: Self.side)
-                    .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                            .strokeBorder(face.eyesClosed ? LuttyTheme.warning : Color.white.opacity(0.4), lineWidth: 1)
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        Image(systemName: face.eyesClosed ? "eye.slash.fill" : "eye.fill")
-                            .font(LuttyTheme.microFont.weight(.semibold))
-                            .foregroundStyle(face.eyesClosed ? LuttyTheme.warning : LuttyTheme.success)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 2)
-                            .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-                            .padding(3)
-                    }
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Face \(index + 1), \(faceLabel(face, primary: index == 0))")
+                let crop: CGImage? = cropsState.flatMap { $0.indices.contains(index) ? $0[index] : nil }
+                FaceLoupeTile(
+                    face: face,
+                    cropsLoaded: cropsState != nil,
+                    crop: crop,
+                    side: Self.side,
+                    accessibilityLabel: "Face \(index + 1), \(faceLabel(face, primary: index == 0))"
+                )
             }
         }
         .padding(6)
@@ -223,8 +198,7 @@ private struct FaceLoupeStrip: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Face and eye loupe")
         .accessibilityValue(reason ?? "")
-        .optionTooltip("Eye Loupe", detail: "Faces at 100% to check eye focus and blinks."
-                       + (reason.map { " Opened because: \($0.lowercased())." } ?? ""), action: .toggleFaceLoupe)
+        .optionTooltip("Eye Loupe", detail: tooltipDetail, action: .toggleFaceLoupe)
         .task(id: LoupeKey(url: url, faces: faces.count)) { cull.requestFaceCrops(for: url) }
     }
 
@@ -239,6 +213,57 @@ private struct FaceLoupeStrip: View {
     private struct LoupeKey: Hashable {
         let url: URL
         let faces: Int
+    }
+}
+
+private struct FaceLoupeTile: View {
+    let face: CullFace
+    let cropsLoaded: Bool
+    let crop: CGImage?
+    let side: CGFloat
+    let accessibilityLabel: String
+
+    var body: some View {
+        let borderColor: Color = face.eyesClosed ? LuttyTheme.warning : Color.white.opacity(0.4)
+        let eyeSymbol = face.eyesClosed ? "eye.slash.fill" : "eye.fill"
+        let eyeColor = face.eyesClosed ? LuttyTheme.warning : LuttyTheme.success
+
+        VStack(spacing: 3) {
+            ZStack {
+                Color.black
+                if cropsLoaded {
+                    if let crop {
+                        Image(decorative: crop, scale: 2)
+                            .resizable()
+                            .interpolation(crop.width <= 176 ? .none : .medium)
+                            .scaledToFill()
+                    } else {
+                        Image(systemName: "person.crop.square")
+                            .font(LuttyTheme.largeIconCompactFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                    .strokeBorder(borderColor, lineWidth: 1)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                Image(systemName: eyeSymbol)
+                    .font(LuttyTheme.microFont.weight(.semibold))
+                    .foregroundStyle(eyeColor)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                    .padding(3)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
     }
 }
 

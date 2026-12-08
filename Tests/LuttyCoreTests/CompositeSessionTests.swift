@@ -2,6 +2,7 @@ import CoreMedia
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyComposite
 
 private func makeSessionTempDir(_ prefix: String) throws -> URL {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)

@@ -11,6 +11,7 @@ import MetalKit
 import Observation
 import os
 import SwiftUI
+import LuttyComposite
 
 /// Isolated 60 Hz playback clock for `CompositePlaybackEngine` (mirroring `Workspace`'s `PlaybackPosition`).
 ///

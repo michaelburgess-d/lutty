@@ -2,6 +2,7 @@ import AppKit
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyComposite
 
 // MARK: - Compact Floating / Top Studio Toolbar
 

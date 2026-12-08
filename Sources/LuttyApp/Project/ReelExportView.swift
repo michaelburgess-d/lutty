@@ -1,6 +1,8 @@
 import AppKit
 import LuttyCore
 import SwiftUI
+import LuttyUnify
+import LuttyProject
 
 /// Pinned UXP-2 primary action header for `.reel` projects, mounted directly above the inspector's scroll view.
 struct ReelExportPinnedHeader: View {

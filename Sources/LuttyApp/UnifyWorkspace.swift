@@ -4,6 +4,9 @@ import CoreImage
 import LuttyCore
 import Observation
 import SwiftUI
+import LuttyUnify
+import LuttyProject
+import LuttyWorkflow
 
 /// Isolated high-frequency playback clock and draft-render progress for `UnifyWorkspace`
 /// (mirroring `Workspace`'s `PlaybackPosition`).

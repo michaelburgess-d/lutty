@@ -5,6 +5,7 @@ import Foundation
 import Testing
 import VideoToolbox
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct FrameProcessingTests {

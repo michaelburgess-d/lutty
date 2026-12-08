@@ -7,6 +7,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
+@testable import LuttyComposite
 
 private func makeRegionsTempDir(_ prefix: String) throws -> URL {
     let dir = FileManager.default.temporaryDirectory

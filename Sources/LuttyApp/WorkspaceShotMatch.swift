@@ -6,6 +6,7 @@ import CoreMedia
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyProject
 
 /// Identifies the reference frame for a Shot Match operation from the Styles picker, Filmstrip, or Batch panel.
 enum ShotMatchReferenceSource: Equatable, Sendable {

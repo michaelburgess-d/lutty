@@ -4,6 +4,7 @@ import Foundation
 import Testing
 import simd
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 // Portable recipes and Automation keep what they record: the target's saved crops, the creative slot with its scene
 // exposure, and the content of LUTs a preset names. Tiny generated rows, stills and files only.

@@ -2,6 +2,7 @@ import AppKit
 import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
+import LuttyComposite
 
 /// Pinned UXP-2 export readiness header for `CompositePanel`, mounted above the inspector scroll container by
 /// `WorkspaceInspectorHost` so Export Composite and its consequence line survive every expanded state (`HCI-B7`).

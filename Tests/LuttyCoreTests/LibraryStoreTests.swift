@@ -6,6 +6,8 @@ import Foundation
 import SQLite3
 import Testing
 @testable import LuttyCore
+@testable import LuttyComposite
+@testable import LuttyProject
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct LibraryStoreTests {

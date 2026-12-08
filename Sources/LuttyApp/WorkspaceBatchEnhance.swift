@@ -1,6 +1,7 @@
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyUnify
 
 // One-press Enhance for the selection (Plans/90-one-press-enhance.md, stage 2; Plans/55). Batch's Apply section
 // runs it. It runs the same core runner as the Enhance control on every selected file, including files a filter hides,

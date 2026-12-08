@@ -428,9 +428,9 @@ extension ProductionExport {
 }
 
 /// Deterministic triangular-PDF (±1 LSB at 8-bit) dithering applied right before 8-bit quantization.
-enum ExportDither {
-    static func apply8Bit(_ image: CIImage, in colorSpace: CGColorSpace = GradeEngine.sRGB,
-                          seed: Int = 0) -> CIImage {
+package enum ExportDither {
+    package static func apply8Bit(_ image: CIImage, in colorSpace: CGColorSpace = GradeEngine.sRGB,
+                                  seed: Int = 0) -> CIImage {
         let frameSeed = Float(seed & 4095)
         guard !image.extent.isEmpty,
               let encoded = image.matchedFromWorkingSpace(to: colorSpace),

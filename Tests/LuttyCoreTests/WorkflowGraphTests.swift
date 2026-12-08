@@ -8,6 +8,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
+@testable import LuttyWorkflow
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct WorkflowGraphTests {

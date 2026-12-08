@@ -5,6 +5,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
+@testable import LuttySemantic
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct SemanticSearchTests {

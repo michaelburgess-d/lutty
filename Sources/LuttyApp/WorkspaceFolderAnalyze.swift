@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyProject
 
 // Analyse on Open (NEXT-FEATURES.md:107). An opt-in setting on the open folder queues capture metadata (plan 53),
 // cull scores (plan 51) and moments (plan 54, when available) as low-priority background jobs, visible in Jobs

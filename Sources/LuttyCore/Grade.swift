@@ -355,7 +355,7 @@ public struct GradeEngine: Sendable {
         return CVImageBufferCreateColorSpaceFromAttachments(attachments as CFDictionary)!.takeRetainedValue()
     }()
     public static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
-    static let rawPreviewLongEdge: CGFloat = 2400
+    package static let rawPreviewLongEdge: CGFloat = 2400
     public let context: CIContext
 
     public init(context: CIContext? = nil) {

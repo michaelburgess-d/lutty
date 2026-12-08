@@ -138,127 +138,49 @@ struct StyleLayerControls<RowMenu: View>: View {
         let selected = layer.id == selectedID
         let summary = StyleStackEditing.summary(layer)
         let secondaryCaption = rowSecondarySummary(for: layer)
+        let accessibilityValue = [summary, secondaryCaption, StyleStackEditing.position(of: layer.id, in: layers)]
+            .compactMap { $0 }
+            .joined(separator: ", ")
+        let isDuplicateTarget = selected || (selectedID == nil && layer.id == layers.last?.id)
+        let contextMenuEnabled = rowNativeMenu != nil || rowMenu != nil
+        let nativeMenuAction = rowNativeMenu
+        let ws = workspace
 
-        return HStack(spacing: 4) {
-            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                .fill(selected ? LuttyTheme.accent : .clear)
-                .frame(width: 2.5, height: 18)
-                .accessibilityHidden(true)
-
-            Button { toggle(layer.id) } label: {
-                Image(systemName: layer.enabled ? "eye" : "eye.slash")
-                    .frame(width: 20, height: 20)
-                    .foregroundStyle(layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(layer.enabled ? "Hide \(layer.name)" : "Show \(layer.name)")
-            .optionTooltip(layer.enabled ? "Hide Layer" : "Show Layer",
-                           detail: "Toggles the effect of \(layer.name). A hidden layer keeps its strength, mask and order.")
-
-            // The name area is not a SwiftUI Button so secondary and Control-clicks pass through to `.luttyContextMenu`.
-            HStack(spacing: 5) {
-                Image(systemName: layer.isAdjustmentLayer ? "slider.horizontal.3" : "diamond")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
-                    .frame(width: 14)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(layer.name)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .foregroundStyle(selected ? LuttyTheme.accent : layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
-                        .fontWeight(selected ? .semibold : .regular)
-                        .italic(!layer.enabled)
-                    if let secondaryCaption {
-                        Text(secondaryCaption)
-                            .font(LuttyTheme.captionFont.monospacedDigit())
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }
-                .layoutPriority(1)
-                Spacer(minLength: 4)
-                Text(layer.enabled ? StyleStackEditing.percent(layer.strength) : "Hidden")
-                    .monospacedDigit()
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .font(LuttyTheme.secondaryFont)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 6).padding(.vertical, 4)
-            .background { if selected { LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.badgeCornerRadius) } }
-            .contentShape(Rectangle())
-            .overlay {
-                StyleTilePointer(single: { _ in
-                    if NSApp.keyWindow?.firstResponder is NSTextView {
-                        NSApp.keyWindow?.makeFirstResponder(nil)
-                    }
-                    select(layer.id)
-                    focusedRowID = layer.id
-                }, double: nil)
-                    .accessibilityHidden(true)
-            }
-            .luttyContextMenu(isEnabled: rowNativeMenu != nil || rowMenu != nil) {
-                if let rowNativeMenu {
-                    return rowNativeMenu(layer)
-                }
-                return StyleLayerMenu.nsMenu(workspace: workspace, layer: layer)
-            }
-            .focusable()
-            .focused($focusedRowID, equals: layer.id)
-            .onKeyPress(keys: [.return, .space]) { press in
-                guard press.phase == .down else { return .ignored }
-                select(layer.id)
-                return .handled
-            }
-            .onKeyPress(keys: [.delete, .deleteForward]) { press in
-                guard press.phase == .down, press.modifiers.isEmpty else { return .ignored }
+        return StyleLayerRow(
+            layer: layer,
+            orderNumber: orderNumber,
+            selected: selected,
+            summary: summary,
+            secondaryCaption: secondaryCaption,
+            accessibilityValue: accessibilityValue,
+            contextMenuEnabled: contextMenuEnabled,
+            isDuplicateTarget: isDuplicateTarget,
+            smartMatte: layer.mask != .whole ? smartMasks?.matteThumbnail(layer.id) : nil,
+            focusedRowID: $focusedRowID,
+            onToggle: { toggle(layer.id) },
+            onSelect: { select(layer.id) },
+            onDelete: {
                 if let onDeleteLayer {
                     onDeleteLayer(layer)
                 } else {
                     remove(layer.id)
                 }
-                return .handled
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Layer \(orderNumber): \(layer.name)")
-            .accessibilityValue([summary, secondaryCaption, StyleStackEditing.position(of: layer.id, in: layers)]
-                .compactMap { $0 }.joined(separator: ", "))
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { select(layer.id) }
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .optionTooltip(layer.name, detail: summary + ". Click to edit its settings, or right-click for layer actions.")
-
-            if layer.mask != .whole {
-                StyleMaskThumbnailView(
-                    layer: layer,
-                    smartMatte: smartMasks?.matteThumbnail(layer.id),
-                    onTap: {
-                        if let smartMasks {
-                            smartMasks.showMaskThumbnailOverlay(layer.id)
-                        } else {
-                            select(layer.id)
-                        }
-                    }
-                )
-            }
-
-            if let rowMenu {
-                let isDuplicateTarget = selected || (selectedID == nil && layer.id == layers.last?.id)
-                LuttyIconMenu(
-                    title: "Layer actions for \(layer.name)",
-                    systemImage: "ellipsis",
-                    detail: "Adjusts, reorders or deletes \(layer.name)."
-                ) {
-                    rowMenu(layer)
+            },
+            onMaskTap: {
+                if let smartMasks {
+                    smartMasks.showMaskThumbnailOverlay(layer.id)
+                } else {
+                    select(layer.id)
                 }
-                .tutorialTarget(.duplicateInvertedMask, enabled: isDuplicateTarget)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("lutty.styleLayers.row.\(layer.id.uuidString)")
+            },
+            makeContextMenu: {
+                if let nativeMenuAction {
+                    return nativeMenuAction(layer)
+                }
+                return StyleLayerMenu.nsMenu(workspace: ws, layer: layer)
+            },
+            rowMenu: rowMenu
+        )
     }
 
     /// Single crisp secondary fact per row (`Plan 100 A2-21`): mask state prioritised over adjustment summary.
@@ -333,6 +255,179 @@ extension StyleLayerControls where RowMenu == EmptyView {
             rowNativeMenu: rowNativeMenu,
             onDeleteLayer: onDeleteLayer
         )
+    }
+}
+
+/// Thin generic row wrapper composing selection bar, non-generic `StyleLayerRowLabel`, optional matte thumbnail,
+/// and optional `⋯` actions menu.
+private struct StyleLayerRow<RowMenu: View>: View {
+    let layer: StyleLayerDecision
+    let orderNumber: Int
+    let selected: Bool
+    let summary: String
+    let secondaryCaption: String?
+    let accessibilityValue: String
+    let contextMenuEnabled: Bool
+    let isDuplicateTarget: Bool
+    let smartMatte: CGImage?
+    let focusedRowID: FocusState<UUID?>.Binding
+    let onToggle: () -> Void
+    let onSelect: () -> Void
+    let onDelete: () -> Void
+    let onMaskTap: () -> Void
+    let makeContextMenu: @MainActor () -> NSMenu?
+    let rowMenu: ((StyleLayerDecision) -> RowMenu)?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                .fill(selected ? LuttyTheme.accent : .clear)
+                .frame(width: 2.5, height: 18)
+                .accessibilityHidden(true)
+
+            StyleLayerRowLabel(
+                layer: layer,
+                orderNumber: orderNumber,
+                selected: selected,
+                summary: summary,
+                secondaryCaption: secondaryCaption,
+                accessibilityValue: accessibilityValue,
+                contextMenuEnabled: contextMenuEnabled,
+                focusedRowID: focusedRowID,
+                onToggle: onToggle,
+                onSelect: onSelect,
+                onDelete: onDelete,
+                makeContextMenu: makeContextMenu
+            )
+
+            if layer.mask != .whole {
+                StyleMaskThumbnailView(
+                    layer: layer,
+                    smartMatte: smartMatte,
+                    onTap: onMaskTap
+                )
+            }
+
+            if let rowMenu {
+                LuttyIconMenu(
+                    title: "Layer actions for \(layer.name)",
+                    systemImage: "ellipsis",
+                    detail: "Adjusts, reorders or deletes \(layer.name)."
+                ) {
+                    rowMenu(layer)
+                }
+                .tutorialTarget(.duplicateInvertedMask, enabled: isDuplicateTarget)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.styleLayers.row.\(layer.id.uuidString)")
+    }
+}
+
+/// Non-generic row body (eye toggle + selectable name/summary/strength + interaction, context menu & accessibility)
+/// extracted out of generic `StyleLayerControls<RowMenu>`.
+private struct StyleLayerRowLabel: View {
+    let layer: StyleLayerDecision
+    let orderNumber: Int
+    let selected: Bool
+    let summary: String
+    let secondaryCaption: String?
+    let accessibilityValue: String
+    let contextMenuEnabled: Bool
+    let focusedRowID: FocusState<UUID?>.Binding
+    let onToggle: () -> Void
+    let onSelect: () -> Void
+    let onDelete: () -> Void
+    let makeContextMenu: @MainActor () -> NSMenu?
+
+    var body: some View {
+        let eyeColor = layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary
+        let eyeAccessibilityLabel = layer.enabled ? "Hide \(layer.name)" : "Show \(layer.name)"
+        let eyeTooltipTitle = layer.enabled ? "Hide Layer" : "Show Layer"
+        let eyeTooltipDetail = "Toggles the effect of \(layer.name). A hidden layer keeps its strength, mask and order."
+        let kindSymbol = layer.isAdjustmentLayer ? "slider.horizontal.3" : "diamond"
+        let kindColor = selected ? LuttyTheme.accent : LuttyTheme.secondary
+        let nameColor = selected ? LuttyTheme.accent : (layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
+        let strengthText = layer.enabled ? StyleStackEditing.percent(layer.strength) : "Hidden"
+        let rowTooltipDetail = summary + ". Click to edit its settings, or right-click for layer actions."
+
+        HStack(spacing: 4) {
+            Button(action: onToggle) {
+                Image(systemName: layer.enabled ? "eye" : "eye.slash")
+                    .frame(width: 20, height: 20)
+                    .foregroundStyle(eyeColor)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(eyeAccessibilityLabel)
+            .optionTooltip(eyeTooltipTitle, detail: eyeTooltipDetail)
+
+            // The name area is not a SwiftUI Button so secondary and Control-clicks pass through to `.luttyContextMenu`.
+            HStack(spacing: 5) {
+                Image(systemName: kindSymbol)
+                    .font(LuttyTheme.captionFont.weight(.semibold))
+                    .foregroundStyle(kindColor)
+                    .frame(width: 14)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(layer.name)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .foregroundStyle(nameColor)
+                        .fontWeight(selected ? .semibold : .regular)
+                        .italic(!layer.enabled)
+                    if let secondaryCaption {
+                        Text(secondaryCaption)
+                            .font(LuttyTheme.captionFont.monospacedDigit())
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .layoutPriority(1)
+                Spacer(minLength: 4)
+                Text(strengthText)
+                    .monospacedDigit()
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .font(LuttyTheme.secondaryFont)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background { if selected { LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.badgeCornerRadius) } }
+            .contentShape(Rectangle())
+            .overlay {
+                StyleTilePointer(single: { _ in
+                    if NSApp.keyWindow?.firstResponder is NSTextView {
+                        NSApp.keyWindow?.makeFirstResponder(nil)
+                    }
+                    onSelect()
+                    focusedRowID.wrappedValue = layer.id
+                }, double: nil)
+                    .accessibilityHidden(true)
+            }
+            .luttyContextMenu(isEnabled: contextMenuEnabled, makeMenu: makeContextMenu)
+            .focusable()
+            .focused(focusedRowID, equals: layer.id)
+            .onKeyPress(keys: [.return, .space]) { press in
+                guard press.phase == .down else { return .ignored }
+                onSelect()
+                return .handled
+            }
+            .onKeyPress(keys: [.delete, .deleteForward]) { press in
+                guard press.phase == .down, press.modifiers.isEmpty else { return .ignored }
+                onDelete()
+                return .handled
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Layer \(orderNumber): \(layer.name)")
+            .accessibilityValue(accessibilityValue)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { onSelect() }
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .optionTooltip(layer.name, detail: rowTooltipDetail)
+        }
     }
 }
 

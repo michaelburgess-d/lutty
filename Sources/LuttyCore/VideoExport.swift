@@ -1454,12 +1454,18 @@ private final class ExportFrames {
 
 /// Shared AAC codec/bitrate validation, HE-AAC selection, sample-rate preservation, and passthrough eligibility.
 package enum AudioExportConfig {
-    struct AACEncodeSettings: Equatable, Sendable {
-        let formatID: AudioFormatID
-        let sampleRate: Double
-        let channels: Int
-        let bitrate: Int
+    package struct AACEncodeSettings: Equatable, Sendable {
+        package let formatID: AudioFormatID
+        package let sampleRate: Double
+        package let channels: Int
+        package let bitrate: Int
 
+        package init(formatID: AudioFormatID, sampleRate: Double, channels: Int, bitrate: Int) {
+            self.formatID = formatID
+            self.sampleRate = sampleRate
+            self.channels = channels
+            self.bitrate = bitrate
+        }
     }
 
     /// An HE-AAC sample entry can describe its half-rate LC core.
@@ -1545,7 +1551,7 @@ package enum AudioExportConfig {
         (channels >= 2 && bitrate <= 64_000) || (channels == 1 && bitrate <= 40_000)
     }
 
-    static func validateAndResolveAAC(requestedBitrate: Int, requestedChannels: Int?,
+    package static func validateAndResolveAAC(requestedBitrate: Int, requestedChannels: Int?,
                                       sourceChannels: Int, sourceSampleRate: Double) throws -> AACEncodeSettings {
         guard requestedBitrate > 0 else {
             throw LuttyError.message("Invalid AAC bitrate.")
@@ -1582,7 +1588,7 @@ package enum AudioExportConfig {
         throw LuttyError.message("The AAC encoder does not support the requested channel and bitrate combination.")
     }
 
-    static func aacOutputSettings(for aac: AACEncodeSettings) -> [String: Any] {
+    package static func aacOutputSettings(for aac: AACEncodeSettings) -> [String: Any] {
         [
             AVFormatIDKey: aac.formatID,
             AVEncoderBitRateKey: aac.bitrate,
@@ -1620,9 +1626,9 @@ package enum AudioExportConfig {
 /// renderer applies it after the limiter, and a coherent full-scale input cannot exceed full scale.
 /// Channel roles come from the source layout's labels, read by `AudioChannelLayoutLabels` as the
 /// loudness meter reads them; the positional fallback applies only to a missing or unreadable layout.
-enum AudioDownmixer {
+package enum AudioDownmixer {
     /// Row-major `targetChannels × sourceChannels` gains.
-    static func buildMatrix(sourceChannels: Int, targetChannels: Int, channelLayoutData: Data? = nil) -> [Float] {
+    package static func buildMatrix(sourceChannels: Int, targetChannels: Int, channelLayoutData: Data? = nil) -> [Float] {
         let labels = channelLabels(sourceChannels: sourceChannels, layoutData: channelLayoutData)
         let invSqrt2 = Float(1.0 / sqrt(2.0))
         var left = [Float](repeating: 0, count: sourceChannels)
@@ -1683,7 +1689,7 @@ enum AudioDownmixer {
 
     /// The source's labels, or the positional order when the layout is missing, unreadable or names no
     /// speaker positions at all (for example `DiscreteInOrder`), as it was before labels were read.
-    static func channelLabels(sourceChannels: Int, layoutData: Data?) -> [AudioChannelLabel] {
+    package static func channelLabels(sourceChannels: Int, layoutData: Data?) -> [AudioChannelLabel] {
         if let labels = AudioChannelLayoutLabels.labels(in: layoutData, channelCount: sourceChannels),
            !labels.allSatisfy(isPositionless) {
             return labels
@@ -1728,7 +1734,7 @@ enum AudioDownmixer {
 
 /// The reader may block inside AVFoundation. A separate serial queue drains only
 /// the samples already decoded, so neither track's writer waits for a reader.
-final class ExportTrackPump<Sample>: @unchecked Sendable {
+package final class ExportTrackPump<Sample>: @unchecked Sendable {
     private let readerQueue: DispatchQueue
     private let writerQueue: DispatchQueue
     private let buffer: BoundedSampleQueue<Sample>
@@ -1742,10 +1748,10 @@ final class ExportTrackPump<Sample>: @unchecked Sendable {
     private var written = 0
     private var finished = false
 
-    init(label: String, writerQueue: DispatchQueue, buffer: BoundedSampleQueue<Sample>, input: AVAssetWriterInput,
-         state: ExportPumpState, requiresSamples: Bool = false,
-         read: @escaping () throws -> Sample?, onReaderExit: @escaping () -> Void = {},
-         write: @escaping (Sample, Int) throws -> Double?) {
+    package init(label: String, writerQueue: DispatchQueue, buffer: BoundedSampleQueue<Sample>, input: AVAssetWriterInput,
+                 state: ExportPumpState, requiresSamples: Bool = false,
+                 read: @escaping () throws -> Sample?, onReaderExit: @escaping () -> Void = {},
+                 write: @escaping (Sample, Int) throws -> Double?) {
         readerQueue = DispatchQueue(label: "lutty.export.\(label).reader", qos: .userInitiated)
         self.writerQueue = writerQueue
         self.buffer = buffer
@@ -1757,7 +1763,7 @@ final class ExportTrackPump<Sample>: @unchecked Sendable {
         self.write = write
     }
 
-    func start() {
+    package func start() {
         input.requestMediaDataWhenReady(on: writerQueue) { [weak self] in self?.drain() }
         readerQueue.async { self.decode() }
     }
@@ -1807,19 +1813,19 @@ final class ExportTrackPump<Sample>: @unchecked Sendable {
 }
 
 /// Bounded single-producer / single-consumer queue where `pop()` never blocks the writer queue.
-final class BoundedSampleQueue<Sample>: @unchecked Sendable {
+package final class BoundedSampleQueue<Sample>: @unchecked Sendable {
     private let condition = NSCondition()
     private let capacity: Int
     private var items: [Sample] = []
     private var readerFinished = false
     private var closed = false
 
-    init(capacity: Int) {
+    package init(capacity: Int) {
         self.capacity = capacity
     }
 
     /// Returns true when the writer needs a wakeup for the first queued sample.
-    func push(_ sample: Sample) -> Bool {
+    package func push(_ sample: Sample) -> Bool {
         condition.lock()
         defer { condition.unlock() }
         while !closed && items.count == capacity { condition.wait() }
@@ -1829,13 +1835,13 @@ final class BoundedSampleQueue<Sample>: @unchecked Sendable {
         return wasEmpty
     }
 
-    func finishReading() {
+    package func finishReading() {
         condition.lock()
         readerFinished = true
         condition.unlock()
     }
 
-    func pop() -> Sample? {
+    package func pop() -> Sample? {
         condition.lock()
         defer { condition.unlock() }
         guard !closed, !items.isEmpty else { return nil }
@@ -1844,13 +1850,13 @@ final class BoundedSampleQueue<Sample>: @unchecked Sendable {
         return item
     }
 
-    var isAtEOF: Bool {
+    package var isAtEOF: Bool {
         condition.lock()
         defer { condition.unlock() }
         return !closed && readerFinished && items.isEmpty
     }
 
-    func close() {
+    package func close() {
         condition.lock()
         closed = true
         items.removeAll()
@@ -1859,7 +1865,7 @@ final class BoundedSampleQueue<Sample>: @unchecked Sendable {
     }
 }
 
-final class ExportPumpState: @unchecked Sendable {
+package final class ExportPumpState: @unchecked Sendable {
     private struct Data {
         var remainingTracks: Int
         var failure: Error?
@@ -1872,16 +1878,16 @@ final class ExportPumpState: @unchecked Sendable {
     private let lock: OSAllocatedUnfairLock<Data>
     private let onAbort: @Sendable () -> Void
 
-    init(trackCount: Int, onAbort: @escaping @Sendable () -> Void) {
+    package init(trackCount: Int, onAbort: @escaping @Sendable () -> Void) {
         self.lock = OSAllocatedUnfairLock(initialState: Data(remainingTracks: trackCount))
         self.onAbort = onAbort
     }
 
-    var isAborted: Bool {
+    package var isAborted: Bool {
         lock.withLock { $0.failure != nil }
     }
 
-    func recordProgress(fraction: Double? = nil) {
+    package func recordProgress(fraction: Double? = nil) {
         lock.withLock { data in
             data.lastActivity = .now
             if let fraction {
@@ -1890,11 +1896,11 @@ final class ExportPumpState: @unchecked Sendable {
         }
     }
 
-    func snapshot() -> (lastActivity: ContinuousClock.Instant, latestFraction: Double, isDone: Bool) {
+    package func snapshot() -> (lastActivity: ContinuousClock.Instant, latestFraction: Double, isDone: Bool) {
         lock.withLock { ($0.lastActivity, $0.latestFraction, $0.completed) }
     }
 
-    func trackDidFinish() {
+    package func trackDidFinish() {
         let cont: CheckedContinuation<Void, Error>? = lock.withLock { data in
             guard !data.completed else { return nil }
             data.lastActivity = .now
@@ -1911,7 +1917,7 @@ final class ExportPumpState: @unchecked Sendable {
     }
 
     @discardableResult
-    func fail(_ error: Error, ifIdleFor timeout: Duration? = nil) -> Bool {
+    package func fail(_ error: Error, ifIdleFor timeout: Duration? = nil) -> Bool {
         let (shouldAbort, cont): (Bool, CheckedContinuation<Void, Error>?) = lock.withLock { data in
             guard !data.completed, timeout.map({ ContinuousClock.now - data.lastActivity >= $0 }) ?? true else {
                 return (false, nil)
@@ -1929,7 +1935,7 @@ final class ExportPumpState: @unchecked Sendable {
         return shouldAbort
     }
 
-    func wait(timeout: Duration, phase: String) async throws {
+    package func wait(timeout: Duration, phase: String) async throws {
         let monitor = Task.detached {
             while !Task.isCancelled {
                 if self.failIfStalled(timeout: timeout, phase: phase) { return }

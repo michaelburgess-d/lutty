@@ -37,15 +37,6 @@ public enum AudioMatchProfiler {
             self.snapshotToken = snapshotToken
             self.cacheHit = cacheHit
         }
-
-        /// Builds a `BatchAudioMatch.ClipIdentity` anchored to this profiling result and `timeline`.
-        public func clipIdentity(timeline: TimelineEdits) -> BatchAudioMatch.ClipIdentity {
-            BatchAudioMatch.ClipIdentity(
-                sourceRevision: sourceRevision,
-                timeline: timeline,
-                snapshotToken: snapshotToken
-            )
-        }
     }
 
     /// Profiles one local media clip on its selected primary (or preferred) audio track over `timeline`.
@@ -235,11 +226,11 @@ public enum AudioMatchProfiler {
     }
 
     /// Canonical, UUID-independent cache key parameters capturing track ID and playback-relevant timeline structure.
-    internal struct CacheParameters: Encodable, Sendable {
-        let trackID: CMPersistentTrackID
-        let canonicalSections: [TimelineEdits.CanonicalCacheSection]
+    package struct CacheParameters: Encodable, Sendable {
+        package let trackID: CMPersistentTrackID
+        package let canonicalSections: [TimelineEdits.CanonicalCacheSection]
 
-        init(trackID: CMPersistentTrackID, timeline: TimelineEdits) {
+        package init(trackID: CMPersistentTrackID, timeline: TimelineEdits) {
             self.trackID = trackID
             self.canonicalSections = timeline.canonicalCacheProjection
         }

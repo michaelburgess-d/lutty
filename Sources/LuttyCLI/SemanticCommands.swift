@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import LuttyCore
+import LuttySemantic
 
 extension WorkspaceOperation {
     private static let scenePrototypesFileName = "StyleScenePrototypes.json"

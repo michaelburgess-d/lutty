@@ -1,6 +1,7 @@
 import Foundation
 import LuttyCore
 import SwiftUI
+import LuttyProject
 
 /// Camera log tags (Apple Log) for clips the viewer has not opened. The viewer records a clip's tag when it opens
 /// it; these helpers read the tags of every other clip off the main actor, so library defaults, batch export,

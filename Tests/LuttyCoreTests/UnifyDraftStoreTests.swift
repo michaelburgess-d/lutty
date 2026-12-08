@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyUnify
 
 // Draft folder ownership: only confirmed drafts are deleted, never recursively, and only the folders of
 // instances that have exited are cleaned. Interrupted renders are reported with what may remain on disk.

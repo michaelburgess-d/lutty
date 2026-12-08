@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyProject
 
 /// Pick/Reject mark persistence, legacy UserDefaults migration, relinking, and undoable mark transactions (plan 51).
 @MainActor

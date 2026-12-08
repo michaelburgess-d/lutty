@@ -4,6 +4,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
+@testable import LuttyUnify
 
 struct UnifyReleaseWriterTests {
     @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)))

@@ -4,6 +4,9 @@ import LuttyCore
 import LuttyFoundation
 import LuttyTestSupport
 import Testing
+import LuttyUnify
+import LuttyComposite
+import LuttyProject
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct ProjectPackageStoreTests {

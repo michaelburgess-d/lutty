@@ -2,6 +2,9 @@ import CoreMedia
 import Darwin
 import Foundation
 import LuttyCore
+import LuttyUnify
+import LuttyComposite
+import LuttyProject
 
 /// Implements the `project` CLI command group for `.luttyproj` directory packages (Plan 104 §2.2).
 enum ProjectCommands {

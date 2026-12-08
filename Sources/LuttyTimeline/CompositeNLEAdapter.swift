@@ -2,6 +2,7 @@ import CoreMedia
 import Foundation
 import LuttyCore
 import LuttyFoundation
+import LuttyComposite
 
 /// Pure input state for projecting a `CompositeProject` (and optional compiled `CompositePlan`) into an `NLETimelineSnapshot`.
 public struct CompositeNLEInput: Sendable {

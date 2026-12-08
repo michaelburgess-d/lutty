@@ -6,6 +6,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
+@testable import LuttyUnify
 
 // Destination safety and soundtrack validation for Unify exports: exclusive new paths, identity-checked
 // replacement through private staging, protected inputs, cancellation cleanup and plan/run agreement.

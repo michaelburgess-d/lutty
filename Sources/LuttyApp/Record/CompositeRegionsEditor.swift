@@ -2,6 +2,7 @@ import AppKit
 import LuttyCore
 import os
 import SwiftUI
+import LuttyComposite
 
 // MARK: - Interactive Regions Canvas Overlay (Plan 81)
 

@@ -1,6 +1,7 @@
 import Foundation
 import LuttyCore
 import Testing
+import LuttyWorkflow
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct LibraryReferenceTests {

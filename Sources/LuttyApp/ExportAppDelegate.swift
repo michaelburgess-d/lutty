@@ -1,5 +1,7 @@
 import AppKit
 import LuttyCore
+import LuttyUnify
+import LuttyProject
 
 @MainActor
 final class ExportAppDelegate: NSObject, NSApplicationDelegate {

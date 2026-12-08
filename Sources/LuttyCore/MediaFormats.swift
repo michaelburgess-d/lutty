@@ -45,7 +45,7 @@ public enum MediaFormats {
     public enum VideoContainer: String, CaseIterable, Codable, Sendable {
         case mp4, mov, mkv
 
-        var avFileType: AVFileType { self == .mov ? .mov : .mp4 }
+        package var avFileType: AVFileType { self == .mov ? .mov : .mp4 }
     }
 
     public enum VideoCodec: String, CaseIterable, Codable, Sendable {
@@ -70,11 +70,11 @@ public enum MediaFormats {
             self.init(setting: name)
         }
 
-        var isProRes: Bool { self == .proRes || self == .proResHQ }
-        var isHEVC: Bool { self == .hevc || self == .hevc10 }
+        package var isProRes: Bool { self == .proRes || self == .proResHQ }
+        package var isHEVC: Bool { self == .hevc || self == .hevc10 }
         /// Codecs Lutty writes with 10-bit samples, which HLG delivery requires.
-        var isTenBit: Bool { self == .hevc10 || isProRes }
-        var avCodec: AVVideoCodecType {
+        package var isTenBit: Bool { self == .hevc10 || isProRes }
+        package var avCodec: AVVideoCodecType {
             switch self {
             case .h264: .h264
             case .hevc, .hevc10: .hevc
@@ -83,7 +83,7 @@ public enum MediaFormats {
             }
         }
 
-        func supports(_ container: VideoContainer) -> Bool { !isProRes || container == .mov }
+        package func supports(_ container: VideoContainer) -> Bool { !isProRes || container == .mov }
     }
 
     public struct Capabilities: Codable, Sendable {

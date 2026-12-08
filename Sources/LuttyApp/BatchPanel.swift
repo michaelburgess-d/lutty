@@ -1,5 +1,6 @@
 import LuttyCore
 import SwiftUI
+import LuttyWorkflow
 
 /// What Batch's Apply section commits to the target scope. Each choice uses an existing committing path, so every apply
 /// is one undo step, is recorded by Automation and has a CLI command.

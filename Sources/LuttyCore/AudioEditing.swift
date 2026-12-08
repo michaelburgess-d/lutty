@@ -205,9 +205,14 @@ public enum AudioEditing {
         }
     }
 
-    struct BoundaryFade: Equatable, @unchecked Sendable {
-        let timeRange: CMTimeRange
-        let isFadeIn: Bool
+    package struct BoundaryFade: Equatable, @unchecked Sendable {
+        package let timeRange: CMTimeRange
+        package let isFadeIn: Bool
+
+        package init(timeRange: CMTimeRange, isFadeIn: Bool) {
+            self.timeRange = timeRange
+            self.isFadeIn = isFadeIn
+        }
     }
 
     /// An overlapping equal-power crossfade centred on a join (or J/L-shifted audio split point)
@@ -614,7 +619,7 @@ public enum AudioEditing {
     }
 
     /// Fade around composition segment joins and gaps using the timeline's actual audio times.
-    static func boundaryFades(for track: AVAssetTrack) -> [BoundaryFade] {
+    package static func boundaryFades(for track: AVAssetTrack) -> [BoundaryFade] {
         guard let track = track as? AVCompositionTrack else { return [] }
         let segments = track.segments.filter { !$0.isEmpty && $0.timeMapping.target.duration > .zero }
         return segments.enumerated().flatMap { index, segment -> [BoundaryFade] in
@@ -896,7 +901,7 @@ public enum AudioEditing {
         return result.sorted { $0.join < $1.join }
     }
 
-    static func time(ofFrame frame: Int64, rate: Double) -> CMTime {
+    package static func time(ofFrame frame: Int64, rate: Double) -> CMTime {
         let scale = CMTimeScale(rate.rounded())
         return Double(scale) == rate ? CMTime(value: frame, timescale: scale)
             : CMTime(seconds: Double(frame) / rate, preferredTimescale: 1_000_000_000)
@@ -951,7 +956,7 @@ public enum AudioEditing {
 
     /// Render the ramps at sample resolution. AVAudioMix ramps can interpolate across a
     /// butt join in one render slice and miss the zero-volume point between adjacent ramps.
-    static func applyBoundaryFades(_ fades: [BoundaryFade], to buffers: UnsafeMutableAudioBufferListPointer,
+    package static func applyBoundaryFades(_ fades: [BoundaryFade], to buffers: UnsafeMutableAudioBufferListPointer,
                                    frames: Int, start: CMTime, rate: Double) {
         guard !fades.isEmpty, frames > 0, start.isNumeric, rate > 0 else { return }
         let end = start.seconds + Double(frames) / rate

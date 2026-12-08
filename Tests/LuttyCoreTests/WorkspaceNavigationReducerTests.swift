@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import LuttyCore
+@testable import LuttyUnify
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct WorkspaceNavigationReducerTests {
