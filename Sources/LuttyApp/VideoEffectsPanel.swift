@@ -70,6 +70,13 @@ struct VideoEffectsPanel: View {
             workspace.edit("Clear Video FX", scope: .timeline, grade: next)
             workspace.requestViewerRedraw()
         }
+        .compareAction(
+            active: workspace.activeSectionCompare == .videoFX,
+            disabled: !spans.contains(where: \.enabled),
+            help: "Toggle Before/After for Video FX."
+        ) {
+            workspace.toggleSectionCompare(.videoFX)
+        }
         .accessibilityIdentifier("lutty.video.fx")
     }
 
@@ -93,6 +100,13 @@ struct VideoEffectsPanel: View {
             disabled: motion.isNeutral
         ) {
             workspace.applyClipMotionPreset(.none)
+        }
+        .compareAction(
+            active: workspace.activeSectionCompare == .clipMotion,
+            disabled: motion.isNeutral,
+            help: "Toggle Before/After for Clip Motion."
+        ) {
+            workspace.toggleSectionCompare(.clipMotion)
         }
         .accessibilityIdentifier("lutty.video.motion")
     }
@@ -165,6 +179,13 @@ struct VideoEffectsPanel: View {
             .task(id: workspace.selection) {
                 await workspace.refreshCinematicFocusAvailability()
             }
+        }
+        .compareAction(
+            active: workspace.activeSectionCompare == .frameProcessing,
+            disabled: !motionBlurActive && !temporalActive,
+            help: "Toggle Before/After for Frame Processing."
+        ) {
+            workspace.toggleSectionCompare(.frameProcessing)
         }
         .accessibilityIdentifier("lutty.video.frameProcessing")
     }

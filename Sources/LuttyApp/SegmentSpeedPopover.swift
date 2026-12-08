@@ -1,7 +1,117 @@
+import AppKit
 import AVFoundation
 import LuttyCore
 import SwiftUI
 import LuttyTimeline
+
+/// Captures vertical and horizontal scroll-wheel gestures started directly over a video speed control
+/// without hijacking an enclosing inspector `ScrollView` when scrolling past from outside.
+struct SpeedScrollWheelOverlay: NSViewRepresentable {
+    let isEnabled: Bool
+    let onScrollDelta: (Double, Bool) -> Void
+
+    func makeNSView(context: Context) -> SpeedScrollWheelCaptureNSView {
+        let view = SpeedScrollWheelCaptureNSView()
+        view.isCaptureEnabled = isEnabled
+        view.onScrollDelta = onScrollDelta
+        return view
+    }
+
+    func updateNSView(_ nsView: SpeedScrollWheelCaptureNSView, context: Context) {
+        nsView.isCaptureEnabled = isEnabled
+        nsView.onScrollDelta = onScrollDelta
+    }
+}
+
+final class SpeedScrollWheelCaptureNSView: NSView {
+    var isCaptureEnabled: Bool = true
+    var onScrollDelta: ((Double, Bool) -> Void)?
+
+    private var beganScrollHere = false
+    private var capturedScrollGesture = false
+    nonisolated(unsafe) private var monitor: Any?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // Let clicks, slider drags, double-click reset, hover and tooltips pass through to SwiftUI.
+        nil
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            installMonitorIfNeeded()
+        } else if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+            beganScrollHere = false
+            capturedScrollGesture = false
+        }
+    }
+
+    deinit {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+    }
+
+    private func installMonitorIfNeeded() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self,
+                  self.isCaptureEnabled,
+                  let window = self.window,
+                  event.window === window,
+                  !self.isHiddenOrHasHiddenAncestor else {
+                return event
+            }
+
+            if !event.momentumPhase.isEmpty {
+                let shouldConsume = self.capturedScrollGesture
+                if event.momentumPhase.contains(.ended) || event.momentumPhase.contains(.cancelled) {
+                    self.capturedScrollGesture = false
+                }
+                return shouldConsume ? nil : event
+            }
+
+            let local = self.convert(event.locationInWindow, from: nil)
+            let inside = self.bounds.contains(local)
+
+            if !event.phase.isEmpty {
+                if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
+                    self.beganScrollHere = inside
+                    self.capturedScrollGesture = inside
+                }
+                guard self.beganScrollHere else {
+                    self.capturedScrollGesture = false
+                    return event
+                }
+                if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+                    self.beganScrollHere = false
+                }
+            } else {
+                self.capturedScrollGesture = false
+                guard inside else { return event }
+            }
+
+            let dx = Double(event.scrollingDeltaX)
+            let dy = Double(event.scrollingDeltaY)
+            let hasHorizontal = abs(dx) > 0.01
+            let hasVertical = abs(dy) > 0.01
+            guard hasHorizontal || hasVertical else {
+                return self.capturedScrollGesture ? nil : event
+            }
+
+            let horizontalIntent = abs(dx) > abs(dy)
+            let rawDelta: Double = if horizontalIntent {
+                event.isDirectionInvertedFromDevice ? -dx : dx
+            } else {
+                dy
+            }
+            let fine = event.modifierFlags.contains(.option) || event.modifierFlags.contains(.shift)
+            let normalized = event.hasPreciseScrollingDeltas ? (rawDelta / 120.0) : (rawDelta * 0.04)
+            self.onScrollDelta?(normalized, fine)
+            return nil
+        }
+    }
+}
 
 /// Anchored popover for constant segment speed, pitch mode, slow-motion frame synthesis,
 /// and interactive speed-ramp editing on a playing timeline section (Plan 42).
@@ -21,6 +131,8 @@ struct SegmentSpeedPopover: View {
             SpeedRampPoint(sourceFraction: 1, rate: 1),
         ]
         @Published var retimeOverlays = true
+        var scrollCommitTask: Task<Void, Never>?
+        var hasPendingScrollCommit = false
     }
 
     @ObservedObject var workspace: Workspace
@@ -109,6 +221,7 @@ struct SegmentSpeedPopover: View {
         .luttyFormControls()
         .onAppear { syncFromSegment() }
         .onChange(of: segment) { _, _ in syncFromSegment() }
+        .onDisappear { flushPendingScrollCommit() }
     }
 
     private var header: some View {
@@ -166,6 +279,7 @@ struct SegmentSpeedPopover: View {
                 let exceedsLimit = preset.value > maxAllowedRate + 1e-6
                 let active = !draft.rampEnabled && !exceedsLimit && abs(currentConstantRate - preset.value) < 0.005
                 Button {
+                    cancelPendingScrollCommit()
                     draft.rampEnabled = false
                     draft.logRate = log2(clampedValue)
                     suggestAudioModeIfNeeded(for: clampedValue)
@@ -199,12 +313,14 @@ struct SegmentSpeedPopover: View {
 
     private var speedSlider: some View {
         let formattedAX = String(format: "%.2f×", locale: Locale(identifier: "en_US_POSIX"), currentConstantRate)
+        let canAdjust = maxAllowedRate > SpeedRamp.minRate + 1e-6
         return VStack(alignment: .leading, spacing: 2) {
             LuttySliderHeader(title: "Speed", value: Workspace.speedTitle(currentConstantRate))
             Slider(
                 value: $draft.logRate,
                 in: minLogRate...maxLogRate,
                 onEditingChanged: { editing in
+                    if editing { cancelPendingScrollCommit() }
                     draft.draggingSlider = editing
                     if !editing {
                         commitConstantSpeed()
@@ -215,11 +331,26 @@ struct SegmentSpeedPopover: View {
             .accessibilityLabel("Shot speed")
             .accessibilityValue(formattedAX)
             .sliderReset("Shot speed", value: $draft.logRate, to: 0, defaultLabel: "1×", undoable: true) {
+                cancelPendingScrollCommit()
                 commitConstantSpeed()
             }
+            Text("Scroll over speed area to adjust · ⌥ fine")
+                .font(LuttyTheme.microFont)
+                .foregroundStyle(LuttyTheme.muted)
+                .accessibilityHidden(true)
         }
-        .disabled(maxAllowedRate <= SpeedRamp.minRate + 1e-6)
-        .optionTooltip("Shot Speed", detail: "Adjust constant playback rate smoothly on a logarithmic scale.")
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .overlay {
+            SpeedScrollWheelOverlay(isEnabled: canAdjust) { delta, fine in
+                applySpeedScroll(delta, fine: fine)
+            }
+        }
+        .disabled(!canAdjust)
+        .optionTooltip(
+            "Shot Speed",
+            detail: "Adjust constant playback rate smoothly on a logarithmic scale. Scroll vertically or horizontally over this area to increase or decrease speed (hold ⌥ or ⇧ for fine steps)."
+        )
         .onChange(of: draft.logRate) { _, newValue in
             let rate = min(maxAllowedRate, max(SpeedRamp.minRate, pow(2.0, newValue)))
             if draft.draggingSlider {
@@ -361,6 +492,7 @@ struct SegmentSpeedPopover: View {
     private var footer: some View {
         HStack {
             Button("Reset to 1×") {
+                cancelPendingScrollCommit()
                 draft.rampEnabled = false
                 draft.logRate = 0
                 draft.audioMode = .keepPitch
@@ -379,6 +511,7 @@ struct SegmentSpeedPopover: View {
     }
 
     private func syncFromSegment() {
+        cancelPendingScrollCommit()
         let segmentChanged = draft.lastSegmentID != segment.id
         if segmentChanged {
             draft.lastSegmentID = segment.id
@@ -424,6 +557,40 @@ struct SegmentSpeedPopover: View {
         if draft.rampEnabled {
             commitRamp()
         } else {
+            commitConstantSpeed()
+        }
+    }
+
+    private func applySpeedScroll(_ normalizedDelta: Double, fine: Bool) {
+        guard !draft.rampEnabled, maxAllowedRate > SpeedRamp.minRate + 1e-6 else { return }
+        let span = maxLogRate - minLogRate
+        guard span > 0 else { return }
+        let factor = fine ? 0.12 : 0.45
+        let next = min(maxLogRate, max(minLogRate, draft.logRate + normalizedDelta * span * factor))
+        guard abs(next - draft.logRate) > 1e-6 else { return }
+        draft.logRate = next
+        suggestAudioModeIfNeeded(for: currentConstantRate)
+        draft.hasPendingScrollCommit = true
+        draft.scrollCommitTask?.cancel()
+        draft.scrollCommitTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
+            draft.hasPendingScrollCommit = false
+            draft.scrollCommitTask = nil
+            commitConstantSpeed()
+        }
+    }
+
+    private func cancelPendingScrollCommit() {
+        draft.scrollCommitTask?.cancel()
+        draft.scrollCommitTask = nil
+        draft.hasPendingScrollCommit = false
+    }
+
+    private func flushPendingScrollCommit() {
+        let pending = draft.hasPendingScrollCommit
+        cancelPendingScrollCommit()
+        if pending && !draft.rampEnabled {
             commitConstantSpeed()
         }
     }

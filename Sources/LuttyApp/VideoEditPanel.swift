@@ -604,6 +604,8 @@ private struct InlineShotSpeedEditor: View {
             SpeedRampPoint(sourceFraction: 1, rate: 1),
         ]
         @Published var retimeOverlays = true
+        var scrollCommitTask: Task<Void, Never>?
+        var hasPendingScrollCommit = false
     }
 
     @ObservedObject var workspace: Workspace
@@ -706,6 +708,7 @@ private struct InlineShotSpeedEditor: View {
 
             HStack(spacing: 6) {
                 Button("Reset to 1×") {
+                    cancelPendingScrollCommit()
                     draft.rampEnabled = false
                     draft.logRate = 0
                     draft.audioMode = .keepPitch
@@ -732,6 +735,7 @@ private struct InlineShotSpeedEditor: View {
         }
         .onAppear { syncFromSegment() }
         .onChange(of: segment) { _, _ in syncFromSegment() }
+        .onDisappear { flushPendingScrollCommit() }
     }
 
     private var presetPills: some View {
@@ -741,6 +745,7 @@ private struct InlineShotSpeedEditor: View {
                 let exceedsLimit = preset.value > maxAllowedRate + 1e-6
                 let isCurrent = !draft.rampEnabled && !exceedsLimit && abs(currentConstantRate - preset.value) < 0.01
                 Button(preset.title) {
+                    cancelPendingScrollCommit()
                     draft.rampEnabled = false
                     draft.logRate = log2(clampedValue)
                     suggestAudioModeIfNeeded(for: clampedValue)
@@ -766,12 +771,14 @@ private struct InlineShotSpeedEditor: View {
 
     private var fineSpeedSlider: some View {
         let formattedAX = String(format: "%.2f×", locale: Locale(identifier: "en_US_POSIX"), currentConstantRate)
+        let canAdjust = maxAllowedRate > SpeedRamp.minRate + 1e-6
         return VStack(alignment: .leading, spacing: 2) {
             LuttySliderHeader(title: "Speed", value: Workspace.speedTitle(currentConstantRate))
             Slider(
                 value: $draft.logRate,
                 in: minLogRate...maxLogRate,
                 onEditingChanged: { editing in
+                    if editing { cancelPendingScrollCommit() }
                     draft.draggingSlider = editing
                     if !editing {
                         commitConstantSpeed()
@@ -782,11 +789,26 @@ private struct InlineShotSpeedEditor: View {
             .accessibilityLabel("Shot speed")
             .accessibilityValue(formattedAX)
             .sliderReset("Shot speed", value: $draft.logRate, to: 0, defaultLabel: "1×", undoable: true) {
+                cancelPendingScrollCommit()
                 commitConstantSpeed()
             }
+            Text("Scroll over speed area to adjust · ⌥ fine")
+                .font(LuttyTheme.microFont)
+                .foregroundStyle(LuttyTheme.muted)
+                .accessibilityHidden(true)
         }
-        .disabled(maxAllowedRate <= SpeedRamp.minRate + 1e-6)
-        .optionTooltip("Shot Speed", detail: "Adjust constant playback rate smoothly on a logarithmic scale.")
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .overlay {
+            SpeedScrollWheelOverlay(isEnabled: canAdjust) { delta, fine in
+                applySpeedScroll(delta, fine: fine)
+            }
+        }
+        .disabled(!canAdjust)
+        .optionTooltip(
+            "Shot Speed",
+            detail: "Adjust constant playback rate smoothly on a logarithmic scale. Scroll vertically or horizontally over this area to increase or decrease speed (hold ⌥ or ⇧ for fine steps)."
+        )
         .onChange(of: draft.logRate) { _, newValue in
             let rate = min(maxAllowedRate, max(SpeedRamp.minRate, pow(2.0, newValue)))
             if draft.draggingSlider {
@@ -944,6 +966,7 @@ private struct InlineShotSpeedEditor: View {
     }
 
     private func syncFromSegment() {
+        cancelPendingScrollCommit()
         let segmentChanged = draft.lastSegmentID != segment.id
         if segmentChanged {
             draft.lastSegmentID = segment.id
@@ -989,6 +1012,40 @@ private struct InlineShotSpeedEditor: View {
         if draft.rampEnabled {
             commitRamp()
         } else {
+            commitConstantSpeed()
+        }
+    }
+
+    private func applySpeedScroll(_ normalizedDelta: Double, fine: Bool) {
+        guard !draft.rampEnabled, maxAllowedRate > SpeedRamp.minRate + 1e-6 else { return }
+        let span = maxLogRate - minLogRate
+        guard span > 0 else { return }
+        let factor = fine ? 0.12 : 0.45
+        let next = min(maxLogRate, max(minLogRate, draft.logRate + normalizedDelta * span * factor))
+        guard abs(next - draft.logRate) > 1e-6 else { return }
+        draft.logRate = next
+        suggestAudioModeIfNeeded(for: currentConstantRate)
+        draft.hasPendingScrollCommit = true
+        draft.scrollCommitTask?.cancel()
+        draft.scrollCommitTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
+            draft.hasPendingScrollCommit = false
+            draft.scrollCommitTask = nil
+            commitConstantSpeed()
+        }
+    }
+
+    private func cancelPendingScrollCommit() {
+        draft.scrollCommitTask?.cancel()
+        draft.scrollCommitTask = nil
+        draft.hasPendingScrollCommit = false
+    }
+
+    private func flushPendingScrollCommit() {
+        let pending = draft.hasPendingScrollCommit
+        cancelPendingScrollCommit()
+        if pending && !draft.rampEnabled {
             commitConstantSpeed()
         }
     }

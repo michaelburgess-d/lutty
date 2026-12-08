@@ -101,14 +101,17 @@ struct WorkspaceView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottom) {
+                    ExportSuccessBanner()
+                }
                 .background {
                     if let profile = LuttyProfiler.active, let trace = workspace.profileTabRequest {
                         ProfileTabLayout(profiler: profile, page: workspace.page.automationName, trace: trace)
                             .allowsHitTesting(false)
                     }
                 }
-                // Split bottom trays (`UX-131`, `UX-132`, `OA-1`, `OA-2`, `OA-4`): PreviewTray ends flush at the
-                // preview/inspector divider and InfoTray sits under Inspector + Rail, swapping columns with `side`.
+                // Split bottom trays (Plan 131): PreviewTray sits under Inspector + Rail and InfoTray sits under
+                // Preview, swapping columns with `regions.side`.
                 if regions.showsRail {
                     LuttyDivider()
                     bottomTrays(regions: regions,
@@ -243,37 +246,16 @@ struct WorkspaceView: View {
             let previewColumnWidth = max(0, safeWindow - infoColumnWidth - 1)
             HStack(spacing: 0) {
                 if regions.side == .left {
-                    InfoTrayHost(
-                        workspace: workspace,
+                    previewTrayView(
                         regions: regions,
-                        recovery: recovery,
-                        onTapMode: handleInfoModeTap,
-                        onTapRecording: handleRecordingTap,
-                        onRecoveryAction: handleRecoveryTap
+                        statusTray: statusTray,
+                        foldedInfo: nil,
+                        availableWidth: infoColumnWidth,
+                        isProjectHub: showsHub
                     )
                     .frame(width: infoColumnWidth)
                     .clipped()
                     LuttyDivider(vertical: true)
-                    previewTrayView(
-                        regions: regions,
-                        statusTray: statusTray,
-                        foldedInfo: nil,
-                        availableWidth: previewColumnWidth,
-                        isProjectHub: showsHub
-                    )
-                    .frame(width: previewColumnWidth)
-                    .clipped()
-                } else {
-                    previewTrayView(
-                        regions: regions,
-                        statusTray: statusTray,
-                        foldedInfo: nil,
-                        availableWidth: previewColumnWidth,
-                        isProjectHub: showsHub
-                    )
-                    .frame(width: previewColumnWidth)
-                    .clipped()
-                    LuttyDivider(vertical: true)
                     InfoTrayHost(
                         workspace: workspace,
                         regions: regions,
@@ -281,6 +263,27 @@ struct WorkspaceView: View {
                         onTapMode: handleInfoModeTap,
                         onTapRecording: handleRecordingTap,
                         onRecoveryAction: handleRecoveryTap
+                    )
+                    .frame(width: previewColumnWidth)
+                    .clipped()
+                } else {
+                    InfoTrayHost(
+                        workspace: workspace,
+                        regions: regions,
+                        recovery: recovery,
+                        onTapMode: handleInfoModeTap,
+                        onTapRecording: handleRecordingTap,
+                        onRecoveryAction: handleRecoveryTap
+                    )
+                    .frame(width: previewColumnWidth)
+                    .clipped()
+                    LuttyDivider(vertical: true)
+                    previewTrayView(
+                        regions: regions,
+                        statusTray: statusTray,
+                        foldedInfo: nil,
+                        availableWidth: infoColumnWidth,
+                        isProjectHub: showsHub
                     )
                     .frame(width: infoColumnWidth)
                     .clipped()

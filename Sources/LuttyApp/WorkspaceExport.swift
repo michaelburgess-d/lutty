@@ -1682,15 +1682,25 @@ extension Workspace {
         )
     }
 
+    /// True when automatic Finder reveal after export should fire (disabled in tests, UI capture, and headless runs).
+    private static var shouldAutoRevealExportsInFinder: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return env["XCTestConfigurationFilePath"] == nil
+            && env["LUTTY_UI_CAPTURE"] == nil
+            && env["LUTTY_HEADLESS"] == nil
+            && env["LUTTY_NO_FINDER_REVEAL"] == nil
+    }
+
     /// Unified post-export handoff helper shared by `.mediaEdit`, `.carousel`, `.exportSet`,
-    /// `.reel`, `.composite`, `.reelCover`, and `.frameCapture` (Plan 117 §2.5).
+    /// `.reel`, `.composite`, `.reelCover`, and `.frameCapture` (Plan 117 §2.5, Plan 131).
     @discardableResult
     func didCompleteExportHandoff(
         outputs: [URL],
         captionText: String? = nil,
         sidecarText: String? = nil,
         sidecarDestination: URL? = nil,
-        copyCaption: Bool = true
+        copyCaption: Bool = true,
+        announceCompletion: Bool = true
     ) -> URL? {
         if !outputs.isEmpty {
             lastCompletedExportOutputs = outputs
@@ -1705,6 +1715,21 @@ extension Workspace {
             if !trimmed.isEmpty {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(trimmed, forType: .string)
+            }
+        }
+        if announceCompletion && !outputs.isEmpty {
+            let existingOutputs = outputs.filter { FileManager.default.fileExists(atPath: $0.path) }
+            if outputs.count == 1, let first = outputs.first {
+                lastCommandNotice = "Exported \(first.lastPathComponent)"
+            } else {
+                lastCommandNotice = "Exported \(outputs.count) files"
+            }
+            ExportSuccessCenter.shared.show(outputs: existingOutputs.isEmpty ? outputs : existingOutputs)
+            if !existingOutputs.isEmpty,
+               !isCaptureSession,
+               LuttySettings.shared.revealInFinderAfterExport,
+               Self.shouldAutoRevealExportsInFinder {
+                NSWorkspace.shared.activateFileViewerSelecting(existingOutputs)
             }
         }
         return writtenSidecar
@@ -1778,7 +1803,8 @@ extension Workspace {
             _ = didCompleteExportHandoff(
                 outputs: finishedOutputs,
                 captionText: firstDone.map { postNotes(for: $0.source).caption },
-                copyCaption: groupFinished
+                copyCaption: groupFinished,
+                announceCompletion: groupFinished
             )
             return
         }

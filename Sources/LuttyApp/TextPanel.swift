@@ -108,6 +108,13 @@ struct TextPanel: View {
                      disabled: workspace.selection == nil || workspace.grade.textOverlays.isEmpty) {
             workspace.clearTextOverlays()
         }
+        .compareAction(
+            active: workspace.activeSectionCompare == .textLayers,
+            disabled: workspace.selection == nil || !workspace.grade.textOverlays.contains(where: \.enabled),
+            help: "Toggle Before/After for Text Layers."
+        ) {
+            workspace.toggleSectionCompare(.textLayers)
+        }
         .accessibilityHint("Edit the selected text layer's words, size, opacity and alignment, or manage all layers.")
         .paletteTarget(.textLayers)
         .onAppear {

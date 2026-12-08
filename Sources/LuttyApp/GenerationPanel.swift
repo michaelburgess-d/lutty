@@ -4,10 +4,10 @@ import SwiftUI
 import UniformTypeIdentifiers
 import LuttyGeneration
 
-/// Top-level `Cloud AI` inspector (Plan 116). Shows a zero-network setup card until Cloud AI is enabled and connected,
-/// then presents a pinned mode/status header (`Image | Video | Cloud Edit`), three streamlined sections (`Source Media`
-/// in Cloud Edit, `Prompt` with nested `References`, `Model & Options` with nested `Options`, plus `Generated Outputs`
-/// when outputs exist), and a pinned bottom action bar (`Review Cloud Cost…`).
+/// Top-level `Cloud AI` inspector (Plan 116, Plan 131). Shows a zero-network setup card until Cloud AI is enabled and
+/// connected, then follows the masthead `Generate | Edit` sub-tabs: `Generate` renders collapsible `Video` and `Image`
+/// composer sections, while `Edit` renders the Cloud Edit workflow (`Source Media`, `Prompt`, `Model & Options`),
+/// followed by `Generated Outputs` when outputs exist and the pinned bottom action bar (`Review Cloud Cost…`).
 struct GenerationPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
@@ -25,34 +25,6 @@ struct GenerationPanel: View {
         var id: Self { self }
     }
 
-    private enum ComposerMode: Hashable {
-        case image, video, cloudEdit
-
-        var title: String {
-            switch self {
-            case .image: "Image"
-            case .video: "Video"
-            case .cloudEdit: "Cloud Edit"
-            }
-        }
-
-        var symbol: String {
-            switch self {
-            case .image: GenerationKind.image.symbol
-            case .video: GenerationKind.video.symbol
-            case .cloudEdit: "cloud"
-            }
-        }
-
-        var detail: String {
-            switch self {
-            case .image: "Generate an image with OpenRouter after reviewing the cost quote."
-            case .video: "Generate a video with OpenRouter after reviewing the cost quote."
-            case .cloudEdit: "Edit a photo, a video frame, or an MP4 clip with OpenRouter after reviewing the cost quote."
-            }
-        }
-    }
-
     private var isCloudReady: Bool {
         settings.cloudAIEnabled && model.hasCredential
     }
@@ -60,11 +32,6 @@ struct GenerationPanel: View {
     private var isOverBudget: Bool {
         guard model.hasCredential, let remaining = model.keyUsage?.remainingUSD else { return false }
         return remaining <= 0
-    }
-
-    private var currentComposerMode: ComposerMode {
-        if model.activeDraft.cleanup { return .cloudEdit }
-        return model.mode == .video ? .video : .image
     }
 
     private var liveStatusSummary: String {
@@ -133,12 +100,23 @@ struct GenerationPanel: View {
                     jobControls
                 }
             } else {
-                // section-inventory: header. Compact 3-mode switcher and slim live OpenRouter status strip.
+                // section-inventory: header. Slim live OpenRouter status strip and notices.
                 pinnedTopHeader
-                if model.activeDraft.cleanup {
+                if model.section == .edit {
                     cleanupControls
                 } else {
-                    composerBody(model.draft(model.mode))
+                    VideoGenerateSection(
+                        workspace: workspace,
+                        model: model,
+                        draft: model.draft(.video),
+                        chooseModels: chooseModels(for: model.draft(.video))
+                    )
+                    ImageGenerateSection(
+                        workspace: workspace,
+                        model: model,
+                        draft: model.draft(.image),
+                        chooseModels: chooseModels(for: model.draft(.image))
+                    )
                 }
                 if !model.jobs.isEmpty {
                     jobControls
@@ -155,7 +133,13 @@ struct GenerationPanel: View {
         }
         // Focus Prompt, a Cloud Edit preset or the shortcut opens the prompt's section, as a choice made for the
         // person; the field takes focus once it is mounted.
-        .onChange(of: model.focusRequest) { LuttySectionRegistry.open("generation.prompt") }
+        .onChange(of: model.focusRequest) {
+            if model.section == .edit || model.activeDraft.cleanup {
+                LuttySectionRegistry.open("generation.prompt")
+            } else {
+                LuttySectionRegistry.open(model.mode == .video ? "generation.video" : "generation.image")
+            }
+        }
         .onChange(of: model.message) { _, message in
             // The banner may truncate a long message; VoiceOver hears all of it as it arrives.
             if let message { AccessibilityNotification.Announcement(message).post() }
@@ -280,29 +264,6 @@ struct GenerationPanel: View {
 
     private var pinnedTopHeader: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            LuttySegments(
-                title: "Cloud AI Mode",
-                selection: Binding(
-                    get: { currentComposerMode },
-                    set: { next in
-                        switch next {
-                        case .image: model.selectMode(.image)
-                        case .video: model.selectMode(.video)
-                        case .cloudEdit: model.activate(model.cleanupDraft)
-                        }
-                    }
-                ),
-                choices: [
-                    .init(.image, ComposerMode.image.title),
-                    .init(.video, ComposerMode.video.title),
-                    .init(.cloudEdit, ComposerMode.cloudEdit.title),
-                ],
-                showsTitle: true,
-                symbol: { $0.symbol },
-                detail: { $0.detail }
-            )
-            .accessibilityIdentifier("lutty.generation.modeSwitcher")
-
             HStack(spacing: 6) {
                 Image(systemName: "cloud")
                     .font(LuttyTheme.captionFont.weight(.medium))
@@ -738,6 +699,626 @@ struct GenerationPanel: View {
                 NSWorkspace.shared.activateFileViewerSelecting([folder])
             }
         }
+    }
+}
+
+// MARK: - Generate Sub-Tab Collapsible Video & Image Sections (Plan 131)
+
+/// Collapsible `Video` composer section inside `Cloud AI › Generate`.
+@MainActor
+private struct VideoGenerateSection: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var model: GenerationWorkspace
+    @ObservedObject var draft: GenerationDraft
+    @ObservedObject private var settings = LuttySettings.shared
+    var chooseModels: (() -> Void)?
+
+    private struct ShelfLoadKey: Hashable {
+        let revision: Int
+        let enabled: Bool
+    }
+
+    private var sectionDetail: String? {
+        GenerateSectionHelpers.sectionDetail(for: draft, shown: model.displayedModels(for: draft), isActiveTarget: model.section == .generate && model.mode == .video)
+    }
+
+    var body: some View {
+        let shown = model.displayedModels(for: draft)
+        let isExpanded = settings.isSectionExpanded("generation.video", default: LuttySectionRegistry.defaultExpanded)
+        LuttyDisclosure("Video", id: "generation.video", systemImage: "film", detail: sectionDetail) {
+            VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+                GenerationPromptField(
+                    workspace: workspace,
+                    model: model,
+                    draft: draft,
+                    title: "Describe the video to make",
+                    height: GenerationPromptField.promptHeight
+                )
+
+                if let details = draft.details, details.maximumReferences > 0 || !draft.references.isEmpty {
+                    let useSelectedBlocker = GenerateSectionHelpers.selectedReferenceBlocker(workspace: workspace, draft: draft, details: details)
+                    LuttyDisclosure(
+                        "References",
+                        id: "generation.video.references",
+                        detail: details.maximumReferences > 0 ? "\(draft.references.count) of \(details.maximumReferences)" : nil,
+                        level: .group
+                    ) {
+                        GenerateReferencesBody(workspace: workspace, model: model, draft: draft, details: details, useSelectedBlocker: useSelectedBlocker)
+                    }
+                    .accessory {
+                        GenerateReferencesAccessory(workspace: workspace, model: model, draft: draft, details: details, useSelectedBlocker: useSelectedBlocker)
+                    }
+                    .resetAction(
+                        title: "Clear Video References",
+                        detail: "Remove all attached reference files for Video.",
+                        disabled: draft.references.isEmpty
+                    ) {
+                        model.selectMode(.video)
+                        draft.references = []
+                    }
+                }
+
+                LuttyDisclosure(
+                    "Model & Options",
+                    id: "generation.video.models",
+                    detail: GenerateSectionHelpers.modelDetail(for: draft, shown: shown),
+                    level: .group
+                ) {
+                    VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                        GenerateModelGridBody(model: model, draft: draft, shown: shown)
+                        if let details = draft.details, GenerationModelOptions.available(for: draft) {
+                            let changed = GenerateSectionHelpers.customOptionCount(for: draft)
+                            LuttyDivider()
+                            LuttyDisclosure(
+                                "Options",
+                                id: "generation.video.options",
+                                systemImage: "slider.horizontal.3",
+                                detail: changed > 0 ? "\(changed) changed" : nil,
+                                level: .group
+                            ) {
+                                GenerateModelOptionsBody(model: model, draft: draft, details: details)
+                            }
+                            .resetAction(
+                                title: "Reset Video Model Options",
+                                detail: "Return all video model options to Automatic.",
+                                disabled: !draft.hasCustomOptions
+                            ) {
+                                model.selectMode(.video)
+                                draft.resetOptions()
+                            }
+                            .accessibilityIdentifier("lutty.generation.video.modelOptions")
+                        }
+                    }
+                    .padding(.leading, LuttyTheme.groupIndent)
+                }
+                .accessory {
+                    GenerateModelShelfAccessory(model: model, draft: draft, chooseModels: chooseModels)
+                }
+            }
+        }
+        .resetAction(
+            title: "Clear Video Prompt",
+            detail: "Clear the video prompt text.",
+            disabled: draft.prompt.isEmpty
+        ) {
+            model.selectMode(.video)
+            draft.prompt = ""
+        }
+        .generationDraftTasks(workspace: workspace, model: model, draft: draft)
+        .task(id: ShelfLoadKey(revision: model.catalogRevision, enabled: settings.cloudAIEnabled)) {
+            if !workspace.isCaptureSession && settings.cloudAIEnabled {
+                await model.loadModels(for: draft)
+            }
+        }
+        .fileImporter(isPresented: $draft.choosingReferences, allowedContentTypes: [.image], allowsMultipleSelection: true) {
+            switch $0 {
+            case let .success(files):
+                model.selectMode(.video)
+                model.addReferences(files, to: draft)
+            case .failure:
+                model.message = "The selected reference files could not be opened."
+            }
+        }
+        .onChange(of: isExpanded) { _, expanded in
+            if expanded && model.section == .generate {
+                model.selectMode(.video)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Generate Video")
+        .accessibilityIdentifier("lutty.generation.video")
+    }
+}
+
+/// Collapsible `Image` composer section inside `Cloud AI › Generate`.
+@MainActor
+private struct ImageGenerateSection: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var model: GenerationWorkspace
+    @ObservedObject var draft: GenerationDraft
+    @ObservedObject private var settings = LuttySettings.shared
+    var chooseModels: (() -> Void)?
+
+    private struct ShelfLoadKey: Hashable {
+        let revision: Int
+        let enabled: Bool
+    }
+
+    private var sectionDetail: String? {
+        GenerateSectionHelpers.sectionDetail(for: draft, shown: model.displayedModels(for: draft), isActiveTarget: model.section == .generate && model.mode == .image)
+    }
+
+    var body: some View {
+        let shown = model.displayedModels(for: draft)
+        let isExpanded = settings.isSectionExpanded("generation.image", default: LuttySectionRegistry.defaultExpanded)
+        LuttyDisclosure("Image", id: "generation.image", systemImage: "photo", detail: sectionDetail) {
+            VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+                GenerationPromptField(
+                    workspace: workspace,
+                    model: model,
+                    draft: draft,
+                    title: "Describe the image to make",
+                    height: GenerationPromptField.promptHeight
+                )
+
+                if let details = draft.details, details.maximumReferences > 0 || !draft.references.isEmpty {
+                    let useSelectedBlocker = GenerateSectionHelpers.selectedReferenceBlocker(workspace: workspace, draft: draft, details: details)
+                    LuttyDisclosure(
+                        "References",
+                        id: "generation.image.references",
+                        detail: details.maximumReferences > 0 ? "\(draft.references.count) of \(details.maximumReferences)" : nil,
+                        level: .group
+                    ) {
+                        GenerateReferencesBody(workspace: workspace, model: model, draft: draft, details: details, useSelectedBlocker: useSelectedBlocker)
+                    }
+                    .accessory {
+                        GenerateReferencesAccessory(workspace: workspace, model: model, draft: draft, details: details, useSelectedBlocker: useSelectedBlocker)
+                    }
+                    .resetAction(
+                        title: "Clear Image References",
+                        detail: "Remove all attached reference files for Image.",
+                        disabled: draft.references.isEmpty
+                    ) {
+                        model.selectMode(.image)
+                        draft.references = []
+                    }
+                }
+
+                LuttyDisclosure(
+                    "Model & Options",
+                    id: "generation.image.models",
+                    detail: GenerateSectionHelpers.modelDetail(for: draft, shown: shown),
+                    level: .group
+                ) {
+                    VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                        GenerateModelGridBody(model: model, draft: draft, shown: shown)
+                        if let details = draft.details, GenerationModelOptions.available(for: draft) {
+                            let changed = GenerateSectionHelpers.customOptionCount(for: draft)
+                            LuttyDivider()
+                            LuttyDisclosure(
+                                "Options",
+                                id: "generation.image.options",
+                                systemImage: "slider.horizontal.3",
+                                detail: changed > 0 ? "\(changed) changed" : nil,
+                                level: .group
+                            ) {
+                                GenerateModelOptionsBody(model: model, draft: draft, details: details)
+                            }
+                            .resetAction(
+                                title: "Reset Image Model Options",
+                                detail: "Return all image model options to Automatic.",
+                                disabled: !draft.hasCustomOptions
+                            ) {
+                                model.selectMode(.image)
+                                draft.resetOptions()
+                            }
+                            .accessibilityIdentifier("lutty.generation.image.modelOptions")
+                        }
+                    }
+                    .padding(.leading, LuttyTheme.groupIndent)
+                }
+                .accessory {
+                    GenerateModelShelfAccessory(model: model, draft: draft, chooseModels: chooseModels)
+                }
+            }
+        }
+        .resetAction(
+            title: "Clear Image Prompt",
+            detail: "Clear the image prompt text.",
+            disabled: draft.prompt.isEmpty
+        ) {
+            model.selectMode(.image)
+            draft.prompt = ""
+        }
+        .generationDraftTasks(workspace: workspace, model: model, draft: draft)
+        .task(id: ShelfLoadKey(revision: model.catalogRevision, enabled: settings.cloudAIEnabled)) {
+            if !workspace.isCaptureSession && settings.cloudAIEnabled {
+                await model.loadModels(for: draft)
+            }
+        }
+        .fileImporter(isPresented: $draft.choosingReferences, allowedContentTypes: [.image], allowsMultipleSelection: true) {
+            switch $0 {
+            case let .success(files):
+                model.selectMode(.image)
+                model.addReferences(files, to: draft)
+            case .failure:
+                model.message = "The selected reference files could not be opened."
+            }
+        }
+        .onChange(of: isExpanded) { _, expanded in
+            if expanded && model.section == .generate {
+                model.selectMode(.image)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Generate Image")
+        .accessibilityIdentifier("lutty.generation.image")
+    }
+}
+
+@MainActor
+private enum GenerateSectionHelpers {
+    static func sectionDetail(for draft: GenerationDraft, shown: [GenerationModel], isActiveTarget: Bool) -> String? {
+        let hasPrompt = !draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasPrompt {
+            return isActiveTarget ? "Active · Ready" : "Ready"
+        }
+        if let modelTitle = draft.details?.tileText.title
+            ?? shown.first(where: { $0.id == draft.selectedModelID })?.tileText.title {
+            return isActiveTarget ? "Active · \(modelTitle)" : modelTitle
+        }
+        return isActiveTarget ? "Active" : nil
+    }
+
+    static func modelDetail(for draft: GenerationDraft, shown: [GenerationModel]) -> String? {
+        if let selectedName = draft.details?.tileText.title
+            ?? shown.first(where: { $0.id == draft.selectedModelID })?.tileText.title {
+            return draft.hasCustomOptions ? "\(selectedName) · Adjusted" : selectedName
+        }
+        return draft.loading ? "Loading…" : nil
+    }
+
+    static func customOptionCount(for draft: GenerationDraft) -> Int {
+        var count = 0
+        if !draft.provider.isEmpty { count += 1 }
+        if !draft.resolution.isEmpty { count += 1 }
+        if !draft.aspectRatio.isEmpty { count += 1 }
+        if !draft.quality.isEmpty { count += 1 }
+        if !draft.outputFormat.isEmpty { count += 1 }
+        if draft.duration != 0 { count += 1 }
+        if draft.audio != nil { count += 1 }
+        return count
+    }
+
+    static func selectedReferenceBlocker(workspace: Workspace, draft: GenerationDraft, details: GenerationModel) -> String? {
+        let selected = workspace.selection
+        return EditorLabels.selectedReferenceBlocker(
+            selection: selected?.lastPathComponent,
+            isStill: selected.map(GradeEngine.isStill) == true,
+            count: draft.references.count,
+            limit: details.maximumReferences,
+            output: draft.kind.title
+        )
+    }
+}
+
+@MainActor
+private struct GenerateReferencesAccessory: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var model: GenerationWorkspace
+    @ObservedObject var draft: GenerationDraft
+    let details: GenerationModel
+    let useSelectedBlocker: String?
+
+    var body: some View {
+        if details.maximumReferences > 0 {
+            HStack(spacing: 6) {
+                LuttyIconButton(
+                    title: "Choose Reference Files",
+                    systemImage: "paperclip",
+                    detail: "Attach reference images from disk for this generation."
+                ) {
+                    model.selectMode(draft.kind)
+                    draft.choosingReferences = true
+                }
+                .disabled(draft.references.count >= details.maximumReferences)
+
+                LuttyIconButton(
+                    title: "Use Current File",
+                    systemImage: "photo.badge.plus",
+                    detail: useSelectedBlocker ?? "Add the selected photo as a reference.",
+                    shortcut: .addGenerationReference
+                ) {
+                    if let selected = workspace.selection {
+                        model.selectMode(draft.kind)
+                        model.addReferences([selected], to: draft)
+                    }
+                }
+                .disabled(useSelectedBlocker != nil)
+                .accessibilityHint(useSelectedBlocker ?? "")
+            }
+        }
+    }
+}
+
+@MainActor
+private struct GenerateReferencesBody: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var model: GenerationWorkspace
+    @ObservedObject var draft: GenerationDraft
+    let details: GenerationModel
+    let useSelectedBlocker: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            if details.maximumReferences > 0, let useSelectedBlocker,
+               draft.references.count < details.maximumReferences {
+                Text(useSelectedBlocker)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .optionTooltip("Current File", detail: useSelectedBlocker)
+                    .accessibilityHidden(true)
+            }
+            if draft.references.count > details.maximumReferences {
+                Text("Remove references to meet this model’s limit of \(details.maximumReferences).")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if details.maximumReferences > 0, workspace.columnRegions.selectorCollapsed {
+                LuttyIconButton(
+                    title: "Choose Media…",
+                    systemImage: "photo.on.rectangle",
+                    detail: "Open the shared media tray in place to choose a reference photo.",
+                    showsTitle: true
+                ) {
+                    model.selectMode(draft.kind)
+                    workspace.showLayoutRegion(.selector)
+                }
+            }
+            if !draft.references.isEmpty {
+                LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+                    ForEach(draft.references, id: \.file) { reference in
+                        referenceChip(reference.file)
+                    }
+                }
+                .padding(.bottom, 2)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Reference files")
+            }
+            if !draft.references.isEmpty, details.maximumReferences > 0 {
+                Toggle("Strip Metadata", isOn: Binding(
+                    get: { draft.stripMetadata },
+                    set: { next in
+                        model.selectMode(draft.kind)
+                        draft.stripMetadata = next
+                    }
+                ))
+                .font(LuttyTheme.secondaryFont)
+                .fixedSize()
+                .accessibilityLabel("Strip reference metadata before upload")
+                .optionTooltip("Strip Metadata", detail: "Remove location, camera and other metadata from reference files before upload.")
+            }
+        }
+        .padding(.leading, LuttyTheme.groupIndent)
+    }
+
+    private func referenceChip(_ file: URL) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "photo")
+                .foregroundStyle(LuttyTheme.secondary)
+                .accessibilityHidden(true)
+            Text(file.lastPathComponent)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if details.referenceRoles.count > 1 {
+                LuttyPicker(
+                    "Reference role",
+                    selection: Binding(
+                        get: { draft.references.first { $0.file == file }?.role },
+                        set: { role in
+                            model.selectMode(draft.kind)
+                            draft.assignReferenceRole(role, to: file)
+                        }
+                    ),
+                    choices: details.referenceRoles.map { .init($0, $0.title) },
+                    showsTitle: false
+                )
+                .fixedSize()
+            }
+            LuttyIconButton(
+                title: "Remove \(file.lastPathComponent)",
+                systemImage: "xmark.circle",
+                detail: "Detach this reference file from the generation draft."
+            ) {
+                model.selectMode(draft.kind)
+                draft.references.removeAll { $0.file == file }
+            }
+        }
+        .font(LuttyTheme.secondaryFont)
+        .padding(.leading, 7)
+        .padding(.vertical, 2)
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+        .optionTooltip(file.lastPathComponent, detail: file.deletingLastPathComponent().path)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(file.lastPathComponent)
+    }
+}
+
+@MainActor
+private struct GenerateModelShelfAccessory: View {
+    @ObservedObject var model: GenerationWorkspace
+    @ObservedObject var draft: GenerationDraft
+    @ObservedObject private var settings = LuttySettings.shared
+    var chooseModels: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let chooseModels {
+                LuttyIconButton(
+                    title: "Choose Models",
+                    systemImage: "square.grid.2x2",
+                    detail: "Pick up to six \(GenerationShelf.forDraft(draft).title) models in Settings.",
+                    action: chooseModels
+                )
+            }
+            LuttyIconButton(
+                title: "Refresh Models",
+                systemImage: "arrow.clockwise",
+                detail: settings.cloudAIEnabled
+                    ? "Reload the OpenRouter model list for this shelf."
+                    : "Enable Cloud AI in Settings › Cloud AI before loading models."
+            ) {
+                model.selectMode(draft.kind)
+                Task { await model.loadModels(for: draft, refresh: true) }
+            }
+            .disabled(draft.loading || !settings.cloudAIEnabled)
+        }
+    }
+}
+
+@MainActor
+private struct GenerateModelGridBody: View {
+    @ObservedObject var model: GenerationWorkspace
+    @ObservedObject var draft: GenerationDraft
+    @ObservedObject private var settings = LuttySettings.shared
+    let shown: [GenerationModel]
+
+    var body: some View {
+        if !settings.cloudAIEnabled {
+            Text("Enable Cloud AI in Settings › Cloud AI to list OpenRouter models.")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if draft.loading && shown.isEmpty {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Listing \(draft.kind.title) models…")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+            }
+            .accessibilityElement(children: .combine)
+        } else if shown.isEmpty {
+            Text(model.shelves.chosen(GenerationShelf.forDraft(draft)) == nil
+                 ? GenerationModelShelfGrid.emptyMessage(for: draft)
+                 : "No chosen models are available for this task. Choose compatible models in Settings.")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 6)], alignment: .leading, spacing: 6) {
+                ForEach(shown) { entry in
+                    let selected = entry.id == draft.selectedModelID
+                    let text = entry.tileText
+                    Button {
+                        model.selectMode(draft.kind)
+                        draft.selectModel(entry.id)
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: entry.symbol)
+                                .font(LuttyTheme.secondaryFont.weight(.medium))
+                                .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
+                                .frame(width: 18)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(text.title)
+                                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                                    .foregroundStyle(LuttyTheme.primary)
+                                    .lineLimit(1)
+                                Text(text.subtitle)
+                                    .font(LuttyTheme.captionFont)
+                                    .foregroundStyle(LuttyTheme.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 7)
+                        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                        .background { LuttyTheme.optionSurface(selected: selected) }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(entry.name)
+                    .accessibilityValue(selected ? "Selected" : "")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .optionTooltip(entry.name, detail: entry.description.isEmpty ? entry.id : String(entry.description.prefix(240)))
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("\(draft.kind.title) models")
+        }
+    }
+}
+
+@MainActor
+private struct GenerateModelOptionsBody: View {
+    @ObservedObject var model: GenerationWorkspace
+    @ObservedObject var draft: GenerationDraft
+    let details: GenerationModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if details.providers.count > 1 {
+                optionPicker("Provider", selection: Binding(
+                    get: { draft.provider },
+                    set: { model.selectMode(draft.kind); draft.provider = $0 }
+                ), values: details.providers)
+            }
+            VStack(alignment: .leading, spacing: 9) {
+                if !details.resolutions.isEmpty {
+                    optionPicker("Resolution", selection: Binding(
+                        get: { draft.resolution },
+                        set: { model.selectMode(draft.kind); draft.resolution = $0 }
+                    ), values: details.resolutions)
+                }
+                if !details.aspectRatios.isEmpty {
+                    optionPicker("Aspect ratio", selection: Binding(
+                        get: { draft.aspectRatio },
+                        set: { model.selectMode(draft.kind); draft.aspectRatio = $0 }
+                    ), values: details.aspectRatios)
+                }
+                if !details.qualities.isEmpty {
+                    optionPicker("Quality", selection: Binding(
+                        get: { draft.quality },
+                        set: { model.selectMode(draft.kind); draft.quality = $0 }
+                    ), values: details.qualities)
+                }
+                if !details.outputFormats.isEmpty, draft.kind == .image {
+                    optionPicker("File format", selection: Binding(
+                        get: { draft.outputFormat },
+                        set: { model.selectMode(draft.kind); draft.outputFormat = $0 }
+                    ), values: details.outputFormats.filter { $0 != "svg" })
+                }
+                if !details.durations.isEmpty {
+                    LuttyPicker(
+                        "Duration",
+                        selection: Binding(
+                            get: { draft.duration },
+                            set: { model.selectMode(draft.kind); draft.duration = $0 }
+                        ),
+                        choices: [.init(0, "Automatic")] + details.durations.map { .init($0, "\($0) s") }
+                    )
+                }
+                if details.supportsAudio {
+                    LuttyPicker(
+                        "Audio",
+                        selection: Binding(
+                            get: { draft.audio },
+                            set: { model.selectMode(draft.kind); draft.audio = $0 }
+                        ),
+                        choices: [.init(nil, "Automatic"), .init(true, "On"), .init(false, "Off")]
+                    )
+                }
+            }
+        }
+        .font(LuttyTheme.bodyFont)
+        .padding(.leading, LuttyTheme.groupIndent)
+    }
+
+    private func optionPicker(_ title: String, selection: Binding<String>, values: [String]) -> some View {
+        LuttyPicker(title, selection: selection, choices: [.init("", "Automatic")] + values.map { .init($0, $0) })
     }
 }
 

@@ -62,6 +62,17 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .shortcuts: "Filter, record, import, export and print keyboard shortcuts."
         }
     }
+
+    var icon: String {
+        switch self {
+        case .interface: "macwindow"
+        case .editing: "slider.horizontal.3"
+        case .models: "cpu"
+        case .ai: "cloud"
+        case .privacy: "hand.raised"
+        case .shortcuts: "keyboard"
+        }
+    }
 }
 
 /// Pinned Settings header hoisted above `inspectorScroll` in `WorkspacePane` so the search bar, `Changed only`
@@ -191,20 +202,34 @@ struct LuttySettingsPinnedHeader: View {
     }
 }
 
-/// Locked Option 1 Settings tab bar (`DESIGN-GUIDE.md §5.6`): single-row recessed segmented track with concise
-/// labels (`Interface · Edit · Models · AI · Privacy · Keys`), zero wrapping at 368 pt, and zero mouse focus rings.
+/// Locked Option 1 Settings tab bar (`DESIGN-GUIDE.md §5.6`, `Plan 131`): single-row recessed segmented track with
+/// concise icon + label tabs (`Interface · Edit · Models · AI · Privacy · Keys`), active Settings silver accent
+/// indicator, zero wrapping, and automatic compact fallback at narrow inspector widths.
 private struct SettingsSectionSegmentedTrack: View {
     let current: SettingsSection
     let select: (SettingsSection) -> Void
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(SettingsSection.allCases) { section in
-                SettingsSectionSegmentButton(
-                    section: section,
-                    isSelected: section == current,
-                    action: { select(section) }
-                )
+        ViewThatFits(in: .horizontal) {
+            SettingsSegmentTrackLayout(spacing: 2) {
+                ForEach(SettingsSection.allCases) { section in
+                    SettingsSectionSegmentButton(
+                        section: section,
+                        isSelected: section == current,
+                        showsIcon: true,
+                        action: { select(section) }
+                    )
+                }
+            }
+            HStack(spacing: 2) {
+                ForEach(SettingsSection.allCases) { section in
+                    SettingsSectionSegmentButton(
+                        section: section,
+                        isSelected: section == current,
+                        showsIcon: false,
+                        action: { select(section) }
+                    )
+                }
             }
         }
         .padding(3)
@@ -215,32 +240,98 @@ private struct SettingsSectionSegmentedTrack: View {
     }
 }
 
+/// Gives each Settings segment its natural ideal width plus an equal share of any surplus track width so longer labels
+/// (`Interface`) and short labels (`AI`) sit side-by-side with crisp leading icons without truncation.
+private struct SettingsSegmentTrackLayout: Layout {
+    var spacing: CGFloat = 2
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let idealSizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let totalSpacing = spacing * CGFloat(max(0, subviews.count - 1))
+        let naturalWidth = idealSizes.reduce(0) { $0 + $1.width } + totalSpacing
+        let height = idealSizes.map(\.height).max() ?? 26
+        if let proposedWidth = proposal.width, proposedWidth.isFinite {
+            return CGSize(width: max(naturalWidth, proposedWidth), height: height)
+        }
+        return CGSize(width: naturalWidth, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty, bounds.width.isFinite, bounds.height.isFinite else { return }
+        let idealSizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let totalSpacing = spacing * CGFloat(max(0, subviews.count - 1))
+        let naturalWidth = idealSizes.reduce(0) { $0 + $1.width } + totalSpacing
+        let extra = max(0, bounds.width - naturalWidth) / CGFloat(subviews.count)
+        var x = bounds.minX
+        for (index, subview) in subviews.enumerated() {
+            let width = idealSizes[index].width + extra
+            subview.place(
+                at: CGPoint(x: x, y: bounds.minY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: width, height: bounds.height)
+            )
+            x += width + spacing
+        }
+    }
+}
+
 private struct SettingsSectionSegmentButton: View {
     let section: SettingsSection
     let isSelected: Bool
+    var showsIcon: Bool = true
     let action: () -> Void
 
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+    @Environment(\.colorSchemeContrast) private var contrast
     @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
+        let accent = LuttyTheme.railAccent(for: .settings)
+        let emphasise = differentiateWithoutColor || contrast == .increased
         Button(action: action) {
-            Text(section.word)
-                .font(LuttyTheme.captionFont.weight(isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? LuttyTheme.primary : (hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .padding(.horizontal, 4)
-                .frame(maxWidth: .infinity, minHeight: 26)
-                .background {
-                    if isSelected {
-                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius + 1)
-                            .fill(LuttyTheme.elevated)
-                    } else if hover.isHovered {
-                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius + 1)
-                            .fill(LuttyTheme.surface.opacity(0.65))
-                    }
+            HStack(spacing: 2.5) {
+                if showsIcon {
+                    Image(systemName: section.icon)
+                        .font(LuttyTheme.microFont.weight(.semibold))
+                        .foregroundStyle(
+                            isSelected
+                                ? (emphasise ? LuttyTheme.primary : accent)
+                                : (hover.isHovered ? LuttyTheme.primary.opacity(0.85) : LuttyTheme.secondary)
+                        )
+                        .accessibilityHidden(true)
                 }
-                .contentShape(Rectangle())
+                Text(section.word)
+                    .font(LuttyTheme.captionFont.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? LuttyTheme.primary : (hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity, minHeight: 26)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        .fill(LuttyTheme.elevated)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                                .strokeBorder(emphasise ? LuttyTheme.primary : accent.opacity(0.28), lineWidth: emphasise ? 1.5 : 1)
+                        }
+                } else if hover.isHovered {
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        .fill(LuttyTheme.surface.opacity(0.65))
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if isSelected {
+                    Capsule()
+                        .fill(emphasise ? LuttyTheme.primary : accent)
+                        .frame(height: emphasise ? 2.5 : 2)
+                        .padding(.horizontal, 6)
+                        .accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
@@ -387,6 +478,7 @@ struct LuttySettingsPanel: View {
         // Editing › Export & Photos
         "export.photosAlbum",
         "export.copyCaptionAfterExport",
+        "export.revealInFinderAfterExport",
         // Editing › Advanced (including folded FFmpeg/FFprobe paths)
         "editing.timeline.rippleDelete",
         "editing.crop.guide",

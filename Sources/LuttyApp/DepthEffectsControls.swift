@@ -135,6 +135,13 @@ struct DepthEffectsControls: View {
                      disabled: workspace.selection == nil || workspace.grade.picture.depth == nil) {
             workspace.resetDepthEffects()
         }
+        .compareAction(
+            active: workspace.activeSectionCompare == .depthEffects,
+            disabled: workspace.selection == nil || !workspace.grade.picture.hasDepthEffects,
+            help: "Toggle Before/After for Depth Effects."
+        ) {
+            workspace.toggleSectionCompare(.depthEffects)
+        }
     }
 
     // MARK: - UXP-3 Header Summary (UX-068, UX-253)

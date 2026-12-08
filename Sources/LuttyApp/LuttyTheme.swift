@@ -2,6 +2,15 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
+/// Deterministic inspector-width-driven masthead sizing (`Plan 131`): shared uniformly across every tab's
+/// multi-word switcher and single-title masthead so headers resize together cleanly as the inspector is resized.
+struct LuttyMastheadMetrics: Equatable, Hashable, Sendable {
+    let fontSize: CGFloat
+    let iconSize: CGFloat
+    let gap: CGFloat
+    let wordWidth: Font.Width
+}
+
 @MainActor
 enum LuttyTheme {
     nonisolated static let railWidth: CGFloat = 56
@@ -26,6 +35,58 @@ enum LuttyTheme {
     static let iconSmallFont: Font = .system(size: 13, weight: .regular)
     static let iconMediumFont: Font = .system(size: 15, weight: .medium)
     static let iconRailFont: Font = .system(size: 18, weight: .regular)
+
+    /// Typography for the bottom-RHS `TabWatermarkBadge`, balanced against `LuttyWatermarkWordmark` (34 pt height).
+    static let watermarkTitleFont: Font = .system(size: 22, weight: .semibold, design: .rounded)
+    static let watermarkIconFont: Font = .system(size: 20, weight: .semibold)
+
+    /// Typography and geometry tokens for the Menu Bar Companion popover & Stream Deck (`Plan 131`).
+    static let popoverTitleFont: Font = .system(size: 14, weight: .semibold)
+    static let popoverSectionFont: Font = .system(size: 11.5, weight: .semibold)
+    static let statusPillFont: Font = .system(size: 10.5, weight: .semibold).monospacedDigit()
+    static let deckIconFont: Font = .system(size: 15, weight: .semibold)
+    static let deckLabelFont: Font = .system(size: 10.5, weight: .medium)
+    nonisolated static let menuBarPopoverWidth: CGFloat = 368
+    nonisolated static let menuBarPopoverMaxContentHeight: CGFloat = 620
+    nonisolated static let schematicCornerRadius: CGFloat = 2
+    static var popoverNSBackgroundColor: NSColor { NSColor(panel) }
+
+    /// Deterministic inspector-width-driven masthead metrics (`Plan 131`), applied identically to all tabs.
+    nonisolated static func mastheadMetrics(forInspectorWidth width: CGFloat) -> LuttyMastheadMetrics {
+        if width >= 430 {
+            LuttyMastheadMetrics(fontSize: 19, iconSize: 13, gap: 12, wordWidth: .standard)
+        } else if width >= 375 {
+            LuttyMastheadMetrics(fontSize: 17, iconSize: 12, gap: 10, wordWidth: .standard)
+        } else if width >= 335 {
+            LuttyMastheadMetrics(fontSize: 15, iconSize: 11, gap: 8, wordWidth: .standard)
+        } else {
+            LuttyMastheadMetrics(fontSize: 13.5, iconSize: 10, gap: 6, wordWidth: .condensed)
+        }
+    }
+
+    nonisolated static func mastheadFont(forInspectorWidth width: CGFloat) -> Font {
+        mastheadFont(for: mastheadMetrics(forInspectorWidth: width))
+    }
+
+    nonisolated static func mastheadIconFont(forInspectorWidth width: CGFloat) -> Font {
+        mastheadIconFont(for: mastheadMetrics(forInspectorWidth: width))
+    }
+
+    nonisolated static func mastheadFont(for metrics: LuttyMastheadMetrics) -> Font {
+        .system(size: metrics.fontSize, weight: .semibold).width(metrics.wordWidth)
+    }
+
+    nonisolated static func mastheadIconFont(for metrics: LuttyMastheadMetrics) -> Font {
+        .system(size: metrics.iconSize, weight: .semibold)
+    }
+
+    nonisolated static func wordSwitcherFont(size: CGFloat, width: Font.Width) -> Font {
+        .system(size: size, weight: .semibold).width(width)
+    }
+
+    nonisolated static func wordSwitcherIconFont(size: CGFloat) -> Font {
+        .system(size: size, weight: .semibold)
+    }
 
     nonisolated static let actionMinSize: CGFloat = 32
     nonisolated static let segmentMinHeight: CGFloat = 28
@@ -117,46 +178,46 @@ enum LuttyTheme {
         rgb(0xE65C61).opacity(0.46), // 360 deg Red
     ]
 
-    /// Per-tab accents (`DESIGN-GUIDE.md §2.3`): luminous neon hues in Neon mode, calm pastels otherwise.
+    /// Per-tab accents (`DESIGN-GUIDE.md §2.3`, `Plan 131`): luminous neon hues in Neon mode, calm pastels otherwise.
     static func railAccent(for page: Page) -> Color {
         if isNeon {
             switch page {
             case .media: rgb(0x35D6FF)       // Neon Cyan
             case .looks: rgb(0xCC7AFF)       // Electric Violet
-            case .touchUp: rgb(0x2BE8C8)     // Neon Mint
-            case .picture: rgb(0x2BE8C8)     // Neon Mint
-            case .video: rgb(0x3DE3FF)       // Aqua Pulse
-            case .videoEffects: rgb(0x3DE3FF)
-            case .audio: rgb(0x3DE3FF)       // Aqua Pulse
+            case .touchUp: rgb(0xCC7AFF)     // Electric Violet (Styles family)
+            case .picture: rgb(0xCC7AFF)     // Electric Violet (Styles family)
+            case .video: rgb(0xFF784F)       // Vibrant Coral-Tangerine
+            case .videoEffects: rgb(0xFF784F)
+            case .audio: rgb(0xFF784F)       // Vibrant Coral-Tangerine (Video family)
             case .text: rgb(0xFFD25A)        // Luminous Gold
-            case .record: rgb(0xFF5484)      // Neon Coral
+            case .record: rgb(0xFF5484)      // Neon Rose
             case .unify: rgb(0x6B9CFF)       // Electric Cobalt
-            case .batch: rgb(0x88A6FF)       // Electric Periwinkle
+            case .batch: rgb(0x42E68A)       // Emerald Green
             case .export: rgb(0xFFA142)      // Solar Amber
-            case .settings: rgb(0x52EB8C)    // Neon Emerald
+            case .settings: rgb(0xB8C2CC)    // Cool Silver
             case .help: rgb(0x6BB6FF)        // Electric Sky
-            case .generation: rgb(0x7AB8FF)  // Luminous Cloud Blue
-            case .automation: rgb(0x4EE6B8)  // Neon Mint-Sage
+            case .generation: rgb(0xFF4C5B)  // Crimson Red
+            case .automation: rgb(0x42E68A)  // Emerald Green (Batch family)
             case .updates: rgb(0x6BB6FF)
             }
         } else {
             switch page {
             case .media: rgb(0x82ABC5)      // TabMedia.svg cerulean
             case .looks: rgb(0xB599DB)      // TabStyles.svg lavender
-            case .touchUp: rgb(0x81ABAA)    // TabPicture.svg sea-glass teal
-            case .picture: rgb(0x81ABAA)    // TabPicture.svg sea-glass teal
-            case .video: rgb(0x8AC4CE)      // Video aqua-cyan
-            case .videoEffects: rgb(0x8AC4CE)
-            case .audio: rgb(0x8AC4CE)      // TabAudio.svg aqua-cyan
+            case .touchUp: rgb(0xB599DB)    // TabStyles.svg lavender (Styles family)
+            case .picture: rgb(0xB599DB)    // TabStyles.svg lavender (Styles family)
+            case .video: rgb(0xD4826A)      // Warm Coral-Tangerine
+            case .videoEffects: rgb(0xD4826A)
+            case .audio: rgb(0xD4826A)      // Warm Coral-Tangerine (Video family)
             case .text: rgb(0xAF9D7F)       // TabText.svg warm parchment
             case .record: rgb(0xD98282)     // Record muted coral-rose
             case .unify: rgb(0x7FA1C3)      // TabUnify.svg steel blue
-            case .batch: rgb(0x96A6C9)      // TabBatch.svg periwinkle slate
+            case .batch: rgb(0x72BA8C)      // Emerald Green
             case .export: rgb(0xC19D78)     // TabExport.svg warm amber
-            case .settings: rgb(0xA0B197)   // TabSettings.svg sage green
+            case .settings: rgb(0x9CA4AE)   // Cool Silver/Grey
             case .help: rgb(0x8CA9DB)       // TabHelp.svg cornflower blue
-            case .generation: rgb(0x8CB6E3) // TabGeneration.svg cloud sky-periwinkle
-            case .automation: rgb(0x90B6AC) // TabAutomation.svg mint sage
+            case .generation: rgb(0xD96C72) // Crimson Red
+            case .automation: rgb(0x72BA8C) // Emerald Green (Batch family)
             case .updates: rgb(0x8CA9DB)    // TabHelp.svg cornflower blue
             }
         }

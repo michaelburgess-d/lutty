@@ -139,6 +139,13 @@ struct PicturePanel: View {
                      disabled: !workspace.canResetCrop) {
             workspace.resetCrop()
         }
+        .compareAction(
+            active: workspace.activeSectionCompare == .crop,
+            disabled: workspace.selection == nil || !hasCropOrFramingEdits,
+            help: "Toggle Before/After for Crop & Framing."
+        ) {
+            workspace.toggleSectionCompare(.crop)
+        }
         .onChange(of: workspace.cropEditing) { _, editing in
             if editing {
                 LuttySectionRegistry.open("picture.crop")
@@ -153,6 +160,17 @@ struct PicturePanel: View {
     }
 
     // MARK: - Section Summaries (UX-068, UXP-3)
+
+    private var hasCropOrFramingEdits: Bool {
+        let geom = workspace.activeGeometry.normalized
+        return workspace.grade.crop != .original
+            || workspace.grade.customCropRatio != nil
+            || workspace.grade.cropRectangle != nil
+            || geom.quarterTurns != 0
+            || geom.flipHorizontal
+            || geom.flipVertical
+            || abs(geom.straighten) >= 0.05
+    }
 
     private var cropAndFramingHeaderSummary: String? {
         guard workspace.selection != nil else { return nil }
@@ -789,6 +807,13 @@ struct PicturePanel: View {
                      target: "default perspective and lens settings",
                      disabled: !workspace.canResetPerspectiveAndLens) {
             workspace.resetPerspectiveAndLens()
+        }
+        .compareAction(
+            active: workspace.activeSectionCompare == .perspective,
+            disabled: !workspace.canResetPerspectiveAndLens,
+            help: "Toggle Before/After for Perspective & Lens."
+        ) {
+            workspace.toggleSectionCompare(.perspective)
         }
     }
 

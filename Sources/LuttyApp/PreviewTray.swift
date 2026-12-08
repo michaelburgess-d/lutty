@@ -6,40 +6,59 @@ import SwiftUI
 enum PreviewTrayWidthTier: Equatable, Sendable {
     /// `>= 680 pt`: full labels on all controls, Undo/Redo titles, full Jobs note.
     case wide
-    /// `560–679 pt`: icon-only Undo/Redo and compact Jobs note; left toggles and Reset UI keep titles.
+    /// `590–679 pt`: icon-only Undo/Redo and compact Jobs note; left toggles and Reset UI keep titles.
     case medium
-    /// `< 560 pt`: icon-only toggles (with distinct symbols), icon-only Undo/Redo, icon-only Reset UI, tighter spacing.
+    /// `460–589 pt`: icon-only toggles (with distinct symbols), icon-only Undo/Redo, icon-only Reset UI, tighter spacing.
     case compact
+    /// `< 460 pt` (typical Inspector + Rail width): icon-only toggles/Undo/Redo/Reset UI with compact spacing and padding so Activity & History never clip.
+    case narrow
 
     init(width: CGFloat) {
         if width >= 680 {
             self = .wide
         } else if width >= 590 {
             self = .medium
-        } else {
+        } else if width >= 460 {
             self = .compact
+        } else {
+            self = .narrow
         }
     }
 
     var showsUndoRedoTitles: Bool { self == .wide }
-    var showsToggleTitles: Bool { self != .compact }
-    var showsResetUITitle: Bool { self != .compact }
+    var showsToggleTitles: Bool { self == .wide || self == .medium }
+    var showsResetUITitle: Bool { self == .wide || self == .medium }
+    var showsReadout: Bool { self == .wide || self == .medium }
     var compactJobsNote: Bool { self != .wide }
     var itemSpacing: CGFloat {
         switch self {
         case .wide: LuttyTheme.controlSpacing
         case .medium: LuttyTheme.rowSpacing
         case .compact: 6
+        case .narrow: 4
         }
     }
-    var horizontalPadding: CGFloat { self == .compact ? 8 : LuttyTheme.controlSpacing }
+    var undoRedoSpacing: CGFloat {
+        switch self {
+        case .wide, .medium: LuttyTheme.rowSpacing
+        case .compact, .narrow: 4
+        }
+    }
+    var horizontalPadding: CGFloat {
+        switch self {
+        case .wide, .medium: LuttyTheme.controlSpacing
+        case .compact: 8
+        case .narrow: 6
+        }
+    }
 }
 
-/// The preview tray under the preview column (`UX-131`, `UX-021`, `OA-1`, `OA-2`, `OA-4`).
+/// The status-bar control tray (`UX-131`, `UX-021`, Plan 131).
 ///
-/// Ends flush at the vertical divider between Preview and Inspector. When `appearance.layout.side` swaps Preview
-/// and Inspector (`OA-4`), `PreviewTray` moves under Preview while its internal Left / Middle / Right order
-/// **never mirrors**:
+/// Sits underneath the Inspector + Navigation Rail column when the Inspector is visible (and spans full width
+/// with folded `InfoAreaModel.FoldedSummary` when the Inspector is hidden). When `appearance.layout.side` swaps
+/// Preview and Inspector, `PreviewTray` follows the Inspector + Rail column while its internal Left / Middle / Right
+/// order **never mirrors**:
 ///
 /// - **Left:** `Inspector` (`lutty.status.inspector`, `Show Inspector` while hidden), `Timeline`
 ///   (`lutty.status.timeline`), and `Media` (`lutty.status.media`, no file-count note).
@@ -252,10 +271,10 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
 
         let showFolded = !model.inspectorShown && (foldedInfo.map { !$0.isEmpty } ?? false)
         let readoutText = model.middle.readout?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let showReadout = widthTier != .compact && !showFolded && (readoutText?.isEmpty == false)
+        let showReadout = widthTier.showsReadout && !showFolded && (readoutText?.isEmpty == false)
 
         return HStack(alignment: .center, spacing: LuttyTheme.rowSpacing) {
-            HStack(alignment: .center, spacing: widthTier == .compact ? 4 : LuttyTheme.rowSpacing) {
+            HStack(alignment: .center, spacing: widthTier.undoRedoSpacing) {
                 StatusItem(
                     id: "undo",
                     symbol: "arrow.uturn.backward",

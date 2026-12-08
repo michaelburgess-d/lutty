@@ -18,6 +18,7 @@ struct LuttyPaneMasthead: View {
 
     let title: String
     let page: Page
+    var inspectorWidth: CGFloat = LuttyTheme.inspectorMinWidth
     @EnvironmentObject private var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
 
@@ -46,15 +47,28 @@ struct LuttyPaneMasthead: View {
         .frame(height: Self.height, alignment: .top)
     }
 
-    /// Type size, width and word gap for a grouped title, widest first. Both groups fit at the normal title size:
-    /// "Batch | Workflows" lays out well inside the 332pt a 368pt pane leaves. Later entries are a safety net only.
-    private static let titleFits: [LuttyWordFit] = [
-        .title, .init(size: 20, width: .standard, gap: 7),
-        .init(size: 17, width: .standard, gap: 6), .init(size: 17, width: .condensed, gap: 5),
-    ]
+    private var mastheadMetrics: LuttyMastheadMetrics {
+        LuttyTheme.mastheadMetrics(forInspectorWidth: inspectorWidth)
+    }
+
+    private var mastheadFit: LuttyWordFit {
+        LuttyWordFit(metrics: mastheadMetrics)
+    }
+
+    private var tabAccent: Color {
+        LuttyTheme.railAccent(for: page)
+    }
 
     private enum MediaMastheadSection: Hashable { case media, cull }
     private enum RecordMastheadSection: Hashable { case capture, stream }
+
+    private static func mastheadIcon(for page: Page) -> String {
+        switch page {
+        case .video: "scissors"
+        case .updates: "arrow.down.circle"
+        default: page.icon
+        }
+    }
 
     @ViewBuilder
     private var mastheadTitle: some View {
@@ -85,10 +99,16 @@ struct LuttyPaneMasthead: View {
                 }
             }
             if sections.count <= 1 {
+                let targetPage = sections.first ?? page
                 let resolvedTitle = sections.first?.sectionTitle ?? title
                 let resolvedAX = sections.first?.accessibilityTitle ?? title
                 let resolvedID = sections.first.map { "lutty.section." + $0.automationName }
-                singleMastheadTitle(resolvedTitle, accessibilityTitle: resolvedAX, identifier: resolvedID)
+                singleMastheadTitle(
+                    resolvedTitle,
+                    accessibilityTitle: resolvedAX,
+                    identifier: resolvedID,
+                    systemImage: Self.mastheadIcon(for: targetPage)
+                )
             } else {
                 sectionTitle(sections)
             }
@@ -103,17 +123,19 @@ struct LuttyPaneMasthead: View {
         systemImage: String? = nil,
         symbolTint: Color? = nil
     ) -> some View {
-        HStack(spacing: 6) {
+        let metrics = mastheadMetrics
+        return HStack(spacing: 4) {
             if let systemImage {
                 Image(systemName: systemImage)
-                    .font(LuttyTheme.sectionFont)
-                    .foregroundStyle(symbolTint ?? LuttyTheme.accent)
+                    .font(LuttyTheme.mastheadIconFont(for: metrics))
+                    .foregroundStyle(symbolTint ?? tabAccent)
+                    .fixedSize()
                     .accessibilityHidden(true)
             }
             Text(text)
-                .font(LuttyTheme.titleFont)
+                .font(LuttyTheme.mastheadFont(for: metrics))
                 .lineLimit(1)
-                .minimumScaleFactor(0.75)
+                .minimumScaleFactor(0.8)
             if hasLiveDot {
                 Circle()
                     .fill(LuttyTheme.live)
@@ -128,24 +150,11 @@ struct LuttyPaneMasthead: View {
     }
 
     private var cloudAIMastheadTitle: some View {
-        singleMastheadTitle(
-            Page.generation.sectionTitle,
-            accessibilityTitle: Page.generation.accessibilityTitle,
-            identifier: "lutty.section.generation",
-            systemImage: Page.generation.icon,
-            symbolTint: LuttyTheme.railAccent(for: .generation)
+        CloudAIMastheadSwitcher(
+            generation: workspace.generation,
+            fit: mastheadFit,
+            accent: LuttyTheme.railAccent(for: .generation)
         )
-        .tutorialTarget(TutorialTarget.tab(.generation))
-    }
-
-    private func fittedSwitcher<Content: View>(@ViewBuilder content: (LuttyWordFit) -> Content) -> some View {
-        let fits = Self.titleFits
-        return ViewThatFits(in: .horizontal) {
-            content(fits[0])
-            content(fits[1])
-            content(fits[2])
-            content(fits[3])
-        }
     }
 
     @ViewBuilder
@@ -154,9 +163,11 @@ struct LuttyPaneMasthead: View {
         let allWords: [(tab: ProjectTab, word: LuttyWord<MediaMastheadSection>)] = [
             (.media, LuttyWord(.media, title: "Media", accessibilityTitle: Page.media.accessibilityTitle,
                                detail: "Browse and filter photos and videos in the current folder.",
+                               systemImage: "photo.on.rectangle.angled",
                                shortcut: .mediaTab, identifier: "lutty.section.media")),
             (.cull, LuttyWord(.cull, title: "Cull", accessibilityTitle: "Cull, review bursts and pick keepers",
                               detail: "Review bursts, pick keepers (P), and reject weak shots (X).",
+                              systemImage: "checkmark.circle",
                               shortcut: .toggleCullMode, identifier: "lutty.section.cull")),
         ]
         let words = allWords.filter { policy.isVisible($0.tab) }.map(\.word)
@@ -165,20 +176,20 @@ struct LuttyPaneMasthead: View {
             singleMastheadTitle(
                 only?.title ?? "Media",
                 accessibilityTitle: only?.accessibilityTitle ?? Page.media.accessibilityTitle,
-                identifier: only?.identifier ?? "lutty.section.media"
+                identifier: only?.identifier ?? "lutty.section.media",
+                systemImage: only?.systemImage ?? "photo.on.rectangle.angled"
             )
         } else {
-            fittedSwitcher { fit in
-                LuttyWordSwitcher(words: words, current: current, fit: fit, currentValue: "Current page") { chosen in
-                    switch chosen {
-                    case .media:
-                        workspace.setCullMode(false)
-                        if workspace.page != .media { workspace.page = .media }
-                        workspace.tutorials.perform(.tab(.media))
-                    case .cull:
-                        if workspace.page != .media { workspace.page = .media }
-                        workspace.setCullMode(true)
-                    }
+            LuttyWordSwitcher(words: words, current: current, fit: mastheadFit, accent: tabAccent,
+                              currentValue: "Current page") { chosen in
+                switch chosen {
+                case .media:
+                    workspace.setCullMode(false)
+                    if workspace.page != .media { workspace.page = .media }
+                    workspace.tutorials.perform(.tab(.media))
+                case .cull:
+                    if workspace.page != .media { workspace.page = .media }
+                    workspace.setCullMode(true)
                 }
             }
             .accessibilityElement(children: .contain)
@@ -191,14 +202,14 @@ struct LuttyPaneMasthead: View {
     private func stylesMastheadTitle(policy: ProjectTabPolicy) -> some View {
         let allWords: [(tab: ProjectTab, word: LuttyWord<Page>)] = [
             (.styles, LuttyWord(.looks, title: "Look", accessibilityTitle: Page.looks.accessibilityTitle,
-                                detail: Page.looks.detail, shortcut: .stylesTab,
-                                identifier: "lutty.section.looks")),
+                                detail: Page.looks.detail, systemImage: "camera.filters",
+                                shortcut: .stylesTab, identifier: "lutty.section.looks")),
             (.picture, LuttyWord(.touchUp, title: "TouchUp", accessibilityTitle: Page.touchUp.accessibilityTitle,
-                                 detail: Page.touchUp.detail, shortcut: nil,
-                                 identifier: "lutty.section.touchup")),
+                                 detail: Page.touchUp.detail, systemImage: "bandage",
+                                 shortcut: nil, identifier: "lutty.section.touchup")),
             (.picture, LuttyWord(.picture, title: "Frame", accessibilityTitle: Page.picture.accessibilityTitle,
-                                 detail: Page.picture.detail, shortcut: .pictureTab,
-                                 identifier: "lutty.section.picture")),
+                                 detail: Page.picture.detail, systemImage: "crop",
+                                 shortcut: .pictureTab, identifier: "lutty.section.picture")),
         ]
         let words = allWords.filter { policy.isVisible($0.tab) }.map(\.word)
         let subtabTutorialTarget: TutorialTarget = workspace.tutorials.expected == .tab(.touchUp)
@@ -209,16 +220,16 @@ struct LuttyPaneMasthead: View {
             singleMastheadTitle(
                 only?.title ?? "Look",
                 accessibilityTitle: only?.accessibilityTitle ?? Page.looks.accessibilityTitle,
-                identifier: only?.identifier ?? "lutty.section.looks"
+                identifier: only?.identifier ?? "lutty.section.looks",
+                systemImage: only?.systemImage ?? "camera.filters"
             )
             .tutorialTarget(subtabTutorialTarget)
         } else {
-            fittedSwitcher { fit in
-                LuttyWordSwitcher(words: words, current: page, fit: fit, currentValue: "Current page") { chosen in
-                    guard workspace.page != chosen else { return }
-                    workspace.page = chosen
-                    workspace.tutorials.perform(.tab(chosen))
-                }
+            LuttyWordSwitcher(words: words, current: page, fit: mastheadFit, accent: tabAccent,
+                              currentValue: "Current page") { chosen in
+                guard workspace.page != chosen else { return }
+                workspace.page = chosen
+                workspace.tutorials.perform(.tab(chosen))
             }
             .tutorialTarget(subtabTutorialTarget)
             .accessibilityElement(children: .contain)
@@ -231,14 +242,14 @@ struct LuttyPaneMasthead: View {
     private func videoMastheadTitle(policy: ProjectTabPolicy) -> some View {
         let allWords: [(tab: ProjectTab, word: LuttyWord<Page>)] = [
             (.video, LuttyWord(.video, title: "Edit", accessibilityTitle: Page.video.accessibilityTitle,
-                               detail: Page.video.detail, shortcut: Page.video.shortcut,
-                               identifier: "lutty.section.video")),
+                               detail: Page.video.detail, systemImage: "scissors",
+                               shortcut: Page.video.shortcut, identifier: "lutty.section.video")),
             (.videoEffects, LuttyWord(.videoEffects, title: "Effects", accessibilityTitle: Page.videoEffects.accessibilityTitle,
-                                      detail: Page.videoEffects.detail, shortcut: Page.videoEffects.shortcut,
-                                      identifier: "lutty.section.videoEffects")),
+                                      detail: Page.videoEffects.detail, systemImage: "wand.and.stars",
+                                      shortcut: Page.videoEffects.shortcut, identifier: "lutty.section.videoEffects")),
             (.audio, LuttyWord(.audio, title: "Audio", accessibilityTitle: Page.audio.accessibilityTitle,
-                               detail: Page.audio.detail, shortcut: .audioTab,
-                               identifier: "lutty.section.audio")),
+                               detail: Page.audio.detail, systemImage: "waveform",
+                               shortcut: .audioTab, identifier: "lutty.section.audio")),
         ]
         let words = allWords.filter { policy.isVisible($0.tab) }.map(\.word)
         let subtabTutorialTarget: TutorialTarget = workspace.tutorials.expected == .tab(.videoEffects)
@@ -249,16 +260,16 @@ struct LuttyPaneMasthead: View {
             singleMastheadTitle(
                 only?.title ?? "Edit",
                 accessibilityTitle: only?.accessibilityTitle ?? Page.video.accessibilityTitle,
-                identifier: only?.identifier ?? "lutty.section.video"
+                identifier: only?.identifier ?? "lutty.section.video",
+                systemImage: only?.systemImage ?? "scissors"
             )
             .tutorialTarget(subtabTutorialTarget)
         } else {
-            fittedSwitcher { fit in
-                LuttyWordSwitcher(words: words, current: page, fit: fit, currentValue: "Current page") { chosen in
-                    guard workspace.page != chosen else { return }
-                    workspace.page = chosen
-                    workspace.tutorials.perform(.tab(chosen))
-                }
+            LuttyWordSwitcher(words: words, current: page, fit: mastheadFit, accent: tabAccent,
+                              currentValue: "Current page") { chosen in
+                guard workspace.page != chosen else { return }
+                workspace.page = chosen
+                workspace.tutorials.perform(.tab(chosen))
             }
             .tutorialTarget(subtabTutorialTarget)
             .accessibilityElement(children: .contain)
@@ -272,9 +283,11 @@ struct LuttyPaneMasthead: View {
         let allWords: [(tab: ProjectTab, word: LuttyWord<ComposeSection>)] = [
             (.unify, LuttyWord(.unify, title: "Unify", accessibilityTitle: "Unify, build a storyboard reel",
                                detail: "Combine selected photos and videos into one finished reel with a shared style.",
+                               systemImage: "film.stack",
                                shortcut: .unifyTab, identifier: "lutty.section.unify")),
             (.composite, LuttyWord(.composite, title: "Composite", accessibilityTitle: "Composite, arrange multi-source scenes",
                                    detail: "Arrange camera, screen, and media sources into multi-scene compositions.",
+                                   systemImage: "rectangle.split.2x1",
                                    shortcut: .recordCompositeTab, identifier: "lutty.section.composite")),
         ]
         let words = allWords.filter { policy.isVisible($0.tab) }.map(\.word)
@@ -284,26 +297,31 @@ struct LuttyPaneMasthead: View {
                 singleMastheadTitle(
                     "Reel",
                     accessibilityTitle: "Reel, build a storyboard reel",
-                    identifier: "lutty.section.unify"
+                    identifier: "lutty.section.unify",
+                    systemImage: "film.stack"
                 )
             case .composite:
                 singleMastheadTitle(
                     "Composite",
                     accessibilityTitle: "Composite, arrange multi-source scenes",
-                    identifier: "lutty.section.composite"
+                    identifier: "lutty.section.composite",
+                    systemImage: "rectangle.split.2x1"
                 )
             }
         } else if words.isEmpty {
-            singleMastheadTitle(policy.composeRailLabel, identifier: "lutty.section.unify")
+            singleMastheadTitle(
+                policy.composeRailLabel,
+                identifier: "lutty.section.unify",
+                systemImage: Page.unify.railIcon(for: policy)
+            )
         } else {
-            fittedSwitcher { fit in
-                LuttyWordSwitcher(words: words, current: workspace.composeSection, fit: fit, currentValue: "Current section") { chosen in
-                    switch chosen {
-                    case .unify:
-                        workspace.composeSection = .unify
-                    case .composite:
-                        workspace.openCompositeTab()
-                    }
+            LuttyWordSwitcher(words: words, current: workspace.composeSection, fit: mastheadFit, accent: tabAccent,
+                              currentValue: "Current section") { chosen in
+                switch chosen {
+                case .unify:
+                    workspace.composeSection = .unify
+                case .composite:
+                    workspace.openCompositeTab()
                 }
             }
             .accessibilityElement(children: .contain)
@@ -321,12 +339,14 @@ struct LuttyPaneMasthead: View {
             (.recordCapture, LuttyWord(.capture, title: "Capture",
                                        accessibilityTitle: captureLive ? "Capture, recording" : "Capture",
                                        detail: RecordSection.capture.detail,
+                                       systemImage: "record.circle",
                                        shortcut: .recordCaptureTab,
                                        identifier: "lutty.section.capture",
                                        hasLiveDot: captureLive)),
             (.recordStream, LuttyWord(.stream, title: "Stream",
                                       accessibilityTitle: streamLive ? "Stream, on air" : "Stream",
                                       detail: RecordSection.stream.detail,
+                                      systemImage: "antenna.radiowaves.left.and.right",
                                       shortcut: .recordStreamTab,
                                       identifier: "lutty.section.stream",
                                       hasLiveDot: streamLive)),
@@ -337,19 +357,19 @@ struct LuttyPaneMasthead: View {
                 only.title,
                 accessibilityTitle: only.accessibilityTitle,
                 identifier: only.identifier,
-                hasLiveDot: only.hasLiveDot
+                hasLiveDot: only.hasLiveDot,
+                systemImage: only.systemImage
             )
         } else if words.isEmpty {
-            singleMastheadTitle("Record", identifier: "lutty.section.record")
+            singleMastheadTitle("Record", identifier: "lutty.section.record", systemImage: "record.circle")
         } else {
-            fittedSwitcher { fit in
-                LuttyWordSwitcher(words: words, current: current, fit: fit, currentValue: "Current section") { chosen in
-                    switch chosen {
-                    case .capture:
-                        workspace.record.section = .capture
-                    case .stream:
-                        workspace.record.section = .stream
-                    }
+            LuttyWordSwitcher(words: words, current: current, fit: mastheadFit, accent: tabAccent,
+                              currentValue: "Current section") { chosen in
+                switch chosen {
+                case .capture:
+                    workspace.record.section = .capture
+                case .stream:
+                    workspace.record.section = .stream
                 }
             }
             .accessibilityElement(children: .contain)
@@ -361,31 +381,43 @@ struct LuttyPaneMasthead: View {
     @ViewBuilder
     private var exportMastheadTitle: some View {
         if workspace.activeProject?.kind == .reel {
-            singleMastheadTitle("Export Reel", accessibilityTitle: "Export Reel", identifier: "lutty.section.export")
+            singleMastheadTitle(
+                "Export Reel",
+                accessibilityTitle: "Export Reel",
+                identifier: "lutty.section.export",
+                systemImage: "film.stack"
+            )
         } else if workspace.activeProject?.kind == .composite {
-            singleMastheadTitle("Export Composite", accessibilityTitle: "Export Composite", identifier: "lutty.section.export")
+            singleMastheadTitle(
+                "Export Composite",
+                accessibilityTitle: "Export Composite",
+                identifier: "lutty.section.export",
+                systemImage: "rectangle.split.2x1"
+            )
         } else {
             let mode = workspace.batchExportMode
             let words: [LuttyWord<BatchExportMode>] = [
                 LuttyWord(.files, title: "Files", accessibilityTitle: "Files export",
                           detail: "Export each file using its Photo or Video preset.",
+                          systemImage: "doc.on.doc",
                           identifier: "lutty.section.export.files"),
                 LuttyWord(.carousel, title: "Carousel", accessibilityTitle: "Carousel export",
                           detail: "Split a wide photo into seamless slides or export an ordered multi-slide carousel.",
+                          systemImage: "rectangle.split.3x1",
                           identifier: "lutty.section.export.carousel"),
                 LuttyWord(.exportSet, title: "Sets", accessibilityTitle: "Export Sets",
                           detail: "Export every compatible preset in a named Export Set.",
+                          systemImage: "square.stack.3d.up",
                           identifier: "lutty.section.export.sets"),
             ]
-            fittedSwitcher { fit in
-                LuttyWordSwitcher(words: words, current: mode, fit: fit, currentValue: "Current deliverable") { chosen in
-                    guard workspace.batchExportMode != chosen else { return }
-                    workspace.batchExportMode = chosen
-                    if chosen == .carousel && workspace.effectiveCarouselDeliveryMode == .splitPanorama {
-                        workspace.ensureValidCarouselSplitSlideCount()
-                    }
-                    workspace.persistExportConfigurationChange()
+            LuttyWordSwitcher(words: words, current: mode, fit: mastheadFit, accent: tabAccent,
+                              currentValue: "Current deliverable") { chosen in
+                guard workspace.batchExportMode != chosen else { return }
+                workspace.batchExportMode = chosen
+                if chosen == .carousel && workspace.effectiveCarouselDeliveryMode == .splitPanorama {
+                    workspace.ensureValidCarouselSplitSlideCount()
                 }
+                workspace.persistExportConfigurationChange()
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Export deliverable")
@@ -395,27 +427,84 @@ struct LuttyPaneMasthead: View {
     }
 
     private func sectionTitle(_ sections: [Page]) -> some View {
-        fittedSwitcher { fit in
-            sectionTitle(sections, fit: fit)
+        LuttyWordSwitcher(words: sections.map { section in
+            LuttyWord(section, title: section.sectionTitle, accessibilityTitle: section.accessibilityTitle,
+                      detail: section.detail, systemImage: Self.mastheadIcon(for: section),
+                      shortcut: section.shortcut,
+                      identifier: "lutty.section." + section.automationName)
+        }, current: page, fit: mastheadFit, accent: tabAccent, currentValue: "Current page") { section in
+            guard workspace.page != section else { return }
+            workspace.page = section
+            workspace.tutorials.perform(.tab(section))
         }
         // A section without its own rail icon, such as Workflows, is a tutorial step's target: the title that holds
-        // it is highlighted. Marking the fitted title, not a word, keeps the variants ViewThatFits measures out of it.
+        // it is highlighted.
         .tutorialTarget(sections.first { $0.railPage != $0 }.map(TutorialTarget.tab))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(page.railPage.rawValue + " sections")
         .accessibilityIdentifier("lutty.sections." + page.railPage.automationName)
     }
+}
 
-    private func sectionTitle(_ sections: [Page], fit: LuttyWordFit) -> some View {
-        LuttyWordSwitcher(words: sections.map { section in
-            LuttyWord(section, title: section.sectionTitle, accessibilityTitle: section.accessibilityTitle,
-                      detail: section.detail, shortcut: section.shortcut,
-                      identifier: "lutty.section." + section.automationName)
-        }, current: page, fit: fit, currentValue: "Current page") { section in
-            guard workspace.page != section else { return }
-            workspace.page = section
-            workspace.tutorials.perform(.tab(section))
+/// Observes `GenerationWorkspace.section` directly so switching between Cloud AI's `Generate` and `Edit` sub-tabs
+/// (from the masthead or from TouchUp › Use AI) updates the active underline without forcing `Workspace` to forward
+/// every generation property change.
+private struct CloudAIMastheadSwitcher: View {
+    @ObservedObject var generation: GenerationWorkspace
+    let fit: LuttyWordFit
+    let accent: Color
+
+    var body: some View {
+        let words: [LuttyWord<CloudAISection>] = [
+            LuttyWord(.generate, title: "Generate",
+                      accessibilityTitle: "Generate, create images or videos with Cloud AI",
+                      detail: "Generate images or videos with optional paid OpenRouter models after upfront cost approval.",
+                      systemImage: "sparkles",
+                      identifier: "lutty.section.generation.generate"),
+            LuttyWord(.edit, title: "Edit",
+                      accessibilityTitle: "Edit, Cloud Edit an existing photo, video frame, or clip",
+                      detail: "Send the selected photo, video frame, or short clip to Cloud Edit with upfront cost approval.",
+                      systemImage: "wand.and.stars",
+                      identifier: "lutty.section.generation.edit"),
+        ]
+        LuttyWordSwitcher(words: words, current: generation.section, fit: fit, accent: accent,
+                          currentValue: "Current section") { chosen in
+            generation.selectSection(chosen)
         }
+        .tutorialTarget(TutorialTarget.tab(.generation))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Cloud AI sections")
+        .accessibilityIdentifier("lutty.sections.generation")
+    }
+}
+
+/// Shared 4-pointed concave diamond star geometry and hover-sparkle specification used by both
+/// `LuttyWatermarkWordmark` (LHS) and `TabWatermarkBadge` (RHS).
+private enum WatermarkSparkle {
+    struct Spec {
+        let nx: CGFloat
+        let ny: CGFloat
+        let maxRadius: CGFloat
+        let speed: Double
+        let phase: Double
+        let usesTabAccent: Bool
+    }
+
+    static func starPath(center: CGPoint, radius: CGFloat, rotation: CGFloat) -> Path {
+        let inner = radius * 0.22
+        let points: [CGPoint] = (0..<8).map { index in
+            let r = index.isMultiple(of: 2) ? radius : inner
+            let theta = rotation + CGFloat(index) * (.pi / 4)
+            return CGPoint(x: center.x + cos(theta) * r, y: center.y + sin(theta) * r)
+        }
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        for point in points.dropFirst() {
+            path.addLine(to: point)
+        }
+        path.closeSubpath()
+        return path
     }
 }
 
@@ -440,25 +529,16 @@ struct LuttyWatermarkWordmark: View {
         var hoverStartedAt = Date.now
     }
 
-    private struct SparkleSpec {
-        let nx: CGFloat
-        let ny: CGFloat
-        let maxRadius: CGFloat
-        let speed: Double
-        let phase: Double
-        let usesTabAccent: Bool
-    }
-
     /// Curated sparkle anchors aligned with `LuttyWordmark.svg`'s twin stars and sweeping calligraphic loops.
-    private static let sparkles: [SparkleSpec] = [
-        SparkleSpec(nx: 0.87, ny: 0.27, maxRadius: 6.4, speed: 3.2, phase: 0.2, usesTabAccent: false),
-        SparkleSpec(nx: 0.94, ny: 0.22, maxRadius: 4.5, speed: 3.9, phase: 1.5, usesTabAccent: true),
-        SparkleSpec(nx: 0.19, ny: 0.17, maxRadius: 4.8, speed: 2.7, phase: 2.4, usesTabAccent: false),
-        SparkleSpec(nx: 0.08, ny: 0.62, maxRadius: 3.6, speed: 3.5, phase: 3.8, usesTabAccent: true),
-        SparkleSpec(nx: 0.55, ny: 0.23, maxRadius: 4.4, speed: 2.9, phase: 0.9, usesTabAccent: false),
-        SparkleSpec(nx: 0.39, ny: 0.75, maxRadius: 3.8, speed: 3.6, phase: 4.7, usesTabAccent: true),
-        SparkleSpec(nx: 0.68, ny: 0.72, maxRadius: 4.0, speed: 2.5, phase: 5.4, usesTabAccent: false),
-        SparkleSpec(nx: 0.79, ny: 0.84, maxRadius: 4.6, speed: 3.3, phase: 2.9, usesTabAccent: true),
+    private static let sparkles: [WatermarkSparkle.Spec] = [
+        WatermarkSparkle.Spec(nx: 0.87, ny: 0.27, maxRadius: 6.4, speed: 3.2, phase: 0.2, usesTabAccent: false),
+        WatermarkSparkle.Spec(nx: 0.94, ny: 0.22, maxRadius: 4.5, speed: 3.9, phase: 1.5, usesTabAccent: true),
+        WatermarkSparkle.Spec(nx: 0.19, ny: 0.17, maxRadius: 4.8, speed: 2.7, phase: 2.4, usesTabAccent: false),
+        WatermarkSparkle.Spec(nx: 0.08, ny: 0.62, maxRadius: 3.6, speed: 3.5, phase: 3.8, usesTabAccent: true),
+        WatermarkSparkle.Spec(nx: 0.55, ny: 0.23, maxRadius: 4.4, speed: 2.9, phase: 0.9, usesTabAccent: false),
+        WatermarkSparkle.Spec(nx: 0.39, ny: 0.75, maxRadius: 3.8, speed: 3.6, phase: 4.7, usesTabAccent: true),
+        WatermarkSparkle.Spec(nx: 0.68, ny: 0.72, maxRadius: 4.0, speed: 2.5, phase: 5.4, usesTabAccent: false),
+        WatermarkSparkle.Spec(nx: 0.79, ny: 0.84, maxRadius: 4.6, speed: 3.3, phase: 2.9, usesTabAccent: true),
     ]
 
     var body: some View {
@@ -588,7 +668,7 @@ struct LuttyWatermarkWordmark: View {
                             with: .color(haloColor.opacity(intensity * 0.36))
                         )
 
-                        let star = Self.sparkleStarPath(center: center, radius: radius, rotation: angle)
+                        let star = WatermarkSparkle.starPath(center: center, radius: radius, rotation: angle)
                         graphics.fill(star, with: .color(coreColor.opacity(0.20 + 0.80 * intensity)))
                     }
                 }
@@ -602,7 +682,7 @@ struct LuttyWatermarkWordmark: View {
         Canvas { graphics, canvasSize in
             for spec in Self.sparkles.prefix(2) {
                 let center = CGPoint(x: spec.nx * canvasSize.width, y: spec.ny * canvasSize.height)
-                let star = Self.sparkleStarPath(center: center, radius: spec.maxRadius * 0.85, rotation: 0)
+                let star = WatermarkSparkle.starPath(center: center, radius: spec.maxRadius * 0.85, rotation: 0)
                 let color: Color = spec.usesTabAccent ? accent : .white
                 graphics.fill(star, with: .color(color.opacity(0.9)))
             }
@@ -610,23 +690,208 @@ struct LuttyWatermarkWordmark: View {
         .frame(width: Self.size.width + 16, height: Self.size.height + 14)
         .offset(x: 2, y: 0)
     }
+}
 
-    /// Four-pointed concave diamond star matching the signature sparkles in `LuttyWordmark.svg`.
-    private static func sparkleStarPath(center: CGPoint, radius: CGFloat, rotation: CGFloat) -> Path {
-        let inner = radius * 0.22
-        let points: [CGPoint] = (0..<8).map { index in
-            let r = index.isMultiple(of: 2) ? radius : inner
-            let theta = rotation + CGFloat(index) * (.pi / 4)
-            return CGPoint(x: center.x + cos(theta) * r, y: center.y + sin(theta) * r)
+/// Watermarked rail tab icon and title placed in the bottom-right of every inspector pane, directly opposite
+/// `LuttyWatermarkWordmark` (`Plan 131`). Quiet at rest with zero idle animation; on mouse-over it illuminates with
+/// a tab-accent radial glow, a masked specular sheen across the icon and title, and twinkling 4-pointed sparkles.
+struct TabWatermarkBadge: View {
+    static let height: CGFloat = LuttyWatermarkWordmark.size.height
+
+    let page: Page
+    var projectKind: ProjectKind? = nil
+    var policy: ProjectTabPolicy? = nil
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var hoverState = HoverState()
+
+    @MainActor
+    private final class HoverState: ObservableObject {
+        @Published var isHovered = false
+        var hoverStartedAt = Date.now
+    }
+
+    private static let sparkles: [WatermarkSparkle.Spec] = [
+        WatermarkSparkle.Spec(nx: 0.14, ny: 0.24, maxRadius: 5.6, speed: 3.3, phase: 0.4, usesTabAccent: false),
+        WatermarkSparkle.Spec(nx: 0.88, ny: 0.22, maxRadius: 5.0, speed: 3.7, phase: 1.7, usesTabAccent: true),
+        WatermarkSparkle.Spec(nx: 0.48, ny: 0.18, maxRadius: 4.2, speed: 2.8, phase: 2.9, usesTabAccent: false),
+        WatermarkSparkle.Spec(nx: 0.26, ny: 0.78, maxRadius: 3.8, speed: 3.5, phase: 4.1, usesTabAccent: true),
+        WatermarkSparkle.Spec(nx: 0.72, ny: 0.76, maxRadius: 4.4, speed: 2.6, phase: 5.2, usesTabAccent: false),
+        WatermarkSparkle.Spec(nx: 0.95, ny: 0.62, maxRadius: 3.9, speed: 3.1, phase: 1.1, usesTabAccent: true),
+    ]
+
+    private var rootPage: Page {
+        page.railPage
+    }
+
+    private var resolvedPolicy: ProjectTabPolicy? {
+        policy ?? projectKind.map { ProjectTabPolicy(kind: $0) }
+    }
+
+    private var title: String {
+        if let resolvedPolicy {
+            return rootPage.railLabel(for: resolvedPolicy)
         }
-        var path = Path()
-        guard let first = points.first else { return path }
-        path.move(to: first)
-        for point in points.dropFirst() {
-            path.addLine(to: point)
+        return rootPage.railLabel
+    }
+
+    private var symbol: String {
+        if let resolvedPolicy {
+            return rootPage.railIcon(for: resolvedPolicy)
         }
-        path.closeSubpath()
-        return path
+        return rootPage.icon
+    }
+
+    private var accent: Color {
+        LuttyTheme.railAccent(for: rootPage)
+    }
+
+    var body: some View {
+        let hovered = hoverState.isHovered
+        badgeBase
+            .opacity(hovered ? 1.0 : 0.20)
+            .saturation(hovered ? 1.0 : 0.45)
+            .brightness(hovered ? 0.10 : 0)
+            .shadow(color: accent.opacity(hovered ? 0.68 : 0), radius: hovered ? 9 : 0, x: 0, y: 0)
+            .shadow(color: Color.white.opacity(hovered ? 0.36 : 0), radius: hovered ? 3 : 0, x: 0, y: 0)
+            .background {
+                Ellipse()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                accent.opacity(0.36),
+                                accent.opacity(0.16),
+                                Color.clear,
+                            ],
+                            center: .center,
+                            startRadius: 2,
+                            endRadius: 68
+                        )
+                    )
+                    .padding(.horizontal, -14)
+                    .padding(.vertical, -8)
+                    .blur(radius: 9)
+                    .scaleEffect(hovered ? 1.04 : 0.76)
+                    .opacity(hovered ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                if hovered && !reduceMotion {
+                    animatedSheenAndSparkles
+                        .allowsHitTesting(false)
+                } else if hovered && reduceMotion {
+                    staticReducedMotionSparkles
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: hovered)
+            .onHover { inside in
+                if inside && !hoverState.isHovered {
+                    hoverState.hoverStartedAt = .now
+                }
+                hoverState.isHovered = inside
+            }
+            .accessibilityHidden(true)
+    }
+
+    private var badgeBase: some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(LuttyTheme.watermarkIconFont)
+                .fixedSize()
+            Text(title)
+                .font(LuttyTheme.watermarkTitleFont)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .foregroundStyle(accent)
+        .frame(height: Self.height, alignment: .trailing)
+    }
+
+    /// Mounted strictly while hovered (with Reduce Motion off) so idle tabs run zero animation frames.
+    private var animatedSheenAndSparkles: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+                let elapsed = max(0, context.date.timeIntervalSince(hoverState.hoverStartedAt))
+                let entry = min(1.0, elapsed / 0.22)
+                let sweepCycle = elapsed.truncatingRemainder(dividingBy: 2.6) / 2.6
+                let sweepOffset = CGFloat(-0.65 + sweepCycle * 2.3) * max(size.width, 64)
+
+                ZStack {
+                    LinearGradient(
+                        colors: [
+                            .clear,
+                            Color.white.opacity(0.45 * entry),
+                            accent.opacity(0.32 * entry),
+                            .clear,
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .frame(width: 40, height: Self.height + 16)
+                    .rotationEffect(.degrees(18))
+                    .offset(x: sweepOffset)
+                    .frame(width: size.width, height: size.height)
+                    .mask { badgeBase }
+                    .blendMode(.plusLighter)
+
+                    Canvas { graphics, canvasSize in
+                        for spec in Self.sparkles {
+                            let wave = 0.5 + 0.5 * sin(elapsed * spec.speed + spec.phase)
+                            let twinkle = pow(wave, 2.4)
+                            let intensity = twinkle * entry
+                            guard intensity > 0.04 else { continue }
+
+                            let driftY = CGFloat(-1.8 * sin(elapsed * spec.speed * 0.5 + spec.phase))
+                            let center = CGPoint(
+                                x: spec.nx * canvasSize.width,
+                                y: spec.ny * canvasSize.height + driftY
+                            )
+                            let radius = spec.maxRadius * CGFloat(0.38 + 0.78 * twinkle)
+                            let angle = CGFloat(0.28 * sin(elapsed * spec.speed * 0.6 + spec.phase))
+                            let coreColor: Color = spec.usesTabAccent ? accent : .white
+                            let haloColor: Color = accent
+
+                            let haloRadius = radius * 1.05
+                            let haloRect = CGRect(
+                                x: center.x - haloRadius,
+                                y: center.y - haloRadius,
+                                width: haloRadius * 2,
+                                height: haloRadius * 2
+                            )
+                            graphics.fill(
+                                Path(ellipseIn: haloRect),
+                                with: .color(haloColor.opacity(intensity * 0.36))
+                            )
+
+                            let star = WatermarkSparkle.starPath(center: center, radius: radius, rotation: angle)
+                            graphics.fill(star, with: .color(coreColor.opacity(0.20 + 0.80 * intensity)))
+                        }
+                    }
+                    .frame(width: size.width + 14, height: size.height + 14)
+                }
+                .frame(width: size.width, height: size.height)
+            }
+        }
+    }
+
+    private var staticReducedMotionSparkles: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            Canvas { graphics, canvasSize in
+                for spec in Self.sparkles.prefix(2) {
+                    let center = CGPoint(x: spec.nx * canvasSize.width, y: spec.ny * canvasSize.height)
+                    let star = WatermarkSparkle.starPath(center: center, radius: spec.maxRadius * 0.85, rotation: 0)
+                    let color: Color = spec.usesTabAccent ? accent : .white
+                    graphics.fill(star, with: .color(color.opacity(0.9)))
+                }
+            }
+            .frame(width: size.width + 14, height: size.height + 14)
+            .frame(width: size.width, height: size.height)
+        }
     }
 }
 
@@ -695,47 +960,69 @@ struct LuttyWord<Value: Hashable>: Identifiable {
     let title: String
     let accessibilityTitle: String
     let detail: String
+    var systemImage: String? = nil
     var shortcut: ShortcutAction?
     let identifier: String
     var hasLiveDot: Bool = false
 
     init(_ id: Value, title: String, accessibilityTitle: String? = nil, detail: String,
-         shortcut: ShortcutAction? = nil, identifier: String, hasLiveDot: Bool = false) {
+         systemImage: String? = nil, shortcut: ShortcutAction? = nil, identifier: String,
+         hasLiveDot: Bool = false) {
         self.id = id
         self.title = title
         self.accessibilityTitle = accessibilityTitle ?? title
         self.detail = detail
+        self.systemImage = systemImage
         self.shortcut = shortcut
         self.identifier = identifier
         self.hasLiveDot = hasLiveDot
     }
 }
 
-/// Type size, width and word gap for a `LuttyWordSwitcher`.
+/// Type size, icon size, width and inter-word gap for a `LuttyWordSwitcher`.
 struct LuttyWordFit: Hashable {
     let size: CGFloat
+    let iconSize: CGFloat
     let width: Font.Width
     let gap: CGFloat
 
-    /// A grouped page title, at the pane title's size.
-    static let title = LuttyWordFit(size: 23, width: .standard, gap: 8)
-    /// A switcher inside a pane (Settings: `UI | Edit | Plugins | AI | Keys`), sized to sit cleanly on one row
-    /// with generous breathing room (`IDEAS #6`).
-    static let pane = LuttyWordFit(size: 15, width: .standard, gap: 7)
+    init(size: CGFloat, iconSize: CGFloat? = nil, width: Font.Width, gap: CGFloat) {
+        self.size = size
+        self.iconSize = iconSize ?? max(10, (size * 0.7).rounded())
+        self.width = width
+        self.gap = gap
+    }
+
+    init(metrics: LuttyMastheadMetrics) {
+        self.size = metrics.fontSize
+        self.iconSize = metrics.iconSize
+        self.width = metrics.wordWidth
+        self.gap = metrics.gap
+    }
+
+    /// A grouped page title, sized for the default inspector width.
+    static let title = LuttyWordFit(metrics: LuttyTheme.mastheadMetrics(forInspectorWidth: LuttyTheme.inspectorMinWidth))
+    /// A switcher inside a pane, sized to sit cleanly on one row with generous breathing room.
+    static let pane = LuttyWordFit(size: 15, iconSize: 11, width: .standard, gap: 8)
 }
 
-/// Choices written as words with light "|" separators, such as "Media | AI" or Settings' sub-page switcher
-/// (`UX-018`). Every word keeps the same weight so rows never shift as the choice changes. The active word shows a
-/// persistent accent underline; inactive words show an option-surface pill on hover, press or keyboard focus.
+/// Choices written as words with leading icons and subtle hover pills (`UX-018`, `Plan 131`). Every word keeps the
+/// same weight so rows never shift as the choice changes. The active word shows a persistent underline tinted in the
+/// tab's icon colour; inactive words show an option-surface pill on hover, press or keyboard focus.
 struct LuttyWordSwitcher<Value: Hashable>: View {
     let words: [LuttyWord<Value>]
     let current: Value
     var fit = LuttyWordFit.title
+    var accent: Color = LuttyTheme.accent
     /// When true, wraps cleanly across multiple rows without orphan separators at line breaks.
     var wraps = false
     /// What VoiceOver reads as the current word's value.
     var currentValue = "Current"
     let select: (Value) -> Void
+
+    private var pillHorizontalPadding: CGFloat {
+        max(3, fit.gap / 2)
+    }
 
     var body: some View {
         Group {
@@ -746,38 +1033,35 @@ struct LuttyWordSwitcher<Value: Hashable>: View {
                             flowSeparator
                         }
                         LuttySwitcherWord(word: word, current: word.id == current, fit: fit,
-                                          minHitWidth: words.count == 2 ? 56 : nil,
+                                          accent: accent, pillPadding: pillHorizontalPadding,
+                                          minHitWidth: words.count == 2 ? 52 : nil,
                                           currentValue: currentValue) {
                             select(word.id)
                         }
                     }
                 }
             } else {
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                HStack(alignment: .center, spacing: 0) {
                     ForEach(words) { word in
-                        if word.id != words.first?.id {
-                            separatorText
-                        }
                         LuttySwitcherWord(word: word, current: word.id == current, fit: fit,
-                                          minHitWidth: words.count == 2 ? 56 : nil,
+                                          accent: accent, pillPadding: pillHorizontalPadding,
+                                          minHitWidth: words.count == 2 ? 52 : nil,
                                           currentValue: currentValue) {
                             select(word.id)
                         }
                     }
                 }
-                .fixedSize()
             }
         }
-        // Each word's click area reaches the separators and 5pt above and below the text. The outer edge of that
-        // area is taken back here, so the row still starts at the pane inset and keeps its text height.
-        .padding(.horizontal, -fit.gap)
+        // Each word's click area reaches halfway into the inter-word gap and 5pt above/below the text. Taking back
+        // the outer horizontal padding here keeps the first word flush with `LuttyTheme.paneInset`.
+        .padding(.horizontal, -pillHorizontalPadding)
         .padding(.vertical, -LuttySwitcherWord<Value>.reach)
     }
 
     private var separatorText: some View {
-        // Pipe-free whitespace grouping (`DESIGN-GUIDE.md §1`, DG-12).
         Color.clear
-            .frame(width: 8, height: 1)
+            .frame(width: 4, height: 1)
             .accessibilityHidden(true)
     }
 
@@ -871,14 +1155,16 @@ private struct WordSwitcherFlowLayout: Layout {
     }
 }
 
-/// One word of a switcher (`UX-018`): persistent accent underline when active, option-surface pill on hover/press
-/// when inactive, and keyboard-focusable with Space/Return activation.
+/// One word of a switcher (`UX-018`, `Plan 131`): leading SF Symbol, persistent tab-accent underline when active,
+/// option-surface pill on hover/press when inactive, and keyboard-focusable with Space/Return activation.
 private struct LuttySwitcherWord<Value: Hashable>: View {
     static var reach: CGFloat { 5 }
 
     let word: LuttyWord<Value>
     let current: Bool
     let fit: LuttyWordFit
+    var accent: Color = LuttyTheme.accent
+    let pillPadding: CGFloat
     var minHitWidth: CGFloat? = nil
     let currentValue: String
     let open: () -> Void
@@ -893,12 +1179,25 @@ private struct LuttySwitcherWord<Value: Hashable>: View {
         let highlighted = !current && (hover.isHovered || isFocused)
         let fullKeyboardAccess = NSApp.isFullKeyboardAccessEnabled
         Button(action: open) {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
+                if let systemImage = word.systemImage {
+                    Image(systemName: systemImage)
+                        .font(LuttyTheme.wordSwitcherIconFont(size: fit.iconSize))
+                        .foregroundStyle(
+                            current
+                                ? (emphasise ? LuttyTheme.primary : accent)
+                                : (highlighted ? LuttyTheme.primary.opacity(0.88)
+                                   : LuttyTheme.secondary.opacity(emphasise ? 1 : 0.72))
+                        )
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                }
                 Text(word.title)
-                    .font(.system(size: fit.size, weight: .semibold).width(fit.width))
+                    .font(LuttyTheme.wordSwitcherFont(size: fit.size, width: fit.width))
                     .foregroundStyle(current || highlighted ? LuttyTheme.primary
                         : LuttyTheme.secondary.opacity(emphasise ? 1 : 0.72))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 if word.hasLiveDot {
                     Circle()
                         .fill(LuttyTheme.live)
@@ -910,7 +1209,7 @@ private struct LuttySwitcherWord<Value: Hashable>: View {
             .overlay(alignment: .bottom) {
                 if current {
                     Capsule()
-                        .fill(emphasise ? LuttyTheme.primary : LuttyTheme.accent)
+                        .fill(emphasise ? LuttyTheme.primary : accent)
                         .frame(height: emphasise ? 2.5 : 2)
                         .offset(y: 3)
                         .accessibilityHidden(true)
@@ -919,7 +1218,7 @@ private struct LuttySwitcherWord<Value: Hashable>: View {
         }
         .buttonStyle(SwitcherWordButtonStyle(current: current, isHovered: hover.isHovered,
                                              isKeyboardFocused: isFocused && fullKeyboardAccess,
-                                             gap: fit.gap, reach: Self.reach))
+                                             gap: pillPadding, reach: Self.reach))
         .onHover { hover.isHovered = $0 }
         .focusable()
         .focused($isFocused)
@@ -946,7 +1245,7 @@ private struct SwitcherWordButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let showHover = !current && (isHovered || configuration.isPressed)
-        let inset: CGFloat = 2
+        let inset: CGFloat = 1
         let shape = RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
         configuration.label
             .padding(.horizontal, max(2, gap - inset))

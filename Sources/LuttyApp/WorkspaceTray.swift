@@ -23,10 +23,15 @@ struct WorkspaceTray: View {
     /// Hosting window height supplied by `WorkspaceView` so Compact/Standard timeline height matches `PreviewLayout` exactly (`B-B1`).
     var windowHeight: CGFloat? = nil
 
+    /// Shared leading rail geometry aligning Transport (Play), NLE Timeline tool rail, and Media Selector
+    /// controls to one vertical axis (`x = 8...66`, center `37 pt`, content starting cleanly at `x = 72 pt`).
+    static let sharedLeadingInset: CGFloat = TimelineLaneLayout.inset
+    static let sharedLeadingColumnWidth: CGFloat = TimelineLaneLayout.leading
+    static let sharedLeadingSpacing: CGFloat = TimelineLaneLayout.columnSpacing
     /// Width of the media selector's control column at its left edge.
-    static let edgeColumnWidth: CGFloat = 30
-    /// A cell in that column: one icon, short enough for its four to fit the strip.
-    static let edgeCellSize = CGSize(width: edgeColumnWidth, height: 24)
+    static let edgeColumnWidth: CGFloat = sharedLeadingColumnWidth
+    /// A cell in that column: one icon centered inside the shared leading rail column.
+    static let edgeCellSize = CGSize(width: 28, height: 24)
     /// Space between the last control of a row and the column's right edge.
     static let rowTrailingInset: CGFloat = 6
 
