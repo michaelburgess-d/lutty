@@ -104,6 +104,13 @@ def read_app_short_version(app_path: Path) -> str:
     return version.strip()
 
 
+def default_changelog_path(repo_root: Path) -> Path:
+    docs = repo_root / "Docs" / "CHANGELOG.md"
+    if docs.is_file():
+        return docs
+    return repo_root / "CHANGELOG.md"
+
+
 def check_changelog(
     repo_root: Path,
     *,
@@ -114,7 +121,7 @@ def check_changelog(
     """Validate `CHANGELOG.md` for `version` or `app_path`, returning `(ok, bullets, message)`."""
     root = Path(repo_root)
     if changelog_path is None:
-        effective_changelog = root / "CHANGELOG.md"
+        effective_changelog = default_changelog_path(root)
     else:
         cp = Path(changelog_path)
         effective_changelog = cp if cp.is_absolute() or cp.is_file() else (root / cp)
@@ -171,7 +178,7 @@ def run_self_test(
     if changelog_path is not None and Path(changelog_path).is_file():
         effective_changelog = Path(changelog_path)
     else:
-        effective_changelog = root / "CHANGELOG.md"
+        effective_changelog = default_changelog_path(root)
 
     if not effective_changelog.is_file():
         if not quiet:
@@ -258,8 +265,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--changelog",
         type=Path,
-        default=Path("CHANGELOG.md"),
-        help="Path to CHANGELOG.md (default: CHANGELOG.md)",
+        default=None,
+        help="Path to CHANGELOG.md (default: Docs/CHANGELOG.md)",
     )
     args = parser.parse_args(argv)
 

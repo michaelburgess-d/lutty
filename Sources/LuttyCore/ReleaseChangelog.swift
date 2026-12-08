@@ -406,9 +406,11 @@ public struct ReleaseChangelog: Equatable, Codable, Sendable {
 
         var cursor = URL(fileURLWithPath: currentDirectory, isDirectory: true).standardizedFileURL
         for _ in 0...6 {
-            let candidate = cursor.appending(path: "CHANGELOG.md")
-            if isRegularFile(candidate, using: fm) {
-                return candidate
+            for rel in ["Docs/CHANGELOG.md", "CHANGELOG.md"] {
+                let candidate = cursor.appending(path: rel)
+                if isRegularFile(candidate, using: fm) {
+                    return candidate
+                }
             }
             let parent = cursor.deletingLastPathComponent().standardizedFileURL
             if parent.path == cursor.path { break }
@@ -418,9 +420,13 @@ public struct ReleaseChangelog: Equatable, Codable, Sendable {
         var sourceCursor = URL(fileURLWithPath: sourceFilePath).deletingLastPathComponent().standardizedFileURL
         for _ in 0...6 {
             let manifest = sourceCursor.appending(path: "Package.swift")
-            let candidate = sourceCursor.appending(path: "CHANGELOG.md")
-            if isRegularFile(manifest, using: fm), isRegularFile(candidate, using: fm) {
-                return candidate
+            if isRegularFile(manifest, using: fm) {
+                for rel in ["Docs/CHANGELOG.md", "CHANGELOG.md"] {
+                    let candidate = sourceCursor.appending(path: rel)
+                    if isRegularFile(candidate, using: fm) {
+                        return candidate
+                    }
+                }
             }
             let parent = sourceCursor.deletingLastPathComponent().standardizedFileURL
             if parent.path == sourceCursor.path { break }

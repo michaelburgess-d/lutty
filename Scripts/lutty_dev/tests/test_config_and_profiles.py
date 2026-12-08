@@ -27,7 +27,7 @@ from lutty_dev.test import FAST_SERIAL_PATTERNS, TestUsageError, validate_swift_
 class TestConfigAndToml(unittest.TestCase):
     def test_fallback_toml_parser_matches_repo_config(self) -> None:
         repo_root = find_repo_root()
-        toml_text = (repo_root / "lutty-dev.toml").read_text(encoding="utf-8")
+        toml_text = (repo_root / "Scripts" / "lutty-dev.toml").read_text(encoding="utf-8")
         parsed_stdlib = load_toml_text(toml_text)
         parsed_fallback = _parse_toml_fallback(toml_text)
         self.assertEqual(parsed_stdlib, parsed_fallback)

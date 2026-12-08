@@ -2,10 +2,10 @@
 # Backward-compatible shim delegating to `Scripts/dev release github`.
 set -euo pipefail
 
-repo_root=$(cd "$(dirname "$0")" && pwd -P)
+repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
 
 if [[ $# -lt 1 ]]; then
-    printf 'Lutty release: Usage: ./release.sh vMAJOR.MINOR.PATCH[-PRERELEASE] [options...]\n' >&2
+    printf 'Lutty release: Usage: Scripts/release.sh vMAJOR.MINOR.PATCH[-PRERELEASE] [options...]\n' >&2
     exit 1
 fi
 

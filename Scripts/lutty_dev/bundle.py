@@ -15,7 +15,12 @@ from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 from .artwork import sync_artwork
-from .config import DevConfig, default_git_build_number, latest_changelog_dev_version
+from .config import (
+    DevConfig,
+    default_git_build_number,
+    latest_changelog_dev_version,
+    resolve_changelog_path,
+)
 from .lock import BuildLock, wait_for_load
 from .models import sync_bundled_models
 from .profiles import BuildProfile
@@ -311,7 +316,7 @@ def run_changelog_check(
         # Fallback if checks subpackage is unavailable
         import importlib.util
 
-        cl_path = changelog_path or (repo_root / "CHANGELOG.md")
+        cl_path = changelog_path or resolve_changelog_path(repo_root)
         legacy = repo_root / "Scripts" / "check_release_changelog.py"
         if not legacy.is_file():
             return False, [], f"Changelog checker not available and {legacy} missing."
@@ -413,7 +418,7 @@ def package_app(
         ok, _, msg = run_changelog_check(
             repo_root,
             version=resolved_version,
-            changelog_path=repo_root / "CHANGELOG.md",
+            changelog_path=resolve_changelog_path(repo_root),
         )
         if not ok:
             raise RuntimeError(msg)
@@ -553,7 +558,7 @@ def package_app(
             )
 
         # Install CHANGELOG.md
-        changelog_src = repo_root / "CHANGELOG.md"
+        changelog_src = resolve_changelog_path(repo_root)
         if changelog_src.is_file():
             shutil.copyfile(changelog_src, resources_dir / "CHANGELOG.md")
             os.chmod(resources_dir / "CHANGELOG.md", 0o644)

@@ -79,7 +79,8 @@ def cli_parity(cli, root):
     json_commands = parity["commands"]
     json_ids = {entry["id"] for entry in json_commands}
 
-    doc_text = (ROOT / "CLI.md").read_text()
+    doc_path = ROOT / "Docs/CLI.md" if (ROOT / "Docs/CLI.md").is_file() else ROOT / "CLI.md"
+    doc_text = doc_path.read_text()
     # Exclude the Parity inventory gap table so planned-command mentions do not count as command docs.
     doc_body = re.sub(r"(?ms)^## Parity inventory\b.*?(?=^## |\Z)", "", doc_text)
     expanded = set()

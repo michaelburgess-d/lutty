@@ -14,7 +14,12 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from .bundle import BundleResult, package_app, run_changelog_check
-from .config import DevConfig, default_git_build_number, latest_changelog_dev_version
+from .config import (
+    DevConfig,
+    default_git_build_number,
+    latest_changelog_dev_version,
+    resolve_changelog_path,
+)
 from .lock import BoundedResult, run_bounded
 from .models import select_bundle_models
 from .profiles import resolve_profile
@@ -222,7 +227,7 @@ def run_preflight(
     cl_ok, cl_bullets, cl_msg = run_changelog_check(
         repo_root,
         version=resolved_version,
-        changelog_path=repo_root / "CHANGELOG.md",
+        changelog_path=resolve_changelog_path(repo_root),
     )
     if not cl_ok:
         if mode in {"local", "github"}:
@@ -649,7 +654,9 @@ def release_github(
         runner=runner,
     )
 
-    install_sh = repo_root / "install.sh"
+    install_sh = repo_root / "Scripts" / "install.sh"
+    if not install_sh.is_file():
+        install_sh = repo_root / "install.sh"
     assets: list[Path] = [local_res.zip_path, local_res.zip_sha256_path, install_sh]
     if with_cli and local_res.cli_path is not None and local_res.sha256sums_path is not None:
         assets.extend([local_res.cli_path, local_res.sha256sums_path])

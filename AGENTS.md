@@ -1,6 +1,6 @@
 # Working on Lutty with agents
 
-Read this before starting work, and before starting subagents. It sets out how to build, test and split work without overloading the machine. The rules come from real failures: seven agents building at once took load to about 300 on 8 cores, single test runs hung for more than 10 minutes, and provider quotas ran out mid-task. Fixing build and test speed is the top item in `OPEN_ISSUES.md`. Until that is done, these rules apply.
+Read this before starting work, and before starting subagents. It sets out how to build, test and split work without overloading the machine. The rules come from real failures: seven agents building at once took load to about 300 on 8 cores, single test runs hung for more than 10 minutes, and provider quotas ran out mid-task. Open verification items live in `Docs/OPEN_ISSUES.md`.
 
 ## Building and testing
 
@@ -11,7 +11,7 @@ The repo builds with Command Line Tools and no Xcode. That needs one workaround:
 The wrappers pass the same four-job limit and Swift Testing plugin path to builds and tests. Changing compiler flags between commands can force SwiftPM to recompile unchanged targets. RNNoise weights ship as a separate compressed resource.
 
 ```sh
-# Unified developer CLI (Plans 137–139; defaults in lutty-dev.toml, local overrides in .lutty-dev.local.toml)
+# Unified developer CLI (Plans 137–139; defaults in Scripts/lutty-dev.toml, local overrides in .lutty-dev.local.toml)
 Scripts/dev build                       # Default `fast` profile: Lutty.app ONLY (no lutty-cli, ~5-6s incremental)
 Scripts/dev build --profile complete    # Lutty.app + lutty-cli + Lutty_Models.bundle
 Scripts/dev build --profile core        # LuttyCore library only
@@ -30,7 +30,7 @@ Scripts/dev release shared vX.Y.Z       # Locked atomic ~/Shared/lutty publish +
 Scripts/dev release github vX.Y.Z       # Fail-fast preflight + atomic gh release create (Lutty.app only)
 ```
 
-Legacy wrappers (`Scripts/build.sh`, `Scripts/build-app.sh`, `Scripts/test.sh`, `Scripts/fetch-models.sh`, `Scripts/test_cli.py`, `Scripts/check_*.py`, `release.sh`) remain as thin backward-compatible shims delegating to `Scripts/dev` / `Scripts/lutty_dev/`.
+Legacy wrappers (`Scripts/build.sh`, `Scripts/build-app.sh`, `Scripts/test.sh`, `Scripts/fetch-models.sh`, `Scripts/test_cli.py`, `Scripts/check_*.py`, `Scripts/release.sh`) remain as thin backward-compatible shims delegating to `Scripts/dev` / `Scripts/lutty_dev/`.
 
 - **Use the worktree's default `.build` folder.** Don't pass `--scratch-path` to a private folder. When two processes use the same `.build`, SwiftPM makes the second wait, which serialises builds for free. The build and test wrappers share a worktree lock. A private folder per agent forces a full 3–8 minute build for each one, all at the same time.
 - **Cap `--jobs`.** `FLAGS` uses `--jobs 4` on this 8-core machine. Don't change it per command, because that changes the flag set too. Wait for other builds instead.
@@ -77,7 +77,7 @@ Subagents are worth it for independent work: separate areas, separate files, or 
 - **At most three agents that compile at a time, and usually two.** Research, review and planning agents that don't build can run alongside them.
 - **One builder is often better.** When several agents' changes must compile together, let them edit and have one agent, or the coordinator, build and test once.
 - **No git state changes from subagents.** No commit, stash, checkout, reset or add. Only the coordinator commits, and only when the owner asks.
-- **No doc edits from subagents.** Each lists the doc changes it needs in its report, and the coordinator applies them once. This avoids conflicts in `README.md`, `DESIGN.md` and `CLI.md`.
+- **No doc edits from subagents.** Each lists the doc changes it needs in its report, and the coordinator applies them once. This avoids conflicts in `README.md`, `Docs/README.md`, `Docs/DESIGN.md` and `Docs/CLI.md`.
 - **No GUI.** Agents can't launch the app. Verify app changes by building the `LuttyApp` target, and say so in the report.
 
 ### When things go wrong
@@ -100,6 +100,7 @@ The coordinator checks reports against the code before relaying them, and record
 ## Repo conventions that matter to agents
 
 - `main` is the integration branch. Do large efforts in a worktree under `.claude/worktrees/` on their own branch, and merge when done.
-- Plans for upcoming features are in `Plans/`, indexed in `Plans/README.md`. Known open work is in `OPEN_ISSUES.md`.
+- Living documentation lives in `Docs/` (`Docs/README.md`, `Docs/CLI.md`, `Docs/CHANGELOG.md`, `Docs/DESIGN.md`, `Docs/DESIGN-GUIDE.md`, `Docs/OPEN_ISSUES.md`).
+- Active plans for upcoming features are in `Plans/`, indexed in `Plans/README.md` (completed plans are archived locally in gitignored `Plans/archive/`).
 - To see the app, use `Scripts/ui-capture/lutty_ui.py` (see its README). It screenshots a hidden, isolated Lutty instance with every tab, section, popover and menu, without taking focus or needing Screen Recording. Agents still can't click through the GUI any other way.
 - Preview and export must render the same pixels. Anything a user commits must be undoable, recorded by Automation, and available from the CLI.

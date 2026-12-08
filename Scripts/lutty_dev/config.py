@@ -537,7 +537,7 @@ def load_config(
     root = repo_root.resolve()
     cfg = DevConfig(repo_root=root)
 
-    for rel_name in ("lutty-dev.toml", ".lutty-dev.local.toml"):
+    for rel_name in ("Scripts/lutty-dev.toml", "lutty-dev.toml", ".lutty-dev.local.toml"):
         path = root / rel_name
         if path.is_file():
             data = load_toml_file(path)
@@ -550,9 +550,17 @@ def load_config(
     return cfg
 
 
+def resolve_changelog_path(repo_root: Path) -> Path:
+    """Resolve Lutty's CHANGELOG.md (`Docs/CHANGELOG.md` preferred, falling back to root `CHANGELOG.md`)."""
+    docs_path = repo_root / "Docs" / "CHANGELOG.md"
+    if docs_path.is_file():
+        return docs_path
+    return repo_root / "CHANGELOG.md"
+
+
 def latest_changelog_dev_version(repo_root: Path) -> str:
     """Derive a sensible semver `-dev` version from the top CHANGELOG.md heading."""
-    changelog = repo_root / "CHANGELOG.md"
+    changelog = resolve_changelog_path(repo_root)
     if changelog.is_file():
         text = changelog.read_text(encoding="utf-8")
         for line in text.splitlines():

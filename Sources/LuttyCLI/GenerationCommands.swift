@@ -120,7 +120,7 @@ enum GenerationCommands {
         guard bytes.count <= limit else { throw CLIError.usage("Generation request JSON must be 128 KiB or smaller.") }
         var request: GenerationRequest
         do { request = try JSONDecoder().decode(GenerationRequest.self, from: bytes) }
-        catch { throw CLIError.usage("Invalid generation request JSON. See the request fields in CLI.md.") }
+        catch { throw CLIError.usage("Invalid generation request JSON. See the request fields in Docs/CLI.md.") }
         let folder = file.deletingLastPathComponent()
         // A video frame without "input" uses the default the app opens the clip with (its camera log tag).
         let explicitInputs = Self.referencesWithExplicitInput(bytes)
