@@ -39,13 +39,14 @@ struct TransportView: View {
         }()
         let scrubMin = minimumScrubWidth ?? (compact ? 44 : TimelineControl.comfortableWidth)
 
-        HStack(spacing: 6) {
+        HStack(spacing: WorkspaceTray.sharedLeadingSpacing) {
             TrayIconButton(title: workspace.playing ? "Pause" : "Play",
                            systemImage: workspace.playing ? "pause.fill" : "play.fill",
                            detail: workspace.playing ? "Pause playback." : "Play the current clip.",
                            shortcut: .playPause,
                            size: LuttyTheme.playButtonSize,
                            action: workspace.togglePlayback)
+                .frame(width: WorkspaceTray.sharedLeadingColumnWidth, alignment: .center)
                 .tutorialTarget(.play)
 
             TimelineControl(
@@ -76,7 +77,7 @@ struct TransportView: View {
             Spacer().frame(width: 4)
             SpeedMenu(speed: $workspace.speed)
         }
-        .padding(.leading, 8)
+        .padding(.leading, WorkspaceTray.sharedLeadingInset)
         .padding(.trailing, compact ? 2 : 6)
         .frame(height: PreviewLayout.transportHeight)
     }
@@ -99,7 +100,8 @@ struct TimelineControl: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let width = max(1, geometry.size.width - 8)
+            let trailingAllowance: CGFloat = isDemoted ? 0 : 4
+            let width = max(1, geometry.size.width - trailingAllowance)
             let time = workspace.duration > 0 ? workspace.playhead / workspace.duration : 0
             let position = width * min(1, max(0, time))
             ZStack(alignment: .leading) {
@@ -114,7 +116,6 @@ struct TimelineControl: View {
                         .offset(x: position - 3.5)
                 }
             }
-            .padding(.leading, 4)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
@@ -147,7 +148,7 @@ struct TimelineControl: View {
     }
 
     private func seconds(at x: CGFloat, width: CGFloat) -> Double {
-        min(1, max(0, (x - 4) / width)) * workspace.duration
+        min(1, max(0, x / width)) * workspace.duration
     }
 }
 

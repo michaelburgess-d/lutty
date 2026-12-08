@@ -118,6 +118,9 @@ struct WorkspaceStage: View {
         // The Info overlay, at the anchor the person chose. It hides while cropping, so it never covers the crop's
         // corner handles. The preview's controls are below the canvas, not over it.
         .previewOverlays(workspace)
+        .overlay(alignment: .top) {
+            SectionCompareBadge(workspace: workspace)
+        }
     }
 
     /// The canvas before anything is selected inside an active project, the same on every stage tab and Batch:

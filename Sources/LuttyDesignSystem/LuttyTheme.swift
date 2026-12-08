@@ -2,6 +2,22 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
+/// Deterministic inspector-width-driven masthead sizing (`Plan 131`): shared uniformly across every tab's
+/// multi-word switcher and single-title masthead so headers resize together cleanly as the inspector is resized.
+package struct LuttyMastheadMetrics: Equatable, Hashable, Sendable {
+    package let fontSize: CGFloat
+    package let iconSize: CGFloat
+    package let gap: CGFloat
+    package let wordWidth: Font.Width
+
+    package init(fontSize: CGFloat, iconSize: CGFloat, gap: CGFloat, wordWidth: Font.Width) {
+        self.fontSize = fontSize
+        self.iconSize = iconSize
+        self.gap = gap
+        self.wordWidth = wordWidth
+    }
+}
+
 @MainActor
 package enum LuttyTheme {
     package nonisolated static let railWidth: CGFloat = 56
@@ -26,6 +42,58 @@ package enum LuttyTheme {
     package static let iconSmallFont: Font = .system(size: 13, weight: .regular)
     package static let iconMediumFont: Font = .system(size: 15, weight: .medium)
     package static let iconRailFont: Font = .system(size: 18, weight: .regular)
+
+    /// Typography for the bottom-RHS `TabWatermarkBadge`, balanced against `LuttyWatermarkWordmark` (34 pt height).
+    package static let watermarkTitleFont: Font = .system(size: 22, weight: .semibold, design: .rounded)
+    package static let watermarkIconFont: Font = .system(size: 20, weight: .semibold)
+
+    /// Typography and geometry tokens for the Menu Bar Companion popover & Stream Deck (`Plan 131`).
+    package static let popoverTitleFont: Font = .system(size: 14, weight: .semibold)
+    package static let popoverSectionFont: Font = .system(size: 11.5, weight: .semibold)
+    package static let statusPillFont: Font = .system(size: 10.5, weight: .semibold).monospacedDigit()
+    package static let deckIconFont: Font = .system(size: 15, weight: .semibold)
+    package static let deckLabelFont: Font = .system(size: 10.5, weight: .medium)
+    package nonisolated static let menuBarPopoverWidth: CGFloat = 368
+    package nonisolated static let menuBarPopoverMaxContentHeight: CGFloat = 620
+    package nonisolated static let schematicCornerRadius: CGFloat = 2
+    package static var popoverNSBackgroundColor: NSColor { NSColor(panel) }
+
+    /// Deterministic inspector-width-driven masthead metrics (`Plan 131`), applied identically to all tabs.
+    package nonisolated static func mastheadMetrics(forInspectorWidth width: CGFloat) -> LuttyMastheadMetrics {
+        if width >= 430 {
+            LuttyMastheadMetrics(fontSize: 19, iconSize: 13, gap: 12, wordWidth: .standard)
+        } else if width >= 375 {
+            LuttyMastheadMetrics(fontSize: 17, iconSize: 12, gap: 10, wordWidth: .standard)
+        } else if width >= 335 {
+            LuttyMastheadMetrics(fontSize: 15, iconSize: 11, gap: 8, wordWidth: .standard)
+        } else {
+            LuttyMastheadMetrics(fontSize: 13.5, iconSize: 10, gap: 6, wordWidth: .condensed)
+        }
+    }
+
+    package nonisolated static func mastheadFont(forInspectorWidth width: CGFloat) -> Font {
+        mastheadFont(for: mastheadMetrics(forInspectorWidth: width))
+    }
+
+    package nonisolated static func mastheadIconFont(forInspectorWidth width: CGFloat) -> Font {
+        mastheadIconFont(for: mastheadMetrics(forInspectorWidth: width))
+    }
+
+    package nonisolated static func mastheadFont(for metrics: LuttyMastheadMetrics) -> Font {
+        .system(size: metrics.fontSize, weight: .semibold).width(metrics.wordWidth)
+    }
+
+    package nonisolated static func mastheadIconFont(for metrics: LuttyMastheadMetrics) -> Font {
+        .system(size: metrics.iconSize, weight: .semibold)
+    }
+
+    package nonisolated static func wordSwitcherFont(size: CGFloat, width: Font.Width) -> Font {
+        .system(size: size, weight: .semibold).width(width)
+    }
+
+    package nonisolated static func wordSwitcherIconFont(size: CGFloat) -> Font {
+        .system(size: size, weight: .semibold)
+    }
 
     package nonisolated static let actionMinSize: CGFloat = 32
     package nonisolated static let segmentMinHeight: CGFloat = 28

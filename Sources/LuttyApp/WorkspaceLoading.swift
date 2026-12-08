@@ -1133,7 +1133,7 @@ extension Workspace {
         showingSegmentSpeedPopover = false
         gapFrame = false
         playhead = 0
-        fit()
+        fitToActualSize()
         selection = url
         grade = Grade()
         matroskaOpenFailed = false
@@ -1183,6 +1183,7 @@ extension Workspace {
                 stillInput = input
                 frameRevision += 1
                 sourceSize = image.extent.size
+                syncDefaultZoomIfNeeded()
                 requestViewerRedraw()
                 outcome = "ready"
             } catch where !Task.isCancelled {
@@ -1294,6 +1295,7 @@ extension Workspace {
                 hasAudioTrack = !audioTracks.isEmpty
                 videoFrameRate = timeline.conformedFrameRate?.value ?? nativeFPS
                 sourceSize = geometry.bounds.size
+                syncDefaultZoomIfNeeded()
                 sourceDurationTime = sourceLength
                 retimedCarrier = carrier
                 sourceDuration = length.isFinite ? max(0, length) : 0

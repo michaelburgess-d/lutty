@@ -5,8 +5,14 @@ import LuttyCore
 import SwiftUI
 import LuttyGeneration
 
+enum CloudAISection: String, CaseIterable, Hashable {
+    case generate
+    case edit
+}
+
 @MainActor
 final class GenerationWorkspace: ObservableObject {
+    @Published var section: CloudAISection = .generate
     @Published private(set) var focusRequest = 0
     @Published private(set) var cleanupRequest = 0
     @Published private(set) var cleanupSource: CleanupSource?
@@ -287,31 +293,54 @@ final class GenerationWorkspace: ObservableObject {
         catalogRevision += 1
     }
 
+    /// Switches between Cloud AI's `Generate` (`Video` / `Image`) and `Edit` (`Cloud Edit`) sub-tabs.
+    func selectSection(_ next: CloudAISection) {
+        if section != next { section = next }
+        switch next {
+        case .generate:
+            let wasCleanup = activeDraft.cleanup
+            activate(draft(mode))
+            if wasCleanup { showingJobPreview = true }
+        case .edit:
+            activate(cleanupDraft)
+        }
+    }
+
     /// Makes a draft the one Review Cost and the shortcuts act on. Leaving a draft cancels a cost review still
     /// being prepared for it and drops its quote, so a sheet never opens for a request that is no longer shown.
     func activate(_ draft: GenerationDraft) {
-        if draft.cleanup { clearJobPreview() }
+        if draft.cleanup {
+            if section != .edit { section = .edit }
+            clearJobPreview()
+        } else {
+            if section != .generate { section = .generate }
+            let kind = Self.composerKind(draft.kind)
+            if mode != kind { mode = kind }
+        }
         guard activeDraft !== draft else { return }
         reviewTask?.cancel()
         if reviewingDraft !== draft { quote = nil }
         activeDraft = draft
     }
 
-    /// Opens the prompt's section, which Video, Image and Clean Up share, as a choice made for the person, then asks
-    /// the field to take focus. Saved state, so it is open even when the request comes while the panel is unmounted.
+    /// Opens the active composer section (`generation.video`, `generation.image`, or `generation.prompt` in Cloud Edit)
+    /// as a choice made for the person, then asks the field to take focus.
     func focusPrompt() {
-        LuttySectionRegistry.open("generation.prompt")
+        if activeDraft.cleanup || section == .edit {
+            LuttySectionRegistry.open("generation.prompt")
+        } else {
+            LuttySectionRegistry.open(mode == .video ? "generation.video" : "generation.image")
+        }
         focusRequest += 1
     }
 
-    /// Switches the composer to another output. The prompt text moves with the switch so the single prompt box
-    /// keeps showing what was typed; model, options and references stay with each mode.
+    /// Switches the active Generate composer target between Video and Image, keeping each mode's own prompt,
+    /// references, model, and options intact.
     func selectMode(_ kind: GenerationKind, persist: Bool = true) {
         let wasCleanup = activeDraft.cleanup
         let kind = Self.composerKind(kind)
-        let previous = draft(mode)
         let next = draft(kind)
-        if next !== previous, next.prompt != previous.prompt { next.prompt = previous.prompt }
+        if section != .generate { section = .generate }
         if mode != kind { mode = kind }
         if persist {
             if defaults === UserDefaults.standard {
@@ -346,6 +375,7 @@ final class GenerationWorkspace: ObservableObject {
         }
         let selected = CleanupSource(file: source, frame: frame)
         cleanupSource = selected
+        section = .edit
         clearJobPreview()
         if selected.isVideo {
             selectCleanupTarget(frame == nil && selected.isMP4 ? .clip : .frame)

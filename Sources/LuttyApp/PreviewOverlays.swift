@@ -207,7 +207,7 @@ struct PreviewOverlays: ViewModifier {
         }
         if let compare = workspace.compareMode {
             let label = compare == "creative" ? "Before Styles" : "Original"
-            return .passive(label, systemImage: "eye")
+            return .passive(label, systemImage: "rectangle.lefthalf.filled")
         }
         if workspace.previewFullscreen {
             if let identity = fullscreenHint.fileIdentity {
@@ -308,31 +308,78 @@ extension Workspace {
         return min(8, max(0.15, factor))
     }
 
+    /// Default zoom factor (`Plan 131`): crisp 100% actual pixels when the image is smaller than the Retina
+    /// viewport (`actual < 1.0`), or full-viewport Fit (`1.0`) when larger (`actual >= 1.0`).
+    var fitToActualZoomFactor: Double {
+        min(1.0, actualPixelsZoomFactor ?? 1.0)
+    }
+
+    /// Lower clamp for interactive pinch and ⌘-scroll zoom so users can zoom down to Fit-to-Actual-Size.
+    var minimumInteractiveZoom: Double {
+        min(1.0, actualPixelsZoomFactor ?? 1.0)
+    }
+
+    /// Resets viewer zoom to Fit-to-Actual-Size (the default zoom level).
+    func fitToActualSize() {
+        viewportStore.zoomMode = .fitToActual
+        zoom = fitToActualZoomFactor
+        pan = .zero
+        requestViewerRedraw()
+    }
+
+    /// Explicitly fills the viewer viewport (`zoom = 1.0`), upscaling smaller media if needed.
+    func fitToViewport() {
+        viewportStore.zoomMode = .fit
+        zoom = 1.0
+        pan = .zero
+        requestViewerRedraw()
+    }
+
+    /// Synchronizes viewer zoom to `fitToActualZoomFactor` while `.fitToActual` mode is active
+    /// so settling `sourceSize` or `viewportSize` smoothly holds exact Fit-to-Actual-Size.
+    func syncDefaultZoomIfNeeded() {
+        guard viewportStore.zoomMode == .fitToActual else { return }
+        let target = fitToActualZoomFactor
+        if abs(zoom - target) > 0.001 {
+            zoom = target
+            pan = .zero
+            requestViewerRedraw()
+        }
+    }
+
     /// Sets viewer zoom directly to 100% actual pixels (`UX-030`).
     func zoomViewerToActualPixels() {
         guard let actual = actualPixelsZoomFactor else { return }
+        viewportStore.zoomMode = .actualPixels
         zoom = actual
         pan = .zero
         requestViewerRedraw()
     }
 
-    /// Concise viewer zoom readout (`DESIGN-GUIDE.md §5.4`, DG-07): `"Fit"`, `"100%"`, or `"200%"`.
+    /// Sets an explicit custom viewer zoom factor (e.g. `200%`, `400%`).
+    func setCustomViewerZoom(_ factor: Double) {
+        viewportStore.zoomMode = .custom
+        zoom = min(8, max(minimumInteractiveZoom, factor))
+        requestViewerRedraw()
+    }
+
+    /// Concise viewer zoom readout (`DESIGN-GUIDE.md §5.4`, DG-07, Plan 131): `"100%"`, `"Fit"`, or `"200%"`.
     /// Full explanation (`"100% (actual pixels)"`) stays in accessibilityValue and hover tooltips.
     var viewerZoomReadout: String {
-        if abs(zoom - 1.0) < 0.01 { return "Fit" }
         if let actual = actualPixelsZoomFactor,
            abs(zoom - actual) / max(0.01, actual) < 0.025 {
             return "100%"
         }
+        if abs(zoom - 1.0) < 0.01 { return "Fit" }
         return "\(Int((zoom * 100).rounded()))%"
     }
 
     var viewerZoomAccessibilityValue: String {
-        if abs(zoom - 1.0) < 0.01 { return "Fit" }
         if let actual = actualPixelsZoomFactor,
            abs(zoom - actual) / max(0.01, actual) < 0.025 {
             return "100% (actual pixels)"
         }
+        if abs(zoom - 1.0) < 0.01 { return "Fit" }
         return "\(Int((zoom * 100).rounded()))% of fit"
     }
 
@@ -445,11 +492,10 @@ private struct PreviewOverlayFrame<Content: View>: View {
 // MARK: - View-Only Preview Controls (UX-025, UX-026, UX-029, UX-030, UX-032)
 
 /// View-only preview controls below the preview canvas:
-/// `Compare`, `Single | Multi`, optional Multi paging (`Side by Side | Profile Grid` + pages + per-page menu),
-/// `Viewer Zoom` (`Fit`), and `Exit Full Screen` while full-screen preview is active.
+/// `Compare`, `Viewer Zoom` (`100%` / `Fit`), and `Exit Full Screen` while full-screen preview is active.
 ///
-/// File-acting controls (`Enhance`, `AI Clean Up`, `Reset Edits`, `Detect Shots`, `Find Moments`, `Save Frame`)
-/// and display chrome (`Expand Preview`, `Full Screen Preview`, `Show Viewer On…`) live in the global
+/// File-acting controls (`Enhance`, `Revert`, `Frame`), view arrangement (`Single | Multi`, `MultiPreviewPaging`),
+/// `Guides`, and display chrome (`Expand Preview`, `Full Screen Preview`, `Show Viewer On…`) live in the global
 /// `StagePreviewTopStrip` above the preview so the bottom bar stays clean and uncluttered.
 @MainActor
 struct PreviewControls: View {
@@ -461,7 +507,7 @@ struct PreviewControls: View {
     /// Narrow-column tier (`< ~520 pt` column): folds view-only Preview controls into `Preview ▾` so the
     /// scrubber keeps `>= TimelineControl.comfortableWidth` (`120 pt`) with zero clipping.
     var foldPreviewChrome = false
-    /// Multi's paging cluster shows here for video clips; stills show it at the leading end of `PreviewControlsRow`.
+    /// Retained for call-site compatibility; Multi paging now lives in `StagePreviewTopStrip`.
     var showsPaging = true
     /// Retained for call-site compatibility; video file actions now live in `StagePreviewTopStrip`.
     var showsVideoFileActions = false
@@ -473,11 +519,6 @@ struct PreviewControls: View {
             if !foldPreviewChrome {
                 HStack(spacing: 2) {
                     CompareControl(workspace: workspace)
-                    arrangementControl
-                    StageGuidesHUDControl(workspace: workspace)
-                    if showsPaging, workspace.multiPreviewEffective {
-                        MultiPreviewPaging(workspace: workspace, model: workspace.multiPreview, compact: true)
-                    }
                     if workspace.selection != nil, !workspace.multiPreviewEffective {
                         ViewerZoomControl(workspace: workspace)
                     }
@@ -501,12 +542,15 @@ struct PreviewControls: View {
 
     private var foldedPreviewMenu: some View {
         let compareDisabled = workspace.cropEditing || workspace.selection == nil
-        let isFit = abs(workspace.zoom - 1.0) < 0.01
+        let zoomMode = workspace.viewportStore.zoomMode
+        let isFitToActual = zoomMode == .fitToActual
+            || abs(workspace.zoom - workspace.fitToActualZoomFactor) < 0.01
+        let isFillViewport = zoomMode == .fit
         let actualZoom = workspace.actualPixelsZoomFactor
         let isActual = actualZoom.map { abs(workspace.zoom - $0) / max(0.01, $0) < 0.025 } ?? false
 
         return Menu {
-            Menu("Compare") {
+            Menu {
                 Button {
                     workspace.compareMode = workspace.compareMode == "normalized" ? nil : "normalized"
                 } label: {
@@ -533,6 +577,8 @@ struct PreviewControls: View {
                         workspace.compareMode = nil
                     }
                 }
+            } label: {
+                Label("Compare", systemImage: workspace.compareMode != nil ? "rectangle.lefthalf.filled" : "rectangle.split.2x1")
             }
             Menu("Preview Arrangement") {
                 ForEach(PreviewArrangement.allCases, id: \.self) { choice in
@@ -601,20 +647,35 @@ struct PreviewControls: View {
                     Button {
                         workspace.fit()
                     } label: {
-                        if isFit { Label("Zoom to Fit", systemImage: "checkmark") } else { Text("Zoom to Fit") }
+                        if isFitToActual && !isFillViewport {
+                            Label("Fit to Actual Size", systemImage: "checkmark")
+                        } else {
+                            Text("Fit to Actual Size")
+                        }
+                    }
+                    Button {
+                        workspace.fitToViewport()
+                    } label: {
+                        if isFillViewport {
+                            Label("Zoom to Fill Viewport", systemImage: "checkmark")
+                        } else {
+                            Text("Zoom to Fill Viewport")
+                        }
                     }
                     Button {
                         workspace.zoomViewerToActualPixels()
                     } label: {
-                        if isActual { Label("Actual Size (100% pixels)", systemImage: "checkmark") }
-                        else { Text("Actual Size (100% pixels)") }
+                        if isActual && (zoomMode == .actualPixels || zoomMode == .custom) {
+                            Label("Actual Size (100% pixels)", systemImage: "checkmark")
+                        } else {
+                            Text("Actual Size (100% pixels)")
+                        }
                     }
                     .disabled(actualZoom == nil)
                     Divider()
                     ForEach([2.0, 4.0], id: \.self) { factor in
                         Button("\(Int(factor * 100))% of fit") {
-                            workspace.zoom = factor
-                            workspace.requestViewerRedraw()
+                            workspace.setCustomViewerZoom(factor)
                         }
                     }
                 }
@@ -642,36 +703,8 @@ struct PreviewControls: View {
         .accessibilityLabel("Preview Controls")
         .optionTooltip(
             "Preview Controls",
-            detail: "Compare, Single/Multi arrangement, and Viewer Zoom."
+            detail: "Compare, Single/Multi arrangement, Guides, and Viewer Zoom."
         )
-    }
-
-    /// Single | Multi view arrangement toggle (`UX-025`, `UX-032`).
-    private var arrangementControl: some View {
-        let arrangement = workspace.layout.arrangement
-        let fallback = arrangement == .multi && !workspace.multiPreviewEffective
-        let reason = workspace.multiPreviewSingleReason
-        let multiDetail = (fallback ? reason + (reason.hasSuffix(".") ? " " : ". ") : "")
-            + "Show the selected files side by side, with their edits."
-        return HStack(spacing: 0) {
-            ForEach(PreviewArrangement.allCases, id: \.self) { choice in
-                let selected = arrangement == choice
-                let multi = choice == .multi
-                let waiting = multi && fallback
-                TrayIconButton(title: multi ? "Multi Preview" : "Single Preview",
-                               systemImage: multi ? "square.grid.2x2" : "rectangle",
-                               detail: multi ? multiDetail : "Show only the current file.",
-                               active: selected) {
-                    workspace.setPreviewArrangement(choice)
-                }
-                .opacity(waiting ? 0.6 : 1)
-                .accessibilityValue(waiting ? reason : "")
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Preview arrangement")
-        .accessibilityIdentifier("lutty.stage.arrangement")
     }
 
     /// Mounted only while `workspace.previewFullscreen` is active (since `StagePreviewTopStrip` hides in full screen).
@@ -703,14 +736,55 @@ struct PreviewControls: View {
     }
 }
 
-// MARK: - Stage HUD Guides Popover (`Plan 117 §2.3`)
+// MARK: - Top Strip Arrangement & Guides Controls (`Plan 131`)
 
-/// Compact labelled `Guides` HUD button & popover alongside `Compare` and `Multi` on the stage,
+/// Single | Multi view arrangement toggle hosted in `StagePreviewTopStrip` next to `Expand Preview` (`UX-025`, `UX-032`, Plan 131).
+@MainActor
+struct StageArrangementControl: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        let arrangement = workspace.layout.arrangement
+        let fallback = arrangement == .multi && !workspace.multiPreviewEffective
+        let reason = workspace.multiPreviewSingleReason
+        let multiDetail = (fallback ? reason + (reason.hasSuffix(".") ? " " : ". ") : "")
+            + "Show the selected files side by side, with their edits."
+        HStack(spacing: 0) {
+            ForEach(PreviewArrangement.allCases, id: \.self) { choice in
+                let selected = arrangement == choice
+                let multi = choice == .multi
+                let waiting = multi && fallback
+                PreviewTopStripButton(
+                    systemImage: multi ? "square.grid.2x2" : "rectangle",
+                    isSelected: selected,
+                    accessibilityLabel: multi ? "Multi Preview" : "Single Preview"
+                ) {
+                    workspace.setPreviewArrangement(choice)
+                }
+                .opacity(waiting ? 0.6 : 1)
+                .accessibilityValue(waiting ? reason : "")
+                .optionTooltip(
+                    multi ? "Multi Preview" : "Single Preview",
+                    detail: multi ? multiDetail : "Show only the current file."
+                )
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Preview arrangement")
+        .accessibilityIdentifier("lutty.stage.arrangement")
+    }
+}
+
+// MARK: - Stage HUD Guides Popover (`Plan 117 §2.3`, `Plan 131`)
+
+/// Flat borderless `Guides` HUD button & popover hosted in `StagePreviewTopStrip` next to `Expand Preview`,
 /// providing one-click access to `Safe-Zone Guide`, `Show 3:4 Grid Crop on Reel`, and `Profile Grid Preview`.
 @MainActor
-private struct StageGuidesHUDControl: View {
+struct StageGuidesHUDControl: View {
     @ObservedObject var workspace: Workspace
+    var compact: Bool = false
     @StateObject private var presentation = BoolBox(false)
+    @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
         let guideActive = workspace.layout.safeZoneGuide != .off
@@ -720,32 +794,34 @@ private struct StageGuidesHUDControl: View {
         Button {
             presentation.value.toggle()
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Image(systemName: "viewfinder")
-                    .font(.system(size: LuttyTheme.trayGlyphSize, weight: .regular))
-                    .foregroundStyle(highlighted ? LuttyTheme.accent : LuttyTheme.primary)
+                    .font(LuttyTheme.iconSmallFont.weight(highlighted ? .medium : .regular))
                     .accessibilityHidden(true)
-                Text("Guides")
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .foregroundStyle(highlighted ? LuttyTheme.accent : LuttyTheme.primary)
-                    .lineLimit(1)
+                if !compact {
+                    Text("Guides")
+                        .font(LuttyTheme.secondaryFont.weight(highlighted ? .semibold : .medium))
+                        .lineLimit(1)
+                }
             }
-            .padding(.horizontal, 6)
-            .frame(height: TrayIconButton.rowSize.height)
+            .foregroundStyle(highlighted ? LuttyTheme.accent : (hover.isHovered ? LuttyTheme.primary : LuttyTheme.primary.opacity(0.88)))
+            .padding(.horizontal, compact ? 6 : 9)
+            .frame(minWidth: 26, minHeight: 26)
             .background {
                 if highlighted {
-                    RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                        .fill(LuttyTheme.accent.opacity(0.18))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                                .strokeBorder(LuttyTheme.accent.opacity(0.55), lineWidth: 1)
-                        }
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        .fill(LuttyTheme.accent.opacity(0.16))
+                } else if hover.isHovered {
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        .fill(LuttyTheme.elevated)
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .popover(isPresented: $presentation.value, arrowEdge: .top) {
+        .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+        .onHover { hover.isHovered = $0 }
+        .popover(isPresented: $presentation.value, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                 Text("Stage Guides")
                     .font(LuttyTheme.bodyFont.weight(.semibold))
@@ -955,7 +1031,7 @@ private struct CompareControlLabel: View {
         let strokeOpacity: Double = active ? 0.65 : 0.45
 
         HStack(spacing: 4) {
-            Image(systemName: active ? "eye.fill" : "eye")
+            Image(systemName: active ? "rectangle.lefthalf.filled" : "rectangle.split.2x1")
                 .font(.system(size: LuttyTheme.trayGlyphSize, weight: .regular))
                 .foregroundStyle(foregroundColor)
                 .accessibilityHidden(true)
@@ -991,7 +1067,10 @@ private struct ViewerZoomControl: View {
     @ObservedObject private var settings = LuttySettings.shared
 
     var body: some View {
-        let isFit = abs(workspace.zoom - 1.0) < 0.01
+        let zoomMode = workspace.viewportStore.zoomMode
+        let isDefaultFitToActual = zoomMode == .fitToActual
+            || abs(workspace.zoom - workspace.fitToActualZoomFactor) < 0.01
+        let isFillViewport = zoomMode == .fit
         let readout = workspace.viewerZoomReadout
         let actualZoom = workspace.actualPixelsZoomFactor
         let isActual = actualZoom.map { abs(workspace.zoom - $0) / max(0.01, $0) < 0.025 } ?? false
@@ -1000,15 +1079,32 @@ private struct ViewerZoomControl: View {
             Button {
                 workspace.fit()
             } label: {
-                if isFit { Label("Zoom to Fit", systemImage: "checkmark") } else { Text("Zoom to Fit") }
+                if isDefaultFitToActual && !isFillViewport {
+                    Label("Fit to Actual Size", systemImage: "checkmark")
+                } else {
+                    Text("Fit to Actual Size")
+                }
             }
             .menuShortcut(.zoomFit, in: settings.shortcuts)
 
             Button {
+                workspace.fitToViewport()
+            } label: {
+                if isFillViewport {
+                    Label("Zoom to Fill Viewport", systemImage: "checkmark")
+                } else {
+                    Text("Zoom to Fill Viewport")
+                }
+            }
+
+            Button {
                 workspace.zoomViewerToActualPixels()
             } label: {
-                if isActual { Label("Actual Size (100% pixels)", systemImage: "checkmark") }
-                else { Text("Actual Size (100% pixels)") }
+                if isActual && (zoomMode == .actualPixels || zoomMode == .custom) {
+                    Label("Actual Size (100% pixels)", systemImage: "checkmark")
+                } else {
+                    Text("Actual Size (100% pixels)")
+                }
             }
             .menuShortcut(.zoomActual, in: settings.shortcuts)
             .disabled(actualZoom == nil)
@@ -1017,15 +1113,14 @@ private struct ViewerZoomControl: View {
 
             ForEach([2.0, 4.0], id: \.self) { factor in
                 Button("\(Int(factor * 100))% of fit") {
-                    workspace.zoom = factor
-                    workspace.requestViewerRedraw()
+                    workspace.setCustomViewerZoom(factor)
                 }
             }
         } label: {
             HStack(spacing: 4) {
                 Text(readout)
                     .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
-                    .foregroundStyle(isFit ? LuttyTheme.secondary : LuttyTheme.primary)
+                    .foregroundStyle(isDefaultFitToActual ? LuttyTheme.secondary : LuttyTheme.primary)
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
                     .font(LuttyTheme.miniGlyphFont)
@@ -1035,7 +1130,7 @@ private struct ViewerZoomControl: View {
             .padding(.horizontal, 8)
             .frame(height: TrayIconButton.rowSize.height)
             .background {
-                if !isFit {
+                if !isDefaultFitToActual {
                     RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                         .fill(LuttyTheme.surface)
                 }
@@ -1057,7 +1152,7 @@ private struct ViewerZoomControl: View {
         .accessibilityIdentifier("lutty.stage.zoom")
         .optionTooltip(
             "Viewer Zoom — \(workspace.viewerZoomAccessibilityValue)",
-            detail: "Zooms the preview canvas without affecting the exported picture. Double-click to return to Fit."
+            detail: "Zooms the preview canvas without affecting the exported picture. Double-click to return to Fit to Actual Size."
         )
     }
 }
@@ -1158,17 +1253,17 @@ struct PreviewControlsRow: View {
 
     var body: some View {
         HStack(spacing: LuttyTheme.rowSpacing) {
-            if workspace.multiPreviewEffective {
-                MultiPreviewPaging(workspace: workspace, model: workspace.multiPreview, compact: false)
-            } else if workspace.layout.arrangement == .multi {
-                Text(workspace.multiPreviewSingleReason)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .accessibilityIdentifier("lutty.stage.multiPreview.note")
-            } else if workspace.batchSelection.count >= 2 {
-                MultiEntryOfferBanner(workspace: workspace)
+            if !workspace.multiPreviewEffective {
+                if workspace.layout.arrangement == .multi {
+                    Text(workspace.multiPreviewSingleReason)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .accessibilityIdentifier("lutty.stage.multiPreview.note")
+                } else if workspace.batchSelection.count >= 2 {
+                    MultiEntryOfferBanner(workspace: workspace)
+                }
             }
             Spacer(minLength: 4)
             ViewThatFits(in: .horizontal) {

@@ -76,17 +76,12 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
         InspectorColumnLayout(side: side, inspectorWidth: width) {
             VStack(spacing: 0) {
                 HStack(alignment: .center, spacing: 8) {
-                    LuttyPaneMasthead(title: title, page: page)
+                    LuttyPaneMasthead(title: title, page: page, inspectorWidth: width)
                     LuttySectionsChevron(tracker: sectionTracker, page: page)
                 }
                 .padding(.horizontal, LuttyTheme.paneInset)
                 .padding(.top, LuttyPaneMasthead.verticalPadding)
                 .padding(.bottom, 4)
-                if page == .looks || page == .touchUp || page == .picture || page == .video || page == .videoEffects || page == .audio || page == .text {
-                    EditsSummaryLine(workspace: workspace)
-                        .padding(.horizontal, LuttyTheme.paneInset)
-                        .padding(.top, 4)
-                }
                 if page == .looks && workspace.showsStylesTargetHeader {
                     StylesEditingTargetHeader(workspace: workspace)
                         .padding(.horizontal, LuttyTheme.paneInset)
@@ -116,9 +111,14 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                     inspectorScrollContainer
                         .tutorialViewport(.inspector)
                 }
-                HStack(spacing: 0) {
+                HStack(spacing: 8) {
                     LuttyWatermarkWordmark(accent: LuttyTheme.railAccent(for: page))
                     Spacer(minLength: 0)
+                    TabWatermarkBadge(
+                        page: page,
+                        projectKind: workspace.activeProject?.kind,
+                        policy: workspace.hasActiveProject ? workspace.activeTabPolicy : nil
+                    )
                 }
                 .padding(.horizontal, LuttyTheme.paneInset)
                 .padding(.top, 2)

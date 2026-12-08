@@ -291,7 +291,7 @@ struct ExternalDisplayTransportMenu: View {
 /// `InfoTray`, avoiding duplicate filename chrome) and direct local-only icon groups on the trailing side:
 /// - **Edit / Auto:** `Enhance`, `Revert Edits`
 /// - **Frame:** `Save Frame`
-/// - **Display / View:** `Expand Preview`, `Full Screen Preview`, `External Display` (`Show Viewer On…`)
+/// - **Display / View:** `Single | Multi` (+ Multi paging when active), `Guides`, `Expand Preview`, `Full Screen Preview`, `External Display` (`Show Viewer On…`)
 @MainActor
 struct StagePreviewTopStrip: View {
     @ObservedObject var workspace: Workspace
@@ -311,11 +311,15 @@ struct StagePreviewTopStrip: View {
         let showsVideoActions = workspace.isVideo && workspace.selection != nil
         let showsEnhance = !isStreamProject && Workspace.enhanceTabs.contains(workspace.page)
         let showsResetEdits = !isStreamProject && !isReferenceTab
-        let compactProjectPill = widthBox.value < 840
-        let compactAddMedia = widthBox.value < 720
-        let compactEnhance = widthBox.value < 640
-        let compactSpacing = widthBox.value < 640
+        let multiActive = workspace.multiPreviewEffective
+        let compactProjectPill = widthBox.value < 880 || multiActive
+        let compactAddMedia = widthBox.value < 780 || multiActive
+        let compactEnhance = widthBox.value < 760 || multiActive
+        let compactFrame = widthBox.value < 700 || multiActive
+        let compactGuides = widthBox.value < 820 || multiActive
+        let compactSpacing = widthBox.value < 700 || multiActive
         let hasGroupA = showsEnhance || showsResetEdits
+        let showsStageViewControls = regions.showsPreviewControls
         let showsExpand = regions.showsRail
         let showsFullscreen = WorkspaceSurface.stagePages.contains(workspace.page.automationName)
 
@@ -363,12 +367,20 @@ struct StagePreviewTopStrip: View {
                         PreviewTopStripDivider()
                     }
 
-                    StageTopStripSaveFrameMenu(workspace: workspace, modeLockReason: lockReason)
+                    StageTopStripSaveFrameMenu(workspace: workspace, modeLockReason: lockReason, compact: compactFrame)
                 }
 
                 // Group C: Display / View
                 if hasGroupA || showsVideoActions {
                     PreviewTopStripDivider()
+                }
+
+                if showsStageViewControls {
+                    StageArrangementControl(workspace: workspace)
+                    if multiActive {
+                        MultiPreviewPaging(workspace: workspace, model: workspace.multiPreview, compact: true)
+                    }
+                    StageGuidesHUDControl(workspace: workspace, compact: compactGuides)
                 }
 
                 if showsExpand {
@@ -475,6 +487,7 @@ private struct StageTopStripAddMediaMenu: View {
 private struct StageTopStripSaveFrameMenu: View {
     @ObservedObject var workspace: Workspace
     let modeLockReason: String?
+    var compact: Bool = false
 
     var body: some View {
         let disabled = modeLockReason != nil || workspace.duration <= 0
@@ -482,9 +495,9 @@ private struct StageTopStripSaveFrameMenu: View {
             SaveFrameMenuItems(workspace: workspace)
         } label: {
             PreviewTopStripMenuLabel(
-                title: "Frame",
+                title: compact ? nil : "Frame",
                 systemImage: "camera",
-                showsChevron: true
+                showsChevron: !compact
             )
         }
         .menuIndicator(.hidden)

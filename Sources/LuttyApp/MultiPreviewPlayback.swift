@@ -350,7 +350,7 @@ final class MultiPreviewModel: ObservableObject {
                 }
             }
             .store(in: &watches)
-        // Hold-to-Compare applies to the current cell only (`UX-029`).
+        // Hold-to-Compare and Section Compare apply to the current cell only (`UX-029`, `Plan 131`).
         workspace.$compareMode.removeDuplicates().dropFirst()
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
@@ -358,6 +358,18 @@ final class MultiPreviewModel: ObservableObject {
                     if let current = self.workspace.selection, let cell = self.cells[current] {
                         self.renderLatest(cell)
                     }
+                    self.applyAudio()
+                }
+            }
+            .store(in: &watches)
+        workspace.$activeSectionCompare.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if let current = self.workspace.selection, let cell = self.cells[current] {
+                        self.renderLatest(cell)
+                    }
+                    self.applyAudio()
                 }
             }
             .store(in: &watches)
@@ -858,21 +870,16 @@ final class MultiPreviewModel: ObservableObject {
         let isProfileGrid = workspace.layout.multiStyle == .profileGrid
         let gridAspect: ProfileGridAspect? = isProfileGrid ? workspace.layout.profileGridAspect : nil
         let gridOffset: Double = (isProfileGrid && cell.isVideo) ? (grade.reelCover?.gridOffset ?? 0) : 0
-        // Hold-to-Compare applies to the current cell only (`UX-029`).
-        let activeCompare: String? = (cell.url == workspace.selection) ? workspace.compareMode : nil
+        // Hold-to-Compare and Section Compare apply to the current cell only (`UX-029`, `Plan 131`).
+        let isSelectedCell = cell.url == workspace.selection
+        let activeCompare: String? = isSelectedCell ? workspace.compareMode : nil
+        let activeSectionCompare: SectionCompareScope? = (isSelectedCell && activeCompare == nil)
+            ? workspace.activeSectionCompare : nil
         var effectiveGrade = grade
         if let activeCompare {
-            effectiveGrade.look = nil
-            effectiveGrade.styleLayers = []
-            effectiveGrade.shotMatch = nil
-            for sectionID in effectiveGrade.shotGrades.sectionIDs {
-                effectiveGrade.shotGrades.setShotMatch(nil, for: sectionID)
-            }
-            effectiveGrade.stabilisation.enabled = false
-            effectiveGrade.stabilisationSolution = nil
-            if activeCompare == "normalized" {
-                effectiveGrade.autoAdjustment = nil
-            }
+            applyingGlobalCompare(mode: activeCompare, to: &effectiveGrade)
+        } else if let activeSectionCompare {
+            applyingSectionCompare(activeSectionCompare, to: &effectiveGrade)
         }
         let request: MultiPreviewCell.Request
         var pictureOwner: UUID?
@@ -918,6 +925,8 @@ final class MultiPreviewModel: ObservableObject {
             stamp += Data(viewing.rawValue.utf8)
             if let activeCompare {
                 stamp += Data("|compare:\(activeCompare)".utf8)
+            } else if let activeSectionCompare {
+                stamp += Data("|sectionCompare:\(activeSectionCompare.rawValue)".utf8)
             }
             if let gridAspect {
                 stamp += Data("|grid:\(gridAspect.rawValue):\(Int((gridOffset * 1000).rounded()))".utf8)
@@ -1230,7 +1239,15 @@ final class MultiPreviewModel: ObservableObject {
     /// Loudness is on. Changed edits update the chain in place when it can take them.
     private func attachAudioEdits(_ cell: MultiPreviewCellModel) {
         guard let grade = cell.grade, let item = cell.player?.currentItem else { return }
-        let edits = grade.audio.resolvingLoudnessTarget(
+        var rawAudio = grade.audio
+        if cell.url == workspace.selection {
+            applyingAudioCompare(
+                compareMode: workspace.compareMode,
+                sectionCompare: workspace.activeSectionCompare,
+                to: &rawAudio
+            )
+        }
+        let edits = rawAudio.resolvingLoudnessTarget(
             ProductionExport.defaultLoudnessTarget(forPreset: workspace.activeExportPresetID))
         if cell.audioEdits == edits {
             if cell.retimedCarrier != nil, cell.audioSession != nil, item.audioMix != nil, cellShouldBeHeard(cell) {

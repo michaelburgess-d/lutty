@@ -87,6 +87,19 @@ struct RetouchControls: View {
                      disabled: workspace.selection == nil || totalEditCount == 0) {
             workspace.clearAllRetouch()
         }
+        .compareAction(
+            active: workspace.activeSectionCompare == .retouch
+                || (workspace.retouchEditing && session.temporaryCompareActive),
+            disabled: workspace.selection == nil || totalEditCount == 0,
+            help: "Toggle Before/After for Retouch edits."
+        ) {
+            if workspace.retouchEditing && session.temporaryCompareActive {
+                session.temporaryCompareActive = false
+                workspace.requestViewerRedraw()
+            } else {
+                workspace.toggleSectionCompare(.retouch)
+            }
+        }
         .paletteTarget(.retouch)
         .onChange(of: workspace.retouchBrush.tool) { _, tool in
             rememberSubTool(tool)

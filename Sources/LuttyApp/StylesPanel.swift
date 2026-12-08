@@ -316,6 +316,9 @@ private struct StylesLibrarySectionView: View {
     var body: some View {
         let title = maskLayer == nil ? "Style Library" : "Style on Mask"
         let detail = maskLayer.map(maskStyleDetail(for:)) ?? libraryDetail
+        let hasBaseLooks = maskLayer == nil
+            && workspace.selection != nil
+            && (workspace.grade.look != nil || workspace.baseLookLayers.contains { $0.enabled && $0.hasActiveContent })
         LuttyDisclosure(
             title,
             id: "styles.library",
@@ -461,6 +464,13 @@ private struct StylesLibrarySectionView: View {
                     .optionTooltip("Clear Search & Collection", detail: "Clears the search box and returns Collection to All Styles.")
                 }
             }
+        }
+        .compareAction(
+            active: maskLayer == nil && workspace.activeSectionCompare == .stylesLibrary,
+            disabled: !hasBaseLooks,
+            help: "Toggle Before/After for Style Library looks."
+        ) {
+            workspace.toggleSectionCompare(.stylesLibrary)
         }
         .id("lutty.styles.library.header")
         .onChange(of: workspace.searchFocusRequest, initial: true) { _, request in
@@ -628,6 +638,13 @@ private struct StylesWholeImageAdjustmentsSectionView: View {
             disabled: !workspace.canResetActiveAdjustments
         ) {
             workspace.resetActiveAdjustments()
+        }
+        .compareAction(
+            active: workspace.activeSectionCompare == .adjustments,
+            disabled: workspace.selection == nil || !hasAdjustmentsSectionEdits(workspace.grade),
+            help: "Toggle Before/After for Adjustments."
+        ) {
+            workspace.toggleSectionCompare(.adjustments)
         }
     }
 
@@ -1033,6 +1050,13 @@ private struct StylesSourceSectionView: View {
             disabled: !workspace.canResetSourceSettings
         ) {
             workspace.resetSourceSettings()
+        }
+        .compareAction(
+            active: workspace.activeSectionCompare == .inputProfile,
+            disabled: !workspace.canResetSourceSettings,
+            help: "Toggle Before/After for Input Profile and source normalisation."
+        ) {
+            workspace.toggleSectionCompare(.inputProfile)
         }
     }
 

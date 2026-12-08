@@ -630,6 +630,7 @@ final class Workspace: ObservableObject {
         didSet {
             if oldValue != selection {
                 lastMomentSkipTarget = nil
+                if activeSectionCompare != nil { activeSectionCompare = nil }
                 if page == .generation, generationLoaded, selection != nil { generation.clearJobPreview() }
                 enhanceSelectionChanged()
                 retouchSelectionChanged()
@@ -1285,7 +1286,45 @@ final class Workspace: ObservableObject {
     /// Increment for each edit request and each preference refresh, so a read that finishes late is dropped.
     var personalAutoRequest = 0
     var personalAutoPreferenceRequest = 0
-    @Published var compareMode: String?
+    @Published var compareMode: String? {
+        didSet {
+            let previousSection = activeSectionCompare
+            if compareMode != nil, activeSectionCompare != nil {
+                activeSectionCompare = nil
+            }
+            if isVideo,
+               (oldValue == "normalized") != (compareMode == "normalized")
+                || (compareMode != nil && previousSection?.isAudioScope == true) {
+                refreshAudioMix()
+            }
+        }
+    }
+    @Published var activeSectionCompare: SectionCompareScope? = nil
+
+    func toggleSectionCompare(_ scope: SectionCompareScope) {
+        let previous = activeSectionCompare
+        let wasGlobalNormalized = compareMode == "normalized"
+        if compareMode != nil {
+            compareMode = nil
+        }
+        activeSectionCompare = (previous == scope) ? nil : scope
+        if isVideo,
+           previous?.isAudioScope == true
+            || activeSectionCompare?.isAudioScope == true
+            || wasGlobalNormalized {
+            refreshAudioMix()
+        }
+        requestViewerRedraw()
+    }
+
+    func clearSectionCompare() {
+        guard let previous = activeSectionCompare else { return }
+        activeSectionCompare = nil
+        if isVideo, previous.isAudioScope {
+            refreshAudioMix()
+        }
+        requestViewerRedraw()
+    }
     var applyingCreativeStyles: Bool {
         grade.look != nil || grade.styleLayers.contains { $0.enabled && $0.hasActiveContent }
     }
@@ -1928,6 +1967,7 @@ final class Workspace: ObservableObject {
             shortcuts.cancelHeld()
             OptionTooltips.dismissAll()
             compareMode = nil
+            clearSectionCompare()
             if (oldValue == .touchUp || page != .touchUp), retouchEditing { endRetouch(resumeCrop: false) }
             depthPageChanged(from: oldValue, to: page)
             // A Focus Search request belongs to the tab it was made on.

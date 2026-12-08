@@ -145,6 +145,13 @@ struct LookLocalMasksSection: View {
         ) {
             workspace.resetLocalMasks()
         }
+        .compareAction(
+            active: workspace.activeSectionCompare == .localMasks,
+            disabled: workspace.selection == nil || !localMasks.contains(where: { $0.enabled && $0.hasActiveContent }),
+            help: "Toggle Before/After for Local Masks."
+        ) {
+            workspace.toggleSectionCompare(.localMasks)
+        }
         .paletteTarget(.styleLayers)
     }
 }

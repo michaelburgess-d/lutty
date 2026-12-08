@@ -144,6 +144,10 @@ extension Workspace {
                     endMatchReferenceComparison()
                     return true
                 }
+                if activeSectionCompare != nil {
+                    clearSectionCompare()
+                    return true
+                }
                 if cinematicFocusOverlayActive {
                     endChoosingCinematicFocus()
                     return true
@@ -752,7 +756,18 @@ extension Workspace {
             toggleTrayTakesScope()
         case .zoomFit: fit()
         case .zoomActual: zoomToActual()
-        case .toggleZoom: if zoom == 1 { zoomToActual() } else { fit() }
+        case .toggleZoom:
+            if abs(zoom - fitToActualZoomFactor) < 0.01 {
+                if let actual = actualPixelsZoomFactor, abs(actual - fitToActualZoomFactor) > 0.02 {
+                    zoomToActual()
+                } else if fitToActualZoomFactor < 0.99 {
+                    fitToViewport()
+                } else {
+                    zoomToActual()
+                }
+            } else {
+                fit()
+            }
         case .compareCreative: compareMode = "creative"
         case .compareNormalized: compareMode = "normalized"
         case .split: splitTimeline()
@@ -1211,23 +1226,10 @@ extension Workspace {
     }
 
     private func zoomToActual() {
-        guard viewportSize.width > 0, viewportSize.height > 0, sourceSize.width > 0 else { return }
-        let extent: CGSize
-        if cropEditing {
-            extent = activeFraming.canvas.size
-        } else {
-            let crop = grade.normalizedCrop(for: sourceSize)
-            extent = CGSize(width: crop.width * sourceSize.width, height: crop.height * sourceSize.height)
-        }
-        guard extent.width > 0, extent.height > 0 else { return }
-        zoom = min(8, max(0.15, max(extent.width / viewportSize.width, extent.height / viewportSize.height)))
-        pan = .zero
-        requestViewerRedraw()
+        zoomViewerToActualPixels()
     }
 
     func fit() {
-        pan = .zero
-        zoom = 1
-        requestViewerRedraw()
+        fitToActualSize()
     }
 }

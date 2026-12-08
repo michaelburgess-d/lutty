@@ -172,7 +172,13 @@ extension Workspace {
         guard let item = player.currentItem else { return }
         let carrier = retimedCarrier
         let source = carrier?.playbackSource ?? AudioEditing.PlaybackSource(item.asset)
-        let edits = grade.audio.resolvingLoudnessTarget(previewLoudnessTarget)
+        var audioEdits = grade.audio
+        applyingAudioCompare(
+            compareMode: compareMode,
+            sectionCompare: activeSectionCompare,
+            to: &audioEdits
+        )
+        let edits = audioEdits.resolvingLoudnessTarget(previewLoudnessTarget)
         let cachedAnalysis = edits.normalizeLoudness
             ? loudnessAnalysis.flatMap { $0.matches(source, edits: edits) ? $0 : nil }
             : nil
@@ -476,7 +482,7 @@ extension Workspace {
             profilePreviewRequest = max(trace, profilePreviewRequest ?? 0)
             LuttyProfiler.active?.record("seek.frame", trace: trace, since: trace, page: page.automationName)
         }
-        let input = grade.input
+        let input: InputProfile = (compareMode == nil && activeSectionCompare == .inputProfile) ? .display : grade.input
         if let decodedFrame, decodedFrame.input == input { return decodedFrame.image }
         let image: CIImage
         if gapFrame {

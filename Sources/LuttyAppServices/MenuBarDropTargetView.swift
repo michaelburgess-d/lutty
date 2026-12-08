@@ -2,21 +2,30 @@ import AppKit
 import Foundation
 import LuttyDesignSystem
 
-/// Transparent AppKit overlay attached to `NSStatusBarButton` for `MenuBarCompanion` (Plan 118).
-/// Handles file drag-and-drop onto the menu bar icon, Option-click quick actions, and normal
-/// left/right clicks that pop up a freshly built native `NSMenu`.
+/// Transparent AppKit overlay attached to `NSStatusBarButton` for `MenuBarCompanion` (Plan 118 / Plan 131).
+/// Routes left-clicks to the Lutty-styled companion popover, right-clicks (or Control-clicks) to the minimal
+/// utility context menu, Option-left-clicks to the configured instant shortcut, and file drags to media ingestion.
 @MainActor
 package final class MenuBarDropTargetView: NSView {
-    package var onOpenMenu: (() -> Void)?
+    package var onTogglePopover: (() -> Void)?
+    package var onContextMenu: (() -> Void)?
     package var onOptionClick: (() -> Void)?
     package var onDropURLs: (([URL]) -> Void)?
 
     private weak var statusButton: NSStatusBarButton?
+    private var isDragHighlighted = false {
+        didSet {
+            guard isDragHighlighted != oldValue else { return }
+            updateDragHighlight()
+        }
+    }
 
     package init(button: NSStatusBarButton) {
         self.statusButton = button
         super.init(frame: button.bounds)
         autoresizingMask = [.width, .height]
+        wantsLayer = true
+        layer?.cornerRadius = LuttyTheme.badgeCornerRadius
         registerForDraggedTypes([.fileURL])
         setAccessibilityElement(false)
     }
@@ -33,18 +42,25 @@ package final class MenuBarDropTargetView: NSView {
     }
 
     package override func mouseDown(with event: NSEvent) {
-        handleClick(event: event)
+        if event.modifierFlags.contains(.option) {
+            onOptionClick?()
+        } else if event.modifierFlags.contains(.control) {
+            onContextMenu?()
+        } else {
+            onTogglePopover?()
+        }
     }
 
     package override func rightMouseDown(with event: NSEvent) {
-        handleClick(event: event)
+        onContextMenu?()
     }
 
-    private func handleClick(event: NSEvent) {
-        if event.modifierFlags.contains(.option) {
-            onOptionClick?()
+    private func updateDragHighlight() {
+        statusButton?.highlight(isDragHighlighted)
+        if isDragHighlighted {
+            layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.24).cgColor
         } else {
-            onOpenMenu?()
+            layer?.backgroundColor = nil
         }
     }
 
@@ -54,20 +70,22 @@ package final class MenuBarDropTargetView: NSView {
         guard !Self.extractFileURLs(from: sender).isEmpty else {
             return []
         }
-        statusButton?.highlight(true)
+        isDragHighlighted = true
         return .copy
     }
 
     package override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        Self.extractFileURLs(from: sender).isEmpty ? [] : .copy
+        let hasURLs = !Self.extractFileURLs(from: sender).isEmpty
+        isDragHighlighted = hasURLs
+        return hasURLs ? .copy : []
     }
 
     package override func draggingExited(_ sender: NSDraggingInfo?) {
-        statusButton?.highlight(false)
+        isDragHighlighted = false
     }
 
     package override func draggingEnded(_ sender: NSDraggingInfo) {
-        statusButton?.highlight(false)
+        isDragHighlighted = false
     }
 
     package override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
@@ -75,7 +93,7 @@ package final class MenuBarDropTargetView: NSView {
     }
 
     package override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        statusButton?.highlight(false)
+        isDragHighlighted = false
         let urls = Self.extractFileURLs(from: sender)
         guard !urls.isEmpty else { return false }
         onDropURLs?(urls)
@@ -83,7 +101,7 @@ package final class MenuBarDropTargetView: NSView {
     }
 
     package override func concludeDragOperation(_ sender: NSDraggingInfo?) {
-        statusButton?.highlight(false)
+        isDragHighlighted = false
     }
 
     private static func extractFileURLs(from info: NSDraggingInfo) -> [URL] {

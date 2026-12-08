@@ -45,6 +45,13 @@ struct StabilisationControls: View {
                      disabled: !workspace.canResetStabilisation) {
             workspace.resetStabilisation()
         }
+        .compareAction(
+            active: workspace.activeSectionCompare == .stabilisation,
+            disabled: !isAvailable || !workspace.grade.stabilisation.enabled,
+            help: "Toggle Before/After for Stabilisation."
+        ) {
+            workspace.toggleSectionCompare(.stabilisation)
+        }
         .disabled(!isAvailable)
         .opacity(isAvailable ? 1 : LuttyTheme.disabledOpacity)
         .modifier(StabilisationUnavailableTooltip(active: !isAvailable))

@@ -312,6 +312,13 @@ struct AudioPanel: View {
                      disabled: !workspace.grade.audio.hasLevelAdjustments) {
             workspace.resetAudioLevel()
         }
+        .compareAction(
+            active: workspace.activeSectionCompare == .audioLoudness,
+            disabled: !workspace.grade.audio.hasLevelAdjustments,
+            help: "Toggle Before/After for Loudness during playback."
+        ) {
+            workspace.toggleSectionCompare(.audioLoudness)
+        }
         .accessibilityHint("Normalise clip loudness to a platform target and adjust overall gain.")
     }
 
@@ -422,6 +429,13 @@ struct AudioPanel: View {
                      disabled: !workspace.grade.audio.hasCleanupAdjustments) {
             matchRumbleTracker.clear(for: workspace.selection)
             workspace.resetAudioCleanup()
+        }
+        .compareAction(
+            active: workspace.activeSectionCompare == .audioCleanup,
+            disabled: !workspace.grade.audio.hasCleanupAdjustments,
+            help: "Toggle Before/After for Audio Cleanup during playback."
+        ) {
+            workspace.toggleSectionCompare(.audioCleanup)
         }
         .accessibilityHint(cleanupHeaderHint)
     }
@@ -559,6 +573,13 @@ struct AudioPanel: View {
                      detail: "Reset Equaliser: all bands to 0 dB (Flat). ⌘Z restores it.",
                      disabled: !workspace.grade.audio.hasEQAdjustments) {
             workspace.resetAudioEqualizer()
+        }
+        .compareAction(
+            active: workspace.activeSectionCompare == .audioEqualizer,
+            disabled: !workspace.grade.audio.hasEQAdjustments,
+            help: "Toggle Before/After for Equaliser during playback."
+        ) {
+            workspace.toggleSectionCompare(.audioEqualizer)
         }
         .accessibilityHint("Shape the clip's tone with task curves or five frequency bands.")
         .paletteTarget(.audioEqualizer)

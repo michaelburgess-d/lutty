@@ -70,6 +70,7 @@ struct Viewer: NSViewRepresentable {
         _ = stabilisationSession.solutionRevision
         _ = retouchSession.liveStrokeRevision
         _ = retouchSession.temporaryCompareActive
+        _ = workspace.activeSectionCompare
         if !cleanExternalOutput {
             view.showCaptureSnapshot(workspace.captureImage)
         }
@@ -214,9 +215,8 @@ final class CanvasView: MTKView {
                 workspace.openInspectorSection("export.settings")
                 return
             }
-            if workspace.zoom > 1.001 {
-                workspace.zoom = 1
-                workspace.pan = .zero
+            if workspace.viewportStore.zoomMode != .fitToActual {
+                workspace.fit()
                 needsDisplay = true
                 return
             }
@@ -308,6 +308,9 @@ final class CanvasView: MTKView {
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53, textInteraction.cancel() { redrawText() }
+        else if event.keyCode == 53, let workspace = renderer?.workspace, workspace.activeSectionCompare != nil {
+            workspace.clearSectionCompare()
+        }
         else { super.keyDown(with: event) }
     }
 
@@ -366,7 +369,8 @@ final class CanvasView: MTKView {
     /// Trackpad pinch zooms the viewer even while crop editing (`UX-030`).
     override func magnify(with event: NSEvent) {
         guard !cleanExternalOutput, let workspace = renderer?.workspace else { return }
-        workspace.zoom = min(8, max(1, workspace.zoom * (1 + event.magnification)))
+        workspace.viewportStore.zoomMode = .custom
+        workspace.zoom = min(8, max(workspace.minimumInteractiveZoom, workspace.zoom * (1 + event.magnification)))
     }
 
     /// `⌘`-scroll zooms the viewer (including while crop editing, `UX-030`); plain vertical scroll
@@ -374,7 +378,8 @@ final class CanvasView: MTKView {
     override func scrollWheel(with event: NSEvent) {
         guard !cleanExternalOutput, let workspace = renderer?.workspace else { return }
         if event.modifierFlags.contains(.command) {
-            workspace.zoom = min(8, max(1, workspace.zoom * exp(event.scrollingDeltaY / 150)))
+            workspace.viewportStore.zoomMode = .custom
+            workspace.zoom = min(8, max(workspace.minimumInteractiveZoom, workspace.zoom * exp(event.scrollingDeltaY / 150)))
         } else if workspace.zoom > 1, event.hasPreciseScrollingDeltas {
             workspace.pan.width += event.scrollingDeltaX
             workspace.pan.height -= event.scrollingDeltaY
@@ -618,6 +623,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         /// Shot Match reference comparison (`ViewerReferenceOverlay.swift`); monitoring only, not part of the grade.
         let referenceCompare: ViewerReferenceCompare?
         let frameFXRevision: UInt64
+        let compareMode: String?
+        let activeSectionCompare: SectionCompareScope?
     }
 
     init(workspace: Workspace, cleanExternalOutput: Bool = false) {
@@ -775,6 +782,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         if !cleanExternalOutput {
             workspace.viewportSize = size
+            workspace.syncDefaultZoomIfNeeded()
             scheduleMetricsUpdate(for: view)
         }
         view.needsDisplay = true
@@ -787,7 +795,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         let hostTime = displayTarget
         displayTarget = nil
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let activeFrameFX = workspace.activeFrameFXViewerFrame()
+        let sectionCompare = workspace.compareMode == nil ? workspace.activeSectionCompare : nil
+        let bypassFrameFX = workspace.compareMode != nil || sectionCompare == .frameProcessing
+        let activeFrameFX = bypassFrameFX ? nil : workspace.activeFrameFXViewerFrame()
         var source = activeFrameFX?.image ?? workspace.frame(using: engine, at: hostTime)
         let frameFXRevision = activeFrameFX?.revision ?? 0
         let skipSpatialDenoise = activeFrameFX?.temporalApplied ?? false
@@ -812,8 +822,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         let capture = !cleanExternalOutput && workspace.awaitingCapture
         let time = workspace.overlayTime
         let pictureOwner = resolvedPictureOwner(for: workspace.grade)
-        let shotPictureDelta = workspace.grade.shotGrades.pictureDelta(for: pictureOwner)
-        let effectiveShotMatch = workspace.compareMode != nil ? nil : workspace.grade.effectiveShotMatch(for: pictureOwner)
+        let shotPictureDelta = (workspace.compareMode == "normalized" || sectionCompare == .adjustments)
+            ? nil : workspace.grade.shotGrades.pictureDelta(for: pictureOwner)
+        let effectiveShotMatch = (workspace.compareMode != nil || sectionCompare == .adjustments)
+            ? nil : workspace.grade.effectiveShotMatch(for: pictureOwner)
         let backingScale = Self.backingScale(for: view)
         let panScaleX = view.bounds.width > 0 ? bounds.width / view.bounds.width : backingScale
         let panScaleY = view.bounds.height > 0 ? bounds.height / view.bounds.height : backingScale
@@ -831,7 +843,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         let hasTrackedDepthMap = workspace.hasTrackedDepthMap
         let activeDepthOverlay = workspace.viewerDepthOverlay
         let interactiveDepthNow = workspace.depthSession.interactiveDepth || workspace.scrubbing
-        let retouchCompare = workspace.retouchEditing && workspace.retouchSession.temporaryCompareActive
+        let retouchCompare = (workspace.retouchEditing && workspace.retouchSession.temporaryCompareActive)
+            || workspace.compareMode == "normalized"
+            || sectionCompare == .retouch
         let activeRetouchOperation = workspace.retouchEditing && !retouchCompare
             ? workspace.retouchSession.activeOperation : nil
         let activeRetouchRevision = workspace.retouchSession.liveStrokeRevision
@@ -869,6 +883,8 @@ final class Renderer: NSObject, MTKViewDelegate {
            lastRender.depthOverlay == activeDepthOverlay,
            lastRender.interactiveDepth == interactiveDepthNow,
            lastRender.frameFXRevision == frameFXRevision,
+           lastRender.compareMode == workspace.compareMode,
+           lastRender.activeSectionCompare == sectionCompare,
            lastRender.transitionKey == transitionKey,
            (!isAnimated && workspace.grade.textOverlays.isEmpty && !textHoverHost.hasActivePreview && !hasTrackedSmartMask && !hasTrackedDepthMap && !hasTimedRetouch) || lastOverlayTime == time { return }
         controlsChanged = true
@@ -888,25 +904,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         textHoverHost.applyHoverOverlay(
             to: &grade, page: workspace.page, hasSelection: workspace.selection != nil
         )
-        if workspace.compareMode != nil {
-            grade.look = nil
-            grade.styleLayers = []
-            grade.shotMatch = nil
-            for sectionID in grade.shotGrades.sectionIDs {
-                grade.shotGrades.setShotMatch(nil, for: sectionID)
-            }
-            grade.stabilisation.enabled = false
-            grade.stabilisationSolution = nil
-            grade.picture.motionBlur = 0
-            grade.picture.temporalNoiseReduction = false
-        }
+        grade.autoAdjustment = workspace.currentAutoAdjustment
         if workspace.cropEditing {
             grade.stabilisation.enabled = false
             grade.stabilisationSolution = nil
             grade.picture.motionBlur = 0
             grade.picture.temporalNoiseReduction = false
         }
-        grade.autoAdjustment = workspace.compareMode == "normalized" ? nil : workspace.currentAutoAdjustment
         let exportPreviewOn = workspace.page == .export
         let exportPlan = (exportPreviewOn && workspace.exportPreviewSource == workspace.selection)
             ? workspace.exportPreviewPlan
@@ -920,6 +924,16 @@ final class Renderer: NSObject, MTKViewDelegate {
             grade.geometry = workspace.activeGeometry
             grade.crop = .original
             grade.cropRectangle = showsText && CropGeometry.isValid(textFrame) ? textFrame : nil
+        }
+        if let compareMode = workspace.compareMode {
+            applyingGlobalCompare(mode: compareMode, to: &grade)
+        } else if let sectionCompare {
+            applyingSectionCompare(sectionCompare, to: &grade)
+            if !workspace.isVideo, workspace.stillInput == .cameraRaw, sectionCompare == .inputProfile {
+                // Keep linear RAW scene development readable without reloading the still.
+                grade.input = .cameraRaw
+                grade.rendering = .neutral
+            }
         }
         if let exportPlan {
             grade.crop = .original
@@ -980,7 +994,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 && !workspace.depthFocusOverlayActive && !workspace.depthMaskPickOverlayActive
                 && !workspace.cinematicFocusOverlayActive && !(workspace.clickMaskOverlayActive && workspace.clickMaskEditing)
                 && !workspace.hasInteractiveObjectBoxes
-                && workspace.compareMode == nil && activeReferenceCompare == nil
+                && workspace.compareMode == nil && sectionCompare != .textLayers && activeReferenceCompare == nil
             let directTextEdit = workspace.page == .text || workspace.isEditingTextOnCanvas
             if allowsTextInteraction, (directTextEdit || !interactiveOverlays.isEmpty),
                let source, let asset = workspace.selection {
@@ -1013,7 +1027,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 canvasView.hoverDecoration.hoverOutline = nil
             }
         }
-        let maskOverlay = !cleanExternalOutput && exportPlan == nil && workspace.compareMode == nil && activeReferenceCompare == nil
+        let maskOverlay = !cleanExternalOutput && exportPlan == nil && workspace.compareMode == nil
+            && sectionCompare != .localMasks && activeReferenceCompare == nil
             ? workspace.viewerMaskOverlay : nil
         if retouchCompare {
             let savedAuto = grade.autoAdjustment
@@ -1024,7 +1039,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let activeStabilisationWarp = source.map {
             grade.stabilisationWarp(atSourceTime: sourceTime, sourceExtent: $0.extent)
         } ?? .identity
-        let depthOverlay = !cleanExternalOutput && exportPlan == nil && workspace.compareMode == nil && activeReferenceCompare == nil
+        let depthOverlay = !cleanExternalOutput && exportPlan == nil && workspace.compareMode == nil
+            && sectionCompare != .depthEffects && activeReferenceCompare == nil
             ? activeDepthOverlay : nil
         let interactiveDepth = exportPlan == nil && interactiveDepthNow
         let showFullCanvas = !cleanExternalOutput && workspace.cropEditing
@@ -1047,7 +1063,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                             exportMatteColor: exportPlan?.matteColor, exportFillColor: exportPlan?.fillColor,
                             picture: grade.picture,
                             pictureOwner: pictureOwner,
-                            shotPictureDelta: shotPictureDelta,
+                            shotPictureDelta: grade.shotGrades.pictureDelta(for: pictureOwner),
                             shotMatch: grade.effectiveShotMatch(for: pictureOwner),
                             retouch: grade.retouch,
                             retouchOperations: grade.retouchOperations,
@@ -1075,7 +1091,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                             viewing: effectiveViewing, highDynamicRange: compositeIsHDR, headroom: headroom,
                             anchor: anchor, backingScale: backingScale,
                             referenceCompare: activeReferenceCompare,
-                            frameFXRevision: frameFXRevision)
+                            frameFXRevision: frameFXRevision,
+                            compareMode: workspace.compareMode,
+                            activeSectionCompare: sectionCompare)
         lastOverlayTime = time
         lastPan = pixelPan
         if requestedFrame != key {

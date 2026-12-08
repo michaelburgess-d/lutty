@@ -80,6 +80,8 @@ final class LuttySettings: ObservableObject {
         var photosDestinationAlbum: String? = nil
         /// Whether to copy the post caption automatically when an export finishes (plan 88).
         var copyCaptionAfterExport: Bool? = nil
+        /// Whether to reveal exported files in Finder automatically when an export finishes (plan 131).
+        var revealInFinderAfterExport: Bool? = nil
         /// Last opened Settings section identifier key (`UX-118`). Reset on Reset UI.
         var lastSettingsSection: String? = nil
         /// Whether the person has used Record, used to default Global Recording Cues off (`UX-123`).
@@ -576,6 +578,14 @@ final class LuttySettings: ObservableObject {
             save()
         }
     }
+    /// Automatically open Finder selecting exported files when an export finishes (plan 131). On by default.
+    @Published var revealInFinderAfterExport: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(revealInFinderAfterExport), for: "export.revealInFinderAfterExport")
+            save()
+        }
+    }
     /// The Record tab's last-used devices, formats and sessions folder (plan 82). Not undoable.
     @Published var record: RecordPreferences { didSet { guard !syncingFromStore else { return }; if record != oldValue { save() } } }
     /// The left column's layout (plan 56). A setting, not an edit: it is not undoable and Automation does not
@@ -882,6 +892,7 @@ final class LuttySettings: ObservableObject {
         lookUpPlaceNames = store.bool(for: "media.placeNames.enabled")
         photosDestinationAlbum = store.optionalString(for: "export.photosAlbum")
         copyCaptionAfterExport = store.bool(for: "export.copyCaptionAfterExport")
+        revealInFinderAfterExport = store.value(for: "export.revealInFinderAfterExport")?.boolValue ?? true
         record = stored.record ?? RecordPreferences()
         layout = Self.readLayout(from: store, inspectorWidth: stored.layout?.inspectorWidth)
 
@@ -1318,6 +1329,8 @@ final class LuttySettings: ObservableObject {
         if photosDestinationAlbum != nextAlbum { photosDestinationAlbum = nextAlbum }
         let nextCopyCaption = store.bool(for: "export.copyCaptionAfterExport")
         if copyCaptionAfterExport != nextCopyCaption { copyCaptionAfterExport = nextCopyCaption }
+        let nextRevealInFinder = store.value(for: "export.revealInFinderAfterExport")?.boolValue ?? true
+        if revealInFinderAfterExport != nextRevealInFinder { revealInFinderAfterExport = nextRevealInFinder }
         let nextLayout = Self.readLayout(from: store, inspectorWidth: resetInspectorWidth ? nil : layout.inspectorWidth)
         if layout != nextLayout { layout = nextLayout }
 
@@ -1483,6 +1496,7 @@ final class LuttySettings: ObservableObject {
                                     lookUpPlaceNames: lookUpPlaceNames, record: record,
                                     photosDestinationAlbum: photosDestinationAlbum,
                                     copyCaptionAfterExport: copyCaptionAfterExport,
+                                    revealInFinderAfterExport: revealInFinderAfterExport,
                                     lastSettingsSection: lastSettingsSection,
                                     hasUsedRecord: hasUsedRecord ? true : nil,
                                     completedTutorials: completedTutorials.isEmpty ? nil : completedTutorials,

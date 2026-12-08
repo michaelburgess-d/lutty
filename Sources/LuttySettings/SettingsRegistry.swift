@@ -387,6 +387,16 @@ public enum SettingsRegistry {
             defaultValue: .bool(false),
             legacyStorage: .preferencesV1("copyCaptionAfterExport")
         ),
+        SettingDescriptor(
+            key: "export.revealInFinderAfterExport",
+            section: .export,
+            order: 30,
+            title: "Reveal in Finder after export",
+            summary: "Automatically opens Finder and selects exported files at the export location when an export finishes.",
+            searchTerms: ["finder", "reveal", "open", "show", "export", "folder", "complete", "handoff"],
+            kind: .bool,
+            defaultValue: .bool(true)
+        ),
 
         // MARK: - Record
         SettingDescriptor(

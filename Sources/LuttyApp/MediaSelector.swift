@@ -195,7 +195,7 @@ struct MediaSelector: View {
                               showsLargeFolderHint: Bool,
                               showsSelectionChip: Bool, revealTarget: URL?) -> some View {
         let hasTopBar = showsFilteredChip || showsCatalogProgress || showsLargeFolderHint || showsSelectionChip
-        return HStack(alignment: .top, spacing: 0) {
+        return HStack(alignment: .top, spacing: WorkspaceTray.sharedLeadingSpacing) {
             MediaSelectorEdgeColumn(
                 workspace: workspace,
                 interaction: interaction,
@@ -269,7 +269,6 @@ struct MediaSelector: View {
             }
         }
         .frame(height: 20)
-        .padding(.leading, 3)
         .padding(.trailing, 9)
         .padding(.top, 3)
     }
@@ -437,7 +436,6 @@ struct MediaSelector: View {
                 .padding(.bottom, clearance)
             }
         }
-        .padding(.leading, 3)
         .padding(.trailing, 9)
         .padding(.top, hasTopBar ? 0 : Self.topPadding)
     }
@@ -677,8 +675,8 @@ struct MediaSelector: View {
 
 // MARK: - Extracted Selector Subviews
 
-/// The selector's controls, in one column flush with its left edge: the size toggle (Strip | Grid), then the
-/// filter. Every cell is one width (`WorkspaceTray.edgeColumnWidth`). Both Strip and Grid use it.
+/// The selector's controls, aligned to `WorkspaceTray`'s shared leading rail (`x = 8...66`, center `37 pt`):
+/// the size toggle (Strip | Grid), then the filter. Both Strip and Grid use it.
 private struct MediaSelectorEdgeColumn: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var interaction: SelectorInteraction
@@ -689,7 +687,7 @@ private struct MediaSelectorEdgeColumn: View {
     var body: some View {
         let effective = workspace.columnRegions.selector
         let current: SelectorSize = effective == .rows ? .strip : effective
-        VStack(spacing: 4) {
+        VStack(alignment: .center, spacing: 4) {
             VStack(spacing: 2) {
                 ForEach([SelectorSize.strip, .grid], id: \.self) { sizeButton($0, current: current) }
             }
@@ -700,8 +698,9 @@ private struct MediaSelectorEdgeColumn: View {
             filterButton
         }
         .padding(.top, topInset)
-        .frame(width: WorkspaceTray.edgeColumnWidth)
+        .frame(width: WorkspaceTray.sharedLeadingColumnWidth, alignment: .center)
         .frame(maxHeight: .infinity, alignment: .top)
+        .padding(.leading, WorkspaceTray.sharedLeadingInset)
     }
 
     private func sizeButton(_ size: SelectorSize, current: SelectorSize) -> some View {
@@ -1414,7 +1413,7 @@ private struct MediaSelectorGridBody: View {
         }
         let filtering = !workspace.mediaFilter.isEmpty
         GeometryReader { geometry in
-            HStack(alignment: .top, spacing: 0) {
+            HStack(alignment: .top, spacing: WorkspaceTray.sharedLeadingSpacing) {
                 // The same column as the strip's, below the resize handle on the grid's top edge.
                 MediaSelectorEdgeColumn(
                     workspace: workspace,
@@ -1511,7 +1510,7 @@ private struct MediaSelectorGridBody: View {
                                         }
                                     }
                                 }
-                                .padding(10)
+                                .padding(EdgeInsets(top: 10, leading: 0, bottom: 10, trailing: 10))
                             }
                             .scrollBounceBehavior(.basedOnSize)
                             .onChange(of: workspace.selection, initial: true) { _, selection in
@@ -1617,7 +1616,6 @@ private struct MediaSelectorGridBody: View {
                 }
             }
         }
-        .padding(.leading, 4)
         .padding(.trailing, 10)
         .padding(.top, 8)
         .padding(.bottom, 6)

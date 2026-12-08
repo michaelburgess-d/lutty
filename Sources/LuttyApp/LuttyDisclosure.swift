@@ -36,6 +36,13 @@ private struct LuttyDisclosureResetConfig {
     let action: () -> Void
 }
 
+struct LuttyDisclosureCompareConfig {
+    let active: Bool
+    let disabled: Bool
+    let help: String
+    let onToggle: () -> Void
+}
+
 struct LuttyDisclosure<Content: View, Accessory: View>: View {
     typealias Level = LuttyDisclosureLevel
 
@@ -54,6 +61,7 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
     var revealed = false
     private var accessoryView: Accessory?
     private var resetConfig: LuttyDisclosureResetConfig?
+    private var compareConfig: LuttyDisclosureCompareConfig?
     @ViewBuilder let content: () -> Content
     @ObservedObject private var settings = LuttySettings.shared
     @Environment(\.luttySectionTracker) private var tracker
@@ -75,6 +83,7 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
         revealed: Bool,
         accessoryView: Accessory?,
         resetConfig: LuttyDisclosureResetConfig?,
+        compareConfig: LuttyDisclosureCompareConfig?,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.title = title
@@ -88,6 +97,7 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
         self.revealed = revealed
         self.accessoryView = accessoryView
         self.resetConfig = resetConfig
+        self.compareConfig = compareConfig
         self.content = content
     }
 
@@ -106,6 +116,7 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
             revealed: revealed,
             accessoryView: accessory(),
             resetConfig: resetConfig,
+            compareConfig: compareConfig,
             content: content
         )
     }
@@ -130,6 +141,24 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
             disabled: disabled,
             shortcut: shortcut,
             action: action
+        )
+        return copy
+    }
+
+    /// Per-section Before/After compare icon rendered immediately before the trailing unfold chevron
+    /// (and after any reset button) whenever `!disabled || active` (`Plan 131`).
+    func compareAction(
+        active: Bool,
+        disabled: Bool = false,
+        help: String,
+        onToggle: @escaping () -> Void
+    ) -> LuttyDisclosure<Content, Accessory> {
+        var copy = self
+        copy.compareConfig = LuttyDisclosureCompareConfig(
+            active: active,
+            disabled: disabled,
+            help: help,
+            onToggle: onToggle
         )
         return copy
     }
@@ -195,6 +224,17 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
                         height: section ? 24 : 20,
                         accessibilityIdentifier: "lutty.disclosure.reset.\(id)",
                         action: reset.action
+                    )
+                }
+                if let compare = compareConfig, !compare.disabled || compare.active {
+                    LuttyDisclosureCompareButton(
+                        sectionTitle: title,
+                        config: compare,
+                        tint: sectionTint ?? LuttyTheme.accent,
+                        glyphFont: section ? LuttyTheme.captionFont.weight(.medium) : LuttyTheme.microFont.weight(.medium),
+                        width: section ? 22 : 20,
+                        height: section ? 24 : 20,
+                        accessibilityIdentifier: "lutty.disclosure.compare.\(id)"
                     )
                 }
                 // Trailing chevron on both `.section` and `.group` so the right scan line never zigzags.
@@ -318,8 +358,59 @@ extension LuttyDisclosure where Accessory == EmptyView {
             revealed: revealed,
             accessoryView: nil,
             resetConfig: nil,
+            compareConfig: nil,
             content: content
         )
+    }
+}
+
+private struct LuttyDisclosureCompareButton: View {
+    let sectionTitle: String
+    let config: LuttyDisclosureCompareConfig
+    let tint: Color
+    let glyphFont: Font
+    let width: CGFloat
+    let height: CGFloat
+    let accessibilityIdentifier: String
+
+    @StateObject private var hover = LuttyHoverBox()
+
+    var body: some View {
+        Button(action: config.onToggle) {
+            Image(systemName: config.active ? "rectangle.lefthalf.filled" : "rectangle.split.2x1")
+                .font(glyphFont)
+                .foregroundStyle(
+                    config.active
+                        ? tint
+                        : (hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary)
+                )
+                .frame(width: width, height: height)
+                .background {
+                    if config.active {
+                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                            .fill(tint.opacity(hover.isHovered ? 0.24 : 0.16))
+                    } else if hover.isHovered {
+                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                            .fill(LuttyTheme.primary.opacity(0.08))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+        .opacity(config.active || hover.isHovered ? 1.0 : 0.85)
+        .onHover { hover.isHovered = $0 }
+        .onKeyPress(.escape) {
+            guard config.active else { return .ignored }
+            config.onToggle()
+            return .handled
+        }
+        .accessibilityLabel("Before/After \(sectionTitle)")
+        .accessibilityValue(config.active ? "Before" : "After")
+        .accessibilityHint(config.help)
+        .accessibilityAddTraits(config.active ? .isSelected : [])
+        .accessibilityIdentifier(accessibilityIdentifier)
+        .optionTooltip("Before/After \(sectionTitle)", detail: config.help)
     }
 }
 

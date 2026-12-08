@@ -3,8 +3,11 @@ import Combine
 import CoreGraphics
 import Foundation
 import LuttyCore
-import LuttyRecord
+import LuttyComposite
 import LuttyProject
+import LuttyRecord
+import SwiftUI
+import UniformTypeIdentifiers
 
 /// Extensible live-session menu hook for future live-educator controls (Plans 119, 122, 124).
 /// Items whose feature has not landed are simply absent until registered here.
@@ -13,15 +16,15 @@ struct MenuBarLiveSessionHook {
     let buildMenuItem: @MainActor () -> NSMenuItem?
 }
 
-/// Persistent macOS Menu Bar Companion (Plan 118): single `NSStatusItem` unifying idle quick capture,
-/// active recording status/controls (replacing the duplicate recording status item from Plan 82),
-/// Stream On Air controls, active BackgroundJobs progress and Recent Exports handoff, Quick Actions,
-/// drag-and-drop file ingestion, and Option-click shortcuts.
+/// Persistent macOS Menu Bar Companion (Plan 118 / Plan 131): single `NSStatusItem` with the authentic
+/// calligraphic `"L"` icon, presenting a Lutty-themed `NSPopover` (`sharingType = .none`) with a
+/// drop-in media zone, collapsible 16:9 live mini-preview + Quick Export & Share, Stream Deck live
+/// controls & schematic layout templates, and compact Activity & Projects footer.
 ///
 /// Strictly guarded by `SystemFeedbackEnvironment.isInteractiveApp` so headless tests, CLI, and
 /// UI capture sessions never touch `NSStatusBar.system`. Never force-instantiates lazy `Workspace.record`.
 @MainActor
-final class MenuBarCompanion: NSObject, NSMenuDelegate {
+final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDelegate {
     static let shared = MenuBarCompanion()
 
     private final class MenuActionTarget: NSObject {
@@ -57,25 +60,139 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
         }
     }
 
+    // MARK: - Published Reactive State for MenuBarPopoverView (Lazy-Safe)
+
+    @Published private(set) var refreshRevision: Int = 0
+    @Published private(set) var isPopoverOpen: Bool = false
+    @Published private(set) var isExportingForShare: Bool = false
+    @Published private(set) var shareStatusMessage: String? = nil
+    @Published private(set) var lastCueNotice: String? = nil
+    @Published private(set) var screenPermissionStatus: RecordCaptureAuthorizationStatus = .authorized
+    @Published private(set) var frontmostWindowSummary: String? = nil
+
     private weak var workspace: Workspace?
     private weak var observedRecord: RecordWorkspace?
     private var showMainWindowHandler: (() -> Void)?
 
     private var statusItem: NSStatusItem?
     private var dropTargetView: MenuBarDropTargetView?
+    private var popover: NSPopover?
     private var menuActionTargets: [MenuActionTarget] = []
     private var liveSessionHooks: [MenuBarLiveSessionHook] = []
-    private var isOpeningMenu = false
+    private var isOpeningContextMenu = false
+    private var capturedFrontmostWindowID: CGWindowID? = nil
 
     private var appCancellables: Set<AnyCancellable> = []
     private var recordCancellables: Set<AnyCancellable> = []
+    private var quickShareCancellables: Set<AnyCancellable> = []
+    private weak var pendingQuickShareAnchor: NSView?
+    private var quickShareTimeoutTask: Task<Void, Never>?
+    private var shareStatusClearTask: Task<Void, Never>?
+    private var cueNoticeClearTask: Task<Void, Never>?
     private var batchJobIDs: Set<UUID> = []
 
     private let permissionAuthorizer = SystemRecordCapturePermissionAuthorizer()
-    private let deviceDiscovery = SystemRecordCaptureDeviceDiscovery()
 
     private override init() {
         super.init()
+    }
+
+    // MARK: - Read-Only Lazy-Safe State Accessors
+
+    var loadedRecord: RecordWorkspace? {
+        activeRecord
+    }
+
+    var statusButtonAnchor: NSView? {
+        statusItem?.button
+    }
+
+    var isRecording: Bool {
+        activeRecord?.isRecording == true
+    }
+
+    var isCountingDown: Bool {
+        activeRecord?.phase.kind == .countdown
+    }
+
+    var isFinalising: Bool {
+        activeRecord?.phase == .finalising
+    }
+
+    var isOnAir: Bool {
+        activeRecord?.stream.isOnAir == true
+    }
+
+    var isMicrophoneMuted: Bool {
+        activeRecord?.microphoneMuted == true
+    }
+
+    var isPointerGuardEnabled: Bool {
+        activeRecord?.stream.pointerGuardEnabled ?? (LuttySettings.shared.record.streamPointerGuard ?? true)
+    }
+
+    var isRecordTooEnabled: Bool {
+        activeRecord?.stream.recordToo ?? (LuttySettings.shared.record.streamRecordToo ?? false)
+    }
+
+    var activeLayoutID: String {
+        if let record = activeRecord {
+            return record.layoutID
+        }
+        if let savedID = LuttySettings.shared.record.layoutID,
+           CompositeLayout.builtIn.contains(where: { $0.id == savedID }) {
+            return savedID
+        }
+        return "presenter"
+    }
+
+    var recordingElapsedText: String? {
+        guard let record = activeRecord else { return nil }
+        if record.isRecording {
+            return record.elapsedText
+        }
+        if case .countdown(let count) = record.phase {
+            return "\(count)…"
+        }
+        if record.phase == .preparing || record.phase == .starting {
+            return "Starting…"
+        }
+        if record.phase == .finalising {
+            return "Saving…"
+        }
+        return nil
+    }
+
+    var hasRecordingProblem: Bool {
+        guard let record = activeRecord, record.isRecording else { return false }
+        return !record.faults.isEmpty || record.diskStatus != .ok
+    }
+
+    /// Most recent finished export URLs still present on disk (for direct Share).
+    var lastExportOutputs: [URL] {
+        guard let workspace else { return [] }
+        let direct = ShareButton.shareableOutputs(finished: true, outputs: workspace.lastCompletedExportOutputs)
+        if !direct.isEmpty {
+            return direct
+        }
+        if let recentJob = workspace.jobs.entries.first(where: { job in
+            job.state == .completed
+                && job.outputURL != nil
+                && (job.kind == .export || job.kind == .unify || job.kind == .composite)
+        }), let primary = recentJob.outputURL {
+            let all = [primary] + (recentJob.attachment?.secondaryURLs ?? [])
+            return ShareButton.shareableOutputs(finished: true, outputs: all)
+        }
+        return []
+    }
+
+    /// Instantiates and attaches `RecordWorkspace` on demand when the user triggers a live Record/Stream control.
+    @discardableResult
+    func ensureRecordWorkspace() -> RecordWorkspace? {
+        guard let workspace else { return nil }
+        let record = workspace.record
+        attach(record: record)
+        return record
     }
 
     // MARK: - Attachment & Lifecycle
@@ -99,10 +216,46 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
             }
             .store(in: &appCancellables)
 
+        LuttySettings.shared.$appearance
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                self?.syncPopoverAppearance()
+                self?.bumpPopoverRevisionIfOpen()
+            }
+            .store(in: &appCancellables)
+
+        LuttySettings.shared.$record
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                self?.bumpPopoverRevisionIfOpen()
+            }
+            .store(in: &appCancellables)
+
         workspace.jobs.$entries
             .sink { [weak self] entries in
                 self?.syncJobBatchTracking(entries: entries)
                 self?.refreshStatusItem()
+            }
+            .store(in: &appCancellables)
+
+        workspace.$selection
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                self?.bumpPopoverRevisionIfOpen()
+            }
+            .store(in: &appCancellables)
+
+        workspace.$playing
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                self?.bumpPopoverRevisionIfOpen()
+            }
+            .store(in: &appCancellables)
+
+        workspace.$lastCompletedExportOutputs
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                self?.bumpPopoverRevisionIfOpen()
             }
             .store(in: &appCancellables)
 
@@ -145,6 +298,13 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
                     }
                     .store(in: &recordCancellables)
 
+                record.$layoutID
+                    .removeDuplicates()
+                    .sink { [weak self] _ in
+                        self?.bumpPopoverRevisionIfOpen()
+                    }
+                    .store(in: &recordCancellables)
+
                 record.stream.$isOnAir
                     .removeDuplicates()
                     .sink { [weak self] _ in
@@ -158,6 +318,27 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
                         if record.stream.isOnAir {
                             self?.refreshStatusItem()
                         }
+                    }
+                    .store(in: &recordCancellables)
+
+                record.stream.$pointerGuardEnabled
+                    .removeDuplicates()
+                    .sink { [weak self] _ in
+                        self?.bumpPopoverRevisionIfOpen()
+                    }
+                    .store(in: &recordCancellables)
+
+                record.stream.$recordToo
+                    .removeDuplicates()
+                    .sink { [weak self] _ in
+                        self?.bumpPopoverRevisionIfOpen()
+                    }
+                    .store(in: &recordCancellables)
+
+                record.stream.$focusedRole
+                    .removeDuplicates()
+                    .sink { [weak self] _ in
+                        self?.bumpPopoverRevisionIfOpen()
                     }
                     .store(in: &recordCancellables)
             }
@@ -176,8 +357,12 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
         liveSessionHooks.removeAll { $0.id == id }
     }
 
-    /// Removes the `NSStatusItem` and tears down subscriptions cleanly on `applicationWillTerminate`.
+    /// Removes the `NSStatusItem`, closes any popover, and tears down subscriptions cleanly on `applicationWillTerminate`.
     func teardown() {
+        closePopover()
+        cancelQuickExportObservation()
+        shareStatusClearTask?.cancel()
+        cueNoticeClearTask?.cancel()
         appCancellables.removeAll()
         recordCancellables.removeAll()
         menuActionTargets.removeAll()
@@ -192,6 +377,12 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
         guard SystemFeedbackEnvironment.isInteractiveApp else { return }
         syncStatusItemVisibility()
         refreshStatusItem()
+        bumpPopoverRevisionIfOpen()
+    }
+
+    private func bumpPopoverRevisionIfOpen() {
+        guard isPopoverOpen else { return }
+        refreshRevision &+= 1
     }
 
     private var shouldShowStatusItem: Bool {
@@ -218,6 +409,7 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
         if shouldShowStatusItem {
             installStatusItemIfNeeded()
         } else {
+            closePopover()
             removeStatusItem()
         }
     }
@@ -233,8 +425,11 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
             button.action = #selector(statusButtonActivated(_:))
 
             let overlay = MenuBarDropTargetView(button: button)
-            overlay.onOpenMenu = { [weak self] in
-                self?.openMenu()
+            overlay.onTogglePopover = { [weak self] in
+                self?.togglePopover()
+            }
+            overlay.onContextMenu = { [weak self] in
+                self?.openContextMenu()
             }
             overlay.onOptionClick = { [weak self] in
                 self?.handleOptionClick()
@@ -258,7 +453,7 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
     }
 
     @objc private func statusButtonActivated(_ sender: Any?) {
-        openMenu()
+        togglePopover()
     }
 
     private func syncJobBatchTracking(entries: [BackgroundJob]) {
@@ -272,7 +467,7 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
         }
     }
 
-    // MARK: - Dynamic Status Item Rendering
+    // MARK: - Dynamic Status Item Rendering (Authentic Calligraphic "L")
 
     func refreshStatusItem() {
         guard SystemFeedbackEnvironment.isInteractiveApp,
@@ -281,23 +476,25 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
         // Always exclude the status bar item from screen captures and Stream output.
         button.window?.sharingType = .none
 
+        if isPopoverOpen {
+            refreshRevision &+= 1
+        }
+
         if let record = activeRecord {
             if record.isRecording {
                 let hasProblem = !record.faults.isEmpty || record.diskStatus != .ok
                 let muteSuffix = record.microphoneMuted ? " · Muted" : ""
                 button.title = " \(record.elapsedText)\(muteSuffix)"
                 if hasProblem {
-                    button.image = Self.symbolImage(
-                        name: "exclamationmark.triangle.fill",
-                        description: "Recording, with a problem",
-                        tint: .systemYellow
+                    button.image = MenuBarLogoIcon.statusBarImage(
+                        badge: .warning,
+                        accessibilityDescription: "Recording, with a problem"
                     )
                     button.setAccessibilityLabel("Lutty recording, \(record.elapsedText), with a problem")
                 } else {
-                    button.image = Self.symbolImage(
-                        name: "record.circle.fill",
-                        description: "Recording",
-                        tint: .systemRed
+                    button.image = MenuBarLogoIcon.statusBarImage(
+                        badge: .recording,
+                        accessibilityDescription: "Recording"
                     )
                     let mutedText = record.microphoneMuted ? ", microphone muted" : ""
                     button.setAccessibilityLabel("Lutty recording, \(record.elapsedText)\(mutedText)")
@@ -307,29 +504,41 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
 
             if case .countdown(let count) = record.phase {
                 button.title = " \(count)…"
-                button.image = Self.symbolImage(name: "record.circle", description: "Starting recording", tint: .systemRed)
+                button.image = MenuBarLogoIcon.statusBarImage(
+                    badge: .recording,
+                    accessibilityDescription: "Starting recording"
+                )
                 button.setAccessibilityLabel("Lutty recording starting in \(count)")
                 return
             }
 
             if record.phase == .preparing || record.phase == .starting {
                 button.title = " Starting…"
-                button.image = Self.symbolImage(name: "record.circle", description: "Starting recording", tint: nil)
+                button.image = MenuBarLogoIcon.statusBarImage(
+                    badge: .recording,
+                    accessibilityDescription: "Starting recording"
+                )
                 button.setAccessibilityLabel("Lutty starting recording")
                 return
             }
 
             if record.phase == .finalising {
                 button.title = " Saving…"
-                button.image = Self.symbolImage(name: "record.circle", description: "Finishing recording", tint: nil)
+                button.image = MenuBarLogoIcon.statusBarImage(
+                    badge: nil,
+                    accessibilityDescription: "Finishing recording"
+                )
                 button.setAccessibilityLabel("Lutty finishing recording")
                 return
             }
 
             if record.stream.isOnAir {
-                let symbolName = record.microphoneMuted ? "mic.slash.fill" : "dot.radiowaves.left.and.right"
-                button.title = " On Air"
-                button.image = Self.symbolImage(name: symbolName, description: "On Air", tint: nil)
+                let muteSuffix = record.microphoneMuted ? " · Muted" : ""
+                button.title = " On Air\(muteSuffix)"
+                button.image = MenuBarLogoIcon.statusBarImage(
+                    badge: .onAir,
+                    accessibilityDescription: "On Air"
+                )
                 let mutedText = record.microphoneMuted ? ", microphone muted" : ""
                 button.setAccessibilityLabel("Lutty Stream On Air, \(record.stream.onAirElapsedText)\(mutedText)")
                 return
@@ -353,139 +562,117 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
                         "Lutty working, \(snapshot.activeCount) active job\(snapshot.activeCount == 1 ? "" : "s")"
                     )
                 }
-                button.image = Self.symbolImage(name: "arrow.triangle.2.circlepath", description: "Working", tint: nil)
+                button.image = MenuBarLogoIcon.statusBarImage(
+                    badge: nil,
+                    accessibilityDescription: "Lutty Working"
+                )
                 return
             }
         }
 
-        // Idle state: crisp template Lutty glyph adapting automatically to Light and Dark menu bars.
+        // Idle state: crisp template calligraphic "L" adapting automatically to Light and Dark menu bars.
         button.title = ""
-        button.image = Self.symbolImage(name: "camera.aperture", description: "Lutty", tint: nil)
+        button.image = MenuBarLogoIcon.statusBarImage(
+            badge: nil,
+            accessibilityDescription: "Lutty"
+        )
         button.setAccessibilityLabel("Lutty Menu Bar Companion")
     }
 
-    private static func symbolImage(name: String, description: String, tint: NSColor?) -> NSImage? {
-        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: description) else {
-            return nil
+    // MARK: - Lutty-Styled NSPopover Shell
+
+    func togglePopover() {
+        if let popover, popover.isShown {
+            closePopover()
+        } else {
+            openPopover()
         }
-        if let tint {
-            let config = NSImage.SymbolConfiguration(paletteColors: [tint])
-            let configured = base.withSymbolConfiguration(config) ?? base
-            configured.isTemplate = false
-            return configured
-        }
-        base.isTemplate = true
-        return base
     }
 
-    // MARK: - Dynamic Native NSMenu Construction
+    func openPopover() {
+        guard SystemFeedbackEnvironment.isInteractiveApp,
+              let workspace,
+              let button = statusItem?.button else { return }
 
-    private func openMenu() {
-        guard !isOpeningMenu,
-              SystemFeedbackEnvironment.isInteractiveApp,
-              let statusItem,
-              let button = statusItem.button else { return }
-        isOpeningMenu = true
-        defer { isOpeningMenu = false }
+        // Capture the external frontmost window before showing our popover so "Window" capture targets it.
+        let frontmost = Self.frontmostExternalWindow()
+        capturedFrontmostWindowID = frontmost?.windowID
+        frontmostWindowSummary = frontmost?.displayLabel
+        refreshPermissionSnapshot()
+
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.animates = true
+        pop.delegate = self
+        pop.appearance = NSAppearance(named: .darkAqua)
+
+        let hosting = NSHostingController(
+            rootView: MenuBarPopoverView(companion: self, workspace: workspace)
+        )
+        hosting.sizingOptions = [.preferredContentSize]
+        hosting.view.wantsLayer = true
+        hosting.view.layer?.backgroundColor = LuttyTheme.popoverNSBackgroundColor.cgColor
+
+        pop.contentViewController = hosting
+        popover = pop
+
         button.window?.sharingType = .none
-        let menu = buildMenu()
-        menu.delegate = self
-        // Pop up manually on click so Option-click can bypass the menu without attaching a permanent `statusItem.menu`.
-        statusItem.menu = menu
-        button.performClick(nil)
-        statusItem.menu = nil
+        pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+
+        // Immediately exclude the popover window from screen recordings and Stream output.
+        if let popWindow = pop.contentViewController?.view.window {
+            popWindow.sharingType = .none
+            popWindow.isOpaque = false
+            popWindow.appearance = NSAppearance(named: .darkAqua)
+            popWindow.backgroundColor = LuttyTheme.popoverNSBackgroundColor
+        }
+
+        isPopoverOpen = true
+        refreshRevision &+= 1
     }
 
-    func menuDidClose(_ menu: NSMenu) {
+    func closePopover() {
+        if let popover {
+            popover.performClose(nil)
+            self.popover = nil
+        }
+        isPopoverOpen = false
+    }
+
+    private func syncPopoverAppearance() {
+        guard let pop = popover else { return }
+        let bg = LuttyTheme.popoverNSBackgroundColor
+        pop.appearance = NSAppearance(named: .darkAqua)
+        pop.contentViewController?.view.layer?.backgroundColor = bg.cgColor
+        if let popWindow = pop.contentViewController?.view.window {
+            popWindow.appearance = NSAppearance(named: .darkAqua)
+            popWindow.backgroundColor = bg
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        isPopoverOpen = false
+        popover = nil
         statusItem?.button?.highlight(false)
     }
 
-    private func makeActionItem(
-        title: String,
-        systemImage: String? = nil,
-        keyEquivalent: String = "",
-        keyEquivalentModifierMask: NSEvent.ModifierFlags = [],
-        state: NSControl.StateValue = .off,
-        enabled: Bool = true,
-        tooltip: String? = nil,
-        action: (@MainActor () -> Void)? = nil
-    ) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: keyEquivalent)
-        if !keyEquivalent.isEmpty {
-            item.keyEquivalentModifierMask = keyEquivalentModifierMask
-        }
-        if let systemImage, let img = NSImage(systemSymbolName: systemImage, accessibilityDescription: title) {
-            img.isTemplate = true
-            item.image = img
-        }
-        item.state = state
-        item.toolTip = tooltip
-        if enabled, let action {
-            let target = MenuActionTarget(handler: action)
-            menuActionTargets.append(target)
-            item.target = target
-            item.action = #selector(MenuActionTarget.invoke(_:))
-            item.isEnabled = true
-        } else {
-            item.isEnabled = false
-        }
-        return item
-    }
+    // MARK: - Minimal Right-Click Utility Context Menu
 
-    private func makeSubmenuItem(
-        title: String,
-        systemImage: String? = nil,
-        submenu: NSMenu
-    ) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        if let systemImage, let img = NSImage(systemSymbolName: systemImage, accessibilityDescription: title) {
-            img.isTemplate = true
-            item.image = img
-        }
-        item.submenu = submenu
-        return item
-    }
+    private func openContextMenu() {
+        guard !isOpeningContextMenu,
+              SystemFeedbackEnvironment.isInteractiveApp,
+              let statusItem,
+              let button = statusItem.button else { return }
+        closePopover()
+        isOpeningContextMenu = true
+        defer { isOpeningContextMenu = false }
+        button.window?.sharingType = .none
 
-    private func buildMenu() -> NSMenu {
         menuActionTargets.removeAll()
         let menu = NSMenu(title: "Lutty")
         menu.autoenablesItems = false
+        menu.delegate = self
 
-        let frontmostWindow = Self.frontmostExternalWindow()
-
-        // 1. Capture / Active Session Section
-        appendCaptureSection(to: menu, frontmostWindow: frontmostWindow)
-
-        // 2. Stream Section
-        menu.addItem(.separator())
-        appendStreamSection(to: menu)
-
-        // 3. Extensible Live Session Hooks (Plans 119 / 122 / 124)
-        let hookItems = liveSessionHooks.compactMap { $0.buildMenuItem() }
-        if !hookItems.isEmpty {
-            menu.addItem(.separator())
-            for item in hookItems {
-                menu.addItem(item)
-            }
-        }
-
-        // 4. Activity & Recent Exports Section
-        if let workspace {
-            appendActivityAndExportsSection(to: menu, workspace: workspace)
-        }
-
-        // 5. Quick Actions Section
-        if let workspace {
-            appendQuickActionsSection(to: menu, workspace: workspace)
-        }
-
-        // 6. Projects & Sessions Section
-        if let workspace {
-            appendProjectsAndSessionsSection(to: menu, workspace: workspace)
-        }
-
-        // 7. App Section
-        menu.addItem(.separator())
         menu.addItem(makeActionItem(
             title: "Open Lutty",
             systemImage: "macwindow",
@@ -501,608 +688,364 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
             }
         ))
 
-        return menu
+        let hookItems = liveSessionHooks.compactMap { $0.buildMenuItem() }
+        if !hookItems.isEmpty {
+            menu.addItem(.separator())
+            for item in hookItems {
+                menu.addItem(item)
+            }
+        }
+
+        menu.addItem(.separator())
+        menu.addItem(makeActionItem(
+            title: "Quit Lutty",
+            systemImage: "power",
+            action: {
+                NSApp.terminate(nil)
+            }
+        ))
+
+        statusItem.menu = menu
+        button.performClick(nil)
+        statusItem.menu = nil
     }
 
-    // MARK: - Section 1: Capture / Active Session
+    func menuDidClose(_ menu: NSMenu) {
+        statusItem?.button?.highlight(false)
+    }
 
-    private func appendCaptureSection(to menu: NSMenu, frontmostWindow: FrontmostWindowInfo?) {
+    private func makeActionItem(
+        title: String,
+        systemImage: String? = nil,
+        enabled: Bool = true,
+        action: (@MainActor () -> Void)? = nil
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        if let systemImage, let img = NSImage(systemSymbolName: systemImage, accessibilityDescription: title) {
+            img.isTemplate = true
+            item.image = img
+        }
+        if enabled, let action {
+            let target = MenuActionTarget(handler: action)
+            menuActionTargets.append(target)
+            item.target = target
+            item.action = #selector(MenuActionTarget.invoke(_:))
+            item.isEnabled = true
+        } else {
+            item.isEnabled = false
+        }
+        return item
+    }
+
+    // MARK: - Stream Deck & Live Controls (Keep Popover Open for Live Switching)
+
+    func toggleRecordPrimary() {
+        guard workspace != nil else { return }
         if let record = activeRecord, record.isRecording {
-            let statusTitle: String
-            if let lastFault = record.faults.last {
-                statusTitle = "Recording \(record.elapsedText) — \(lastFault.message)"
-            } else if let remaining = record.minutesLeftText {
-                statusTitle = "Recording \(record.elapsedText) · \(remaining)"
-            } else {
-                statusTitle = "Recording \(record.elapsedText)"
+            Task { @MainActor in
+                await record.stopRecording()
             }
-            menu.addItem(makeActionItem(title: statusTitle, systemImage: "record.circle.fill", enabled: false))
-            menu.addItem(makeActionItem(
-                title: "Stop Recording",
-                systemImage: "stop.fill",
-                action: {
-                    Task { @MainActor in
-                        await record.stopRecording()
-                    }
-                }
-            ))
-            let markHint = record.liveGlobalCueProfile.binding(for: .mark)?.display ?? "⌃⌥M"
-            menu.addItem(makeActionItem(
-                title: "Mark   \(markHint)",
-                systemImage: "bookmark",
-                action: {
-                    record.addMark()
-                }
-            ))
-            menu.addItem(makeActionItem(
-                title: "Redo From Here",
-                systemImage: "arrow.uturn.backward",
-                action: {
-                    record.handleGlobalCue(.redoFromHere)
-                }
-            ))
-            menu.addItem(makeActionItem(
-                title: "Mute Microphone",
-                systemImage: record.microphoneMuted ? "mic.slash.fill" : "mic",
-                state: record.microphoneMuted ? .on : .off,
-                action: {
-                    record.toggleMicrophoneMute()
-                }
-            ))
-            return
-        }
-
-        if let record = activeRecord, record.phase.kind == .countdown {
-            let header = switch record.phase {
-            case .countdown(let count): "Starting recording in \(count)…"
-            default: "Starting recording…"
-            }
-            menu.addItem(makeActionItem(title: header, systemImage: "record.circle", enabled: false))
-            if record.phase == .preparing || {
-                if case .countdown = record.phase { return true }
-                return false
-            }() {
-                menu.addItem(makeActionItem(
-                    title: "Cancel Countdown",
-                    systemImage: "xmark.circle",
-                    action: {
-                        record.cancelCountdown()
-                    }
-                ))
-            }
-            return
-        }
-
-        if let record = activeRecord, record.phase == .finalising {
-            menu.addItem(makeActionItem(title: "Finishing recording files…", systemImage: "record.circle", enabled: false))
-            return
-        }
-
-        let snapshot = quickCaptureSnapshot(frontmostWindow: frontmostWindow)
-        let quickLastShortcut = LuttySettings.shared.shortcuts.bindings(for: .quickCaptureLast).first?.display ?? "⌃⌥R"
-
-        let modes: [(mode: QuickCaptureMode, icon: String, shortcutSuffix: String?)] = [
-            (.last, "record.circle", quickLastShortcut),
-            (.desktop, "display", nil),
-            (.all, "video.badge.plus", nil),
-            (.frontmostWindow, "macwindow.on.rectangle", nil),
-        ]
-
-        for entry in modes {
-            let availability = QuickCaptureResolver.availability(
-                mode: entry.mode,
-                savedSettings: snapshot.settings,
-                environment: snapshot.environment
-            )
-            let baseTitle = entry.mode.displayTitle
-            if availability.isAvailable {
-                var title = baseTitle
-                if entry.mode == .frontmostWindow, let frontmostWindow {
-                    title = "\(baseTitle) (\(frontmostWindow.displayLabel))"
-                } else if entry.mode == .all, let firstGap = availability.gaps.first {
-                    title = "\(baseTitle) — \(firstGap.message)"
-                }
-                if let suffix = entry.shortcutSuffix {
-                    title += "   \(suffix)"
-                }
-                let capturedWindowID = entry.mode == .frontmostWindow ? frontmostWindow?.windowID : nil
-                menu.addItem(makeActionItem(
-                    title: title,
-                    systemImage: entry.icon,
-                    tooltip: availability.summary,
-                    action: { [weak self] in
-                        self?.triggerQuickCapture(mode: entry.mode, frontmostWindowID: capturedWindowID)
-                    }
-                ))
-            } else {
-                let reason = availability.disabledReason ?? "Unavailable"
-                menu.addItem(makeActionItem(
-                    title: "\(baseTitle) — \(reason)",
-                    systemImage: entry.icon,
-                    enabled: false,
-                    tooltip: reason
-                ))
-            }
-        }
-    }
-
-    // MARK: - Section 2: Stream
-
-    private func appendStreamSection(to menu: NSMenu) {
-        if let record = activeRecord, record.stream.isOnAir {
-            let stream = record.stream
-            menu.addItem(makeActionItem(
-                title: "Off Air (Lutty Stream · \(stream.onAirElapsedText))",
-                systemImage: "dot.radiowaves.left.and.right",
-                state: .on,
-                action: {
-                    stream.goOffAir()
-                }
-            ))
-
-            let layoutMenu = NSMenu(title: "Layout")
-            layoutMenu.autoenablesItems = false
-            for option in RecordWorkspace.layoutOptions {
-                layoutMenu.addItem(makeActionItem(
-                    title: "\(option.number). \(option.name)",
-                    state: record.layoutID == option.id ? .on : .off,
-                    action: {
-                        stream.selectLayout(id: option.id)
-                    }
-                ))
-            }
-            menu.addItem(makeSubmenuItem(title: "Layout", systemImage: "rectangle.3.group", submenu: layoutMenu))
-
-            menu.addItem(makeActionItem(
-                title: "Cycle Focus",
-                systemImage: "arrow.triangle.swap",
-                action: {
-                    stream.cycleFocus()
-                }
-            ))
-            menu.addItem(makeActionItem(
-                title: "Pointer Guard",
-                systemImage: "cursorarrow.click.badge.clock",
-                state: stream.pointerGuardEnabled ? .on : .off,
-                action: {
-                    stream.pointerGuardEnabled.toggle()
-                }
-            ))
-            menu.addItem(makeActionItem(
-                title: "Record Too",
-                systemImage: "record.circle",
-                state: stream.recordToo ? .on : .off,
-                action: {
-                    stream.recordToo.toggle()
-                }
-            ))
-            menu.addItem(makeActionItem(
-                title: "Mute Microphone",
-                systemImage: record.microphoneMuted ? "mic.slash.fill" : "mic",
-                state: record.microphoneMuted ? .on : .off,
-                action: {
-                    record.toggleMicrophoneMute()
-                }
-            ))
+        } else if let record = activeRecord, record.phase.kind == .countdown {
+            record.cancelCountdown()
         } else {
-            menu.addItem(makeActionItem(
-                title: "Go On Air (Lutty Stream)",
-                systemImage: "dot.radiowaves.left.and.right",
-                action: { [weak self] in
-                    guard let workspace = self?.workspace else { return }
-                    workspace.record.stream.goOnAir()
-                }
-            ))
+            closePopover()
+            triggerQuickCapture(mode: .last, frontmostWindowID: nil)
         }
     }
 
-    // MARK: - Section 4: Activity & Recent Exports
+    func triggerCaptureMode(_ mode: QuickCaptureMode) {
+        let windowID = mode == .frontmostWindow
+            ? (capturedFrontmostWindowID ?? Self.frontmostExternalWindowID())
+            : nil
+        closePopover()
+        triggerQuickCapture(mode: mode, frontmostWindowID: windowID)
+    }
 
-    private func appendActivityAndExportsSection(to menu: NSMenu, workspace: Workspace) {
-        let jobs = workspace.jobs
-        let activeJobs = Array(jobs.entries.filter { $0.state.isActive }.prefix(4))
-        let pausedCount = jobs.pausedCount
-        let recentExports = Array(jobs.entries.filter { job in
-            job.state == .completed
-                && job.outputURL != nil
-                && (job.kind == .export || job.kind == .unify || job.kind == .composite)
-        }.prefix(5))
+    func toggleOnAir() {
+        guard let rec = ensureRecordWorkspace() else { return }
+        rec.stream.toggleOnAir()
+        refreshRevision &+= 1
+    }
 
-        guard !activeJobs.isEmpty || pausedCount > 0 || !recentExports.isEmpty else { return }
+    func toggleMicMute() {
+        guard let rec = ensureRecordWorkspace() else { return }
+        rec.toggleMicrophoneMute()
+        refreshRevision &+= 1
+    }
 
-        menu.addItem(.separator())
+    func triggerMark() {
+        guard let rec = activeRecord, rec.isRecording else { return }
+        rec.addMark()
+        showCueNotice("Marked")
+    }
 
-        for job in activeJobs {
-            let pctSuffix = job.progressPercentText.map { " — \($0)" } ?? ""
-            let title = "\(job.title)\(pctSuffix)"
-            let canPause = jobs.canPause(job)
-            let canResume = jobs.canResume(job)
-            let canCancel = jobs.canCancel(job)
-            if canPause || canResume || canCancel {
-                let jobMenu = NSMenu(title: job.title)
-                jobMenu.autoenablesItems = false
-                if canPause {
-                    jobMenu.addItem(makeActionItem(
-                        title: "Pause",
-                        systemImage: "pause.fill",
-                        action: { [weak jobs] in
-                            jobs?.pause(job.id)
-                        }
-                    ))
-                }
-                if canResume {
-                    jobMenu.addItem(makeActionItem(
-                        title: "Resume",
-                        systemImage: "play.fill",
-                        action: { [weak jobs] in
-                            jobs?.resume(job.id)
-                        }
-                    ))
-                }
-                if canCancel {
-                    jobMenu.addItem(makeActionItem(
-                        title: job.cancellationLabel,
-                        systemImage: "xmark.circle",
-                        action: { [weak jobs] in
-                            jobs?.cancel(job.id)
-                        }
-                    ))
-                }
-                menu.addItem(makeSubmenuItem(title: title, systemImage: job.kind.symbol, submenu: jobMenu))
-            } else {
-                menu.addItem(makeActionItem(title: title, systemImage: job.kind.symbol, enabled: false))
-            }
+    func triggerRedoHere() {
+        guard let rec = activeRecord, rec.isRecording else { return }
+        rec.handleGlobalCue(.redoFromHere)
+        showCueNotice("Redo Here")
+    }
+
+    func triggerCycleFocus() {
+        guard let rec = ensureRecordWorkspace() else { return }
+        rec.stream.cycleFocus()
+        showCueNotice(rec.stream.lastCueFeedback ?? "Focus Cycled")
+        refreshRevision &+= 1
+    }
+
+    func togglePointerGuard() {
+        guard let rec = ensureRecordWorkspace() else { return }
+        rec.stream.pointerGuardEnabled.toggle()
+        showCueNotice(rec.stream.pointerGuardEnabled ? "Pointer Guard On" : "Pointer Guard Off")
+        refreshRevision &+= 1
+    }
+
+    func toggleRecordToo() {
+        guard let rec = ensureRecordWorkspace() else { return }
+        rec.stream.recordToo.toggle()
+        showCueNotice(rec.stream.recordToo ? "Record Too On" : "Record Too Off")
+        refreshRevision &+= 1
+    }
+
+    func selectLiveLayout(id: String) {
+        guard let rec = ensureRecordWorkspace() else { return }
+        rec.stream.selectLayout(id: id)
+        if !rec.composite.project.sources.isEmpty {
+            rec.composite.switchLayout(id: id)
         }
+        let name = CompositeLayout.builtIn(id: id)?.name ?? id
+        showCueNotice(name)
+        refreshRevision &+= 1
+    }
 
-        if pausedCount > 0 {
-            let noun = pausedCount == 1 ? "analysis" : "analyses"
-            menu.addItem(makeActionItem(
-                title: "\(pausedCount) \(noun) paused — Run All Now",
-                systemImage: "play.circle",
-                action: { [weak jobs] in
-                    jobs?.runAllPausedNow()
-                }
-            ))
-        }
-
-        if !recentExports.isEmpty {
-            let exportsMenu = NSMenu(title: "Recent Exports")
-            exportsMenu.autoenablesItems = false
-
-            for job in recentExports {
-                guard let outputURL = job.outputURL else { continue }
-                let rowActions = jobs.actions(for: job.id)
-                let allURLs = [outputURL] + (job.attachment?.secondaryURLs ?? [])
-                let itemMenu = NSMenu(title: outputURL.lastPathComponent)
-                itemMenu.autoenablesItems = false
-
-                itemMenu.addItem(makeActionItem(
-                    title: "Reveal in Finder",
-                    systemImage: "folder",
-                    action: {
-                        if let onReveal = rowActions?.onReveal {
-                            onReveal()
-                        } else {
-                            NSWorkspace.shared.activateFileViewerSelecting([outputURL])
-                        }
-                    }
-                ))
-                itemMenu.addItem(makeActionItem(
-                    title: "Share…",
-                    systemImage: "square.and.arrow.up",
-                    action: { [weak self] in
-                        ShareButton.present(urls: allURLs, relativeTo: self?.statusItem?.button)
-                    }
-                ))
-                if PhotosWorkspace.canSave(outputURL) {
-                    itemMenu.addItem(makeActionItem(
-                        title: "Save to Photos",
-                        systemImage: "photo.badge.arrow.down",
-                        action: { [weak workspace] in
-                            guard let workspace else { return }
-                            workspace.photos.save(
-                                outputURL,
-                                exportID: job.id,
-                                albumName: LuttySettings.shared.photosDestinationAlbum,
-                                jobs: workspace.jobs
-                            )
-                        }
-                    ))
-                }
-                if let onCopyCaption = rowActions?.onCopyCaption {
-                    itemMenu.addItem(makeActionItem(
-                        title: "Copy Caption",
-                        systemImage: "doc.on.doc",
-                        action: {
-                            onCopyCaption()
-                        }
-                    ))
-                }
-
-                exportsMenu.addItem(makeSubmenuItem(
-                    title: outputURL.lastPathComponent,
-                    systemImage: job.kind.symbol,
-                    submenu: itemMenu
-                ))
-            }
-
-            menu.addItem(makeSubmenuItem(
-                title: "Recent Exports",
-                systemImage: "square.and.arrow.up.on.square",
-                submenu: exportsMenu
-            ))
+    private func showCueNotice(_ message: String) {
+        cueNoticeClearTask?.cancel()
+        lastCueNotice = message
+        cueNoticeClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1.8))
+            guard !Task.isCancelled, let self, self.lastCueNotice == message else { return }
+            self.lastCueNotice = nil
         }
     }
 
-    // MARK: - Section 5: Quick Actions
+    // MARK: - Permissions (Lazy-Safe)
 
-    private func appendQuickActionsSection(to menu: NSMenu, workspace: Workspace) {
-        var items: [NSMenuItem] = []
-
-        if workspace.selection != nil {
-            if let reason = workspace.enhanceUnavailableReason {
-                items.append(makeActionItem(
-                    title: "One-Press Enhance — \(reason)",
-                    systemImage: "wand.and.stars",
-                    enabled: false,
-                    tooltip: reason
-                ))
-            } else {
-                items.append(makeActionItem(
-                    title: "One-Press Enhance",
-                    systemImage: "wand.and.stars",
-                    action: { [weak workspace] in
-                        workspace?.enhanceCurrent()
-                    }
-                ))
-            }
-        }
-
-        if workspace.hasActiveProject,
-           workspace.activeProject?.kind != .stream,
-           let payloadTitle = workspace.quickExportPayloadTitle {
-            let blockedReason = workspace.exportHeaderBlockedReason?.detail
-            if let blockedReason {
-                items.append(makeActionItem(
-                    title: "\(payloadTitle) — \(blockedReason)",
-                    systemImage: "square.and.arrow.up",
-                    enabled: false,
-                    tooltip: blockedReason
-                ))
-            } else {
-                items.append(makeActionItem(
-                    title: payloadTitle,
-                    systemImage: "square.and.arrow.up",
-                    action: { [weak workspace] in
-                        workspace?.quickExport()
-                    }
-                ))
-            }
-        }
-
-        if workspace.selection != nil && workspace.isVideo {
-            items.append(makeActionItem(
-                title: "Grab Graded Frame",
-                systemImage: "camera",
-                action: { [weak workspace] in
-                    workspace?.saveCurrentFrameToExports()
-                }
-            ))
-        }
-
-        let hasClipboardImage = Self.clipboardHasImage()
-        if hasClipboardImage {
-            items.append(makeActionItem(
-                title: "Import & Enhance Clipboard Image",
-                systemImage: "clipboard",
-                action: { [weak self] in
-                    self?.importAndEnhanceClipboardImage()
-                }
-            ))
+    func refreshPermissionSnapshot() {
+        if let rec = activeRecord {
+            rec.refreshPermissions()
+            screenPermissionStatus = rec.permission(.screen)
         } else {
-            items.append(makeActionItem(
-                title: "Import & Enhance Clipboard Image — no image on clipboard",
-                systemImage: "clipboard",
-                enabled: false
-            ))
+            screenPermissionStatus = permissionAuthorizer.authorizationStatus(for: .screen)
         }
+    }
 
-        if !workspace.automation.saved.isEmpty {
-            let workflowsMenu = NSMenu(title: "Run Workflow")
-            workflowsMenu.autoenablesItems = false
-            let targets: [URL] = !workspace.batchSelection.isEmpty
-                ? Array(workspace.batchSelection)
-                : (workspace.selection.map { [$0] } ?? [])
-            let busy = workspace.automation.running || !workspace.automation.canEdit
-
-            for wf in workspace.automation.saved.prefix(12) {
-                if targets.isEmpty {
-                    workflowsMenu.addItem(makeActionItem(
-                        title: "\(wf.name) — select media first",
-                        enabled: false
-                    ))
-                } else if busy {
-                    workflowsMenu.addItem(makeActionItem(
-                        title: "\(wf.name) — workflow busy",
-                        enabled: false
-                    ))
-                } else {
-                    workflowsMenu.addItem(makeActionItem(
-                        title: wf.name,
-                        action: { [weak workspace] in
-                            workspace?.runAutomation(wf, on: targets, purpose: .apply)
-                        }
-                    ))
+    func requestScreenRecordingPermission() {
+        if let rec = activeRecord {
+            rec.requestPermission(.screen)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                self?.refreshPermissionSnapshot()
+            }
+            return
+        }
+        switch screenPermissionStatus {
+        case .notDetermined:
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let granted = await self.permissionAuthorizer.requestAccess(for: .screen)
+                self.refreshPermissionSnapshot()
+                if !granted {
+                    Self.openScreenRecordingPrivacySettings()
                 }
             }
-            items.append(makeSubmenuItem(
-                title: "Run Workflow",
-                systemImage: "play.square.stack",
-                submenu: workflowsMenu
-            ))
+        case .denied, .restricted, .authorized:
+            Self.openScreenRecordingPrivacySettings()
+        }
+    }
+
+    private static func openScreenRecordingPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    // MARK: - Quick Export & Share
+
+    func quickExportAndShare(from anchorView: NSView?) {
+        guard let workspace else { return }
+        guard !isExportingForShare else { return }
+        guard workspace.selection != nil || workspace.hasActiveProject else { return }
+
+        if workspace.activeProject?.kind == .stream {
+            let existing = lastExportOutputs
+            if !existing.isEmpty {
+                ShareButton.present(urls: existing, relativeTo: resolvedShareAnchor(anchorView))
+            } else {
+                showShareStatus("No export for Live Stream")
+            }
+            return
         }
 
-        let recipes = workspace.workflow.recipes
-        let customStyles = workspace.customStyles
-        if !recipes.isEmpty || !customStyles.isEmpty {
-            let styleMenu = NSMenu(title: "Apply Recipe or Style")
-            styleMenu.autoenablesItems = false
-            let currentSelection = workspace.selection
+        if let blocked = workspace.exportHeaderBlockedReason {
+            showShareStatus(blocked.message)
+            return
+        }
 
-            if !recipes.isEmpty {
-                for recipe in recipes.prefix(10) {
-                    if let currentSelection, !recipe.groups.isEmpty {
-                        styleMenu.addItem(makeActionItem(
-                            title: recipe.name,
-                            systemImage: "slider.horizontal.3",
-                            action: { [weak workspace] in
-                                guard let workspace else { return }
-                                Task { @MainActor in
-                                    await workspace.applySavedRecipe(
-                                        recipe,
-                                        groups: recipe.groups,
-                                        targets: [currentSelection]
-                                    )
-                                }
-                            }
-                        ))
+        cancelQuickExportObservation()
+        isExportingForShare = true
+        shareStatusMessage = "Exporting…"
+        pendingQuickShareAnchor = anchorView
+
+        let preExistingJobIDs = Set(workspace.jobs.entries.map(\.id))
+
+        workspace.$lastCompletedExportOutputs
+            .dropFirst()
+            .sink { [weak self] outputs in
+                guard let self, self.isExportingForShare else { return }
+                let shareable = ShareButton.shareableOutputs(finished: true, outputs: outputs)
+                guard !shareable.isEmpty else { return }
+                let anchor = self.resolvedShareAnchor(self.pendingQuickShareAnchor)
+                self.cancelQuickExportObservation()
+                self.isExportingForShare = false
+                self.shareStatusMessage = nil
+                ShareButton.present(urls: shareable, relativeTo: anchor)
+            }
+            .store(in: &quickShareCancellables)
+
+        workspace.jobs.$entries
+            .dropFirst()
+            .sink { [weak self] entries in
+                guard let self, self.isExportingForShare else { return }
+                let newExportJobs = entries.filter { job in
+                    !preExistingJobIDs.contains(job.id)
+                        && (job.kind == .export || job.kind == .unify || job.kind == .composite)
+                }
+                guard !newExportJobs.isEmpty else { return }
+                let anyInFlight = newExportJobs.contains { $0.state.isInFlight }
+                let anyFailedOrCancelled = newExportJobs.contains { $0.state == .failed || $0.state == .cancelled }
+                if !anyInFlight && anyFailedOrCancelled {
+                    self.cancelQuickExportObservation()
+                    self.isExportingForShare = false
+                    self.showShareStatus("Export did not finish")
+                }
+            }
+            .store(in: &quickShareCancellables)
+
+        quickShareTimeoutTask = Task { @MainActor [weak self, weak workspace] in
+            // First check briefly if quickExport() declined to enqueue any work (e.g. empty scope).
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled, let self, self.isExportingForShare else { return }
+            if let workspace {
+                let hasActiveExport = workspace.jobs.entries.contains { job in
+                    job.state.isInFlight
+                        && (job.kind == .export || job.kind == .unify || job.kind == .composite)
+                }
+                if !hasActiveExport {
+                    let anchor = self.resolvedShareAnchor(self.pendingQuickShareAnchor)
+                    self.cancelQuickExportObservation()
+                    self.isExportingForShare = false
+                    let existing = self.lastExportOutputs
+                    if !existing.isEmpty {
+                        ShareButton.present(urls: existing, relativeTo: anchor)
                     } else {
-                        let reason = currentSelection == nil ? "select media first" : "empty recipe"
-                        styleMenu.addItem(makeActionItem(
-                            title: "\(recipe.name) — \(reason)",
-                            systemImage: "slider.horizontal.3",
-                            enabled: false
-                        ))
+                        self.showShareStatus("Nothing to export")
                     }
+                    return
                 }
             }
 
-            if !recipes.isEmpty && !customStyles.isEmpty {
-                styleMenu.addItem(.separator())
-            }
-
-            if !customStyles.isEmpty {
-                for style in customStyles.prefix(10) {
-                    if currentSelection != nil {
-                        styleMenu.addItem(makeActionItem(
-                            title: style.name,
-                            systemImage: "paintpalette",
-                            action: { [weak workspace] in
-                                workspace?.applyCustomAdjustmentStyle(style, mode: .only)
-                            }
-                        ))
-                    } else {
-                        styleMenu.addItem(makeActionItem(
-                            title: "\(style.name) — select media first",
-                            systemImage: "paintpalette",
-                            enabled: false
-                        ))
-                    }
-                }
-            }
-
-            items.append(makeSubmenuItem(
-                title: "Apply Recipe or Style",
-                systemImage: "sparkles",
-                submenu: styleMenu
-            ))
+            // Overall safety timeout for very long exports so the spinner never locks permanently.
+            try? await Task.sleep(for: .seconds(120))
+            guard !Task.isCancelled, self.isExportingForShare else { return }
+            self.cancelQuickExportObservation()
+            self.isExportingForShare = false
+            self.showShareStatus("Still exporting in Activity")
         }
 
-        guard !items.isEmpty else { return }
-        menu.addItem(.separator())
-        for item in items {
-            menu.addItem(item)
+        workspace.quickExport()
+    }
+
+    private func resolvedShareAnchor(_ preferred: NSView?) -> NSView? {
+        if let preferred, preferred.window != nil {
+            return preferred
+        }
+        return statusItem?.button
+    }
+
+    private func cancelQuickExportObservation() {
+        quickShareCancellables.removeAll()
+        quickShareTimeoutTask?.cancel()
+        quickShareTimeoutTask = nil
+        pendingQuickShareAnchor = nil
+    }
+
+    private func showShareStatus(_ message: String) {
+        shareStatusClearTask?.cancel()
+        shareStatusMessage = message
+        shareStatusClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, let self, self.shareStatusMessage == message else { return }
+            self.shareStatusMessage = nil
         }
     }
 
-    // MARK: - Section 6: Projects & Sessions
+    // MARK: - Window, Settings & Project Navigation
 
-    private func appendProjectsAndSessionsSection(to menu: NSMenu, workspace: Workspace) {
-        menu.addItem(.separator())
-
-        if activeRecord?.latestSessionTakeDirectory != nil {
-            menu.addItem(makeActionItem(
-                title: "Open Last Session in Composite",
-                systemImage: "rectangle.3.group",
-                action: { [weak self] in
-                    self?.openLastSessionInComposite()
-                }
-            ))
-            menu.addItem(makeActionItem(
-                title: "Open Last Session in Review",
-                systemImage: "play.rectangle",
-                action: { [weak self] in
-                    self?.openLastSessionInReview()
-                }
-            ))
-        }
-
-        let recentProjects = Array(workspace.projectSession.recentProjects.prefix(8))
-        let recentMenu = NSMenu(title: "Recent Projects")
-        recentMenu.autoenablesItems = false
-        if recentProjects.isEmpty {
-            recentMenu.addItem(makeActionItem(title: "No Recent Projects", enabled: false))
-        } else {
-            for resolved in recentProjects {
-                let entry = resolved.entry
-                let label = "\(entry.name) (\(entry.kind.displayName))"
-                if resolved.isAvailable, let targetURL = resolved.resolvedURL {
-                    recentMenu.addItem(makeActionItem(
-                        title: label,
-                        tooltip: entry.packagePath,
-                        action: { [weak self, weak workspace] in
-                            guard let workspace else { return }
-                            Task { @MainActor in
-                                await workspace.openProject(at: targetURL)
-                                self?.openLuttyWindow()
-                            }
-                        }
-                    ))
-                } else {
-                    let reason = resolved.isUnmountedVolume ? "volume not mounted" : "not found"
-                    recentMenu.addItem(makeActionItem(
-                        title: "\(label) — \(reason)",
-                        enabled: false,
-                        tooltip: entry.packagePath
-                    ))
-                }
-            }
-        }
-        menu.addItem(makeSubmenuItem(
-            title: "Recent Projects",
-            systemImage: "clock",
-            submenu: recentMenu
-        ))
-
-        let newProjectMenu = NSMenu(title: "New Project")
-        newProjectMenu.autoenablesItems = false
-        let projectKinds: [(kind: ProjectKind, title: String, icon: String)] = [
-            (.mediaEdit, "Photo & Video", "photo.on.rectangle.angled"),
-            (.reel, "Reel", "film.stack"),
-            (.composite, "Talk & Composite", "rectangle.3.group"),
-            (.stream, "Live Stream", "dot.radiowaves.left.and.right"),
-        ]
-        for entry in projectKinds {
-            newProjectMenu.addItem(makeActionItem(
-                title: entry.title,
-                systemImage: entry.icon,
-                action: { [weak self, weak workspace] in
-                    guard let workspace else { return }
-                    Task { @MainActor in
-                        await workspace.createProject(kind: entry.kind)
-                        self?.openLuttyWindow()
-                    }
-                }
-            ))
-        }
-        menu.addItem(makeSubmenuItem(
-            title: "New Project",
-            systemImage: "plus.rectangle.on.folder",
-            submenu: newProjectMenu
-        ))
+    func openLuttyAndClosePopover() {
+        closePopover()
+        openLuttyWindow()
     }
 
-    // MARK: - Actions & Handlers
+    func openMenuBarSettingsAndClosePopover() {
+        closePopover()
+        openMenuBarSettings()
+    }
+
+    func openProjectAndClosePopover(at url: URL) {
+        guard let workspace else { return }
+        closePopover()
+        Task { @MainActor [weak self, weak workspace] in
+            guard let workspace else { return }
+            await workspace.openProject(at: url)
+            self?.openLuttyWindow()
+        }
+    }
+
+    func createProjectAndClosePopover(kind: ProjectKind) {
+        guard let workspace else { return }
+        closePopover()
+        Task { @MainActor [weak self, weak workspace] in
+            guard let workspace else { return }
+            await workspace.createProject(kind: kind)
+            self?.openLuttyWindow()
+        }
+    }
+
+    func openLastSessionInCompositeAndClosePopover() {
+        closePopover()
+        openLastSessionInComposite()
+    }
+
+    func openLastSessionInReviewAndClosePopover() {
+        closePopover()
+        openLastSessionInReview()
+    }
+
+    func browseAndImportMedia() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        let types = MediaFormats.stillExtensions.union(MediaFormats.videoExtensions)
+            .compactMap { UTType(filenameExtension: $0) }
+        if !types.isEmpty {
+            panel.allowedContentTypes = types
+        }
+        NSApp.activate()
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        handleDroppedURLs(panel.urls)
+    }
+
+    // MARK: - Capture & Session Handlers
 
     private func triggerQuickCapture(mode: QuickCaptureMode, frontmostWindowID: CGWindowID?) {
         guard let workspace else { return }
@@ -1212,39 +1155,75 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
         }
     }
 
-    // MARK: - Drag-and-Drop Handler
+    // MARK: - Drag-and-Drop Media Ingestion
 
+    /// Imports dropped media into the active project, or creates a new Photo & Video (`.mediaEdit`) project
+    /// first if no project is active, then applies the configured `MenuBarDropAction`.
     func handleDroppedURLs(_ urls: [URL]) {
         guard !urls.isEmpty, let workspace else { return }
+        let standardized = urls.map(\.standardizedFileURL)
         let dropAction = MenuBarDropAction(rawValue: LuttySettings.shared.menuBarDropAction) ?? .open
-        switch dropAction {
-        case .open:
-            _ = workspace.dropFiles(urls)
+
+        if standardized.contains(where: { $0.pathExtension.caseInsensitiveCompare("luttyproj") == .orderedSame }) {
+            closePopover()
+            _ = workspace.dropFiles(standardized)
             openLuttyWindow()
-        case .enhance:
-            importAndProcessDroppedURLs(urls, workspace: workspace, bringForward: true, enhance: true, quickExport: false)
-        case .enhanceExport:
-            importAndProcessDroppedURLs(urls, workspace: workspace, bringForward: false, enhance: true, quickExport: true)
-        case .quickExport:
-            importAndProcessDroppedURLs(urls, workspace: workspace, bringForward: false, enhance: false, quickExport: true)
+            return
+        }
+
+        let bringForward = (dropAction == .open || dropAction == .enhance)
+        let shouldEnhance = (dropAction == .enhance || dropAction == .enhanceExport)
+        let shouldQuickExport = (dropAction == .enhanceExport || dropAction == .quickExport)
+
+        if bringForward {
+            closePopover()
+        }
+
+        if workspace.hasActiveProject {
+            _ = workspace.dropFiles(standardized)
+            if bringForward {
+                openLuttyWindow()
+            }
+            if shouldEnhance || shouldQuickExport {
+                finishDroppedMediaProcessing(
+                    standardized: standardized,
+                    workspace: workspace,
+                    enhance: shouldEnhance,
+                    quickExport: shouldQuickExport
+                )
+            }
+        } else {
+            let droppedFolder = standardized.first {
+                (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            }
+            let droppedFiles = standardized.filter { $0 != droppedFolder }
+            Task { @MainActor [weak self, weak workspace] in
+                guard let self, let workspace else { return }
+                await workspace.createProject(kind: .mediaEdit, folder: droppedFolder, mediaURLs: droppedFiles)
+                if bringForward {
+                    self.openLuttyWindow()
+                }
+                if shouldEnhance || shouldQuickExport {
+                    let targets = droppedFiles.isEmpty ? standardized : droppedFiles
+                    self.finishDroppedMediaProcessing(
+                        standardized: targets,
+                        workspace: workspace,
+                        enhance: shouldEnhance,
+                        quickExport: shouldQuickExport
+                    )
+                }
+            }
         }
     }
 
-    private func importAndProcessDroppedURLs(
-        _ urls: [URL],
+    private func finishDroppedMediaProcessing(
+        standardized: [URL],
         workspace: Workspace,
-        bringForward: Bool,
         enhance: Bool,
         quickExport: Bool
     ) {
-        let standardized = urls.map(\.standardizedFileURL)
-        _ = workspace.dropFiles(standardized)
-        if bringForward {
-            openLuttyWindow()
-        }
         Task { @MainActor [weak workspace] in
             guard let workspace else { return }
-            // Wait up to 3 seconds for project creation/file import to settle and select the dropped media.
             let targetSet = Set(standardized)
             for _ in 0..<40 {
                 let transitionIdle = !workspace.projectSession.isTransitioning
@@ -1285,7 +1264,7 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
 
     // MARK: - Clipboard Image Import & Enhance
 
-    private static func clipboardHasImage() -> Bool {
+    static func clipboardHasImage() -> Bool {
         let pb = NSPasteboard.general
         if pb.data(forType: .png) != nil || pb.data(forType: .tiff) != nil {
             return true
@@ -1293,7 +1272,7 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
         return pb.canReadObject(forClasses: [NSImage.self], options: nil)
     }
 
-    private func importAndEnhanceClipboardImage() {
+    func importAndEnhanceClipboardImage() {
         guard let workspace, let pngData = Self.extractClipboardPNGData() else { return }
         let stamp = Int(Date().timeIntervalSince1970 * 1000)
         let tempURL = FileManager.default.temporaryDirectory
@@ -1304,7 +1283,29 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
             workspace.status = "Could not import clipboard image: \(error.localizedDescription)"
             return
         }
-        importAndProcessDroppedURLs([tempURL], workspace: workspace, bringForward: true, enhance: true, quickExport: false)
+        closePopover()
+        if workspace.hasActiveProject {
+            _ = workspace.dropFiles([tempURL])
+            openLuttyWindow()
+            finishDroppedMediaProcessing(
+                standardized: [tempURL],
+                workspace: workspace,
+                enhance: true,
+                quickExport: false
+            )
+        } else {
+            Task { @MainActor [weak self, weak workspace] in
+                guard let self, let workspace else { return }
+                await workspace.createProject(kind: .mediaEdit, mediaURLs: [tempURL])
+                self.openLuttyWindow()
+                self.finishDroppedMediaProcessing(
+                    standardized: [tempURL],
+                    workspace: workspace,
+                    enhance: true,
+                    quickExport: false
+                )
+            }
+        }
     }
 
     private static func extractClipboardPNGData() -> Data? {
@@ -1326,126 +1327,7 @@ final class MenuBarCompanion: NSObject, NSMenuDelegate {
         return nil
     }
 
-    // MARK: - Lightweight Quick Capture Environment (Lazy-Safe)
-
-    private func quickCaptureSnapshot(
-        frontmostWindow: FrontmostWindowInfo?
-    ) -> (settings: RecordPlanSettings, environment: QuickCaptureEnvironment) {
-        if let record = activeRecord {
-            record.refreshPermissions()
-            let baseEnv = record.quickCaptureEnvironment(frontmostWindowID: frontmostWindow?.windowID)
-            if !baseEnv.screenTargets.displays.isEmpty || baseEnv.permissions.screen != .authorized {
-                return (record.currentPlanSettingsSnapshot(), baseEnv)
-            }
-            let synthesized = Self.synthesizedScreenTargets(frontmostWindow: frontmostWindow)
-            let env = QuickCaptureEnvironment(
-                cameras: baseEnv.cameras,
-                microphones: baseEnv.microphones,
-                screenTargets: synthesized,
-                permissions: baseEnv.permissions,
-                frontmostWindowID: frontmostWindow?.windowID,
-                existingTakeNumbers: baseEnv.existingTakeNumbers,
-                date: baseEnv.date,
-                timeZone: baseEnv.timeZone
-            )
-            return (record.currentPlanSettingsSnapshot(), env)
-        }
-
-        // Build from saved preferences + live discovery without instantiating RecordWorkspace.
-        let saved = LuttySettings.shared.record
-        let cameras = deviceDiscovery.devices(for: .camera).filter(\.isConnected)
-        let microphones = deviceDiscovery.devices(for: .microphone).filter(\.isConnected)
-        let perms = QuickCapturePermissions(
-            camera: permissionAuthorizer.authorizationStatus(for: .camera),
-            microphone: permissionAuthorizer.authorizationStatus(for: .microphone),
-            screen: permissionAuthorizer.authorizationStatus(for: .screen)
-        )
-        let screenTargets: RecordScreenShareableTargets = perms.screen == .authorized
-            ? Self.synthesizedScreenTargets(frontmostWindow: frontmostWindow)
-            : RecordScreenShareableTargets()
-
-        let cameraID: String? = {
-            if saved.camera == RecordPreferences.none { return nil }
-            if let id = saved.camera, cameras.contains(where: { $0.id == id }) { return id }
-            return (cameras.first(where: \.isDefault) ?? cameras.first)?.id
-        }()
-        let micID: String? = {
-            if saved.microphone == RecordPreferences.none { return nil }
-            if let id = saved.microphone, microphones.contains(where: { $0.id == id }) { return id }
-            return (microphones.first(where: \.isDefault) ?? microphones.first)?.id
-        }()
-        let screenSelection = RecordScreenSelection(saved: saved.screen)
-        let sessionsFolder = saved.sessionsFolder.map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? RecordWorkspace.defaultSessionsFolder
-        let layoutID = saved.layoutID.flatMap { id in
-            RecordWorkspace.layoutOptions.contains(where: { $0.id == id }) ? id : nil
-        } ?? "presenter"
-
-        let settings = RecordPlanSettings(
-            cameraDeviceID: cameraID,
-            microphoneDeviceID: micID,
-            screen: screenSelection.choice,
-            systemAudio: (screenSelection.choice != nil) && (saved.systemAudio ?? false),
-            separateVoiceFile: micID != nil && (saved.separateVoiceFile ?? false),
-            cameraCodec: saved.cameraCodec.flatMap(RecordVideoCodecChoice.init(rawValue:)) ?? .hevc,
-            screenCodec: saved.screenCodec.flatMap(RecordVideoCodecChoice.init(rawValue:)) ?? .hevc,
-            screenFrameRate: saved.screenFrameRate == 60 ? 60 : 30,
-            screenFullRetina: saved.screenFullRetina ?? false,
-            showsCursor: saved.showsCursor ?? true,
-            recordPointerLog: saved.recordPointerLog ?? false,
-            backgroundPath: nil,
-            contentPaths: [],
-            copyAttachments: saved.copyAttachments ?? false,
-            layoutID: layoutID,
-            sessionsFolder: sessionsFolder,
-            name: saved.name ?? "Talk"
-        )
-        let environment = QuickCaptureEnvironment(
-            cameras: cameras,
-            microphones: microphones,
-            screenTargets: screenTargets,
-            permissions: perms,
-            frontmostWindowID: frontmostWindow?.windowID,
-            existingTakeNumbers: [],
-            date: Date(),
-            timeZone: .current
-        )
-        return (settings, environment)
-    }
-
-    /// Synchronous display and frontmost-window snapshot for menu availability checks before SCShareableContent loads.
-    private static func synthesizedScreenTargets(frontmostWindow: FrontmostWindowInfo?) -> RecordScreenShareableTargets {
-        let mainDisplayID = CGMainDisplayID()
-        let displays: [RecordScreenDisplayDescriptor] = NSScreen.screens.compactMap { screen in
-            guard let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
-                return nil
-            }
-            let displayID = CGDirectDisplayID(num.uint32Value)
-            return RecordScreenDisplayDescriptor(
-                displayID: displayID,
-                widthPoints: max(1, Int(screen.frame.width.rounded())),
-                heightPoints: max(1, Int(screen.frame.height.rounded())),
-                pointPixelScale: Double(screen.backingScaleFactor),
-                isMain: displayID == mainDisplayID,
-                name: screen.localizedName,
-                frame: screen.frame
-            )
-        }
-        var windows: [RecordScreenWindowDescriptor] = []
-        if let fw = frontmostWindow {
-            windows.append(RecordScreenWindowDescriptor(
-                windowID: fw.windowID,
-                title: fw.title,
-                ownerName: fw.ownerName,
-                ownerBundleIdentifier: nil,
-                ownerProcessID: fw.ownerProcessID,
-                frame: fw.frame,
-                isOnScreen: true,
-                isActive: true
-            ))
-        }
-        return RecordScreenShareableTargets(displays: displays, windows: windows, applications: [])
-    }
+    // MARK: - Frontmost External Window Discovery
 
     /// Queries CoreGraphics z-ordered on-screen windows to identify the frontmost window belonging to an external app.
     static func frontmostExternalWindowID() -> CGWindowID? {

@@ -2,6 +2,12 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## v2.0.0-rc3 — 2026-12-08
+
+- **Lutty-Styled Menu Bar Popover & Stream Deck** — Replaced the native menu bar dropdown with an app-styled dark popover anchored to the calligraphic Lutty "L" status icon, featuring a drag-and-drop media zone (adding to the active project or creating a new Photo & Video project), a collapsible live mini-preview with Play/Pause and one-click Quick Export & Share, and a Stream Deck with live schematic layout template switching and capture controls. <!-- whats-new try:setting:record.menuBar.enabled -->
+- **Section-Scoped Before/After & Export Finder Feedback** — Replaced the Compare eye icon with a before/after split icon, upgraded global Compare to bypass all edits, added per-section Before/After toggles beside collapsible chevrons across Look, TouchUp, Frame, Video Effects, Audio, and Text, and automatically reveal finished exports in Finder alongside a dismissible Export Complete toast banner. <!-- whats-new try:page:looks -->
+- **Navigation Polish, Alignment & Cloud AI Sub-Tabs** — Swapped the status bar halves so Reset UI, Activity, and History sit beneath the rail/inspector, aligned Play, NLE Timeline, and Media Selector leading columns, moved Guides and Multi-Preview to the top strip beside Expand Preview, made Fit-to-Actual-Size the default zoom, added scroll-wheel video speed control, wrapped TouchUp Cloud Edit in a collapsible Use AI section, restructured Cloud AI into `Generate | Edit` sub-tabs (`Video` and `Image` sections), added bottom-right tab watermark badges, icons and tab-tinted underlines on every sub-tab, updated Video/Batch/Cloud AI/Settings colours, removed the stray top Adjustments header, and unified masthead font scaling across all tabs. <!-- whats-new try:page:generation -->
+
 ## v2.0.0-rc2 — 2026-12-07
 
 - **Tonal Design System & Neon Default Theme** — Replaced heavy border cages and mouse-click focus rings with a 5-step tonal surface ramp, made the Neon theme the default (retaining Near Black and Graphite), centred the preview canvas, unified icon sizing, made Legacy Composite and timeline hints dismissable, and surfaced a labelled Revert button beside Enhance. <!-- whats-new try:setting:appearance.theme -->

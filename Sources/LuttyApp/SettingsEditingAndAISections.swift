@@ -34,7 +34,11 @@ struct SettingsEditingSection: View {
     private static let enhanceKeys = ["editing.enhance.stillSteps", "editing.enhance.videoSteps"]
     private static let stylesKeys = ["editing.stylePreviewDelay", "editing.styleAuto.method"]
     private static let shotMatchKeys = ["editing.shotMatch.defaultMode", "editing.shotMatch.skinAwareWhenFacesFound"]
-    private static let exportKeys = ["export.photosAlbum", "export.copyCaptionAfterExport"]
+    private static let exportKeys = [
+        "export.photosAlbum",
+        "export.copyCaptionAfterExport",
+        "export.revealInFinderAfterExport",
+    ]
     private static let editingAdvancedKeys = [
         "editing.timeline.rippleDelete",
         "editing.crop.guide",
@@ -50,6 +54,7 @@ struct SettingsEditingSection: View {
     private var extraEditingAdvancedDescriptors: [SettingDescriptor] {
         SettingsRegistry.all.filter { descriptor in
             !LuttySettingsPanel.explicitlyPlacedKeys.contains(descriptor.key)
+                && !Self.exportKeys.contains(descriptor.key)
                 && descriptor.section != .appearance
                 && descriptor.section != .general
                 && descriptor.section != .models
@@ -166,13 +171,14 @@ struct SettingsEditingSection: View {
                 exportAndPhotosSettings
             }
             .resetAction(title: "Reset Export & Photos",
-                         detail: "Restore None (Recents) album and turn off automatic caption copy.",
+                         detail: "Restore None (Recents) album, turn off automatic caption copy, and turn on Finder reveal after export.",
                          disabled: !photosAlbumState.customMode && exportOverrides == 0) {
                 onRequestSectionReset("Export & Photos", exportOverrides) {
                     photosAlbumState.customMode = false
                     photosAlbumState.customDraft = ""
                     settings.photosDestinationAlbum = nil
                     settings.copyCaptionAfterExport = false
+                    settings.revealInFinderAfterExport = true
                 }
             }
 
@@ -482,6 +488,15 @@ struct SettingsEditingSection: View {
                 detail: "Copies the item's post caption to the clipboard when an export finishes."
             )
             .accessibilityIdentifier("lutty.settings.export.copyCaptionAfterExport")
+
+            LuttySettingToggleRow(
+                key: "export.revealInFinderAfterExport",
+                isOn: $settings.revealInFinderAfterExport,
+                title: "Reveal in Finder after export",
+                tooltipTitle: "Reveal in Finder After Export",
+                detail: "Opens Finder and selects exported files at the export location when an export finishes."
+            )
+            .accessibilityIdentifier("lutty.settings.export.revealInFinderAfterExport")
         }
     }
 

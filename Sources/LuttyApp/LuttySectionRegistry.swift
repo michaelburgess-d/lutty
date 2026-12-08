@@ -193,6 +193,7 @@ enum LuttySectionRegistry {
         .section("picture.depth", .page(.touchUp)),
         .group("picture.depth.fineTune", .page(.touchUp)),
         .group("picture.depth.bokeh", .page(.touchUp)),
+        .section("picture.useAI", .page(.touchUp)),
     ]
 
     private static let picture: [LuttySectionEntry] = [
@@ -368,6 +369,14 @@ enum LuttySectionRegistry {
     ]
 
     private static let generation: [LuttySectionEntry] = [
+        .section("generation.video", .page(.generation)),
+        .group("generation.video.references", .page(.generation)),
+        .group("generation.video.models", .page(.generation)),
+        .group("generation.video.options", .page(.generation)),
+        .section("generation.image", .page(.generation)),
+        .group("generation.image.references", .page(.generation)),
+        .group("generation.image.models", .page(.generation)),
+        .group("generation.image.options", .page(.generation)),
         .section("generation.source", .page(.generation)),
         .section("generation.prompt", .page(.generation)),
         .group("generation.references", .page(.generation)),
@@ -513,7 +522,7 @@ enum LuttySectionRegistry {
             return [state.streamIsOnAir ? "record.stream.connect" : "record.stream.display"]
         case .page(.unify): return ["unify.style"]
         case .page(.batch): return ["batch.apply"]
-        case .page(.generation): return ["generation.prompt"]
+        case .page(.generation): return ["generation.video"]
         case .page(.automation):
             if let preferred = state.workflowsPreferredSectionID, preferred != "workflows.run" {
                 return [preferred]
