@@ -19,7 +19,7 @@ Built in Swift and SwiftUI on Core Image, AVFoundation, Vision, and on-device Co
 Requires **Apple silicon** and **macOS 14 (Sonoma) or later**. Quit Lutty before updating.
 
 ```sh
-curl -fsSL https://github.com/michaelburgess-d/lutty/releases/latest/download/install.sh | sudo /bin/bash -s
+curl -fsSL https://github.com/michaelburgess-d/lutty/releases/latest/download/install.sh | sudo bash
 ```
 
 The installer verifies the release archive's SHA-256 checksum, ad-hoc signs the bundle locally, and installs `Lutty.app` into `/Applications`. See [GitHub Releases](https://github.com/michaelburgess-d/lutty/releases) for tagged builds and [release notes](Docs/CHANGELOG.md).

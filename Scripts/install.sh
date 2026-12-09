@@ -210,7 +210,7 @@ cleanup() {
 # This also holds when a download feeds the script to Bash on stdin.
 {
     if [[ $# -gt 1 ]]; then
-        fail 'Usage: install.sh [vMAJOR.MINOR.PATCH]'
+        fail 'Usage: install.sh [vMAJOR.MINOR.PATCH | latest]'
     fi
     [[ $(/usr/bin/uname -s) == Darwin ]] || fail 'Lutty requires macOS.'
     macos_version=$(/usr/bin/sw_vers -productVersion)
@@ -223,7 +223,11 @@ cleanup() {
     destination="$applications/Lutty.app"
     [[ -w "$applications" ]] || fail 'Run this installer with sudo to install into /Applications.'
 
-    tag=${1:-}
+    # Copied commands can carry invisible characters (such as U+2060 WORD
+    # JOINER or a non-breaking space) after `-s`. Valid tags are plain ASCII,
+    # so drop everything else, and treat "latest" like no tag.
+    tag=$(LC_ALL=C /usr/bin/tr -cd 'A-Za-z0-9.-' <<< "${1:-}")
+    [[ "$tag" == latest ]] && tag=
     if [[ -n "$tag" && ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
         fail 'Expected a release tag such as v0.1.0 or v1.0.0-rc1.'
     fi
