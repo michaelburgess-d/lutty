@@ -2,7 +2,7 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
-## Unreleased
+## v2.0.0 — 2026-12-09
 
 - **Start & Save a Project tutorial** — Start a Photo & Video project from the Project Hub, style a photo, save it as a `.luttyproj` package and reopen it. <!-- whats-new try:page:media tutorial:projects -->
 - **Enhance in One Click tutorial** — Enhance a camera RAW with one click, switch a single correction off and on, and export the result. <!-- whats-new try:page:media tutorial:enhance -->
