@@ -2,6 +2,8 @@
 
 Read this before starting work, and before starting subagents. It sets out how to build, test and split work without overloading the machine. The rules come from real failures: seven agents building at once took load to about 300 on 8 cores, single test runs hung for more than 10 minutes, and provider quotas ran out mid-task. Open verification items live in `Docs/OPEN_ISSUES.md`.
 
+**Owner decisions live in [`DECISIONS.md`](DECISIONS.md).** That covers working agreements, model routing, release rules and architecture approvals. Read it before planning or orchestrating work. Record new owner decisions there, in the same commit as the work they affect. Never use per-agent memory files for them. The shell is bash with GNU userland first (`sed -i`, `date -d`, `find -printf`), so write GNU-style commands.
+
 ## Building and testing
 
 For stable incremental debug builds on CLT 27.0, prefix the wrappers below with `LUTTY_NATIVE_DEBUG=1`. It selects the deprecated native SwiftPM backend for debug only. Keep the same selection throughout a development cycle. Release builds use Swift Build.
