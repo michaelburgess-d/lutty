@@ -16,9 +16,11 @@ from lutty_dev.config import (
     _parse_toml_fallback,
     detect_native_debug_marker,
     latest_changelog_dev_version,
+    latest_changelog_release_version,
     load_config,
     load_toml_text,
 )
+from lutty_dev.bundle import package_app
 from lutty_dev.profiles import resolve_profile
 from lutty_dev.swiftpm import build_swift_command, parse_package_manifest
 from lutty_dev.test import FAST_SERIAL_PATTERNS, TestUsageError, validate_swift_test_args
@@ -100,6 +102,29 @@ class TestConfigAndToml(unittest.TestCase):
 
             (root / "CHANGELOG.md").write_text("## v1.3.0 — 2026-12-07\n- Item\n", encoding="utf-8")
             self.assertEqual(latest_changelog_dev_version(root), "1.3.0-dev")
+            self.assertEqual(latest_changelog_release_version(root), "1.3.0")
+
+            (root / "CHANGELOG.md").write_text("# Changelog\n", encoding="utf-8")
+            self.assertIsNone(latest_changelog_release_version(root))
+            self.assertEqual(latest_changelog_dev_version(root), "0.1.0-dev")
+
+    def test_complete_changelog_preflight_uses_latest_release_for_dev_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            changelog = root / "CHANGELOG.md"
+            changelog.write_text("## v2.0.0 — 2026-12-09\n- Item\n", encoding="utf-8")
+            cfg = load_config(root, env={})
+            prof = resolve_profile("complete", cfg)
+
+            result = package_app(root, cfg, prof, dry_run=True)
+            self.assertEqual(result.version, "2.0.0-dev")
+
+            with self.assertRaisesRegex(RuntimeError, "2.1.0"):
+                package_app(root, cfg, prof, version="2.1.0", dry_run=True)
+
+            changelog.write_text("## v2.0.0 — 2026-12-09\n\n## v1.0.0\n- Item\n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "no populated section"):
+                package_app(root, cfg, prof, dry_run=True)
 
 
 class TestBuildProfiles(unittest.TestCase):

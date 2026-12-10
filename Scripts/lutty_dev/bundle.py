@@ -19,6 +19,7 @@ from .config import (
     DevConfig,
     default_git_build_number,
     latest_changelog_dev_version,
+    latest_changelog_release_version,
     resolve_changelog_path,
 )
 from .lock import BuildLock, wait_for_load
@@ -387,7 +388,8 @@ def package_app(
     """Build and package `Lutty.app` (and optionally `lutty-cli` + `Lutty_Models.bundle`)."""
     start = time.monotonic()
 
-    resolved_version = version or config.build.version or latest_changelog_dev_version(repo_root)
+    explicit_version = version or config.build.version
+    resolved_version = explicit_version or latest_changelog_dev_version(repo_root)
     resolved_build_number = build_number or config.build.build_number or default_git_build_number(repo_root)
     validate_version(resolved_version)
     validate_build_number(resolved_build_number)
@@ -415,9 +417,12 @@ def package_app(
             raise RuntimeError(msg)
 
     if profile.check_changelog and not skip_changelog_check and not config.build.skip_changelog_check:
+        # An auto-derived `<latest>-dev` version never has its own section, so
+        # verify the newest release section it derives from instead.
+        changelog_version = explicit_version or latest_changelog_release_version(repo_root) or resolved_version
         ok, _, msg = run_changelog_check(
             repo_root,
-            version=resolved_version,
+            version=changelog_version,
             changelog_path=resolve_changelog_path(repo_root),
         )
         if not ok:

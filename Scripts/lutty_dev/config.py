@@ -558,8 +558,8 @@ def resolve_changelog_path(repo_root: Path) -> Path:
     return repo_root / "CHANGELOG.md"
 
 
-def latest_changelog_dev_version(repo_root: Path) -> str:
-    """Derive a sensible semver `-dev` version from the top CHANGELOG.md heading."""
+def latest_changelog_release_version(repo_root: Path) -> str | None:
+    """Return the newest semver release heading in CHANGELOG.md (without `v`), or None."""
     changelog = resolve_changelog_path(repo_root)
     if changelog.is_file():
         text = changelog.read_text(encoding="utf-8")
@@ -572,10 +572,18 @@ def latest_changelog_dev_version(repo_root: Path) -> str:
                 if head.lower().startswith("v") and len(head) >= 2 and head[1].isdigit():
                     head = head[1:]
                 if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?", head):
-                    if "-" in head:
-                        return f"{head}.dev"
-                    return f"{head}-dev"
-    return "0.1.0-dev"
+                    return head
+    return None
+
+
+def latest_changelog_dev_version(repo_root: Path) -> str:
+    """Derive a sensible semver `-dev` version from the top CHANGELOG.md heading."""
+    head = latest_changelog_release_version(repo_root)
+    if head is None:
+        return "0.1.0-dev"
+    if "-" in head:
+        return f"{head}.dev"
+    return f"{head}-dev"
 
 
 def default_git_build_number(repo_root: Path, fallback: str = "2") -> str:
