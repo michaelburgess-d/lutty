@@ -2,7 +2,7 @@
 
 Read this before starting work, and before starting subagents. It sets out how to build, test and split work without overloading the machine. The rules come from real failures: seven agents building at once took load to about 300 on 8 cores, single test runs hung for more than 10 minutes, and provider quotas ran out mid-task. Open verification items live in `Docs/OPEN_ISSUES.md`.
 
-**Owner decisions live in [`DECISIONS.md`](DECISIONS.md).** That covers working agreements, model routing, release rules and architecture approvals. Read it before planning or orchestrating work. Record new owner decisions there, in the same commit as the work they affect. Never use per-agent memory files for them. The shell is bash with GNU userland first (`sed -i`, `date -d`, `find -printf`), so write GNU-style commands.
+**Owner decisions live in [`DECISIONS.md`](DECISIONS.md).** That covers working agreements, release rules and architecture approvals. Read it before planning or orchestrating work. Record new owner decisions there, in the same commit as the work they affect. Never use per-agent memory files for them. The shell is bash with GNU userland first (`sed -i`, `date -d`, `find -printf`), so write GNU-style commands.
 
 ## Building and testing
 
@@ -84,7 +84,7 @@ Subagents are worth it for independent work: separate areas, separate files, or 
 
 ### When things go wrong
 
-- **Quota or provider failures:** start a takeover agent with the original brief plus a short note. The note says what the previous agent left, how to separate its edits from the baseline, and to verify each item before changing anything. Ask the owner before switching provider or model.
+- **Interrupted work** — Check what changed against the original baseline and verify any partial edits before continuing.
 - **CPU starvation:** stop the extra agents and kill their build processes. Their edits stay on disk; resume them later with a takeover brief, two at a time.
 - **Stopping gracefully:** first ask the agents to wrap up: no new fixes, leave files compiling, report unfixed findings with file:line. If they keep working, stop them. Then build once yourself and record anything unverified in `OPEN_ISSUES.md`.
 
