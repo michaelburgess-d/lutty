@@ -172,6 +172,10 @@ enum PaletteCommand: Sendable {
     case recordSteps
     /// Selects every file marked Pick across the library (`UX-104`).
     case selectPicks
+    /// Opens the Find Frames temporary inspector for the current video clip.
+    case findFrames
+    /// Opens the transport Go to Time… popover for the current video clip.
+    case goToTime
 }
 
 struct PaletteMediaSource: Equatable, Sendable {
@@ -498,7 +502,8 @@ extension Workspace {
         case .action(let action):
             return [.openFolder, .importMedia, .importStyles, .grabFrame, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels].contains(action)
-        case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew:
+        case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
+             .findFrames, .goToTime:
             // A jump needs the palette gone to show the control, setting or help view it opens.
             return true
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
@@ -693,6 +698,10 @@ extension Workspace {
             performWorkflowRecordingCommand()
         case .selectPicks:
             selectPicks()
+        case .findFrames:
+            openFrameFinder()
+        case .goToTime:
+            openGoToTime()
         }
         return nil
     }
@@ -1071,6 +1080,10 @@ extension Workspace {
         case .selectPicks:
             if let reason = projectNavigationUnavailableReason(forTab: .cull) { return reason }
             return fileScopeCounts.picked == 0 ? "Mark files as Pick in Media › Cull first" : nil
+        case .findFrames, .goToTime:
+            if !hasActiveProject { return "Open or start a project first" }
+            guard selection != nil, isVideo, duration > 0 else { return "Needs a selected video clip" }
+            return nil
         }
     }
 
@@ -1275,6 +1288,29 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.selectPicks)
         )
         entries.append((selectPicksEntry, .selectPicks))
+
+        let findFramesEntry = PaletteEntry(
+            id: "action.findFrames",
+            kind: .action,
+            title: "Find Frames",
+            keywords: [
+                "find frames", "frames", "stills", "extract frames", "subtitles", "srt", "vtt",
+                "dialogue", "contact sheet", "smart pick", "moments", "video frames",
+            ],
+            suggestedAction: "Open",
+            disabledReason: paletteUnavailableReason(.findFrames)
+        )
+        entries.append((findFramesEntry, .findFrames))
+
+        let goToTimeEntry = PaletteEntry(
+            id: "action.goToTime",
+            kind: .action,
+            title: "Go to Time…",
+            keywords: ["go to time", "jump to time", "seek", "timecode", "timestamp", "playhead"],
+            suggestedAction: "Open",
+            disabledReason: paletteUnavailableReason(.goToTime)
+        )
+        entries.append((goToTimeEntry, .goToTime))
 
         externalViewer.refreshDisplays()
         let secondaryDisplays = externalViewer.availableSecondaryDisplays

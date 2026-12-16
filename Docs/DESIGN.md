@@ -331,6 +331,16 @@ Scrubbing prefers `AVAssetImageGenerator` with a tolerance of half a frame when 
 
 Frame step uses the asset's nominal frame rate. If the track reports nothing usable, the step is 1/30 s.
 
+### Find Frames
+
+In Deliver, Still Colour & Looks offers independent Film and Book layers with a style or a local .cube file and a strength for each. Compare Looks previews the inspected frame in four variants. Choosing one updates the tray and the delivery recipe without changing the timeline or pinned selections. Auto matches ordinary SDR source video. Old plans keep their managed sRGB conversion. Credits remain above both layers.
+
+The Frame menu, Media menu and palette open a temporary inspector for the current video. The inspector hosts subtitle search, elapsed time and Moments. The transport time readout retains click-to-start and offers Go to Time in its contextual menu. Closing the inspector restores the previous inspector and tray. The selection belongs to this review session. Adding a Moment uses the existing project edit path.
+
+The tray replaces the selector with a candidate strip or grouped contact sheet. Inclusion controls determine delivery. A pin preserves a reviewed choice on regeneration. The window ruler shows the cue, time bounds, selected samples and playhead. Frame stepping and replacement support exact choices. The inspector offers one primary export action. Copy CLI Command carries the resolved timestamps or a matching saved plan into a headless job.
+
+LuttyCore reads timed text and resolves real presentation timestamps. LuttySemantic shares planning, scoring, preview and export between LuttyApp and LuttyCLI. Apple Vision and local image statistics supply quality, face, composition and similarity evidence. Scene boundaries and reactions are estimates. A configured OpenCLIP encoder enables semantic text search. Without it, visual queries use English label matches and face size. No network access is required. The saved plan stores rational render times and group membership. Publishing uses exclusive staged writes and a source and grade identity check.
+
 ### Audio playback and delivery
 
 The Audio panel applies denoising, voice processing, EQ, gain and true-peak limiting. Where available, denoising uses RNNoise and Voice uses Apple's Sound Isolation unit. The panel reports the engines that the playback session prepared. Ripple joins use 20 ms equal-power crossfades. The preview tap reads ahead by the chain latency on start and seek. The current player can reach end of stream one latency early, approximately 2 ms with limiting alone and up to about 0.1 s with both cleanup engines. Export drains the tail.

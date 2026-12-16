@@ -124,6 +124,14 @@ extension Workspace {
             let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
                 || textual?.hasMarkedText() == true
             if !editingText {
+                if goToTimePresented {
+                    goToTimePresented = false
+                    return true
+                }
+                if frameFinderOpen {
+                    closeFrameFinder()
+                    return true
+                }
                 if isWorkflowGraphCanvasActive, exitWorkflowGraphMode() {
                     return true
                 }

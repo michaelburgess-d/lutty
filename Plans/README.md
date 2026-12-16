@@ -4,6 +4,10 @@ Active upcoming and deferred feature plans. Completed and superseded plans are k
 
 See [`Docs/CHANGELOG.md`](../Docs/CHANGELOG.md) for shipped features and [`Docs/OPEN_ISSUES.md`](../Docs/OPEN_ISSUES.md) for open verification items.
 
+## In development
+
+- [Find Frames](frame-finder/implementation.md) — search subtitles, timecodes and Moments, review nearby frames and extract stills from the CLI or viewer.
+
 ## Upcoming (`-NEXT`)
 
 | Plan | Summary | Size |

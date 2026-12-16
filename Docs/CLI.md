@@ -42,6 +42,71 @@ Capability statuses are `ready`, `partial`, and `planned`. A partial command run
 
 Success payloads are stable for tests. `media list` includes `items`, `count`, and `current`. `grade show` returns the item decision. Render commands return an absolute `output`, dimensions, and the playback timestamp when applicable. `export plan` returns the preset, jobs, and skipped inputs. `export run` returns per-job results and a failure count. Queue cancellation may report `cancelling` until the worker has released the encoder and its temporary files. Use `export wait` to observe completion. If a destination fills up, jobs on that volume wait until the failed job is retried. A successful visual capture returns `output`, `page`, `window`, and `backend`.
 
+## Find Frames
+
+Run **`lutty-cli help frames`** to give an agent the complete workflow. `lutty-cli --json help frames` returns the guide, option names, local FFmpeg and semantic model availability and the supported modes. `frames --help` and `frames help` open the same guide. As with other commands, leaf `--help` prints the usage in `capabilities`. The existing `frame` and `export frame` commands still save a single still.
+
+### Locate, review, deliver
+
+```sh
+# Search offline and inspect the surrounding dialogue
+lutty-cli frames find --srt Film.en.srt --text "come home" --context 1
+
+# Read original subtitle streams before MKV preparation. Use an id from the result.
+lutty-cli frames tracks Film.mkv
+lutty-cli frames find Film.mkv --track 3 --text "come home"
+
+# Calculate picks without creating any deliverables
+lutty-cli frames extract Film.mkv ./stills --srt Film.en.srt --cue-id 19 \
+  --around 2.5 --count 5 --distribution normal --dry-run
+
+# Compare candidates across occurrences before writing full-size PNGs
+lutty-cli frames extract Film.mkv --srt Film.en.srt --text "come home" \
+  --all-matches --around 4 --pick diverse --count 3 \
+  --sheet-only contact.jpg --save-plan picks.json
+lutty-cli frames extract Film.mkv ./keepers --plan picks.json
+
+# Exact time list, a timed window, and a sequence of shots
+lutty-cli frames extract Film.mp4 ./exact --at 62.125,00:02:03.500
+lutty-cli frames extract Film.mp4 ./near --at 01:25 --around 3 --count 7 --random --seed 42
+lutty-cli frames extract Film.mp4 ./story --from 60 --to 90 --pick per-shot --contact-sheet
+
+# Consecutive frames, then every fourth source frame after a line of dialogue
+lutty-cli frames extract Film.mp4 ./run --at 62.125 --count 8 --step-frames 1
+lutty-cli frames extract Film.mkv ./stride --track 3 --cue-id 19 --anchor end --count 6 --step-frames 4
+
+# Credit a still with the line active at the selected time
+lutty-cli frames extract Film.mp4 ./credited --at 62.125 --credit-title 'Film (2026)' --credit-srt Film.en.srt
+
+# Existing kept Moments use their source points unless --moment-ranges is supplied
+lutty-cli --project Film.luttyproj frames extract ./marked --moments kept --render edited
+```
+
+**Search.** Pass an SRT or WebVTT sidecar directly. UTF-8 and BOM-marked UTF-16 are supported. A Windows-1252 fallback emits a warning. `frames find --srt DIRECTORY` searches the immediate subtitle files in path order. Supply the original video with `--track INDEX` for embedded text, including on MKV. Embedded streams and MKV need FFmpeg and ffprobe. Use `--text` for case-insensitive literal matching, with optional `--regex` or `--adjacent`. `--cue` means the printed cue number. `--cue-id` means the file-order ID in the result. Use the ID to disambiguate duplicate numbers. A find with no hits succeeds with an empty list. Extraction requires at least one target and an explicit `--match N` (starting at one) or `--all-matches` if several cues match.
+
+**Timing.** Specify seconds, MM:SS.sss or HH:MM:SS.sss. A single point selects the nearest real frame. Intervals are end-exclusive and default to five picks per target. `--around 2.5` means five seconds total. Alternatively use `--before S` and/or `--after S`, `--during-cue` or a `--from` / `--to` range. `--subtitle-offset S` moves cues later for positive S. `--anchor start|middle|end` defaults to middle, and `--offset S` adjusts the target. Uniform spacing uses the middle of each time bin. Normal uses truncated quantiles with σ equal to one sixth of the requested width unless `--sigma S` is given. Both are reproducible. `--random --seed N` switches to seeded draws.
+
+**Sequences.** Use `--step-frames N --count K` for a run starting at each source point. The first pick is the nearest presentation sample. Step 1 includes every subsequent frame, step 4 every fourth, even on variable-rate footage. The count includes the first frame and must be 1–200. A short run stops at the end of the video with a warning. Use a time, subtitle anchor or kept Moment and a source with readable sample timestamps. For a specific time span use `--from`, `--to` and `--distribution` instead. Frame stepping excludes edited output, time windows and smart ranking.
+
+**Credits and subtitles.** Credits are off by default. `--credit-title 'Film (year)'` adds a compact top-right label with the actual elapsed time in whole seconds, using edited time for edited output. The plan retains frame precision. Add `--credit-subtitle` to use the search track, or choose an independent `--credit-srt FILE` or `--credit-track INDEX`. The line is the one active at the resolved source frame, accounting for `--subtitle-offset`. This can differ from the search hit. Dialogue appears at the bottom centre in light grey italic type with a dark outline and no background bar. Long lines wrap up to two lines before truncation. Set the fonts independently with `--credit-font 'Avenir Next'` and `--subtitle-font 'Charter'`. The default is Charter for both. The top-right background fits the text. With subtitles alone a silent frame stays clean. Scale the strip with `--credit-scale 0.75` through `1.5` (default 1). Credits are visible in stills and sheets even without `--include-text`. Replay requires the same subtitle file revision.
+
+**Pictures.** In a project or workspace, omit VIDEO to use the current video. `--render source` is the default. `--render edited` applies the grade and interprets time entries on the edited timeline. Subtitle and Moment anchors remain source-relative. `--include-frame-fx` opts into paused temporal processing. Keep smart searches within a continuous shot when entering edited ranges. Check warnings for clipped windows and unavailable frames.
+
+**Still colour and looks.** For new source extractions, `--still-colour auto` preserves the decoded display values of ordinary SDR Rec.709 and untagged display video. Edited, log, HDR and other tagged colour spaces keep the managed conversion. Use `srgb` for the original colour-managed result or `video` to explicitly match SDR video. Both paths write sRGB images. Older plans without a colour choice retain their original conversion.
+
+```sh
+lutty-cli frames extract Film.mp4 ./stills --at 62.125 --style restored --strength 0.7 --book-style editorial --book-strength 0.55
+lutty-cli frames treat original.jpg treated.jpg --still-colour video --lut Film.cube --strength 0.3 --book-lut Book.cube --book-strength 0.4
+```
+
+`frames treat INPUT OUTPUT` accepts JPEG and PNG, defaults to `srgb` and requires a new output path. Use `video` once on a previous colour-managed SDR extraction. Leave ordinary photographs and already matched stills at the default. Each layer accepts a display-referred .cube file or a style. Choose `original` for no look, `restored` for moderate contrast, `print` for shadow lift and separation, `rich` for deeper colour or `editorial` for a restrained shared curve. Strengths run from 0 to 1. Film precedes book, then credits. Extraction plans record both layers and verify LUT content on replay. Treatment does not move picks or edit the timeline.
+
+**Ranking.** For smart picks, give a window or range, or omit time selectors for the whole video. `--pick best` selects for quality. `diverse`, `per-shot` and `storyboard` encourage coverage. `portrait`, `cinematic` and `reaction` use visual and timing cues. A reaction pick is a suggestion and cannot identify a listener reliably. `--reference FILE` matches a still. `--favourites DIR --pick personal` uses stills you like. `--visual "a wide shot at sunset"` uses a locally supplied OpenCLIP model with the same configuration as semantic media search. Without that model the command uses Apple Vision English subject labels and face size for simple close-up or wide queries, and warns about the limited vocabulary. No checkpoint is bundled or downloaded. `--limit N` bounds analysis per target to 600 candidates by default, with a maximum of 1,200. For long recordings, use smaller intervals to catch brief shots. Weights from 0 to 1 adjust quality, relevance, proximity and diversity.
+
+**Files.** `--format png|jpeg` chooses the still format. Use a fresh directory. `--contact-sheet` adds a labelled JPEG, `--sheet PATH` selects a custom sheet and `--sheet-only PATH` skips individual files. `frames.json` and `--save-plan FILE` both store replayable selections. Choose `--include-text` when creating a plan if you will need the dialogue. Remove unwanted entries from `picks` before replay. The command checks source and edit identity, regenerates safe file names and refuses overwrites. Dialogue is omitted unless `--include-text` is present. Keep plans private because they may contain paths and search terms. `--dry-run` writes no deliverables. Decoder and analysis caches may warm.
+
+**Agent result.** Read `result.matches` from find. For extraction read `result.picks`, `count`, `targets`, `warnings` and output paths. Each pick has the requested time, render time, source seconds, rational render timestamp (`value`, `timescale`), zero-based target indices in `groups`, a filename and optional ranking evidence. Multiple groups can share one image. A conflicting destination returns `E_EXISTS`. Use new paths or refresh a stale plan.
+
 ## Design coverage
 
 | Area | Commands and behavior |

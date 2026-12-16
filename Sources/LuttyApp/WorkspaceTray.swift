@@ -269,14 +269,29 @@ struct WorkspaceTray: View {
             }
             // The strip and grid take the height `PreviewLayout` gives them; a hidden selector takes none. The
             // grid's drag handle measures against the whole column, and the canvas above keeps its minimum.
+            // While Find Frames is active on a video, candidate thumbnails temporarily replace the media selector.
             if layout.showsSelector {
-                MediaSelector(workspace: workspace, height: layout.filmstripHeight, columnHeight: layout.columnHeight,
-                              maximumGridHeight: layout.maximumGridHeight)
+                if workspace.frameFinderOpen && workspace.isVideo {
+                    FrameFinderCandidateTray(
+                        workspace: workspace,
+                        controller: workspace.frameFinder,
+                        height: layout.filmstripHeight,
+                        columnHeight: layout.columnHeight,
+                        maximumGridHeight: layout.maximumGridHeight
+                    )
                     .frame(height: layout.filmstripHeight)
                     .clipped()
                     .background(LuttyTheme.rail)
-                    .accessibilityIdentifier("lutty.tray.mediaSelector")
-                    .devLabel("MediaSelector", row: 1)
+                    .devLabel("FrameFinderCandidateTray", row: 1)
+                } else {
+                    MediaSelector(workspace: workspace, height: layout.filmstripHeight, columnHeight: layout.columnHeight,
+                                  maximumGridHeight: layout.maximumGridHeight)
+                        .frame(height: layout.filmstripHeight)
+                        .clipped()
+                        .background(LuttyTheme.rail)
+                        .accessibilityIdentifier("lutty.tray.mediaSelector")
+                        .devLabel("MediaSelector", row: 1)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .top)

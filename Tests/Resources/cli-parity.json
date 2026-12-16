@@ -6941,6 +6941,26 @@
   ],
   "commands": [
     {
+      "id": "frames extract",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "frames find",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "frames treat",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "frames tracks",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "workspace init",
       "inCapabilities": true,
       "inCLIdoc": true

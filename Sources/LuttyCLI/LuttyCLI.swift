@@ -49,10 +49,16 @@ struct LuttyCLI {
                 print(help())
                 return
             }
+            if args == ["help", "frames"] || args == ["frames"] ||
+                args == ["frames", "--help"] || args == ["frames", "help"] {
+                if forceJSON { try emit(["ok": true, "result": FrameCommands.guide]) }
+                else { print(FrameCommands.help) }
+                return
+            }
             if args == ["capabilities"] {
                 try emit(["ok": true, "result": ["commands": Command.all.map {
                     ["command": $0.id, "status": $0.status, "usage": $0.usage]
-                }, "presets": try json(Preset.all),
+                }, "frames": FrameCommands.features, "presets": try json(Preset.all),
                     "unifyStyles": UnifyStyle.allCases.map { ["id": $0.rawValue, "title": $0.title, "icon": $0.icon] },
                     "frameProcessing": try json(FrameProcessingCapabilities.probe())]])
                 return
@@ -108,6 +114,7 @@ struct LuttyCLI {
         let commands = Command.all.map { "  \($0.usage)  [\($0.status)]" }.joined(separator: "\n")
         return """
         Usage: lutty-cli [--json] [--project PATH.luttyproj | --workspace FILE] COMMAND
+        Find Frames — run lutty-cli help frames for subtitle search, smart picks, still extraction, styles and LUTs.
         Use capabilities for the versioned command and preset inventory.
         State commands require --project PATH.luttyproj or an explicit --workspace FILE.
 
@@ -173,6 +180,9 @@ struct LuttyCLI {
     }
 
     static func run(_ command: Invocation, workspace: String?, project: String? = nil) async throws -> Any {
+        if command.command.id.hasPrefix("frames ") {
+            return try await FrameCommands.run(command, workspace: workspace, project: project)
+        }
         if command.command.id.hasPrefix("project ") {
             if ProjectCommands.directCommandIDs.contains(command.command.id) {
                 guard project == nil, workspace == nil else {

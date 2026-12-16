@@ -196,6 +196,16 @@ final class Workspace: ObservableObject {
     let commandPalette = CommandPaletteModel()
     /// The palette's jump to a control or Settings section in progress (PaletteJump.swift).
     let paletteJump = PaletteJumpModel()
+    /// Set once `frameFinder` exists so normal sessions avoid instantiating it eagerly.
+    private(set) var frameFinderLoaded = false
+    /// Find Frames temporary inspector & candidate review controller (FrameFinder/).
+    lazy var frameFinder: FrameFinderController = {
+        frameFinderLoaded = true
+        return FrameFinderController(workspace: self)
+    }()
+    @Published var frameFinderOpen = false
+    @Published var frameFinderContactSheet = false
+    @Published var goToTimePresented = false
     let layoutStore = LayoutStore(
         captureLayout: CommandLine.arguments.contains("--capture-receipt") ? LayoutPreferences.defaults : nil
     )
@@ -233,8 +243,12 @@ final class Workspace: ObservableObject {
     @Published var mediaVisitManuallyHidTray = false
 
     /// Temporary per-visit selector reveal on `Media` when `layout.selector == .hidden` (Plan 115 Decision 2A),
+    /// or while Find Frames temporarily replaces the media selector with candidate thumbnails,
     /// never mutating the user's saved hidden preference on other tabs.
     var effectiveSelectorOverride: SelectorSize? {
+        if frameFinderOpen && isVideo {
+            return frameFinderContactSheet ? .grid : .strip
+        }
         guard page == .media,
               layout.selector == .hidden,
               !mediaVisitManuallyHidTray,
@@ -242,6 +256,31 @@ final class Workspace: ObservableObject {
             return nil
         }
         return .strip
+    }
+
+    func openFrameFinder() {
+        openFrameFinder(initialMode: nil, initialTime: nil)
+    }
+
+    func openFrameFinder(initialMode: FrameLocateMode?, initialTime: Double?) {
+        frameFinder.open(initialMode: initialMode, initialTime: initialTime)
+    }
+
+    func closeFrameFinder() {
+        if frameFinderLoaded {
+            frameFinder.close()
+        } else if frameFinderOpen {
+            frameFinderOpen = false
+            frameFinderContactSheet = false
+        }
+    }
+
+    func openGoToTime() {
+        guard isVideo && duration > 0 else {
+            reportWorkflowStatus("Select a video clip first.")
+            return
+        }
+        goToTimePresented = true
     }
     /// Active Settings subsection, mirrored from `WorkspaceView` so menu bar / palette section commands act on it.
     @Published var activeSettingsSection = SettingsSection.interface
@@ -571,6 +610,7 @@ final class Workspace: ObservableObject {
     /// or Compose › Composite has discovered session takes), whatever the current tab's filters, so it keeps its
     /// place; a tab whose filters match nothing shows an empty strip. Hidden completely on Record (Capture / Stream).
     var showsTraySelector: Bool {
+        if frameFinderOpen && isVideo { return true }
         if page == .record { return false }
         if isCompositeActive || isCompositeExportActive {
             return !media.isEmpty || !(loadedRecord?.sessionTakeMediaURLs.isEmpty ?? true)
@@ -657,6 +697,12 @@ final class Workspace: ObservableObject {
                     }
                 }
                 frameFXPreview.reset(jobs: jobs)
+                if frameFinderLoaded {
+                    frameFinder.handleSelectionChanged(to: selection)
+                }
+                if goToTimePresented {
+                    goToTimePresented = false
+                }
             }
         }
     }

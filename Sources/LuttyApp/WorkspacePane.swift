@@ -75,6 +75,14 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
     var body: some View {
         InspectorColumnLayout(side: side, inspectorWidth: width) {
             VStack(spacing: 0) {
+                if workspace.frameFinderOpen {
+                    FrameFinderInspector(
+                        workspace: workspace,
+                        controller: workspace.frameFinder,
+                        inspectorWidth: width
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                } else {
                 HStack(alignment: .center, spacing: 8) {
                     LuttyPaneMasthead(title: title, page: page, inspectorWidth: width)
                     LuttySectionsChevron(tracker: sectionTracker, page: page)
@@ -123,6 +131,7 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                 .padding(.horizontal, LuttyTheme.paneInset)
                 .padding(.top, 2)
                 .padding(.bottom, 6)
+                }
             }
             .frame(width: width)
             // Only the background runs under the top safe area in native full screen; the masthead stays below it.

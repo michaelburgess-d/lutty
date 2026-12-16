@@ -508,6 +508,13 @@ extension Workspace {
 
     func dropFiles(_ urls: [URL]) -> Bool {
         guard !urls.isEmpty else { return false }
+        if frameFinderOpen, let subtitleURL = urls.first(where: {
+            let ext = $0.pathExtension.lowercased()
+            return ext == "srt" || ext == "vtt"
+        }) {
+            frameFinder.loadExternalSubtitleFile(subtitleURL)
+            return true
+        }
         if let projectURL = urls.first(where: {
             $0.pathExtension.caseInsensitiveCompare("luttyproj") == .orderedSame
         }) {

@@ -817,6 +817,15 @@ private struct GoMenuCommands: View {
             .disabled(loaded.isDisabled)
             .help(loaded.tooltip(whenEnabled: "Search commands, tabs, styles, and files."))
 
+        let goToTimeAvailability = ActionAvailability.firstBlocker([
+            loaded,
+            .when(workspace.selection != nil && workspace.isVideo && workspace.duration > 0,
+                  disabledReason: "Needs a selected video clip."),
+        ])
+        Button("Go to Time…", action: workspace.openGoToTime)
+            .disabled(goToTimeAvailability.isDisabled)
+            .help(goToTimeAvailability.tooltip(whenEnabled: "Jump the playhead to an exact timestamp or timecode."))
+
         Divider()
 
         let policy = workspace.activeTabPolicy
@@ -993,6 +1002,10 @@ private struct MediaMenuCommands: View {
                 .menuShortcut(.setReelCover, in: settings.shortcuts)
                 .disabled(saveFrameAvailability.isDisabled)
                 .help(saveFrameAvailability.tooltip(whenEnabled: "Use the current playhead frame as this clip's Instagram Reel Cover image."))
+
+            Button("Find Frames…", action: workspace.openFrameFinder)
+                .disabled(saveFrameAvailability.isDisabled)
+                .help(saveFrameAvailability.tooltip(whenEnabled: "Search subtitles, timestamps, Moments, or smart picks to compare and export stills."))
 
             let enhanceAvailability = ActionAvailability.firstBlocker([
                 loaded,

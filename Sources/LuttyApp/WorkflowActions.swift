@@ -601,6 +601,12 @@ struct SaveFrameMenuItems: View {
             .help(canCapture
                   ? "Use the current playhead frame as this clip's Instagram Reel Cover image (exported as <stem>__cover.jpg)."
                   : "Select a video first.")
+        Divider()
+        Button("Find Frames…", systemImage: "film.stack", action: workspace.openFrameFinder)
+            .disabled(!canCapture)
+            .help(canCapture
+                  ? "Search subtitles, timestamps, Moments, or smart picks to compare and export stills."
+                  : "Select a video first.")
     }
 }
 

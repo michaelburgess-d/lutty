@@ -76,6 +76,7 @@ from .test_contract import (
     settings,
     updates_cli,
 )
+from .test_frames import frames_delivery, frames_help
 from .test_export import (
     bundled_examples,
     export_quick,
@@ -135,7 +136,7 @@ from .test_timeline_audio import (
 refresh_dependency_sets()
 
 PROTOTYPE = [
-    contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
+    contract, frames_help, frames_delivery, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
     generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout,
     custom_layout, cleanup_quotes, hardening, command_palette, analyse_on_open, manual_moments,
     automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,

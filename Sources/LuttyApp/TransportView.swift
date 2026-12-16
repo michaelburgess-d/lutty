@@ -71,8 +71,26 @@ struct TransportView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Playhead \(timecode(workspace.playhead)) of \(timecode(workspace.duration))")
-            .accessibilityHint("Click to return to start.")
+            .accessibilityHint("Click to return to start. Control-click for Go to Time and Find Frames.")
             .optionTooltip("Timecode", detail: timeTooltip)
+            .contextMenu {
+                Button("Go to Time…", systemImage: "clock.arrow.2.circlepath") {
+                    workspace.openGoToTime()
+                }
+                .disabled(!workspace.isVideo || workspace.duration <= 0)
+                Button("Find Frames…", systemImage: "film.stack") {
+                    workspace.openFrameFinder()
+                }
+                .disabled(!workspace.isVideo || workspace.duration <= 0)
+                Divider()
+                Button("Add Moment at Playhead", systemImage: "bookmark") {
+                    workspace.addMoment(at: workspace.playhead)
+                }
+                .disabled(!workspace.canAddMoment)
+            }
+            .popover(isPresented: $workspace.goToTimePresented, arrowEdge: .top) {
+                GoToTimePopover(workspace: workspace)
+            }
 
             Spacer().frame(width: 4)
             SpeedMenu(speed: $workspace.speed)

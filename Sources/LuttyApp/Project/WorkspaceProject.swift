@@ -1372,6 +1372,11 @@ extension Workspace {
             recordWorkspace.composite.pause()
             recordWorkspace.resetForProjectSwitch()
         }
+        if frameFinderLoaded {
+            frameFinder.cancelAllTasksForTeardown()
+            closeFrameFinder()
+        }
+        goToTimePresented = false
         projectSession.lockHandle?.release()
         projectSession.lockHandle = nil
         if discardScratch {

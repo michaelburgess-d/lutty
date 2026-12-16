@@ -36,3 +36,11 @@ These are the owner's standing decisions for Lutty. Read this file before planni
 - **Default userland is bash + GNU.** On mac00, every shell, and every agent started by T3, gets GNU `sed`, `find`, `date` and the rest first, through `~/.config/shell/env.sh`. Write GNU-style commands. Scripts that need BSD behaviour call `/usr/bin/<tool>` by absolute path. Homebrew `libtool` is deliberately not on PATH.
 - **T3 runs as a system LaunchDaemon** (`/Library/LaunchDaemons/local.t3code.remote.plist`), wrapped in `launchctl asuser <uid> sudo -u remote`. In the plain system session, Codex breaks ("Failed to synchronize managed preferences", network blocked). Don't run `t3 service install`. Restart with `sudo launchctl kickstart -k system/local.t3code.remote`.
 - **Agent accounts** (T3 provider display names): claude-200, claude-100, codex-100, gemini-200 and gemini-80. Each Antigravity instance keeps its own login inside T3 (sign in from T3 Settings), so don't build HOME-shadowing wrappers for T3.
+
+## 4. Find Frames (2026-12-16)
+
+The owner requested implementation of Find Frames across Lutty and `lutty-cli`, including intelligent selection. Provide a single discoverable help command that an agent can use independently. Keep integration in Lutty. The corrected CLI name is `lutty-cli`. Astra 6.3 subagents are authorised for Find Frames development if needed.
+
+Support a single still, a sequence of actual video frames and samples across an interval. The owner requested a compact translucent label in the top right, sized to its film title and whole-second clock. Place larger italic grey subtitles at the bottom centre with a black outline and no background bar. Both fonts are independently selectable. Retain exact presentation timestamps for replay.
+
+The owner requested independent per-film photographic treatment and an optional second look across a book, with reversible overrides. Match SDR source brightness for new Find Frames extractions, retain managed sRGB replay for old plans, and apply credits after both looks. Keep clean masters available for grading proofs.

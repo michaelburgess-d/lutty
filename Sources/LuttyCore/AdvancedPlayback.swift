@@ -9,6 +9,7 @@ public actor VideoFrameTimeline {
     package let durationTime: CMTime
     package let sourceFrameDuration: CMTime
     package let hasHDRTransfer: Bool
+    package let matchesSDRVideo: Bool
     private let outputFrameDuration: CMTime
     private let asset: AVURLAsset
     private let track: AVAssetTrack
@@ -55,6 +56,12 @@ public actor VideoFrameTimeline {
         self.geometry = geometry
         self.pixelSettings = pixelSettings
         self.hasHDRTransfer = hasHDRTransfer
+        self.matchesSDRVideo = !hasHDRTransfer && descriptions.allSatisfy { format in
+            let primaries = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_ColorPrimaries) as? String
+            let transfer = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
+            return (primaries == nil || primaries == kCVImageBufferColorPrimaries_ITU_R_709_2 as String)
+                && (transfer == nil || transfer == kCVImageBufferTransferFunction_ITU_R_709_2 as String)
+        }
         self.duration = duration.seconds
         self.durationTime = duration
         let fps = nominalRate.isFinite && nominalRate > 0 ? Double(nominalRate) : 30
@@ -187,6 +194,36 @@ public actor VideoFrameTimeline {
         guard !segment.isGap, let sample = try displayedSample(at: requested),
               sample >= segment.sourceStartTime else { return (black, tick.seconds, nil, true, nil) }
 
+        if let (nextTime, phase, effectiveMethod) = interpolation(at: tick, in: segment, sample: sample, requested: requested) {
+            let prevDecoded = try decodeRawBuffer(at: sample)
+            let nextDecoded = try decodeRawBuffer(at: nextTime)
+            let prevCI = geometry.present(prevDecoded.pixels, using: Self.engine, input: input)
+            let nextCI = geometry.present(nextDecoded.pixels, using: Self.engine, input: input)
+            let isDiscontinuity = lastOpticalFlowSegmentID != segment.id
+                || lastOpticalFlowTick.map { tick <= $0 } ?? true
+            let image: CIImage
+            if (effectiveMethod == .opticalFlow || effectiveMethod == .automatic),
+               let synthesized = opticalFlowSession.interpolate(
+                   previous: prevCI, previousTime: prevDecoded.time,
+                   next: nextCI, nextTime: nextDecoded.time,
+                   phase: phase, isDiscontinuity: isDiscontinuity,
+                   context: Self.engine.context
+               ) {
+                lastOpticalFlowSegmentID = segment.id
+                lastOpticalFlowTick = tick
+                image = synthesized
+            } else {
+                image = SlowMotionSynthesizer.blendLinear(previous: prevCI, next: nextCI, phase: phase)
+            }
+            return (PreviewMedia.scaled(image, longEdge: longEdge), tick.seconds, requested, false, segment.sectionID)
+        }
+        let frame = try decodeFrameWithTimestamp(at: sample, input: input, longEdge: longEdge)
+        return (frame.image, tick.seconds, frame.time, false, segment.sectionID)
+    }
+
+    /// Keep planning and capture in agreement about whether a tick blends two samples.
+    private func interpolation(at tick: CMTime, in segment: TimelineSegment, sample: CMTime,
+                               requested: CMTime) -> (CMTime, Double, SlowMotionMethod)? {
         let instantaneousRate = segment.instantaneousRate(at: tick)
         let effectiveMethod = SlowMotionSynthesizer.effectiveMethod(for: segment, instantaneousRate: instantaneousRate)
         if effectiveMethod != .nearest, sample < requested,
@@ -197,32 +234,28 @@ public actor VideoFrameTimeline {
             if span > 0 {
                 let phase = (requested - sample).seconds / span
                 if phase > 1e-4 && phase < 1.0 - 1e-4 {
-                    let prevDecoded = try decodeRawBuffer(at: sample)
-                    let nextDecoded = try decodeRawBuffer(at: nextTime)
-                    let prevCI = geometry.present(prevDecoded.pixels, using: Self.engine, input: input)
-                    let nextCI = geometry.present(nextDecoded.pixels, using: Self.engine, input: input)
-                    let isDiscontinuity = lastOpticalFlowSegmentID != segment.id
-                        || lastOpticalFlowTick.map { tick <= $0 } ?? true
-                    let image: CIImage
-                    if (effectiveMethod == .opticalFlow || effectiveMethod == .automatic),
-                       let synthesized = opticalFlowSession.interpolate(
-                           previous: prevCI, previousTime: prevDecoded.time,
-                           next: nextCI, nextTime: nextDecoded.time,
-                           phase: phase, isDiscontinuity: isDiscontinuity,
-                           context: Self.engine.context
-                       ) {
-                        lastOpticalFlowSegmentID = segment.id
-                        lastOpticalFlowTick = tick
-                        image = synthesized
-                    } else {
-                        image = SlowMotionSynthesizer.blendLinear(previous: prevCI, next: nextCI, phase: phase)
-                    }
-                    return (PreviewMedia.scaled(image, longEdge: longEdge), tick.seconds, requested, false, segment.sectionID)
+                    return (nextTime, phase, effectiveMethod)
                 }
             }
         }
-        let frame = try decodeFrameWithTimestamp(at: sample, input: input, longEdge: longEdge)
-        return (frame.image, tick.seconds, frame.time, false, segment.sectionID)
+        return nil
+    }
+
+    package func frameMap(for edits: TimelineEdits) throws -> TimelineTimeMap {
+        let segments = try snappedSegments(for: edits)
+        return TimelineTimeMap(segments: segments, sourceDuration: durationTime,
+                               conformedFrameRate: edits.conformedFrameRate,
+                               transitions: edits.resolvedTransitions(segments: segments, sourceDuration: durationTime))
+    }
+
+    package func resolvedTick(at seconds: Double, map: TimelineTimeMap) throws -> (time: CMTime, source: CMTime)? {
+        guard let tick = retimedTime(from: seconds, by: 0, end: map.editedDuration,
+                                     frameDuration: map.conformedFrameRate?.frameDuration),
+              let segment = TimelineSegment.containing(tick, in: map.segments), !segment.isGap else { return nil }
+        let requested = segment.sourceTime(at: tick)
+        guard let sample = try displayedSample(at: requested), sample >= segment.sourceStartTime else { return nil }
+        let blend = interpolation(at: tick, in: segment, sample: sample, requested: requested)
+        return (tick, blend == nil ? sample : requested)
     }
 
     private func sourceGapOverlaps(from start: CMTime, to end: CMTime) -> Bool {
@@ -256,7 +289,34 @@ public actor VideoFrameTimeline {
         return CMTime(seconds: stepped, preferredTimescale: 1_000_000_000)
     }
 
-    private func sampleInEdits(at time: CMTime, by frames: Int) -> CMTime? {
+    /// A sequence must stop on a short stride. Playback's nominal-rate fallback and
+    /// pinning to the final sample would each invent a pick at the end of a clip.
+    package func frameSequence(at seconds: Double, step: Int, count: Int) throws -> [CMTime] {
+        guard seconds.isFinite, step > 0, (1...200).contains(count) else {
+            throw LuttyError.message("Invalid source frame sequence.")
+        }
+        let start = min(max(seconds, range.start.seconds), range.end.seconds)
+        let time = CMTime(seconds: start, preferredTimescale: 1_000_000_000) + CMTime(value: 1, timescale: 1_000_000_000)
+        guard var sample = sampleInEdits(at: time, by: 0) else {
+            throw LuttyError.message("Frame sequences require a track with readable presentation timestamps.")
+        }
+        if let next = sampleInEdits(at: time, by: 1, exactStep: true),
+           next.seconds - seconds + 1e-10 < seconds - sample.seconds {
+            sample = next
+        }
+        var samples = [sample]
+        while samples.count < count {
+            try Task.checkCancellation()
+            guard let next = sampleInEdits(at: sample, by: step, exactStep: true),
+                  next > sample, next < durationTime else { break }
+            samples.append(next)
+            sample = next
+        }
+        try Task.checkCancellation()
+        return samples
+    }
+
+    private func sampleInEdits(at time: CMTime, by frames: Int, exactStep: Bool = false) -> CMTime? {
         guard !edits.isEmpty else { return nil }
         // AVSampleCursor reads the media timeline. Edit lists move those samples onto the
         // asset timeline used by the player and image generator, including B-frame offsets.
@@ -267,9 +327,11 @@ public actor VideoFrameTimeline {
         guard var cursor = cursor(at: mediaTime, in: edit.source) else { return nil }
 
         if edits.count == 1 {
-            _ = cursor.stepInPresentationOrder(byCount: Int64(frames))
+            let moved = cursor.stepInPresentationOrder(byCount: Int64(frames))
+            if exactStep && moved != Int64(frames) { return nil }
             var sample = cursor.presentationTimeStamp
             if !edit.source.containsTime(sample) {
+                if exactStep { return nil }
                 let edge = min(max(sample, edit.source.start), edit.source.end)
                 guard let bounded = self.cursor(at: edge, in: edit.source) else { return nil }
                 sample = bounded.presentationTimeStamp
@@ -280,10 +342,14 @@ public actor VideoFrameTimeline {
         let direction = frames < 0 ? -1 : 1
         var previous = cursor.presentationTimeStamp
         for _ in 0..<frames.magnitude {
+            if exactStep && Task.isCancelled { return nil }
             if cursor.stepInPresentationOrder(byCount: Int64(direction)) == 0 ||
                 !edit.source.containsTime(cursor.presentationTimeStamp) {
                 let adjacent = index + direction
-                guard edits.indices.contains(adjacent) else { break }
+                guard edits.indices.contains(adjacent) else {
+                    if exactStep { return nil }
+                    break
+                }
                 index = adjacent
                 edit = edits[index]
                 let edge = direction > 0 ? edit.source.start : edit.source.end
@@ -303,6 +369,46 @@ public actor VideoFrameTimeline {
             _ = cursor.stepInPresentationOrder(byCount: -1)
         }
         return range.containsTime(cursor.presentationTimeStamp) ? cursor : nil
+    }
+
+    // Find Frames requests are sorted. Keep a reader for adjacent picks only,
+    // isolated on this timeline's serial executor. Ordinary playback is unaffected.
+    private var batchReader: (reader: AVAssetReader, output: AVAssetReaderTrackOutput, last: CMTime)?
+
+    package func batchFrame(at time: CMTime, input: InputProfile, longEdge: Int = .max) throws -> VideoPreviewFrame {
+        try Task.checkCancellation()
+        if let batchReader, time <= batchReader.last || (time - batchReader.last).seconds > 1.25 {
+            batchReader.reader.cancelReading()
+            self.batchReader = nil
+        }
+        if batchReader == nil {
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: pixelSettings)
+            output.alwaysCopiesSampleData = false
+            guard reader.canAdd(output) else { throw LuttyError.message("Could not set up batch decoding.") }
+            reader.add(output)
+            reader.timeRange = CMTimeRange(start: time, duration: .positiveInfinity)
+            guard reader.startReading() else { throw reader.error ?? LuttyError.message("Could not start batch decoding.") }
+            batchReader = (reader, output, time)
+        }
+        guard let batch = batchReader else { throw LuttyError.message("No batch decoder.") }
+        do {
+            while let buffer = batch.output.copyNextSampleBuffer() {
+                try Task.checkCancellation()
+                let pts = buffer.presentationTimeStamp
+                guard pts.isNumeric else { continue }
+                if pts < time { continue }
+                guard pts == time, let pixels = buffer.imageBuffer else { break }
+                batchReader?.last = pts
+                let image = geometry.present(pixels, using: Self.engine, input: input)
+                return VideoPreviewFrame(image: PreviewMedia.scaled(image, longEdge: longEdge), time: pts.seconds)
+            }
+            throw batch.reader.error ?? LuttyError.message("Could not resolve the exact saved frame.")
+        } catch {
+            batch.reader.cancelReading()
+            batchReader = nil
+            throw error
+        }
     }
 
     private func decodeRawBuffer(at time: CMTime) throws -> (pixels: CVPixelBuffer, time: CMTime) {
