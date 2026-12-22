@@ -47,15 +47,12 @@ struct CompositeTransitionSoundMediaTests {
             #expect(abs(preview - export) < 0.02, "At frame \(start) the preview is \(preview) and the export \(export)")
         }
         #expect(sound.session.issue == nil)
-    }
 
-    @Test func aSilencedSourceHasNoPreviewSound() async throws {
-        var edits = AudioEdits()
-        edits.muted = true
-        let map = TimelineEdits().timeMap(sourceDuration: CMTime(value: 1, timescale: 1))
-        let sound = try await CompositeEditedSound.load(
-            url: URL(fileURLWithPath: "/nonexistent.mov"), timeMap: map, audioEdits: edits)
-        #expect(sound == nil)
+        // A muted source makes no sound to preview.
+        var muted = AudioEdits()
+        muted.muted = true
+        let silenced = try await CompositeEditedSound.load(url: source, timeMap: timeMap, audioEdits: muted)
+        #expect(silenced == nil)
     }
 
     private func level(_ samples: ArraySlice<Float>) -> Double {

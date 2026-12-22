@@ -1,7 +1,6 @@
 @preconcurrency import AVFoundation
 import CoreImage
 import Foundation
-import os
 import LuttyTestSupport
 import Testing
 @testable import LuttyCore
@@ -9,18 +8,8 @@ import Testing
 
 /// Work Unify does ahead of time or side by side, against doing it one step at a time.
 struct UnifyOverlapTests {
-    private static func withFolder(_ body: (URL) async throws -> Void) async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "LuttyUnifyOverlap-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        try await body(folder)
-    }
-
     private static func options() -> UnifyOptions {
-        var options = UnifyOptions(style: .slideshow)
-        options.draft = true
-        options.canvas = .square1080
-        options.framing = .fill
+        var options = draftOptions()
         options.transition = .cut
         return options
     }
@@ -93,55 +82,42 @@ struct UnifyOverlapTests {
         return bytes
     }
 
-    @Test(.fastTest, .timeLimit(.minutes(1))) func layersOpenedAheadShowTheSameFrames() async throws {
-        try await Self.withFolder { folder in
+    /// A source that can't be opened ahead stops the render where it would have been needed, not before.
+    @Test(.fastTest, .timeLimit(.minutes(1)), arguments: [false, true])
+    func layersOpenedAheadShowTheSameFrames(lastIsMissing: Bool) async throws {
+        try await withScratchFolder { folder in
             let sources = try Self.photos(3, in: folder)
             let options = Self.options()
             let plan = try Self.cuts(between: sources, options: options, frames: 3)
             try #require(plan.segments.count == 3)
+            if lastIsMissing {
+                let last = try #require(plan.segments[2].item)
+                try FileManager.default.removeItem(at: sources[last].url)
+            }
             let engine = GradeEngine()
             let queue = MediaReaderQueue("test.unify.layers")
             let expected = try await Self.walk(sources, plan: plan, options: options, opening: .whenVisible,
                                                engine: engine, on: queue)
-            #expect(expected.frames.count == 9 && expected.error == nil)
+            try #require(expected.frames.count == (lastIsMissing ? 6 : 9))
+            #expect((expected.error != nil) == lastIsMissing)
             #expect(expected.frames[2] != expected.frames[3])
             for opening in [Opening.ahead, .aheadThenStopped] {
                 let actual = try await Self.walk(sources, plan: plan, options: options, opening: opening,
                                                  engine: engine, on: queue)
-                #expect(actual.frames == expected.frames)
-                #expect(actual.error == nil)
+                #expect(actual.frames == expected.frames, "\(opening)")
+                #expect(actual.error == expected.error, "\(opening)")
             }
-        }
-    }
-
-    @Test(.fastTest, .timeLimit(.minutes(1))) func anUnreadableNextSourceFailsAtItsFirstFrame() async throws {
-        try await Self.withFolder { folder in
-            let sources = try Self.photos(3, in: folder)
-            let options = Self.options()
-            let plan = try Self.cuts(between: sources, options: options, frames: 3)
-            try #require(plan.segments.count == 3)
-            let last = try #require(plan.segments[2].item)
-            try FileManager.default.removeItem(at: sources[last].url)
-            let engine = GradeEngine()
-            let queue = MediaReaderQueue("test.unify.missing")
-            let expected = try await Self.walk(sources, plan: plan, options: options, opening: .whenVisible,
-                                               engine: engine, on: queue)
-            let actual = try await Self.walk(sources, plan: plan, options: options, opening: .ahead,
-                                             engine: engine, on: queue)
-            #expect(expected.frames.count == 6)
-            #expect(expected.error != nil)
-            #expect(actual.frames == expected.frames)
-            #expect(actual.error == expected.error)
         }
     }
 
     // MARK: Sound
 
     @Test(.fastTest, .timeLimit(.minutes(1))) func loudnessCacheNeedsTheSameInputsAndStaysSmall() async throws {
-        try await Self.withFolder { folder in
+        try await withScratchFolder { folder in
             let url = folder.appending(path: "clip.mov")
             try Data([1, 2, 3]).write(to: url)
             let file = try #require(UnifyFileFingerprint.resolved(url))
+            let modified = try #require(url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
             func key(file: UnifyFileFingerprint, start: Double? = 0, duration: Double = 1,
                      change: (inout AudioEdits) -> Void = { _ in }) -> UnifyLoudnessCache.Key {
                 var edits = AudioEdits()
@@ -155,9 +131,22 @@ struct UnifyOverlapTests {
             #expect(cache.gain(for: key(file: file, start: 0.5)) == nil)
             #expect(cache.gain(for: key(file: file, duration: 2)) == nil)
             #expect(cache.gain(for: key(file: file) { $0.noiseReduction = 0.5 }) == nil)
-            try Data([1, 2, 3, 4]).write(to: url, options: .atomic)
-            let replaced = try #require(UnifyFileFingerprint.resolved(url))
+
+            // A link is the file it points to. A replacement or a cut-off copy with the same date is another file.
+            let link = folder.appending(path: "alias.mov")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: url)
+            #expect(UnifyFileFingerprint.resolved(link) == file)
+            try Data([4, 5, 6]).write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+            let replaced = try #require(UnifyFileFingerprint.resolved(link))
             #expect(cache.gain(for: key(file: replaced)) == nil)
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: 1)
+            try handle.close()
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+            #expect(try #require(UnifyFileFingerprint.resolved(url)) != replaced)
+            #expect(UnifyFileFingerprint.resolved(folder) == nil)
+            #expect(UnifyFileFingerprint.resolved(folder.appending(path: "missing.mov")) == nil)
 
             // The entry used least recently goes first.
             cache.insert(2, for: key(file: file, start: 1))
@@ -200,28 +189,18 @@ struct UnifyOverlapTests {
         return (samples, starts)
     }
 
+    /// Mixing ahead of the encoder, and remembering how loud a clip was, change no sample.
     @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)), arguments: [0, 0.4])
-    func rememberedLoudnessGivesTheSameMix(noiseReduction: Double) async throws {
-        try await Self.withFolder { folder in
+    func mixingAheadGivesTheSameChunks(noiseReduction: Double) async throws {
+        try await withScratchFolder { folder in
             let clip = try await Self.toneClip(in: folder)
             let (plan, options) = try Self.soundPlan(for: clip, noiseReduction: noiseReduction)
-            let first = try await Self.mix(clip, plan: plan, options: options)
-            let second = try await Self.mix(clip, plan: plan, options: options)
+            let expected = try await Self.mix(clip, plan: plan, options: options)
+            #expect(expected.samples.contains { Float(bitPattern: $0) != 0 })
             // A copy is another file, so its loudness is measured again.
             let copy = folder.appending(path: "copy.mov")
             try FileManager.default.copyItem(at: clip, to: copy)
-            let third = try await Self.mix(copy, plan: plan, options: options)
-            #expect(first.samples.contains { Float(bitPattern: $0) != 0 })
-            #expect(second.samples == first.samples)
-            #expect(third.samples == first.samples)
-        }
-    }
-
-    @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func mixingAheadGivesTheSameChunks() async throws {
-        try await Self.withFolder { folder in
-            let clip = try await Self.toneClip(in: folder)
-            let (plan, options) = try Self.soundPlan(for: clip, noiseReduction: 0)
-            let expected = try await Self.mix(clip, plan: plan, options: options)
+            #expect(try await Self.mix(copy, plan: plan, options: options).samples == expected.samples)
 
             let sources = [UnifySource(url: clip)]
             let ahead = UnifyMixAhead(try await UnifyAudioMixer(sources: sources, plan: plan, options: options, progress: nil))

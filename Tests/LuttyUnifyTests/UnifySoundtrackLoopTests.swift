@@ -1,148 +1,14 @@
 @preconcurrency import AVFoundation
 import Foundation
-import ImageIO
 import LuttyTestSupport
 import Testing
-import UniformTypeIdentifiers
 @testable import LuttyCore
 @testable import LuttyUnify
 
 // MARK: Fixtures
 
-private func loopDirectory() throws -> URL {
-    let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyUnifyLoop-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-    return directory
-}
-
-/// One mono AAC track of a generated fixture at its own native rate, sounding from `start` to `end` seconds.
-private struct FixtureTrack {
-    let rate: Int32
-    let start: Double
-    let end: Double
-    let sample: (Double) -> Float
-}
-
-/// A tiny 64×36, 30 fps H.264 movie of `videoSeconds` with the given audio tracks, written in track order.
-private func writeFixture(_ url: URL, videoSeconds: Double, tracks: [FixtureTrack]) async throws {
-    let writer = try AVAssetWriter(outputURL: url, fileType: url.pathExtension == "mov" ? .mov : .mp4)
-    let width = 64
-    let height = 36
-    let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
-        AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
-    ])
-    video.expectsMediaDataInRealTime = false
-    let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: [
-        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-        kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
-    ])
-    try #require(writer.canAdd(video))
-    writer.add(video)
-    let formats = try tracks.map { track in
-        try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(track.rate),
-                                   channels: 1, interleaved: true))
-    }
-    let inputs = formats.map { format in
-        AVAssetWriterInput(mediaType: .audio, outputSettings: [
-            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: format.sampleRate, AVNumberOfChannelsKey: 1,
-            AVEncoderBitRateKey: 64_000,
-        ], sourceFormatHint: format.formatDescription)
-    }
-    for input in inputs {
-        input.expectsMediaDataInRealTime = false
-        try #require(writer.canAdd(input))
-        writer.add(input)
-    }
-    try #require(writer.startWriting())
-    defer { if writer.status == .writing { writer.cancelWriting() } }
-    writer.startSession(atSourceTime: .zero)
-
-    let frames = Int((videoSeconds * 30).rounded())
-    var frame = 0
-    let ends = tracks.map { Int(($0.end * Double($0.rate)).rounded()) }
-    var cursors = tracks.map { Int(($0.start * Double($0.rate)).rounded()) }
-    var lastProgress = ContinuousClock.now
-    while frame < frames || cursors != ends {
-        try #require(writer.status == .writing)
-        var progressed = false
-        if frame < frames, video.isReadyForMoreMediaData {
-            var buffer: CVPixelBuffer?
-            try #require(CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer) == kCVReturnSuccess)
-            let pixels = try #require(buffer)
-            CVPixelBufferLockBaseAddress(pixels, [])
-            if let base = CVPixelBufferGetBaseAddress(pixels) {
-                memset(base, 0x80, CVPixelBufferGetBytesPerRow(pixels) * height)
-            }
-            CVPixelBufferUnlockBaseAddress(pixels, [])
-            try #require(adaptor.append(pixels, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 30)))
-            frame += 1
-            if frame == frames { video.markAsFinished() }
-            progressed = true
-        }
-        for index in inputs.indices where cursors[index] < ends[index] && inputs[index].isReadyForMoreMediaData {
-            let track = tracks[index]
-            let first = cursors[index]
-            let count = min(4_096, ends[index] - first)
-            let values = (0..<count).map { track.sample(Double(first + $0) / Double(track.rate)) }
-            let size = count * MemoryLayout<Float>.size
-            var storage: CMBlockBuffer?
-            try #require(CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: size,
-                blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: size,
-                flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &storage) == noErr)
-            let block = try #require(storage)
-            let copied = values.withUnsafeBytes {
-                CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0,
-                                              dataLength: size)
-            }
-            try #require(copied == noErr)
-            var sample: CMSampleBuffer?
-            try #require(CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: block,
-                formatDescription: formats[index].formatDescription, sampleCount: count,
-                presentationTimeStamp: CMTime(value: CMTimeValue(first), timescale: track.rate),
-                packetDescriptions: nil, sampleBufferOut: &sample) == noErr)
-            try #require(inputs[index].append(try #require(sample)))
-            cursors[index] += count
-            if cursors[index] == ends[index] { inputs[index].markAsFinished() }
-            progressed = true
-        }
-        if progressed {
-            lastProgress = ContinuousClock.now
-        } else {
-            try #require(ContinuousClock.now - lastProgress < .seconds(5), "fixture writer stalled")
-            try await Task.sleep(for: .milliseconds(2))
-        }
-    }
-    await writer.finishWriting()
-    try #require(writer.status == .completed)
-}
-
-/// Stereo float WAV at 48 kHz with the same value on both channels.
-private func stereoWAV(_ url: URL, seconds: Double, sample: (Double) -> Float) throws {
-    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
-    let frames = AVAudioFrameCount((seconds * 48_000).rounded())
-    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
-    buffer.frameLength = frames
-    let channels = try #require(buffer.floatChannelData)
-    for index in 0..<Int(frames) {
-        let value = sample(Double(index) / 48_000)
-        channels[0][index] = value
-        channels[1][index] = value
-    }
-    let file = try AVAudioFile(forWriting: url, settings: format.settings)
-    try file.write(from: buffer)
-}
-
-/// A 64×36 PNG of one colour.
-private func photo(_ url: URL, level: Double) throws {
-    let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
-    let context = try #require(CGContext(data: nil, width: 64, height: 36, bitsPerComponent: 8, bytesPerRow: 0,
-                                         space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-    context.setFillColor(try #require(CGColor(colorSpace: space, components: [level, 0.5, 1 - level, 1])))
-    context.fill(CGRect(x: 0, y: 0, width: 64, height: 36))
-    let image = try #require(context.makeImage())
-    let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
-    CGImageDestinationAddImage(destination, image, nil)
-    try #require(CGImageDestinationFinalize(destination))
+private func photo(_ url: URL, level: UInt8) throws {
+    try ImageTestFixture.writeSolidPNG(to: url, width: 64, height: 36, rgba: (level, 128, 255 - level, 255))
 }
 
 /// A decaying kick and click on every 120 BPM beat from 0.1 s.
@@ -159,46 +25,6 @@ private func tick(_ time: Double) -> Float {
     let phase = (time - 0.1).truncatingRemainder(dividingBy: 0.5)
     guard phase < 0.03 else { return 0 }
     return Float(0.15 * exp(-phase * 150) * sin(2 * .pi * 3_000 * phase))
-}
-
-/// The whole rendered audio track as 48 kHz stereo, placed by presentation time.
-private func decodedStereo(_ url: URL, on queue: isolated MediaReaderQueue) async throws -> [Float] {
-    let asset = AVURLAsset(url: url)
-    let tracks = try await asset.loadTracks(withMediaType: .audio)
-    try #require(!tracks.isEmpty)
-    let reader = try UnifyPCMReader(asset: asset, tracks: tracks, rate: 48_000, channels: 2)
-    var samples: [Float] = []
-    while let chunk = try reader.next() {
-        let start = max(0, Int((chunk.start * 48_000).rounded())) * 2
-        if samples.count < start { samples += [Float](repeating: 0, count: start - samples.count) }
-        samples += chunk.samples
-    }
-    return samples
-}
-
-/// The mixer's own output before AAC encoding: exactly what the render hands its audio writer.
-private func mixedPCM(_ sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions,
-                      on queue: isolated MediaReaderQueue) async throws -> [Float] {
-    let mixer = try await UnifyAudioMixer(sources: sources, plan: plan, options: options, progress: nil)
-    var samples: [Float] = []
-    while let chunk = try mixer.next() { samples += chunk }
-    return samples
-}
-
-/// Amplitude of one frequency in one channel of interleaved stereo (Goertzel).
-private func level(_ frequency: Double, in samples: [Float], channel: Int, from start: Double, to end: Double) -> Double {
-    let first = max(0, Int((start * 48_000).rounded()))
-    let last = min(samples.count / 2, Int((end * 48_000).rounded()))
-    guard last > first else { return 0 }
-    let coefficient = 2 * cos(2 * .pi * frequency / 48_000)
-    var (previous, earlier) = (0.0, 0.0)
-    for index in first..<last {
-        let value = Double(samples[index * 2 + channel]) + coefficient * previous - earlier
-        earlier = previous
-        previous = value
-    }
-    let power = previous * previous + earlier * earlier - coefficient * previous * earlier
-    return 2 * sqrt(max(0, power)) / Double(last - first)
 }
 
 /// Click onsets in interleaved stereo: the first 1 ms frame of first-difference energy that passes 5 % of the
@@ -230,23 +56,7 @@ private func clickOnsets(_ samples: [Float]) -> [Double] {
     return onsets
 }
 
-// MARK: Shared loop period
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifySoundtrackLoopStartsEachPassOnTheExactPeriod() throws {
-    // 145 529 samples at 44.1 kHz is not a whole number of 48 kHz frames, so rounding once per pass would drift.
-    let loop = try UnifySoundtrackLoop(period: CMTime(value: 145_529, timescale: 44_100))
-    for pass in [0, 1, 2, 3, 7, 100, 1_000, 25_000] {
-        let numerator = pass * 145_529 * 480
-        let exact = (2 * numerator + 441) / (2 * 441)
-        #expect(loop.startFrame(ofPass: pass, rate: 48_000) == exact, "pass \(pass)")
-    }
-    let perPass = loop.startFrame(ofPass: 1, rate: 48_000)
-    #expect(1_000 * perPass != loop.startFrame(ofPass: 1_000, rate: 48_000))
-    #expect(try UnifySoundtrackLoop(period: CMTime(value: 167_580, timescale: 44_100)).startFrame(ofPass: 2, rate: 48_000)
-        == 364_800)
-    #expect(throws: LuttyError.self) { try UnifySoundtrackLoop(period: .zero) }
-    #expect(throws: LuttyError.self) { try UnifySoundtrackLoop(period: .positiveInfinity) }
-}
+// MARK: The loop
 
 @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)))
 func unifySoundtrackLoopsOnItsAudiblePeriodWhenPictureOutlastsSound() async throws {
@@ -254,15 +64,29 @@ func unifySoundtrackLoopsOnItsAudiblePeriodWhenPictureOutlastsSound() async thro
 }
 
 private func checkAudibleLoop(on queue: isolated MediaReaderQueue) async throws {
-    let directory = try loopDirectory()
+    // 145 529 samples at 44.1 kHz is not a whole number of 48 kHz frames, so rounding once per pass would drift.
+    let uneven = try UnifySoundtrackLoop(period: CMTime(value: 145_529, timescale: 44_100))
+    for pass in [0, 1, 2, 3, 7, 100, 1_000, 25_000] {
+        let numerator = pass * 145_529 * 480
+        let exact = (2 * numerator + 441) / (2 * 441)
+        #expect(uneven.startFrame(ofPass: pass, rate: 48_000) == exact, "pass \(pass)")
+    }
+    let perPass = uneven.startFrame(ofPass: 1, rate: 48_000)
+    #expect(1_000 * perPass != uneven.startFrame(ofPass: 1_000, rate: 48_000))
+    #expect(try UnifySoundtrackLoop(period: CMTime(value: 167_580, timescale: 44_100)).startFrame(ofPass: 2, rate: 48_000)
+        == 364_800)
+    #expect(throws: LuttyError.self) { try UnifySoundtrackLoop(period: .zero) }
+    #expect(throws: LuttyError.self) { try UnifySoundtrackLoop(period: .positiveInfinity) }
+
+    let directory = try scratchFolder()
     defer { try? FileManager.default.removeItem(at: directory) }
     // 120 BPM clicks from 0.1 s with a quiet 200 Hz hum at 44.1 kHz, ending at 3.8 s: off the 0.5 s click grid,
     // so the loop shifts the grid. A second, 48 kHz track starts late at 1.2 s and ends early at 3.4 s with
     // ticks on the same beats. The picture runs to 5 s, so the container outlasts the sound.
     let music = directory.appending(path: "off-grid.mov")
-    try await writeFixture(music, videoSeconds: 5, tracks: [
-        FixtureTrack(rate: 44_100, start: 0, end: 3.8) { 0.05 * Float(sin(2 * .pi * 200 * $0)) + click($0) },
-        FixtureTrack(rate: 48_000, start: 1.2, end: 3.4) { tick($0) },
+    try await writeMovie(music, videoSeconds: 5, sounds: [
+        MovieSound(rate: 44_100, end: 3.8) { 0.05 * Float(sin(2 * .pi * 200 * $0)) + click($0) },
+        MovieSound(start: 1.2, end: 3.4) { tick($0) },
     ])
     let asset = AVURLAsset(url: music)
     let tracks = try await asset.loadTracks(withMediaType: .audio)
@@ -279,13 +103,10 @@ private func checkAudibleLoop(on queue: isolated MediaReaderQueue) async throws 
     var sources: [UnifySource] = []
     for index in 0..<5 {
         let url = directory.appending(path: "photo\(index).png")
-        try photo(url, level: 0.2 + 0.15 * Double(index))
+        try photo(url, level: UInt8(50 + 40 * index))
         sources.append(UnifySource(url: url))
     }
-    var options = UnifyOptions(style: .beatSync)
-    options.draft = true
-    options.canvas = .square1080
-    options.framing = .fill
+    var options = draftOptions(.beatSync)
     options.fps = 24
     options.photoSeconds = 2
     options.audio.soundtrack = music
@@ -309,7 +130,7 @@ private func checkAudibleLoop(on queue: isolated MediaReaderQueue) async throws 
     #expect(abs((soundtrack.tempo ?? 0) - 120) <= 2)
     try #require(!soundtrack.beats.isEmpty)
     #expect(soundtrack.beats.allSatisfy { $0 < period })
-    let plan = project.plan
+    let plan = project.plan.tiny
     try #require(plan.beatSynced)
     try #require(plan.duration > 2 * period + 0.6, "the plan must cross two loop joins")
     var grid: [Double] = []
@@ -325,7 +146,7 @@ private func checkAudibleLoop(on queue: isolated MediaReaderQueue) async throws 
     // The exact render path: planned beats against the clicks decoded from the finished movie.
     let output = directory.appending(path: "loop.mp4")
     _ = try await Unify.render(sources: sources, plan: plan, options: options, to: output)
-    let decoded = try await decodedStereo(output, on: queue)
+    let decoded = try await decodedStereo(output)
     let hop = Double(UnifyBeatTracker.hop) / UnifyBeatTracker.rate
     let onsets = clickOnsets(decoded)
     let window = 0.45...(plan.duration - options.audio.fadeOutSeconds - 0.1)
@@ -348,7 +169,7 @@ private func checkAudibleLoop(on queue: isolated MediaReaderQueue) async throws 
 
     // Both seams in the mixer's own output: equal-power ramps on each side, silence at the join, and each pass
     // repeating the first sample for sample.
-    let pcm = try await mixedPCM(sources, plan: plan, options: options, on: queue)
+    let pcm = try await mixedPCM(sources, plan: plan, options: options)
     let fadeOutStart = Int(((plan.duration - options.audio.fadeOutSeconds) * 48_000).rounded(.down))
     try #require(pcm.count / 2 >= fadeOutStart)
     func peak(_ frames: Range<Int>) -> Float {
@@ -373,9 +194,9 @@ private func checkAudibleLoop(on queue: isolated MediaReaderQueue) async throws 
         }
     }
 
-    // Equal endpoints keep the previous behaviour: the loop is the file's own duration, to the bit.
+    // Where sound and container end together, the loop is the file's own duration, to the bit.
     let even = directory.appending(path: "even.wav")
-    try stereoWAV(even, seconds: 4, sample: click)
+    try writeWAV(even, seconds: 4, sample: click)
     let evenDuration = try await AVURLAsset(url: even).load(.duration).seconds
     let evenTrack = try await Unify.analyzeSoundtrack(even)
     #expect(evenTrack.duration.bitPattern == evenDuration.bitPattern)
@@ -384,11 +205,11 @@ private func checkAudibleLoop(on queue: isolated MediaReaderQueue) async throws 
 // MARK: Validation
 
 @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)))
-func unifySoundtrackValidationRejectsAStreamThatEndsOrFailsAtOnce() async throws {
-    let directory = try loopDirectory()
+func unifySoundtrackValidationRejectsFilesWithoutSoundAndStreamsThatFailAtOnce() async throws {
+    let directory = try scratchFolder()
     defer { try? FileManager.default.removeItem(at: directory) }
     let music = directory.appending(path: "tone.wav")
-    try stereoWAV(music, seconds: 1) { 0.2 * Float(sin(2 * .pi * 440 * $0)) }
+    try writeWAV(music, seconds: 1) { 0.2 * Float(sin(2 * .pi * 440 * $0)) }
     let queue = MediaReaderQueue("test.unify.validation")
     try await Unify.validateSoundtrack(music, on: queue)
 
@@ -423,6 +244,33 @@ func unifySoundtrackValidationRejectsAStreamThatEndsOrFailsAtOnce() async throws
         })
     }
     await #expect(throws: CancellationError.self) { try await cancelled.value }
+
+    // A file without sound is refused before anything is planned. Silent sound is still a soundtrack: it plans
+    // with regular pacing and gives the reel an audio track.
+    let still = directory.appending(path: "still.png")
+    try photo(still, level: 128)
+    let sources = [UnifySource(url: still), UnifySource(url: still)]
+    let silentVideo = directory.appending(path: "silent.mp4")
+    try await writeTestVideo(to: silentVideo)
+    let picture = directory.appending(path: "cover.jpg")
+    try Data("not really a jpeg".utf8).write(to: picture)
+    let silence = directory.appending(path: "silence.wav")
+    try writeWAV(silence, seconds: 3) { _ in 0 }
+    try await Unify.validateSoundtrack(silence)
+    await #expect(throws: LuttyError.self) { try await Unify.validateSoundtrack(silentVideo) }
+    await #expect(throws: LuttyError.self) { try await Unify.validateSoundtrack(directory) }
+    for style in [UnifyStyle.slideshow, .beatSync] {
+        var options = draftOptions(style)
+        for soundtrack in [silentVideo, picture] {
+            options.audio.soundtrack = soundtrack
+            await #expect(throws: LuttyError.self, "\(soundtrack.lastPathComponent) with \(style)") {
+                try await Unify.prepare(sources, options: options)
+            }
+        }
+        options.audio.soundtrack = silence
+        let plan = try await Unify.prepare(sources, options: options).plan
+        #expect(plan.hasAudio && !plan.beatSynced, "\(style)")
+    }
 }
 
 // MARK: Clip audio with staggered native-rate tracks and an edited timeline
@@ -433,14 +281,14 @@ func unifyStaggeredMixedRateClipKeepsEditedGapsAndCutsInActivityAndMix() async t
 }
 
 private func checkStaggeredClip(on queue: isolated MediaReaderQueue) async throws {
-    let directory = try loopDirectory()
+    let directory = try scratchFolder()
     defer { try? FileManager.default.removeItem(at: directory) }
     // The first audio track (44.1 kHz, 600 Hz) starts late at 0.7 s and ends early at 2.6 s. The second
     // (32 kHz, 2 kHz) runs for the whole 3 s clip.
     let movie = directory.appending(path: "staggered.mov")
-    try await writeFixture(movie, videoSeconds: 3, tracks: [
-        FixtureTrack(rate: 44_100, start: 0.7, end: 2.6) { 0.25 * Float(sin(2 * .pi * 600 * $0)) },
-        FixtureTrack(rate: 32_000, start: 0, end: 3) { 0.25 * Float(sin(2 * .pi * 2_000 * $0)) },
+    try await writeMovie(movie, videoSeconds: 3, sounds: [
+        MovieSound(rate: 44_100, start: 0.7, end: 2.6) { 0.25 * Float(sin(2 * .pi * 600 * $0)) },
+        MovieSound(rate: 32_000, end: 3) { 0.25 * Float(sin(2 * .pi * 2_000 * $0)) },
     ])
     // Ripple-delete 0.3–0.5 s, where only the second track sounds, and 2.0–2.2 s. Leave 1.0–1.4 s as a gap.
     var edits = TimelineEdits()
@@ -491,12 +339,9 @@ private func checkStaggeredClip(on queue: isolated MediaReaderQueue) async throw
     }
 
     let still = directory.appending(path: "still.png")
-    try photo(still, level: 0.5)
+    try photo(still, level: 128)
     let sources = [UnifySource(url: still), clip, UnifySource(url: still)]
-    var options = UnifyOptions(style: .noir)
-    options.draft = true
-    options.canvas = .square1080
-    options.framing = .fill
+    var options = draftOptions(.noir)
     options.photoSeconds = 1
     options.transition = .cut
     options.audio.clipAudio = .keep
@@ -509,11 +354,11 @@ private func checkStaggeredClip(on queue: isolated MediaReaderQueue) async throw
     let offset = segment.start
 
     // Decoded stereo in the mixer: the tones are where the edited timeline puts them, on both channels.
-    let pcm = try await mixedPCM(sources, plan: project.plan, options: options, on: queue)
+    let pcm = try await mixedPCM(sources, plan: project.plan, options: options)
     func tones(_ samples: [Float], loud: Double, quiet: Double) {
         for channel in 0..<2 {
             func tone(_ frequency: Double, _ from: Double, _ to: Double) -> Double {
-                level(frequency, in: samples, channel: channel, from: offset + from, to: offset + to)
+                toneLevel(frequency, in: samples, channel: channel, from: offset + from, to: offset + to)
             }
             for (from, to) in [(0.05, 0.25), (0.33, 0.47), (2.25, 2.5)] {
                 #expect(tone(2_000, from, to) > loud && tone(600, from, to) < quiet, "channel \(channel) \(from)–\(to) s")
@@ -540,6 +385,6 @@ private func checkStaggeredClip(on queue: isolated MediaReaderQueue) async throw
 
     // The exact app and CLI render path, decoded from the finished movie.
     let output = directory.appending(path: "staggered.mp4")
-    _ = try await Unify.render(sources: sources, plan: project.plan, options: options, to: output)
-    tones(try await decodedStereo(output, on: queue), loud: 0.15, quiet: 0.02)
+    _ = try await Unify.render(sources: sources, plan: project.plan.tiny, options: options, to: output)
+    tones(try await decodedStereo(output), loud: 0.15, quiet: 0.02)
 }

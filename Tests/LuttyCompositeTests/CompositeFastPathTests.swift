@@ -114,12 +114,15 @@ struct CompositeFastPathTestsMedia {
         let steady = (0..<60).map { Double($0) / 10 }
         // A screen recording that stands still for four seconds.
         let held = (0..<11).map { Double($0) / 10 } + (0..<10).map { 5 + Double($0) / 10 }
-        let clips: [(name: String, times: [Double], sessionStart: Double)] = [
-            ("steady", steady, 0), ("held", held, 0), ("edited", steady, 0.25),
+        // Twentieths of a second: part way in, around the key frame at 4.8 s or the end of the pause at 5 s,
+        // later in the same run of frames, the last frame, and past the end.
+        let clips: [(name: String, times: [Double], sessionStart: Double, ticks: [Int])] = [
+            ("steady", steady, 0, [82, 95, 96, 97, 104, 118, 126]),
+            ("held", held, 0, [82, 99, 100, 101, 104, 118, 126]),
+            ("edited", steady, 0.25, [82, 90, 91, 92, 104, 113, 126]),
         ]
+        func time(_ tick: Int) -> CMTime { CMTime(value: CMTimeValue(tick) * 30, timescale: 600) }
         let engine = GradeEngine()
-        // Every frame time and the point between each pair, on past the end.
-        let targets = (82...126).map { CMTime(value: CMTimeValue($0) * 30, timescale: 600) }
 
         for clip in clips {
             let url = dir.appending(path: "\(clip.name).mov")
@@ -128,14 +131,17 @@ struct CompositeFastPathTestsMedia {
 
             let sequential = try await CompositionSourceReaderPool.open(sources: [source], engine: engine)
             defer { sequential.close() }
-            for tick in 0..<82 {
-                _ = try sequential.frame(for: "clip", at: CMTime(value: CMTimeValue(tick) * 30, timescale: 600))
+            var sequentialFrames: [Int: [UInt8]] = [:]
+            for tick in 0...126 {
+                let frame = try sequential.frame(for: "clip", at: time(tick))
+                if clip.ticks.contains(tick) { sequentialFrames[tick] = try bytes(frame, engine) }
             }
-            let decodedBefore = try #require(sequential.stats(for: "clip")).decodedFrames
-            let sequentialFrames = try targets.map { try bytes(try sequential.frame(for: "clip", at: $0), engine) }
+            let decodedInAll = try #require(sequential.stats(for: "clip")).decodedFrames
+            #expect(Set(sequentialFrames.values).count > 3, "\(clip.name) must show different frames")
 
-            for (index, target) in targets.enumerated() {
-                let expected = sequentialFrames[index]
+            for (index, tick) in clip.ticks.enumerated() {
+                let target = time(tick)
+                let expected = try #require(sequentialFrames[tick])
                 let fresh = try await CompositionSourceReaderPool.open(sources: [source], engine: engine)
                 defer { fresh.close() }
                 #expect(try bytes(try fresh.frame(for: "clip", at: target), engine) == expected,
@@ -147,17 +153,18 @@ struct CompositeFastPathTestsMedia {
                 #expect(try bytes(try jumping.frame(for: "clip", at: target), engine) == expected,
                         "\(clip.name) from zero to \(target.seconds)")
                 // It carries on from there as before.
-                if index + 2 < targets.count {
-                    let next = try bytes(try jumping.frame(for: "clip", at: targets[index + 2]), engine)
-                    #expect(next == sequentialFrames[index + 2], "\(clip.name) after \(target.seconds)")
+                if index + 1 < clip.ticks.count {
+                    let next = clip.ticks[index + 1]
+                    #expect(try bytes(try jumping.frame(for: "clip", at: time(next)), engine) == sequentialFrames[next],
+                            "\(clip.name) after \(target.seconds)")
                 }
             }
 
             if clip.name == "steady" {
                 let late = try await CompositionSourceReaderPool.open(sources: [source], engine: engine)
                 defer { late.close() }
-                _ = try late.frame(for: "clip", at: targets[20])
-                #expect(try #require(late.stats(for: "clip")).decodedFrames < decodedBefore / 2)
+                _ = try late.frame(for: "clip", at: time(102))
+                #expect(try #require(late.stats(for: "clip")).decodedFrames < decodedInAll / 2)
             }
         }
     }

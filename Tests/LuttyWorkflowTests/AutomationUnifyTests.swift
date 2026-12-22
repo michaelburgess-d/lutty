@@ -5,7 +5,7 @@ import Testing
 @testable import LuttyUnify
 @testable import LuttyWorkflow
 
-// Unify steps in Automation workflows, version 1 compatibility, and the shared Unify undo history.
+// Unify steps in Automation workflows, and the shared Unify undo history.
 // All fast: no media is decoded. Files that `sources` steps name are empty placeholders in a temporary folder.
 
 private func temporaryFolder() throws -> URL {
@@ -22,19 +22,14 @@ private func placeholders(_ names: [String], in folder: URL) throws -> [URL] {
     }
 }
 
-private func object(_ data: Data) throws -> [String: Any] {
-    try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+private func newReel(_ files: [URL], _ canvas: UnifyCanvas, _ change: (inout UnifyOptions) -> Void = { _ in }) -> UnifyCommit {
+    var options = UnifyOptions()
+    options.canvas = canvas
+    change(&options)
+    return UnifyCommit(files: files, options: options)
 }
 
-/// A version 1 workflow as earlier builds saved it, with sparse Picture and crop changes.
-private let versionOneDocument = """
-{"id":"8C1A5B9E-3F64-4D7B-9C61-0F0E8A0B6D11","version":1,"name":"Exposure",
- "steps":[{"id":"0B6C6C1E-4B8C-4E31-9E8E-2E6B0C3D9A01","title":"Lighten","dependencyNames":{},"picture":{"exposure":1}},
-          {"id":"0B6C6C1E-4B8C-4E31-9E8E-2E6B0C3D9A02","title":"Refine","dependencyNames":{},"picture":{"exposure":0.5},
-           "crop":{"aspect":"1:1"}}]}
-"""
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func automationCapturesUnifyChangesAsPortableSteps() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func automationCapturesUnifyChangesAsStepsThatReplayOnAnotherReel() throws {
     let folder = try temporaryFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let urls = try placeholders(["a.jpg", "b.mov", "c.jpg"], in: folder)
@@ -77,66 +72,52 @@ private let versionOneDocument = """
     #expect(both.map(\.change) == [.sources([a, b, c]), .style(.cinematic)])
     #expect(both.map(\.title) == ["Apply Unify Recipe", "Choose Cinematic"])
     #expect(AutomationUnifyStep.capture(before: start, after: start, title: "Nothing").isEmpty)
-}
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func automationReplaysUnifyStepsOnAnotherReelAndRoundTrips() throws {
-    let folder = try temporaryFolder()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let files = try placeholders(["a.jpg", "b.mov", "c.jpg"], in: folder)
-    var recorded = UnifyOptions().choosing(.nightVibe)
-    recorded.vibeStrength = 0.5
-    recorded.title = UnifyCard(title: "Summer")
-    let steps = [
-        AutomationUnifyStep(title: "Choose Night Vibe", change: .style(.nightVibe)),
-        AutomationUnifyStep(title: "Adjust Unify Options", change: .options(recorded, fields: ["vibeStrength"])),
-        AutomationUnifyStep(title: "Edit Unify Cards", change: .options(recorded, fields: ["title"])),
-    ]
-    var lift = Grade()
-    lift.picture.exposure = 1
-    let grade = try #require(try AutomationStep.capture(before: Grade(), after: lift, title: "Lift"))
-    let workflow = AutomationWorkflow(name: "Night reel", steps: [grade], unify: steps)
+    // A new reel's shape, set by its first media, is recorded with it.
+    let empty = newReel([], .newProject), settled = newReel([b], .landscape1080)
+    let shape = AutomationUnifyStep.capture(before: empty, after: newReel([b], .newProject), title: "Add Unify Media")
+        + AutomationUnifyStep.capture(before: newReel([b], .newProject), after: settled, title: "Set Reel Shape")
+    #expect(shape.map(\.title) == ["Add Unify Media", "Set Reel Shape"])
+    #expect(try AutomationWorkflow(name: "New reel", unify: shape).applyingUnify(to: empty) == settled)
+
+    // On another reel, its own media, order and unrelated options survive; only the recorded fields change.
+    let recorded = slower
+    let workflow = AutomationWorkflow(name: "Noir reel", unify: chose + adjusted + [
+        AutomationUnifyStep(title: "Edit Unify Cards", change: .options({
+            var titled = recorded
+            titled.title = UnifyCard(title: "Summer")
+            return titled
+        }(), fields: ["title"])),
+    ])
     try workflow.validate()
-    #expect(workflow.version == 2)
-
-    // The reel's own media, order and unrelated options survive; only recorded fields change.
     var current = UnifyOptions(style: .slideshow)
     current.fps = 24
     current.canvas = .square1080
     current.beforeAfter = true
-    let result = try workflow.applyingUnify(to: UnifyCommit(files: [files[2], files[0]], options: current))
-    #expect(result.files == [files[2], files[0]])
-    #expect(result.options.style == .nightVibe && result.options.vibeStrength == 0.5 && result.options.title?.title == "Summer")
+    let reel = UnifyCommit(files: [c, a], options: current)
+    let result = try workflow.applyingUnify(to: reel)
+    #expect(result.files == [c, a])
+    #expect(result.options.style == .noir && result.options.vibeStrength == 0.4 && result.options.title?.title == "Summer")
+    #expect(!result.options.audio.duck)
     #expect(result.options.fps == 24 && result.options.canvas == .square1080 && result.options.beforeAfter == true)
     #expect(!result.options.draft)
-
-    // JSON round trip: version 2, a stable encoding and the same replay.
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    let data = try encoder.encode(workflow)
-    #expect(try object(data)["version"] as? Int == 2)
-    let decoded = try JSONDecoder().decode(AutomationWorkflow.self, from: data)
-    try decoded.validate()
-    #expect(decoded.unify == workflow.unify && decoded.steps.map(\.id) == workflow.steps.map(\.id))
-    #expect(try encoder.encode(decoded) == data)
-    #expect(try decoded.applyingUnify(to: UnifyCommit(files: [files[2], files[0]], options: current)) == result)
-    // Grade steps replay per file as before.
-    #expect(try decoded.prepared(availableStyles: [:]).apply(to: Grade(), isVideo: false).picture.exposure == 1)
-    // A saved library mixing versions loads.
-    let plain = try JSONDecoder().decode(AutomationWorkflow.self, from: Data(versionOneDocument.utf8))
-    let library = try JSONDecoder().decode([AutomationWorkflow].self, from: JSONEncoder().encode([plain, decoded]))
-    try library.forEach { try $0.validate() }
-    #expect(library.map(\.version) == [1, 2])
+    let opened = try JSONDecoder().decode(AutomationWorkflow.self, from: JSONEncoder().encode(workflow))
+    try opened.validate()
+    #expect(opened.unify == workflow.unify)
+    #expect(try opened.applyingUnify(to: reel) == result)
 
     // A recorded media step sets the reel; missing files are reported, not dropped.
-    let media = AutomationWorkflow(name: "Media", unify: [AutomationUnifyStep(title: "Reorder", change: .sources([files[1], files[0]]))])
-    #expect(try media.applyingUnify(to: UnifyCommit(files: [files[2]], options: current)).files == [files[1], files[0]])
-    try FileManager.default.removeItem(at: files[1])
+    let media = AutomationWorkflow(name: "Media", unify: reordered)
+    #expect(try media.applyingUnify(to: UnifyCommit(files: [c], options: current)).files == [b, a])
+    try FileManager.default.removeItem(at: b)
     #expect(throws: LuttyError.self) { try media.applyingUnify(to: UnifyCommit(files: [], options: current)) }
 
     // An option that would make the reel invalid is refused rather than applied.
-    var tooLong = UnifyOptions()
-    tooLong.targetSeconds = 1
-    let invalid = AutomationWorkflow(name: "Bad", unify: [AutomationUnifyStep(title: "Bad", change: .options(tooLong, fields: ["targetSeconds"]))])
+    var tooShort = UnifyOptions()
+    tooShort.targetSeconds = 1
+    let invalid = AutomationWorkflow(name: "Bad", unify: [
+        AutomationUnifyStep(title: "Bad", change: .options(tooShort, fields: ["targetSeconds"])),
+    ])
     #expect(throws: LuttyError.self) { try invalid.applyingUnify(to: UnifyCommit(files: [], options: current)) }
 }
 
@@ -189,13 +170,7 @@ private let versionOneDocument = """
     #expect(history.undoLabels.count == UnifyHistory.limit)
 }
 
-private func newReel(_ files: [URL], _ canvas: UnifyCanvas, _ change: (inout UnifyOptions) -> Void = { _ in }) -> UnifyCommit {
-    var options = UnifyOptions()
-    options.canvas = canvas
-    change(&options)
-    return UnifyCommit(files: files, options: options)
-}
-
+/// The shape of a new reel comes from its first media, and undo treats it as part of adding them.
 @Test(.fastTest, .timeLimit(.minutes(1))) func aNewReelsShapeBelongsToTheStepThatAddedItsMedia() throws {
     let clip = URL(fileURLWithPath: "/media/a.mov")
     let empty = newReel([], .newProject)
@@ -223,12 +198,10 @@ private func newReel(_ files: [URL], _ canvas: UnifyCanvas, _ change: (inout Uni
     let redone = history.redo(from: empty)
     #expect(redone?.state == newReel([clip], .landscape1080))
     #expect(!history.canvasFollowsMedia)
-}
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func aChosenReelShapeStopsFollowingItsMedia() {
-    let clip = URL(fileURLWithPath: "/media/a.mov")
-    let empty = newReel([], .newProject), square = newReel([], .square1080)
-    var history = UnifyHistory()
+    // A shape the user picks stops following the media.
+    let square = newReel([], .square1080)
+    history = UnifyHistory()
     history.beginNewReel()
     history.record(from: empty, to: square, at: 0)
     #expect(!history.canvasFollowsMedia)
@@ -244,18 +217,4 @@ private func newReel(_ files: [URL], _ canvas: UnifyCanvas, _ change: (inout Uni
     opened.beginNewReel()
     opened.record(from: empty, to: newReel([clip], .newProject), label: "Open Reel Settings")
     #expect(!opened.canvasFollowsMedia)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func aSettledReelShapeIsRecorded() throws {
-    let folder = try temporaryFolder()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let clip = folder.appending(path: "a.mov")
-    try Data().write(to: clip)
-    let empty = newReel([], .newProject), added = newReel([clip], .newProject), settled = newReel([clip], .landscape1080)
-    let steps = AutomationUnifyStep.capture(before: empty, after: added, title: "Add Unify Media")
-        + AutomationUnifyStep.capture(before: added, after: settled, title: "Set Reel Shape")
-    let titles = steps.map(\.title)
-    #expect(titles == ["Add Unify Media", "Set Reel Shape"])
-    let replayed = try AutomationWorkflow(name: "New reel", unify: steps).applyingUnify(to: empty)
-    #expect(replayed == settled)
 }

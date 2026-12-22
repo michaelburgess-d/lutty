@@ -13,7 +13,7 @@ private func makeProjectTempDir(_ prefix: String) throws -> URL {
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct CompositeProjectTests {
-    @Test func jsonRoundTripAndAtomicSaveLoad() throws {
+    @Test func projectReopensUnchangedAndAFailedSaveKeepsTheOldOne() throws {
         let dir = try makeProjectTempDir("LuttyCompositeProject")
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -36,7 +36,10 @@ struct CompositeProjectTests {
                     isMirrored: true,
                     anchor: CompositeSlotAnchor(x: 0.5, y: 0.3)
                 ),
-            ]
+            ],
+            aspectVariants: [.portrait: [
+                CompositeSlot(id: "cam", role: .camera, frame: CompositeRect(x: 0.1, y: 0.05, width: 0.8, height: 0.4), zOrder: 1),
+            ]]
         )
 
         let card = CompositeTitleCard(
@@ -106,6 +109,16 @@ struct CompositeProjectTests {
         #expect(bgURL == URL(fileURLWithPath: "/abs/bg.png").standardizedFileURL)
         let ptrURL = try #require(loaded.source(forID: "scr")).resolvedPointerLogURL(relativeTo: dir)
         #expect(ptrURL == dir.appendingPathComponent("pointer.ndjson").standardizedFileURL)
+
+        // A folder in the way is refused, and a save that can't finish leaves the earlier project whole.
+        #expect(throws: CompositeProjectError.self) { try project.save(to: dir) }
+        var renamed = project
+        renamed.name = "Renamed"
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) }
+        #expect(throws: CompositeProjectError.self) { try renamed.save(to: url) }
+        #expect(try CompositeProject.load(from: url) == project)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["project.json"])
     }
 
     @Test func pureMutationHelpersProduceValidDeterministicProjects() throws {
@@ -147,21 +160,6 @@ struct CompositeProjectTests {
         #expect(focusCycled.scene(at: 6.5)?.secondarySourceID == "scr")
         try focusCycled.validate()
 
-        // insertingTitleCard (both non-shifting and shifting)
-        let card = CompositeTitleCard(title: "Opening")
-        let withOpeningCard = focusCycled.insertingTitleCard(card, at: 0, durationSeconds: 3.0, shiftTimeline: true)
-        try withOpeningCard.validate()
-        #expect(withOpeningCard.scene(at: 1.0)?.layoutID == "title-card")
-        #expect(withOpeningCard.scene(at: 3.5)?.layoutID == "presenter")
-        #expect(abs((withOpeningCard.source(forID: "cam")?.offsetSeconds ?? 0) - 3.2) < 1e-9)
-        #expect(abs((withOpeningCard.marks.first?.timeSeconds ?? 0) - 8.0) < 1e-9)
-
-        let withInlineCard = focusCycled.insertingTitleCard(card, at: 0, durationSeconds: 2.0, shiftTimeline: false)
-        try withInlineCard.validate()
-        #expect(withInlineCard.scene(at: 1.0)?.layoutID == "title-card")
-        #expect(withInlineCard.scene(at: 2.5)?.layoutID == "presenter")
-        #expect(abs((withInlineCard.source(forID: "cam")?.offsetSeconds ?? 0) - 0.2) < 1e-9)
-
         // cuttingBackToRedoMarker shifts source offsets by -cutTime, re-anchors active scene at 0, drops earlier marks
         let cutBack = focusCycled.cuttingBackToRedoMarker("redo-1")
         try cutBack.validate()
@@ -173,6 +171,21 @@ struct CompositeProjectTests {
         #expect(cutBack.marks[0].id == "mark-2")
         #expect(abs(cutBack.marks[0].timeSeconds - 4.5) < 1e-9)
         #expect(cutBack.redoMarkers.isEmpty)
+
+        // A scene that had already ended at the marker is dropped, not stretched over what follows.
+        let ended = CompositeProject(
+            name: "Ended scene",
+            sources: [CompositeSource(id: "scr", path: "/scr.mov", role: .screen, durationSeconds: 15)],
+            scenes: [
+                CompositeScene(id: "card", startSeconds: 0, durationSeconds: 3, layoutID: "title-card",
+                               titleCard: CompositeTitleCard(title: "Intro")),
+                CompositeScene(id: "main", startSeconds: 6, layoutID: "presenter", focusSourceID: "scr"),
+            ],
+            redoMarkers: [CompositeRedoMarker(id: "redo", timeSeconds: 5)]
+        ).cuttingBackToRedoMarker("redo")
+        try ended.validate()
+        #expect(ended.scenes.map(\.id) == ["main"])
+        #expect(abs(ended.scenes[0].startSeconds - 1) < 1e-9)
 
         // cameraClipMoments is deterministic and offsets into camera local time
         let momentsA = try initial.cameraClipMoments()
@@ -189,126 +202,91 @@ struct CompositeProjectTests {
         #expect(removedSlides.source(forID: "slides") == nil)
         #expect(removedSlides.scenes.allSatisfy { $0.focusSourceID != "slides" && $0.secondarySourceID != "slides" })
     }
+    // MARK: Title cards
 
-    @Test func insertingTitleCardHandlesExplicitSceneIDEmptyScenesAndMidTimelineShift() throws {
-        let card = CompositeTitleCard(title: "Chapter Break")
+    private let talk = CompositeProject(
+        id: "talk",
+        name: "Talk",
+        sources: [
+            CompositeSource(id: "scr", path: "/scr.mov", role: .screen, offsetSeconds: 0, durationSeconds: 20),
+            // Lined up by sound, so it starts a little before the screen.
+            CompositeSource(id: "cam", path: "/cam.mov", role: .camera, offsetSeconds: -0.2, durationSeconds: 20),
+            CompositeSource(id: "late", path: "/late.mov", role: .content, offsetSeconds: 8, durationSeconds: 10),
+        ],
+        scenes: [
+            CompositeScene(id: "scene-1", startSeconds: 0, layoutID: "presenter", focusSourceID: "scr"),
+            CompositeScene(id: "later", startSeconds: 10, layoutID: "presenter", focusSourceID: "cam"),
+        ],
+        marks: [CompositeMark(id: "m", timeSeconds: 5)]
+    )
+    private let card = CompositeTitleCard(title: "Hello")
 
-        // 1. Caller passes explicit `sceneID: "scene-2"` matching what `nextSceneID()` would otherwise generate
-        //    when splitting `scene-1`: must not create duplicate scene IDs (both shifting and non-shifting).
-        let singleSceneProject = CompositeProject(
-            id: "edge-1",
-            name: "Duplicate ID Guard",
-            sources: [
-                CompositeSource(id: "scr", path: "/scr.mov", role: .screen, offsetSeconds: 0.0, durationSeconds: 20.0),
-                CompositeSource(id: "cam", path: "/cam.mov", role: .camera, offsetSeconds: 8.0, durationSeconds: 10.0),
-            ],
-            scenes: [
-                CompositeScene(id: "scene-1", startSeconds: 0, layoutID: "presenter", focusSourceID: "scr"),
-            ]
-        )
-
-        let midNoShift = singleSceneProject.insertingTitleCard(
-            card,
-            at: 5.0,
-            durationSeconds: 2.0,
-            sceneID: "scene-2",
-            shiftTimeline: false
-        )
-        try midNoShift.validate()
-        #expect(Set(midNoShift.scenes.map(\.id)).count == midNoShift.scenes.count)
-        #expect(midNoShift.scenes.contains(where: { $0.id == "scene-2" && $0.layoutID == "title-card" }))
-
-        // 2. Mid-timeline shift (`t > 0`, `shiftTimeline == true`): shifts only sources with `offsetSeconds >= t - epsilon`,
-        //    leaving earlier sources at `0.0` in sync for `[0, t)`. Also avoids colliding with explicit `sceneID`.
-        let midShift = singleSceneProject.insertingTitleCard(
-            card,
-            at: 5.0,
-            durationSeconds: 3.0,
-            sceneID: "scene-2",
-            shiftTimeline: true
-        )
-        try midShift.validate()
-        #expect(Set(midShift.scenes.map(\.id)).count == midShift.scenes.count)
-        #expect(abs((midShift.source(forID: "scr")?.offsetSeconds ?? -1) - 0.0) < 1e-9)
-        #expect(abs((midShift.source(forID: "cam")?.offsetSeconds ?? -1) - 11.0) < 1e-9)
-
-        // 3. Empty `scenes` with visual sources appends a resuming default scene at `cardEnd` so `[cardEnd, total)` isn't black.
-        let emptyScenesProject = CompositeProject(
-            id: "edge-2",
-            name: "Empty Scenes Resume",
-            sources: [
-                CompositeSource(id: "scr", path: "/scr.mov", role: .screen, offsetSeconds: 0.0, durationSeconds: 10.0),
-            ],
-            scenes: []
-        )
-        let withCardAndResume = emptyScenesProject.insertingTitleCard(
-            card,
-            at: 0.0,
-            durationSeconds: 3.0,
-            sceneID: "scene-1",
-            shiftTimeline: true
-        )
-        try withCardAndResume.validate()
-        #expect(withCardAndResume.scenes.count == 2)
-        #expect(withCardAndResume.scenes[0].id == "scene-1")
-        #expect(withCardAndResume.scenes[0].layoutID == "title-card")
-        #expect(abs(withCardAndResume.scenes[1].startSeconds - 3.0) < 1e-9)
-        #expect(withCardAndResume.scenes[1].layoutID == "presenter")
-        #expect(withCardAndResume.scenes[1].focusSourceID == "scr")
-        #expect(abs((withCardAndResume.source(forID: "scr")?.offsetSeconds ?? -1) - 3.0) < 1e-9)
+    private func starts(_ project: CompositeProject) -> [String: Double] {
+        Dictionary(uniqueKeysWithValues: project.scenes.map { ($0.id, $0.startSeconds) })
     }
 
-    @Test func cuttingBackToRedoMarkerDropsExpiredBoundedSceneInsteadOfExtendingIt() throws {
-        // Bounded title-card scene covers [0, 3); redo marker is at t = 5.0 (past card end),
-        // with no later scene starting before 6.0. `scene(at: 5.0)` returns the earlier scene,
-        // whose remaining duration is <= 0; cut-back must skip it instead of setting `durationSeconds = nil`.
-        let project = CompositeProject(
-            id: "redo-bounded",
-            name: "Bounded Redo",
-            sources: [
-                CompositeSource(id: "scr", path: "/scr.mov", role: .screen, offsetSeconds: 0.0, durationSeconds: 15.0),
-            ],
-            scenes: [
-                CompositeScene(
-                    id: "card-1",
-                    startSeconds: 0.0,
-                    durationSeconds: 3.0,
-                    layoutID: "title-card",
-                    titleCard: CompositeTitleCard(title: "Intro")
-                ),
-                CompositeScene(
-                    id: "main-1",
-                    startSeconds: 6.0,
-                    layoutID: "presenter",
-                    focusSourceID: "scr"
-                ),
-            ],
-            redoMarkers: [
-                CompositeRedoMarker(id: "redo-1", timeSeconds: 5.0),
-            ]
-        )
-
-        let cut = project.cuttingBackToRedoMarker("redo-1")
-        try cut.validate()
-        #expect(!cut.scenes.contains(where: { $0.id == "card-1" }))
-        #expect(cut.scenes.count == 1)
-        #expect(cut.scenes[0].id == "main-1")
-        #expect(abs(cut.scenes[0].startSeconds - 1.0) < 1e-9)
+    private func offset(_ project: CompositeProject, _ id: String) throws -> Double {
+        try #require(project.source(forID: id)).offsetSeconds
     }
 
-    @Test func saveRejectsExistingDirectory() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "LuttyCompositeSaveDir-\(UUID().uuidString)",
-            isDirectory: true
-        )
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+    @Test func openingCardPushesEverythingAlong() throws {
+        let opened = talk.insertingTitleCard(card, at: 0, durationSeconds: 3, sceneID: "card", shiftTimeline: true)
+        try opened.validate()
+        #expect(starts(opened) == ["card": 0, "scene-1": 3, "later": 13])
+        #expect(opened.scene(at: 1)?.layoutID == "title-card" && opened.scene(at: 3.5)?.layoutID == "presenter")
+        #expect(opened.marks.map(\.timeSeconds) == [8])
 
-        let project = CompositeProject(name: "Dir Guard")
-        #expect(throws: CompositeProjectError.self) {
-            try project.save(to: dir)
-        }
-        var isDir: ObjCBool = false
-        #expect(FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir) && isDir.boolValue)
+        let longer = opened.settingTitleCardSeconds(5, sceneID: "card")
+        try longer.validate()
+        #expect(longer.shownSeconds(ofScene: "card") == 5)
+        #expect(starts(longer) == ["card": 0, "scene-1": 5, "later": 15])
+        #expect(try offset(longer, "scr") == 5)
+        #expect(abs(try offset(longer, "cam") - 4.8) < 1e-9)
+        #expect(longer.marks.map(\.timeSeconds) == [10])
+        // Going back gives the project it started from.
+        let back = longer.settingTitleCardSeconds(3, sceneID: "card")
+        #expect(starts(back) == starts(opened))
+        #expect(try offset(back, "scr") == 3)
+
+        // Lengths and scenes that can't be used change nothing; a card is never shorter than half a second.
+        #expect(opened.settingTitleCardSeconds(5, sceneID: "scene-1") == opened)
+        #expect(opened.settingTitleCardSeconds(5, sceneID: "missing") == opened)
+        #expect(opened.settingTitleCardSeconds(.nan, sceneID: "card") == opened)
+        #expect(opened.settingTitleCardSeconds(0, sceneID: "card").shownSeconds(ofScene: "card") == 0.5)
+
+        // A project without scenes gets one after the card, so it doesn't go black.
+        var bare = talk
+        bare.scenes = []
+        let resumed = bare.insertingTitleCard(card, at: 0, durationSeconds: 3, sceneID: "scene-1", shiftTimeline: true)
+        try resumed.validate()
+        #expect(resumed.scenes.map(\.layoutID) == ["title-card", "presenter"])
+        #expect(resumed.scenes[1].startSeconds == 3 && resumed.scenes[1].focusSourceID == "scr")
+        #expect(try offset(resumed, "scr") == 3)
+    }
+
+    @Test func cardInsideARecordingKeepsEverythingElseInTime() throws {
+        // Over the recording, nothing else moves however long the card is.
+        let covered = talk.insertingTitleCard(card, at: 10, durationSeconds: 2, sceneID: "card", shiftTimeline: false)
+        let longer = covered.settingTitleCardSeconds(4, sceneID: "card")
+        try longer.validate()
+        #expect(longer.shownSeconds(ofScene: "card") == 4)
+        #expect(starts(longer) == ["scene-1": 0, "card": 10, "later": 14])
+        #expect(longer.sources == talk.sources && longer.marks == talk.marks)
+
+        // It stops before the next scene instead of swallowing it. The name it asks for is one a split scene would take.
+        let split = talk.insertingTitleCard(card, at: 5, durationSeconds: 2, sceneID: "scene-2", shiftTimeline: false)
+        let longest = split.settingTitleCardSeconds(30, sceneID: "scene-2")
+        try longest.validate()
+        #expect(Set(longest.scenes.map(\.id)).count == 4 && longest.scenes.count == 4)
+        #expect(longest.scenes.first { $0.id == "scene-2" }?.layoutID == "title-card")
+        #expect(longest.shownSeconds(ofScene: "scene-2") == 4.5)
+        #expect(starts(longest)["later"] == 10)
+
+        // Pushed into the middle, it moves only what starts after it.
+        let pushed = talk.insertingTitleCard(card, at: 5, durationSeconds: 3, sceneID: "scene-2", shiftTimeline: true)
+        try pushed.validate()
+        #expect(Set(pushed.scenes.map(\.id)).count == pushed.scenes.count)
+        #expect(try offset(pushed, "scr") == 0 && offset(pushed, "cam") == -0.2 && offset(pushed, "late") == 11)
+        #expect(starts(pushed)["later"] == 13)
     }
 }
