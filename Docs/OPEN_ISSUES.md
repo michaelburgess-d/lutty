@@ -6,6 +6,7 @@ This file tracks the v0.3.0 backlog and its verification. The numbered sections 
 
 - **Place labels ignore distance:** `MediaPlaces.groupPlaceLabel` (`Sources/LuttyCore/MediaPlaces.swift`) joins a sea and a town as "Sea, near Town" without checking that they are close together.
 - **Relinking in the app has no test:** the loop that applies a relink is in `Sources/LuttyApp/WorkspaceLibrary.swift`, which no test target can reach. Move it to a library target to test it.
+- **The Camera page's own "imported" mark has no test:** `CameraDesk.finish` is in the app target. The command line's path is tested.
 - **The folder watcher's wait for a file still being copied has no test:** `FolderWatcher` needs a clock that can be passed in.
 - **Loudness inside a Reel dissolve** is only compared between live playback and export, never with a fixed value.
 - **Blank style tiles, seen once:** on the first launch of the downloaded v2.1.0, the tiles on Styles stayed blank for at least 6 seconds and filled in after leaving the tab and coming back. Twelve more runs of v2.1.0 filled every tile within 2 seconds, including one with the Mac overloaded and one with no compiled graphics cache. v2.0.0 left tiles blank for over 8 seconds while the Mac was compiling. Tiles are drawn at low priority (`StyleTile.swift`, `.task(id:priority:)`), which is the likely cause but isn't proven.
