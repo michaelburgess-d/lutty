@@ -696,11 +696,12 @@ public enum CompositeRenderer {
         var result = image
 
         for ignore in activeIgnores {
+            // Whole pixels, rounded outwards, so that no part of the hidden picture shows along an edge.
             let ignoreRect = CompositePlannedSlot.sourceCropRect(
                 for: ignore.rect,
                 in: fullExtent,
                 origin: .bottomLeft
-            )
+            ).integral.intersection(fullExtent)
             guard !ignoreRect.isEmpty, ignoreRect.width >= 1, ignoreRect.height >= 1 else { continue }
 
             switch ignore.style {
@@ -714,16 +715,9 @@ public enum CompositeRenderer {
                 result = blurredPatch.composited(over: result).cropped(to: fullExtent)
 
             case .cover:
-                let matte = CIImage(color: CIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0))
+                // Square corners: rounded ones would leave the hidden picture showing outside the curve.
+                let patch = CIImage(color: CIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0))
                     .cropped(to: ignoreRect)
-                let patch: CIImage
-                let minDim = min(ignoreRect.width, ignoreRect.height)
-                if minDim >= 12 {
-                    let cornerRadius = Float(minDim * 0.06)
-                    patch = applyMask(to: matte, targetRect: ignoreRect, shape: .rounded(cornerFraction: 0.06), cornerRadius: cornerRadius)
-                } else {
-                    patch = matte
-                }
                 result = patch.composited(over: result).cropped(to: fullExtent)
             }
         }

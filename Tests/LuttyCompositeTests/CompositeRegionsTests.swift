@@ -294,6 +294,33 @@ struct CompositeRegionsTests {
         #expect(seamPx.r > 40 && seamPx.r < 215, "Blurred seam should average white and black into mid-grey, got \(seamPx.r)")
     }
 
+    /// The first region has corners large enough to round, the second has edges that fall inside pixels.
+    @Test(arguments: [
+        CompositeRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
+        CompositeRect(x: 0.1012, y: 0.2034, width: 0.4021, height: 0.3057),
+    ])
+    func aCoveredRegionHidesEveryPixelOfItself(rect: CompositeRect) {
+        let engine = GradeEngine()
+        let canvas = CGRect(x: 0, y: 0, width: 640, height: 360)
+        let covered = CompositeRenderer.applyIgnoredRegions(
+            CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: canvas),
+            sourcePath: "/tmp/call.mp4",
+            at: 0,
+            ignoreRegions: [CompositeIgnoreRegion(id: "chat", sourcePath: "/tmp/call.mp4", rect: rect, style: .cover)],
+            hideIgnoredRegions: true
+        )
+        let columns = Int((rect.x * 640).rounded(.down))..<Int(((rect.x + rect.width) * 640).rounded(.up))
+        let rows = Int((rect.y * 360).rounded(.down))..<Int(((rect.y + rect.height) * 360).rounded(.up))
+        var showing = 0, coveredOutside = 0
+        for (index, pixel) in RenderedPixels(covered, canvas: canvas, engine: engine).all.enumerated() {
+            let inside = columns.contains(index % 640) && rows.contains(index / 640)
+            if inside, pixel.r > 60 { showing += 1 }
+            if !inside, pixel.r < 250 { coveredOutside += 1 }
+        }
+        #expect(showing == 0)
+        #expect(coveredOutside == 0)
+    }
+
     @Test func audioCarrierRebalanceAndUniqueIgnoreIDs() throws {
         // Removing the source that carries the recording's sound hands its audio edits and level to another one.
         let stretch = CompositeRegionStretch(

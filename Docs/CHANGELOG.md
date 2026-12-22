@@ -2,6 +2,11 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## v2.1.1 — 2026-12-22
+
+- **Covered regions are fully hidden** — Covering a region of a recording in Composite left its four corners showing, in the preview and in the exported movie. The cover now hides the whole region, so export again any movie that relied on it.
+- **Missing folder settings are reported** — Making a new project from chosen files now says when the folder's default settings can't be read, instead of leaving them out.
+
 ## v2.1.0 — 2026-12-22
 
 - **The picture fills the viewer** — Photos and clips open fitted to the viewer instead of at actual size, and Full Screen Preview fills the screen. Percentages always mean actual pixels, and pinch or ⌘-scroll zooms at the pointer. Choose the opening zoom in Settings.

@@ -2,6 +2,14 @@
 
 This file tracks the v0.3.0 backlog and its verification. The numbered sections preserve the original requests and acceptance criteria. The execution record identifies measured results and outstanding release checks.
 
+## Found while reducing the tests · 22 December 2026
+
+- **Place labels ignore distance:** `MediaPlaces.groupPlaceLabel` (`Sources/LuttyCore/MediaPlaces.swift`) joins a sea and a town as "Sea, near Town" without checking that they are close together.
+- **Relinking in the app has no test:** the loop that applies a relink is in `Sources/LuttyApp/WorkspaceLibrary.swift`, which no test target can reach. Move it to a library target to test it.
+- **The folder watcher's wait for a file still being copied has no test:** `FolderWatcher` needs a clock that can be passed in.
+- **Loudness inside a Reel dissolve** is only compared between live playback and export, never with a fixed value.
+- **Old formats:** the v1 library migration, `mergeLegacyStyles` and `importLegacyRecipesIfNeeded` have no Swift tests. The owner has been asked whether to remove them.
+
 ## UX overhaul (branch `experiment/ux-overhaul`) · 22 December 2026
 
 Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Plans/ux-overhaul/`.

@@ -74,7 +74,6 @@ FAST_SERIAL_PATTERNS: tuple[str, ...] = (
     "ObjectTrackTests",
     "SemanticSearchTests",
     "CompositeRegionsTests",
-    "UnifyRenderTests",
     "UnifyParityTests",
     "UnifyExportSafetyTests",
     "UnifySoundtrackLoopTests",
