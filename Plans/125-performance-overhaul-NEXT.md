@@ -32,3 +32,9 @@ CLI targets are required speed-ups over the frozen baseline, one per workload, i
 ## Results
 
 To be filled in from the final A/B run.
+
+## Merging with other branches
+
+- **`experiment/sony-a7c2`, camera tags.** Its `tag(of:descriptions:)` and `record(_ tag:for:)` replace `record(_ descriptions:for:revision:)`. Keep this branch's larger limit, `reserve(_:)`, batch `seed(_:)` and concurrent `inspect(_:)`. Reads must keep the Sony freshness test (file revision, `SonyClipInfo.currentDetectorVersion`, and the sidecar's fingerprint when `usesSidecar` is true). The persisted tag cache's revision string must include `SonyClipInfo.currentDetectorVersion`, and a sidecar that arrives later must invalidate the persisted record. Then run `CameraLogDefaultsTests`, `SonyFilesTests` and `MediaMetadataTests`.
+- **`experiment/ux-overhaul`, project saves.** Its "Don't Save" and Discard move the project to the Trash. Close the background project writer for that URL before `trashItem`. Check: edit, quit at once, choose Don't Save, relaunch, and confirm that the project hasn't come back.
+- Whoever merges second also re-checks `WorkspaceLoading`, `VideoEditPanel`, `TimelineEditor`, `VideoFXControls`, `LuttyApp`, `WorkspaceView`, `WorkspaceProject` and `StreamWorkspace`.

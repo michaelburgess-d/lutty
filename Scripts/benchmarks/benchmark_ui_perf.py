@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import statistics as st
 import subprocess
 import sys
@@ -64,8 +65,32 @@ def durations(events, name, **match):
             and all(e.get(k) == v for k, v in match.items())]
 
 
+# Two seconds of dragging at 60 events a second, out and back.
+SWEEP = [(0.1 + 0.8 * abs(1 - abs(i / 60 - 1)), 0.5) for i in range(121)]
+
+
+def drag(s, out: Path, name: str, pattern: str) -> float:
+    """Drags a control for two seconds and returns the percentage of that time the main thread was working rather than
+    waiting for events. The app's own frame events are sampled four times a second, so they can't show how smooth a
+    drag is. The stacks stay in the output folder for finding what the work was."""
+    x, y, w, h = s.element_frame(pattern)
+    points = " ".join("{:.1f},{:.1f}".format(*s.to_window(x + w * fx, y + h * fy)) for fx, fy in SWEEP)
+    report = out / f"{name}-{time.time_ns()}.sample.txt"
+    s.cmd(f"pdrag 16 {points}")
+    subprocess.run(["/usr/bin/sample", str(s.pid), "2", "1", "-mayDie", "-file", str(report)],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.8)
+    main = re.split(r"\n    \d+ Thread_", report.read_text(errors="replace").split("Call graph:")[1])[1]
+    total = int(re.search(r"^ +\+ (\d+) ", main, re.M)[1])
+    return 100 * (1 - sum(int(m) for m in re.findall(r"(\d+) mach_msg2_trap ", main)) / total)
+
+
 def session(app: Path, out: Path, project: Path | None) -> dict:
     log_path = out / f"profile-{time.time_ns()}.jsonl"
+    if project:  # the app saves into the package, so each session gets its own copy
+        copy = out / "Library.luttyproj"
+        shutil.rmtree(copy, ignore_errors=True)
+        project = Path(shutil.copytree(project, copy))
     s = lutty_ui.launch(app, out / "capture", project=project, project_kind=None if project else "edit",
                         examples=project is None, extra_args=["--profiling", "--profile-output", str(log_path)])
     log, r = Log(log_path), {}
@@ -92,7 +117,7 @@ def session(app: Path, out: Path, project: Path | None) -> dict:
         r["tab.state"] = durations(ev, "tab.state")
 
         s.press(r"lutty\.rail\.media\|", settle=1.0)
-        thumbs = ([rf"\|IMG_00{i:02d}\.jpg" for i in range(1, 9)] if project else
+        thumbs = ([rf"\|\|IMG_00{i:02d}\|" for i in range(1, 9)] if project else
                   [r"\|Lavender · Rec\.709\|", r"\|Sony RX100 V · RAW\|", r"\|Pacific Ocean · Stereo\|", r"\|Lavender · S-Log3\|"])
         n = log.mark()
         for _ in range(2):
@@ -104,22 +129,24 @@ def session(app: Path, out: Path, project: Path | None) -> dict:
         r["select.presented"] = [e["durationMS"] for e in ev if e["event"] == "viewer.presented" and e.get("trace") in starts or
                                  e["event"] == "viewer.presented" and e.get("durationMS", 0) > 60][:len(starts)]
 
+        s.press(thumbs[0], settle=1.5)
+        s.press(r"lutty\.rail\.looks\|", settle=1.5)
+        s.press(r"lutty\.disclosure\.styles\.controls\|.*\|v=Collapsed", settle=1.5)
+        n, c = log.mark(), cpu_seconds(s.pid)
+        busy = [drag(s, out, name.lower(), rf"AXUnknown\|\|{name}\|") for name in ("Exposure", "Contrast")]
+        ev = log.events()[n:]
+        r["slider.main-busy-%"] = busy
+        r["slider.cpu"] = [(cpu_seconds(s.pid) - c) * 1000]
+        r["slider.latency"] = durations(ev, "viewer.presented")
+        r["slider.stall"] = [sum(durations(ev, "main.heartbeat.gap"))]
         if not project:
-            s.press(r"\|Lavender · Rec\.709\|", settle=1.5)
-            s.press(r"lutty\.rail\.looks\|", settle=1.5)
             n, c = log.mark(), cpu_seconds(s.pid)
-            for slider in ("Exposure / ISO", "Contrast", "Saturation"):
-                s.nudge(rf"^AXSlider\|\|{re.escape(slider)}\|", 15)
-            ev = log.events()[n:]
-            r["slider.cpu"] = [(cpu_seconds(s.pid) - c) * 1000]
-            r["slider.draw-main"] = durations(ev, "viewer.main")
-            r["slider.presented"] = durations(ev, "viewer.presented")
-            n, c = log.mark(), cpu_seconds(s.pid)
-            s.drag_in(r"\|Timeline ruler\|", [(0.05 + 0.9 * i / 60, 0.5) for i in range(61)])
+            r["scrub.main-busy-%"] = [drag(s, out, "scrub", r"\|Timeline ruler\|")]
             ev = log.events()[n:]
             r["scrub.cpu"] = [(cpu_seconds(s.pid) - c) * 1000]
-            r["scrub.seek-frame"] = durations(ev, "seek.frame")
-            r["scrub.presented"] = durations(ev, "viewer.presented")
+            r["scrub.seek"] = durations(ev, "seek.callback")
+            r["scrub.latency"] = durations(ev, "seek.frame")
+            r["scrub.stall"] = [sum(durations(ev, "main.heartbeat.gap"))]
         r["memory.footprint"] = [rss_mb(s.pid)]
         r["main.gap-total"] = [sum(durations(log.events(), "main.heartbeat.gap"))]
     finally:

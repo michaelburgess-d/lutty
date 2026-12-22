@@ -125,6 +125,63 @@ def queue_recovery(cli, root):
             assert destination.read_bytes() == occupied and staged.read_bytes() == finished
 
 
+@scenario(name="queue-worker-killed", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("storage", "queue"), legacy_suite="extension")
+def queue_worker_killed(cli, root):
+    """SIGKILL at many points: every job ends once, and nothing published before the kill is written again."""
+    root = root.resolve()
+    sources = []
+    for index in range(12):
+        source = root / f"source-{index:02}.png"
+        tiny_png(source, rgb=(index * 20, 40, 90), width=64, height=36)
+        sources.append(source)
+    interrupted = 0
+    for finished_first in (0, 0, 1, 2, 3, 5, 8, 11):
+        directory = root / f"kill-{finished_first}-{interrupted}-{len(list(root.iterdir()))}"
+        directory.mkdir()
+        queue = type(cli)(cli.binary, directory / "workspace.json")
+        queue.call("workspace", "init")
+        queue.call("media", "add", *sources)
+        with hold_lock(queue.workspace, ".export-worker.lock"):
+            jobs = queue.call("export", "run", directory / "exports", "--scope", "all", "--enqueue")["jobs"]
+        assert len(jobs) == len(sources), jobs
+        process = subprocess.Popen(
+            [cli.binary, "--export-worker", queue.workspace], env=cli.env({}),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            deadline = monotonic() + 20
+            while monotonic() < deadline and process.poll() is None:
+                statuses = [job["status"] for job in state(queue)["state"]["jobs"]]
+                if statuses.count("done") >= finished_first and (finished_first or "waiting" not in statuses[:1]):
+                    break
+        finally:
+            process.kill()
+            process.wait(timeout=5)
+        killed = {job["id"]: job for job in state(queue)["state"]["jobs"]}
+        published = {
+            job["output"]: Path(job["output"]).stat() for job in killed.values() if job["status"] == "done"
+        }
+        active = [job for job in killed.values() if job["status"] in ("rendering", "publishing")]
+        assert len(active) <= 1, active
+        interrupted += len(active)
+
+        results = queue.call("export", "wait", *[job["id"] for job in jobs], "--seconds", 20)["jobs"]
+        assert [job["id"] for job in results] == [job["id"] for job in jobs], results
+        for job in results:
+            before = killed[job["id"]]["status"]
+            if job["status"] == "failed":
+                assert before in ("rendering", "publishing"), (before, job)
+                assert "worker stopped" in job["error"], job
+            else:
+                assert job["status"] == "done", job
+                assert Path(job["output"]).stat().st_size > 0, job
+        for output, info in published.items():
+            now = Path(output).stat()
+            assert (now.st_ino, now.st_mtime_ns) == (info.st_ino, info.st_mtime_ns), output
+        assert len({job["output"] for job in results}) == len(results), results
+    assert interrupted, "No kill landed on a running job."
+
+
 @scenario(name="queue-staging-space", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("storage", "queue"), legacy_suite="extension")
 def queue_staging_space(cli, root):
     root = root.resolve()

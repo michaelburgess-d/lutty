@@ -38,7 +38,7 @@ PREFIXES = {
 }
 # Interpolated ids in panels, and the enum whose raw values fill them.
 COMPUTED = {"settings.ai.": "GenerationShelf", "settings.shortcuts.": "ShortcutAction.Group"}
-TRANSPARENT = {"VStack", "LazyVStack", "Group", "ForEach"}
+TRANSPARENT = {"VStack", "LazyVStack", "Group", "ForEach", "workspace.ignoringSliderTicks"}
 HEADER_MARK = "section-inventory: header"
 
 CONT_END = ("+", "&&", "||", ",", "?", ":", "=", "??", "(", "[", "{")
