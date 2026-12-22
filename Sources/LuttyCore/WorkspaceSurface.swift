@@ -93,10 +93,8 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
         Self.keepsPlayback(for: page, recordSection: recordSection)
     }
 
-    /// What Undo and Redo change on this surface. The rail arrows, the Edit menu and the keyboard all follow it.
-    public var historyDocument: HistoryDocument { self == .storyboard ? .reel : .edits }
-
-    /// Resolves the active Undo/Redo history document for `page`, `recordSection`, and `recordPhase`.
+    /// What Undo and Redo change for `page`, `recordSection` and `recordPhase`. The rail arrows, the Edit menu and the
+    /// keyboard all follow it.
     public static func historyDocument(
         page: String,
         recordSection: RecordSection? = nil,
