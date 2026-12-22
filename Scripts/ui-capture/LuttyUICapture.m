@@ -133,7 +133,12 @@ static NSWindow *mainWindow(void) {
 }
 // Posts a mouse event at a point given in window coordinates with a top-left origin (as AX frames are).
 static NSTimeInterval gEventTime;
+// The button of a synthetic press. +[NSEvent pressedMouseButtons] reads the real mouse, which a synthetic drag never presses,
+// so the app would treat the drag as already over.
+static BOOL gPressed = NO;
+static NSUInteger pressedButtons(id self, SEL _cmd) { return gPressed ? 1 : 0; }
 static void postMouse(NSEventType type, NSWindow *w, NSPoint topLeft, NSInteger clicks) {
+  if (type == NSEventTypeLeftMouseDown) gPressed = YES; else if (type == NSEventTypeLeftMouseUp) gPressed = NO;
   NSPoint p = NSMakePoint(topLeft.x, w.frame.size.height - topLeft.y);
   gEventTime = MAX(gEventTime + 0.016, [NSProcessInfo processInfo].systemUptime);
   NSEvent *e = [NSEvent mouseEventWithType:type location:p modifierFlags:0 timestamp:gEventTime windowNumber:w.windowNumber
@@ -331,6 +336,7 @@ __attribute__((constructor)) static void init(void) {
   for (NSString *sel in @[@"yieldActivationToApplication:", @"yieldActivationToApplicationWithBundleIdentifier:", @"requestUserAttention:"]) {
     Method m = class_getInstanceMethod(app, NSSelectorFromString(sel)); if (m) method_setImplementation(m, (IMP)noop);
   }
+  method_setImplementation(class_getClassMethod([NSEvent class], @selector(pressedMouseButtons)), (IMP)pressedButtons);
   method_setImplementation(class_getInstanceMethod([NSMenu class], @selector(popUpMenuPositioningItem:atLocation:inView:)), (IMP)fakePopUp);
   method_setImplementation(class_getClassMethod([NSMenu class], @selector(popUpContextMenu:withEvent:forView:)), (IMP)fakeContext);
   method_setImplementation(class_getClassMethod([NSMenu class], @selector(popUpContextMenu:withEvent:forView:withFont:)), (IMP)fakeContextFont);
