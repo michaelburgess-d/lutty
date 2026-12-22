@@ -50,4 +50,7 @@ The owner approved the behaviour changes listed in [Plans/ux-overhaul/PLAN.md](P
 
 - **Workflow preferences are settings.** Relaunch behaviour and Don't Save at quit are user settings, with the approved behaviour as the default. Other choices that are preferences rather than fixes follow the same rule. All go through `SettingsRegistry`, so `lutty-cli settings` can read and set them.
 - **This reverses the Plan 131 zoom default.** Media opens fitted to the viewer.
+- **Cinematic Focus is hidden until it works.** Its aperture and subject controls change neither the preview nor the export, so the app doesn't show them. The code may stay for the later feature.
+- **Cloud AI starts with a US$20 monthly limit.** It is the preselected value when someone adds a key; they can change it or choose No limit. The app never adds a limit to an existing setup without being asked.
+- **Volume for each shot is separate work.** It gets its own plan, because it probably changes the saved project format and the audio renderer. The overhaul adds only the one-step "Clearer Speech" button.
 - **Not decided:** how long tooltips stay (F20), and always-saved projects (A-structure S3). Leave both as they are.
