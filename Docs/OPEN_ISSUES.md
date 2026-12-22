@@ -19,9 +19,16 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 - **An empty Reel's shape in the CLI** — `project media add` can't tell a shape someone chose from the starting one, so wide media still switches an untouched, empty Reel to 16:9.
 - **The CLI can't read an open project** — The app locks a project while editing, so read-only commands such as `media missing relink-folder --dry-run` get `E_PROJECT_LOCKED`. Shared reads need a change to the lock design.
 - **A moved project opened read-only** shows the right links, but edits to files inside the package appear only once it is opened normally. SQLite may still make its own lock files beside it.
+- **Save As with media while a new Reel's folder is still loading** can start the Reel without its clips.
+- **Relinking a missing file in the app** moves its edits and marks, but nothing found updates a Reel or Composite that uses it. Not tested; the CLI does it.
 - **Quitting during a long media copy** waits for the copy to finish.
 - **Volume for each shot** is planned separately ([Plan 140](../Plans/140-volume-for-each-shot-NEXT.md)).
 - **Dead code** to remove after the performance branch is merged: `TimelineEditor`, `TimelineEditorLeadingControls`, `AudioTimeline`, `centreStatusText` and the progress slot in `InfoTray`.
+
+**Not checked**
+- Nobody has clicked through the finished app. The list is in [FOLLOWUPS.md](../Plans/ux-overhaul/FOLLOWUPS.md).
+- The media tests and the full CLI tier have not run on the final commits together.
+- How fast a draft Reel renders.
 
 **Failing media tests, also on `main`** (being fixed on `integration/bug-fixes`)
 - `retimedSpeedAndFreezeMediaParityAcrossPreviewMultiCaptureAndExport` — At half speed, one frame in the preview differs from Save Frame and the export.

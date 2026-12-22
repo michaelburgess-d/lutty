@@ -91,6 +91,9 @@ public struct VideoFXSpan: Codable, Equatable, Hashable, Sendable, Identifiable 
     /// Blur style used when `kind == .blur`.
     public var blurStyle: VideoBlurStyle
 
+    /// Whether a timeline edit moves it: it has times of its own, or keyframes, even if it runs for the whole clip.
+    public var movesWithFootage: Bool { startTime != nil || endTime != nil || !intensityTrack.isEmpty }
+
     public init(
         id: UUID = UUID(),
         kind: VideoFXKind,

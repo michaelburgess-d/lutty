@@ -2862,6 +2862,8 @@ final class Workspace: ObservableObject {
     }
     /// Bumped by every run and cancel, so a superseded result can tell it belongs to nobody.
     var enhanceRequest = 0
+    /// How many Enhance runs on the open file have finished, even if they found nothing to change.
+    var enhanceRunsFinished = 0
     /// Batch Enhance (WorkspaceBatchEnhance.swift): progress and the last run's summary, then its run and request.
     var batchEnhance: BatchEnhanceState {
         get { enhanceStore.batch }
@@ -2876,6 +2878,10 @@ final class Workspace: ObservableObject {
         didSet { teardownBag.track("batchEnhanceTask", task: batchEnhanceTask) }
     }
     var batchEnhanceRequest = 0
+    /// The files the running Batch Enhance was given, or nil when it uses Batch's own targets.
+    var batchEnhanceFiles: [URL]?
+    /// The last request whose result was applied, even if it found nothing to change.
+    var batchEnhanceAppliedRequest: Int?
     /// Enhance on Open (WorkspaceFolderEnhance.swift): the open folder's setting, its one serial run and request,
     /// the run's Jobs row, a re-check for files added mid-run, the pause while other work runs, and per-session
     /// analysis failures by path and revision.

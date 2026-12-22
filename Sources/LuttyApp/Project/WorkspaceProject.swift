@@ -2009,7 +2009,7 @@ extension Workspace {
         var sidecars = ProjectSidecars(manifest: project.manifest, exportConfiguration: project.exportConfiguration)
         switch project.kind {
         case .reel:
-            if unifyLoaded { sidecars.unify = ProjectUnifyState(commit: unify.commit) }
+            if unifyLoaded { sidecars.unify = ProjectUnifyState(commit: unify.commit, canvasFollowsMedia: unify.canvasFollowsMedia) }
         case .composite:
             if let recordWorkspace = loadedRecord {
                 sidecars.composite = recordWorkspace.composite.project

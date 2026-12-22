@@ -184,21 +184,26 @@ public struct ProjectUnifyState: Codable, Equatable, Sendable {
 
     public var schemaVersion: Int
     public var commit: UnifyCommit
+    /// Nobody has picked the Reel's shape and it hasn't taken its first media's yet, so that media still sets it.
+    public var canvasFollowsMedia: Bool
     public var unknownFields: [String: LibraryJSONValue]
 
     public init(
         schemaVersion: Int = ProjectUnifyState.currentSchemaVersion,
         commit: UnifyCommit = UnifyCommit(files: [], options: UnifyOptions()),
+        canvasFollowsMedia: Bool = false,
         unknownFields: [String: LibraryJSONValue] = [:]
     ) {
         self.schemaVersion = schemaVersion
         self.commit = commit
+        self.canvasFollowsMedia = canvasFollowsMedia
         self.unknownFields = unknownFields
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case schemaVersion
         case commit
+        case canvasFollowsMedia
     }
 
     private static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -208,6 +213,7 @@ public struct ProjectUnifyState: Codable, Equatable, Sendable {
         schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion
         commit = try container.decodeIfPresent(UnifyCommit.self, forKey: .commit)
             ?? UnifyCommit(files: [], options: UnifyOptions())
+        canvasFollowsMedia = try container.decodeIfPresent(Bool.self, forKey: .canvasFollowsMedia) ?? false
         unknownFields = try projectDecodeUnknownFields(from: decoder, knownKeys: Self.knownKeys)
     }
 
@@ -215,6 +221,7 @@ public struct ProjectUnifyState: Codable, Equatable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(commit, forKey: .commit)
+        if canvasFollowsMedia { try container.encode(true, forKey: .canvasFollowsMedia) }
         try projectEncodeUnknownFields(unknownFields, to: encoder, knownKeys: Self.knownKeys)
     }
 }

@@ -28,6 +28,16 @@ public struct TimelineRetimingMap: Sendable {
             guard oldEnd > oldStart else { return newStart }
             return newStart + (time - oldStart) / (oldEnd - oldStart) * (newEnd - newStart)
         }
+
+        func oldTime(_ newTime: Double) -> Double {
+            let time = min(max(newTime, newStart), newEnd)
+            if let footage {
+                let mapped = footage.old.editedTime(forSourceTime: footage.new.sourceTime(at: time))
+                return min(max(mapped, oldStart), oldEnd)
+            }
+            guard newEnd > newStart else { return oldStart }
+            return oldStart + (time - newStart) / (newEnd - newStart) * (oldEnd - oldStart)
+        }
     }
 
     /// Times closer than this are the same time.
@@ -198,44 +208,132 @@ public struct TimelineRetimingMap: Sendable {
         abs(new - old) <= Self.epsilon ? old : max(0, new)
     }
 
-    /// Moves keyframes with their footage. Where the footage under a keyframe has gone, the footage on each side of the
-    /// join gets a keyframe there with the value it already had, so what is left looks as it did.
+    /// Moves keyframes with their footage, so every frame left looks as it did. A curve that no longer fits the footage
+    /// under it, because part of that footage has gone, been held or changed speed, gets keyframes there with the
+    /// values it already had.
     private func remap(_ track: KeyframedTrack) -> KeyframedTrack {
         guard !track.isEmpty, !pieces.isEmpty else { return track }
-        var kept: [Keyframe] = []
-        var lost: [Keyframe] = []
-        for keyframe in track.keyframes {
-            if let time = newTime(keyframe.time) {
+        var moved = KeyframedTrack(keyframes: track.keyframes.compactMap { keyframe in
+            newTime(keyframe.time).map { time in
                 var updated = keyframe
                 updated.time = time
-                kept.append(updated)
-            } else {
-                lost.append(keyframe)
+                return updated
             }
+        })
+        let values = track.keyframes.map(\.value)
+        let range = (values.max() ?? 0) - (values.min() ?? 0)
+        if moved.isEmpty {
+            // Every keyframe has gone. Start from the value at the first join after them, then fit what is left.
+            let gone = track.keyframes[0].time
+            let after = pieces.first { $0.oldStart >= gone }
+            guard let last = pieces.last else { return track }
+            moved = KeyframedTrack(keyframes: [
+                Keyframe(time: after?.newStart ?? last.newEnd,
+                         value: track.evaluate(at: after?.oldStart ?? last.oldEnd, defaultValue: 0),
+                         easing: easing(of: track, at: after?.oldStart ?? last.oldEnd)),
+            ])
         }
-        guard !lost.isEmpty else { return KeyframedTrack(keyframes: kept) }
+        guard range > 0 else { return moved }
 
-        for index in 0...pieces.count {
-            let before = index > 0 ? pieces[index - 1] : nil
-            let after = index < pieces.count ? pieces[index] : nil
-            let goneFrom = before?.oldEnd ?? -.infinity
-            let goneTo = after?.oldStart ?? .infinity
-            guard lost.contains(where: { goneFrom < $0.time && $0.time < goneTo }) else { continue }
-            let valueBefore = before.map { track.evaluate(at: $0.oldEnd, defaultValue: 0) }
-            let valueAfter = after.map { track.evaluate(at: $0.oldStart, defaultValue: 0) }
-            if let after, let valueAfter {
-                // The new keyframe takes over the curve that was running there.
-                let easing = track.keyframes.last { $0.time <= after.oldStart }?.easing ?? .smooth
-                kept.removeAll { abs($0.time - after.newStart) <= Self.joinOffset }
-                kept.append(Keyframe(time: after.newStart, value: valueAfter, easing: easing))
-            }
-            if let before, let valueBefore, valueAfter.map({ abs($0 - valueBefore) > 1e-9 }) ?? true {
-                let time = after == nil ? before.newEnd : max(before.newStart, before.newEnd - Self.joinOffset)
-                kept.removeAll { abs($0.time - time) < Self.joinOffset / 2 }
-                kept.append(Keyframe(time: time, value: valueBefore, easing: .linear))
+        let tolerance = range * 0.01
+        var sections = sections(of: track, movedTo: moved)
+        // Fitting one section can change a smooth curve beside it, so look again until nothing needs it.
+        while let index = sections.firstIndex(where: { !fits($0, moved, track, tolerance: tolerance) }) {
+            fit(sections.remove(at: index), of: track, into: &moved, tolerance: tolerance)
+        }
+        // The value before the first keyframe is held anyway, so one that only repeats it adds nothing.
+        let own = Set(track.keyframes.map(\.id))
+        while moved.keyframes.count > 1, moved.keyframes[0].value == moved.keyframes[1].value,
+              !own.contains(moved.keyframes[0].id), moved.keyframes[1].easing != .smooth {
+            moved.keyframes.removeFirst()
+        }
+        return moved
+    }
+
+    /// Footage between two keyframes or joins, where one curve ran.
+    private struct Section {
+        let piece: Piece
+        let start: Double
+        let end: Double
+        /// The footage after it was somewhere else before, and had another value.
+        let endsAtJump: Bool
+
+        /// The last moment that belongs to this footage alone.
+        var last: Double { endsAtJump ? end - TimelineRetimingMap.joinOffset : end }
+    }
+
+    private func sections(of track: KeyframedTrack, movedTo moved: KeyframedTrack) -> [Section] {
+        let ordered = pieces.sorted { $0.newStart < $1.newStart }
+        return ordered.indices.flatMap { index -> [Section] in
+            let piece = ordered[index]
+            // Too short to hold a change of its own.
+            guard piece.newEnd - piece.newStart > Self.joinOffset * 4 else { return [] }
+            let inside = moved.times.filter { $0 > piece.newStart + Self.epsilon && $0 < piece.newEnd - Self.epsilon }
+            let bounds = [piece.newStart] + inside + [piece.newEnd]
+            let endValue = track.evaluate(at: piece.oldEnd, defaultValue: 0)
+            let jumps = ordered.indices.contains(index + 1)
+                && abs(track.evaluate(at: ordered[index + 1].oldStart, defaultValue: 0) - endValue) > 1e-9
+            return zip(bounds, bounds.dropFirst()).compactMap { start, end in
+                guard end - start > Self.joinOffset * 4 else { return nil }
+                return Section(piece: piece, start: start, end: end, endsAtJump: jumps && end == piece.newEnd)
             }
         }
-        return KeyframedTrack(keyframes: kept)
+    }
+
+    private func value(of track: KeyframedTrack, in section: Section, at newTime: Double) -> Double {
+        track.evaluate(at: section.piece.oldTime(newTime), defaultValue: 0)
+    }
+
+    private func fits(_ section: Section, _ moved: KeyframedTrack, _ track: KeyframedTrack, tolerance: Double) -> Bool {
+        (0...8).allSatisfy { step in
+            let time = section.start + (section.last - section.start) * Double(step) / 8
+            // The very end can belong to the next keyframe, as it can after a hold.
+            let sample = step == 8 ? time - Self.epsilon : time
+            let now = moved.evaluate(at: sample, defaultValue: 0)
+            return abs(now - value(of: track, in: section, at: sample)) <= tolerance
+        }
+    }
+
+    /// Straight lines through `section` that follow the curve that ran there. A line is split only where it would miss.
+    private func fit(_ section: Section, of track: KeyframedTrack, into moved: inout KeyframedTrack, tolerance: Double) {
+        let oldStart = section.piece.oldTime(section.start)
+        let running = easing(of: track, at: oldStart)
+        var points = [section.start]
+        if running != .hold { split(section, from: section.start, to: section.last, of: track, tolerance: tolerance, into: &points) }
+
+        let inside = Set(moved.keyframes.filter {
+            $0.time > section.start + Self.epsilon && $0.time < section.end - Self.epsilon
+        }.map(\.id))
+        moved.keyframes.removeAll { inside.contains($0.id) }
+        for point in points {
+            moved.setKeyframe(at: point, value: value(of: track, in: section, at: point),
+                              easing: running == .hold ? .hold : .linear, tolerance: Self.epsilon)
+        }
+        // What follows keeps its own curve, so a keyframe already at the end stays as it is.
+        guard !moved.times.contains(where: { abs($0 - section.last) <= Self.epsilon }) else { return }
+        moved.setKeyframe(at: section.last, value: value(of: track, in: section, at: section.last - Self.epsilon),
+                          easing: section.endsAtJump ? .linear : easing(of: track, at: section.piece.oldTime(section.last)),
+                          tolerance: 0)
+    }
+
+    private func split(_ section: Section, from start: Double, to end: Double, of track: KeyframedTrack,
+                       tolerance: Double, depth: Int = 0, into points: inout [Double]) {
+        let first = value(of: track, in: section, at: start)
+        let last = value(of: track, in: section, at: end - Self.epsilon)
+        let misses = [0.25, 0.5, 0.75].contains { (part: Double) -> Bool in
+            let curve = value(of: track, in: section, at: start + (end - start) * part)
+            let line = first + (last - first) * part
+            return abs(curve - line) > tolerance / 2
+        }
+        guard misses, depth < 5 else { return }
+        let middle = (start + end) / 2
+        split(section, from: start, to: middle, of: track, tolerance: tolerance, depth: depth + 1, into: &points)
+        points.append(middle)
+        split(section, from: middle, to: end, of: track, tolerance: tolerance, depth: depth + 1, into: &points)
+    }
+
+    private func easing(of track: KeyframedTrack, at oldTime: Double) -> KeyframeEasing {
+        track.keyframes.last { $0.time <= oldTime + Self.epsilon }?.easing ?? .smooth
     }
 }
 
@@ -245,14 +343,16 @@ public extension Grade {
     /// Whether anything is timed on the clip, so an edit that moves footage has something to keep in step with it.
     var hasTimedItems: Bool {
         if textOverlays.contains(where: { $0.start != nil || $0.end != nil }) { return true }
-        if videoFX.contains(where: { $0.startTime != nil || $0.endTime != nil || !$0.intensityTrack.isEmpty }) { return true }
+        if videoFX.contains(where: \.movesWithFootage) { return true }
         if styleLayers.contains(where: { $0.isTimeRanged }) { return true }
         if retouch.contains(where: { $0.isTimed }) || retouchOperations.contains(where: { $0.isTimed }) { return true }
         if let reelCover, reelCover.sourceTimeSeconds == nil { return true }
         return clipMotion.hasKeyframes
     }
 
-    /// Moves everything timed with the footage under it, after `timeline` has changed from `oldTimeline`. Every edit that moves footage in time calls this, in the app and in `lutty-cli`.
+    /// Moves everything timed with the footage under it, after `timeline` has changed from `oldTimeline`.
+    /// Every edit in the app that moves footage in time calls this. In `lutty-cli`, `timeline delete` and `timeline reset`
+    /// always do, and the other edits do with `--retime-overlays`.
     mutating func keepTimedItemsInStep(from oldTimeline: TimelineEdits, sourceDuration: CMTime) {
         guard timeline != oldTimeline, hasTimedItems,
               sourceDuration.isNumeric, sourceDuration > .zero else { return }

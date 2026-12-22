@@ -314,6 +314,14 @@ extension Workspace {
         runEnhance(on: asset, steps: steps, label: "Enhance", scope: .media, single: false)
     }
 
+    /// Enhances the open file and waits for it. True once it has finished, so an export can follow it.
+    func enhanceCurrentAndWait() async -> Bool {
+        let finished = enhanceRunsFinished
+        enhanceCurrent()
+        await enhanceTask?.value
+        return enhanceRunsFinished > finished
+    }
+
     /// `single` re-runs one step from its chip: the result joins the file's other chips instead of replacing them.
     /// Saved opt-outs are declined; a chip switching a step on clears its opt-out first.
     private func runEnhance(on asset: URL, steps: [EnhanceStep], label: String, scope: EditScope, single: Bool) {
@@ -440,6 +448,7 @@ extension Workspace {
         }
         receipt.chips = EnhanceStep.allCases.compactMap { step in receipt.chips.first { $0.step == step } }
         storeEnhanceReceipt(receipt)
+        enhanceRunsFinished += 1
 
         guard !applied.isEmpty else {
             if skippedNewerInputs {

@@ -455,6 +455,13 @@ struct ProjectModelAndExportTests {
             ProjectUnifyState.self, from: JSONEncoder().encode(unify))
         #expect(decodedUnify == unify)
         #expect(decodedUnify.commit.files.map(\.path) == ["/tmp/Beach.mov"])
+        #expect(!decodedUnify.canvasFollowsMedia)
+    }
+
+    @Test func aReelClosedBeforeItsFirstMediaSetTheShapeStillWaitsForIt() throws {
+        let waiting = ProjectUnifyState(canvasFollowsMedia: true)
+        let data = try JSONEncoder().encode(waiting)
+        #expect(try JSONDecoder().decode(ProjectUnifyState.self, from: data) == waiting)
     }
 
     // MARK: - Export configuration

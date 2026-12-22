@@ -753,6 +753,9 @@ extension Workspace {
         })
     }
 
+    /// Files, or a folder's files, are still on their way into the project.
+    var isAddingFiles: Bool { styleImportTask != nil || folderScan != nil }
+
     func addAndWait(_ urls: [URL], styleOnly: Bool = false, preservingOrder: Bool = false) async {
         await withCheckedContinuation { continuation in
             add(urls, styleOnly: styleOnly, preservingOrder: preservingOrder, completion: { continuation.resume() })

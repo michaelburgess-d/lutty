@@ -237,6 +237,7 @@ struct GenerationKeySheet: View {
         @Published var showsOtherWays = false
         @Published var confirmingDisconnect = false
         @Published var loaded = false
+        @Published var failed = false
         /// Whether a key was already in use when the sheet opened. A failed attempt from here doesn't change it.
         var alreadyConnected = false
         /// What the sheet opened with, so Save is offered only for a real change.
@@ -323,6 +324,7 @@ struct GenerationKeySheet: View {
                 .accessibilityElement(children: .combine)
             }
             GenerationNoticeBanner(model: model)
+            if draft.failed { GenerationLimitRetry { await load() } }
             buttons
         }
         .padding(20)
@@ -376,12 +378,12 @@ struct GenerationKeySheet: View {
             if draft.showsOtherWays {
                 if model.credentialSource != .gopass && !model.hasCredential {
                     Button("Use the Key in My Keychain", systemImage: "key") { connectFromKeychain() }
-                        .disabled(busy || !draft.limit.isValid)
+                        .disabled(busy || !draft.loaded || !draft.limit.isValid)
                         .optionTooltip("Use the Key in My Keychain", detail: "Use a key Lutty saved earlier on this Mac.")
                 }
                 HStack {
                     Button("Use gopass", systemImage: "lock") { connectFromGopass() }
-                        .disabled(busy || !draft.limit.isValid)
+                        .disabled(busy || !draft.loaded || !draft.limit.isValid)
                         .optionTooltip("Use gopass", detail: "Read the key from the gopass password manager each time it is needed.")
                     if let lookup = draft.lookup {
                         LuttyIconButton(
@@ -445,7 +447,12 @@ struct GenerationKeySheet: View {
     private func load() async {
         guard !draft.loaded else { return }
         draft.cloudAIOn = settings.cloudAIEnabled
-        await model.readBudget()
+        if draft.failed { model.clearNotice() }
+        draft.failed = false
+        guard await model.readBudget() else {
+            draft.failed = true
+            return
+        }
         draft.alreadyConnected = connected
         draft.limit = GenerationLimitChoice(budget: model.budget, alreadyConnected: draft.alreadyConnected)
         draft.original = (draft.limit, draft.cloudAIOn)
@@ -453,7 +460,7 @@ struct GenerationKeySheet: View {
     }
 
     private func connectFromGopass() {
-        guard !busy else { return }
+        guard !busy, draft.loaded else { return }
         let choices = self.choices
         draft.lookup = Task {
             let connected = await model.connectFromGopass(choices)
@@ -463,6 +470,7 @@ struct GenerationKeySheet: View {
     }
 
     private func connectFromKeychain() {
+        guard draft.loaded else { return }
         finish { await model.connectFromKeychain($0) }
     }
 
@@ -525,6 +533,21 @@ extension View {
     }
 }
 
+/// Shown when a sheet can't read the limits it would change. Saving stays off until it can.
+private struct GenerationLimitRetry: View {
+    let load: () async -> Void
+
+    var body: some View {
+        HStack {
+            LuttyRowNote("Nothing can be saved until Lutty has read your spending limits.")
+            Spacer(minLength: 4)
+            Button("Try Again") { Task { await load() } }
+                .accessibilityIdentifier("lutty.generation.limit.retry")
+                .optionTooltip("Try Again", detail: "Read your spending limits again.")
+        }
+    }
+}
+
 struct GenerationBudgetSheet: View {
     @ObservedObject var model: GenerationWorkspace
     /// Opened with Set Limit…, so the suggested amount is already typed. Nothing changes until Save.
@@ -538,6 +561,7 @@ struct GenerationBudgetSheet: View {
         @Published var days = 30
         /// Until the current limits are read, Save would replace them with empty ones.
         @Published var loaded = false
+        @Published var failed = false
     }
 
     var body: some View {
@@ -571,6 +595,7 @@ struct GenerationBudgetSheet: View {
                 LabeledContent("Limit set on OpenRouter", value: GenerationMoney.text(limit, rounding: .down))
             }
             GenerationNoticeBanner(model: model)
+            if draft.failed { GenerationLimitRetry { await load() } }
             HStack {
                 Spacer()
                 LuttyIconButton(
@@ -596,15 +621,22 @@ struct GenerationBudgetSheet: View {
         .frame(width: 430)
         .luttyFormControls()
         .background(LuttyTheme.inspector)
-        .task {
-            guard !draft.loaded else { return }
-            await model.readBudget()
-            draft.perJob = model.budget.perJobUSD.map(Self.entry) ?? ""
-            draft.period = model.budget.periodUSD.map(Self.entry)
-                ?? (suggestsLimit ? Self.entry(GenerationBudget.suggestedMonthlyUSD) : "")
-            draft.days = model.budget.periodDays
-            draft.loaded = true
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard !draft.loaded else { return }
+        if draft.failed { model.clearNotice() }
+        draft.failed = false
+        guard await model.readBudget() else {
+            draft.failed = true
+            return
         }
+        draft.perJob = model.budget.perJobUSD.map(Self.entry) ?? ""
+        draft.period = model.budget.periodUSD.map(Self.entry)
+            ?? (suggestsLimit ? Self.entry(GenerationBudget.suggestedMonthlyUSD) : "")
+        draft.days = model.budget.periodDays
+        draft.loaded = true
     }
 
     private static func entry(_ amount: Decimal) -> String {

@@ -96,4 +96,21 @@ struct H264SizeTests {
         #expect(custom.codec == "hevc" && custom.warnings.contains { $0.contains("too large for H.264") })
         #expect(try plan(1920, 1080, preset: "custom-video", settings: ["codec": "h264"]).codec == "h264")
     }
+
+    @Test func aTargetSizeIsPlannedForTheCodecThatWillBeUsed() throws {
+        let source = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).mp4")
+        try Data(count: 1_000).write(to: source)
+        defer { try? FileManager.default.removeItem(at: source) }
+        func plan(_ codec: String) throws -> ProductionExport.Plan {
+            try ProductionExport.Configuration(source: source, preset: "custom-video",
+                                               settings: ["codec": codec, "targetBytes": "8000000"])
+                .resolve(bounds: CGRect(x: 0, y: 0, width: 10_240, height: 4_320), grade: Grade(), aspect: "keep", ext: "mp4",
+                         duration: 1, fps: 24)
+        }
+        // H.264 would have made this smaller, and still too large for H.264.
+        let asked = try plan("h264"), hevc = try plan("hevc")
+        #expect(asked.codec == "hevc")
+        #expect(asked.width == hevc.width && asked.height == hevc.height && asked.videoBitrate == hevc.videoBitrate)
+        #expect(hevc.width == 10_240)
+    }
 }

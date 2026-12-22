@@ -2287,12 +2287,14 @@ extension UnifyWorkspace {
     /// sidecar-save notification. Planning refreshes immediately against the new selection and options.
     func loadFromProject(_ state: ProjectUnifyState) {
         pausePlayback()
-        startedEmpty = false
-        offersCanvasChoice = false
+        // Closed before its first media set the shape, so it still does.
+        startedEmpty = state.canvasFollowsMedia
+        offersCanvasChoice = state.canvasFollowsMedia && state.commit.files.isEmpty
         clearHoverPreview()
         applyingCommit = true
         defer { applyingCommit = false }
         history = UnifyHistory()
+        if state.canvasFollowsMedia { history.beginNewReel() }
         selection = state.commit.files
         options = state.commit.options
         issues = [:]
@@ -2302,6 +2304,8 @@ extension UnifyWorkspace {
         inspectTime = 0
         scheduleRefresh(after: .zero)
     }
+
+    var canvasFollowsMedia: Bool { history.canvasFollowsMedia }
 
     /// Starts a new Reel project upright. Its first media sets the shape unless someone picks one before that.
     /// Projects that already exist keep theirs.

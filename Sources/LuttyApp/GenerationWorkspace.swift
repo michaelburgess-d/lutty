@@ -962,25 +962,36 @@ final class GenerationWorkspace: ObservableObject {
     }
 
     /// The current limits, for a sheet that may open before Cloud AI does. Reads only this Mac's record: no key.
-    func readBudget() async {
+    /// False when they couldn't be read, so `budget` may not be what is saved.
+    func readBudget() async -> Bool {
         guard service == nil else { return await refreshBudget() }
-        guard let snapshot = try? await Task.detached(operation: {
-            try await GenerationService(apiKey: nil).budgetSnapshot()
-        }).value, service == nil else { return }
-        budget = snapshot.budget
-        periodSpendUSD = snapshot.periodSpendUSD
+        do {
+            let snapshot = try await Task.detached { try await GenerationService(apiKey: nil).budgetSnapshot() }.value
+            // Cloud AI opened meanwhile, so its own answer is the one to show.
+            guard service == nil else { return await refreshBudget() }
+            budget = snapshot.budget
+            periodSpendUSD = snapshot.periodSpendUSD
+            return true
+        } catch {
+            guard service == nil else { return await refreshBudget() }
+            report(error, during: .readingLimit)
+            return false
+        }
     }
 
-    func refreshBudget() async {
-        guard let service else { return }
+    @discardableResult
+    func refreshBudget() async -> Bool {
+        guard let service else { return false }
         do {
             let snapshot = try await service.budgetSnapshot()
-            if self.service === service {
-                budget = snapshot.budget
-                periodSpendUSD = snapshot.periodSpendUSD
-            }
+            guard self.service === service else { return await refreshBudget() }
+            budget = snapshot.budget
+            periodSpendUSD = snapshot.periodSpendUSD
+            return true
         } catch {
-            if self.service === service { report(error, during: .readingJobs) }
+            guard self.service === service else { return await refreshBudget() }
+            report(error, during: .readingLimit)
+            return false
         }
     }
 

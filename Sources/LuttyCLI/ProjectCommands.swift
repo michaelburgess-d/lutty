@@ -451,8 +451,14 @@ enum ProjectCommands {
                         // The first media sets the shape of a new, untouched Reel, as it does in the app.
                         unify.commit = await newReelState(addedURLs.map { UnifySource(url: $0) }).commit
                     } else {
-                        unify.commit = UnifyCommit(files: unify.commit.files + addedURLs, options: unify.commit.options)
+                        let files = unify.commit.files + addedURLs
+                        var options = unify.commit.options
+                        if unify.canvasFollowsMedia {
+                            options.canvas = await newReelState(files.map { UnifySource(url: $0) }).commit.options.canvas
+                        }
+                        unify.commit = UnifyCommit(files: files, options: options)
                     }
+                    unify.canvasFollowsMedia = false
                     try ProjectPackageStore.saveUnifyState(unify, in: opened.packageURL)
                     opened.unifyState = unify
                 }

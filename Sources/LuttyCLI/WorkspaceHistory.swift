@@ -280,7 +280,8 @@ struct WorkspaceHistory: Codable {
         var changesTimedItems: Bool {
             switch self {
             case .text(let before, let after): WorkspaceHistory.timedItemsChanged(before, after) { $0.start != nil || $0.end != nil }
-            case .videoFX(let before, let after): WorkspaceHistory.timedItemsChanged(before, after) { $0.startTime != nil || $0.endTime != nil }
+            case .videoFX(let before, let after): WorkspaceHistory.timedItemsChanged(before, after) { $0.movesWithFootage }
+            case .reelCover(let before, let after): WorkspaceHistory.isTimed(before) || WorkspaceHistory.isTimed(after)
             case .clipMotion(let before, let after): before?.hasKeyframes == true || after?.hasKeyframes == true
             case .styles(let before, let after):
                 WorkspaceHistory.timedItemsChanged(before.styleLayers, after.styleLayers) { $0.isTimeRanged }
@@ -1065,7 +1066,9 @@ struct WorkspaceHistory: Codable {
                 case let (.text(before), .text(after)):
                     WorkspaceHistory.timedItemsChanged(before, after) { $0.start != nil || $0.end != nil }
                 case let (.videoFX(before), .videoFX(after)):
-                    WorkspaceHistory.timedItemsChanged(before, after) { $0.startTime != nil || $0.endTime != nil }
+                    WorkspaceHistory.timedItemsChanged(before, after) { $0.movesWithFootage }
+                case let (.reelCover(before), .reelCover(after)):
+                    WorkspaceHistory.isTimed(before) || WorkspaceHistory.isTimed(after)
                 case let (.clipMotion(before), .clipMotion(after)):
                     before?.hasKeyframes == true || after?.hasKeyframes == true
                 case let (.styles(before), .styles(after)):
@@ -1139,6 +1142,11 @@ struct WorkspaceHistory: Codable {
         "style layers move-adjustments", "style custom apply",
         "automation apply", "auto bias update",
     ]
+
+    /// A cover with a source frame finds it again by itself, so only one without moves with a timeline edit.
+    private static func isTimed(_ cover: ReelCover?) -> Bool {
+        cover.map { $0.sourceTimeSeconds == nil } ?? false
+    }
 
     private static func timedItemsChanged<Item: Equatable>(_ before: [Item]?, _ after: [Item]?,
                                                            isTimed: (Item) -> Bool) -> Bool {

@@ -16,7 +16,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Delete does what you expect** — It removes whatever you last clicked on the timeline: a title, an effect, a transition or a shot.
 - **Compare keys fixed** — Hold ` for the original and ⇧` for the picture before styles, as the labels say.
 - **One way to set a value** — Every slider, pill and the colour wheel drags, steps and resets the same way. Click a number to type a value, hold ⌥ or ⇧ for fine control, and double-click to reset. Scrolling a panel no longer changes values by accident.
-- **One drag, one undo** — Dragging a transition, effect or motion control is a single undo step.
+- **One drag, one undo** — Dragging a transition, effect, motion control or shot edge is a single undo step, even when a trim reaches a title.
 - **Recording and On Air are always visible** — Both show wherever you are in Lutty, and together in the menu bar.
 - **Honest microphone state** — While you are on air, Lutty no longer says you are muted: your meeting app controls what the meeting hears.
 - **Clear live problems** — Lutty won't go on air with a black picture, and offers a fix. A missing camera or microphone is named, and a recording that can't start says why.
@@ -37,12 +37,12 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Clearer Speech** — One click evens the level, isolates the voice and lifts the words.
 - **More from ⌘K** — Change simple settings and set shortcuts without leaving the palette.
 - **Hints where you point** — The status bar says what the mouse and keys do under the pointer. Drag along the filmstrip to scrub.
-- **Cloud AI without surprises** — Saving a key no longer turns Cloud AI on, new setups suggest a US$20 monthly limit, and prices show before you ask for a quote. Disconnect OpenRouter… asks before it deletes your key.
-- **Reels that fit your media** — A new reel takes its shape from your files, in the app and the command line, and choosing a folder for a new Reel or Talk project adds its clips.
+- **Cloud AI without surprises** — Saving a key no longer turns Cloud AI on, new setups suggest a US$20 monthly limit, and prices show before you ask for a quote. If your limits can't be read, nothing can be saved over them. Disconnect OpenRouter… asks before it deletes your key.
+- **Reels that fit your media** — A new reel takes its shape from your files, in the app and the command line, and choosing a folder for a new Reel or Talk project adds its clips. Closing the project before it has done so no longer loses that.
 - **Composite title cards** — Edit a card's words, background and length after adding it. Composite has fewer sections, and shows export results beside the Export button.
 - **Find Frames** — Its button is beside the timecode, Export stays in view and counts what it has saved, and labels are in plain words.
 - **More you can undo** — Deleting a custom style or a saved workflow can be undone, and Reset Crop & Framing also clears straighten, rotate and flip. Retouched files now count as edited.
-- **Menu bar acts on the right file** — Dropped files that can't be opened no longer let it enhance or export another file, and Share never offers an older export.
+- **Menu bar acts on the right file** — Dropped files that can't be opened no longer let it enhance or export another file, and are named. Enhance & Export waits for every file to open and for Enhance to finish, and exports nothing if it doesn't. Share never offers an older export.
 - **Choose what Enhance does** — Its steps are one list with checkboxes, and you can turn single corrections off afterwards.
 - **One name for each thing** — The Media Tray, Folder & File Names, Background Blur and Haze are called the same everywhere, and History uses the names of the tabs you see.
 - **Tutorials that finish** — The Batch tutorial can be completed, and practice projects no longer pile up as unsaved work.
@@ -55,14 +55,14 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Frame sets side by side** — Exporting frames to a folder that already holds a set adds a numbered set beside it.
 - **Safe-zone guides on every export preview** — Reel and Composite export previews now draw them.
 - **Trimming keeps your transitions** — Trimming a shot or removing a cut no longer deletes the transitions on other cuts, and Q keeps the one into the shot.
-- **Titles, effects and motion stay on their footage** — Trimming, deleting, closing gaps and changing speed now move all of them, and timed style layers and retouching too, and remove any whose footage has gone. Before, effects and motion stayed at their old times.
+- **Titles, effects and motion stay on their footage** — Trimming, deleting, closing gaps and changing speed now move all of them, and timed style layers and retouching too, and remove any whose footage has gone. Before, effects and motion stayed at their old times. A move that runs across a cut or freeze looks the same on both sides of it. In the command line, `--retime-overlays` does this for every edit but delete and reset.
 - **One set of speed controls** — The popover and Video › Edit have the same speeds, ramps and names.
 - **Normalised exports keep every sound** — With Normalise on, an export lost dissolve sound and audio set to start early or late at a cut. It now matches the preview, and the preview's level accounts for transitions too.
 - **Dissolve sound in Composite** — A clip with a speed change now keeps its dissolve sound in a Composite, in the preview and the export.
 - **Match Audio hears your edit** — It measures the sound you will export, with transitions, speed changes and Silent shots, instead of the clip without them.
 - **Replace a saved frame plan** — Choosing Replace when saving a frame plan now replaces the file, and exporting only a contact sheet twice numbers the second one.
-- **Exports keep what you pressed Export on** — Editing, or starting a second export, while Lutty prepares one no longer changes the first.
-- **Large video exports in HEVC** — Clips too large for H.264, such as open-gate 4:3 at 4K, now export as HEVC, and the export card says so first.
+- **Exports keep what you pressed Export on** — Editing, or starting a second export, while Lutty prepares one no longer changes the first. A log clip exported as soon as it opens gets its camera's input.
+- **Large video exports in HEVC** — Clips too large for H.264, such as open-gate 4:3 at 4K, now export as HEVC, and the export card says so first. A target file size is planned for HEVC too.
 - **Missing files stay in your project** — Opening a project while a disk is disconnected no longer drops its files from the project when you save. Files added from elsewhere also stay when the linked folder is scanned again.
 - **Move or rename a project freely** — Everything inside it, takes included, is found again. Renaming, copying and Save As wait until a recording, broadcast or export has finished.
 - **Keep working during Save As** — Changes you make while Lutty copies a project are in the copy too.

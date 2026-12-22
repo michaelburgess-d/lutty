@@ -25,6 +25,17 @@ struct MenuBarPoliciesTests {
         #expect(!DroppedMedia.nothingLoadedMessage(folder: nil, action: "Enhance").contains("folder"))
     }
 
+    @Test func filesThatDidNotLoadAreNamed() {
+        let open = URL(filePath: "/photos/open.jpg")
+        let broken = URL(filePath: "/photos/broken.jpg"), other = URL(filePath: "/photos/other.mov")
+        #expect(DroppedMedia.missing([open, broken, broken], in: [open]) == [broken])
+        #expect(DroppedMedia.missingMessage([], action: "Enhance") == nil)
+        #expect(DroppedMedia.missingMessage([broken], action: "Enhance")
+            == "Enhance left out broken.jpg, because Lutty couldn’t open it.")
+        #expect(DroppedMedia.missingMessage([broken, other], action: "Enhance")
+            == "Enhance left out broken.jpg and 1 other file, because Lutty couldn’t open them.")
+    }
+
     // MARK: Share
 
     @Test func anOlderExportIsNeverShared() {
