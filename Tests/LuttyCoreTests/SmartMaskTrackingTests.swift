@@ -1103,6 +1103,34 @@ struct SmartMaskTrackingTests {
         #expect(start + 64 * dt >= 2.0 - 0.01, "Narrowed window must reach the top contiguously")
     }
 
+    /// A Lost span leaves a hole between two coverage ranges of one shot. Its length must not widen the
+    /// lookup, or the mask from before the hole stays on screen while the object is gone.
+    @Test func lookupShowsNoMaskInsideALostSpan() throws {
+        let dir = try makeTempDir("lutty-lost-span")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let w = 8
+        let h = 6
+        // 20 fps: frames 0...4 tracked, 5...18 lost, then one tracked frame at 19.
+        let tracked = Array(0...4) + [19]
+        let frames = tracked.map {
+            MaskTrackFrameInput(pts: CMTime(value: CMTimeValue($0), timescale: 20),
+                                pixels: [UInt8](repeating: 220, count: w * h))
+        }
+        let url = dir.appending(path: "lost.lmask")
+        try MaskTrackStore.writePack(
+            to: url, width: w, height: h, frames: frames, cuts: [],
+            coverage: [MaskTrackRange(start: 0, end: 4.0 / 20), MaskTrackRange(start: 19.0 / 20, end: 19.0 / 20)]
+        )
+        let handle = try MaskTrackStore.open(fileURL: url, key: "lost")
+        for frame in tracked {
+            #expect(handle.frame(atSourceTime: CMTime(value: CMTimeValue(frame), timescale: 20)) != nil, "frame \(frame)")
+        }
+        // The usual tolerance of one and a half frames still bridges the frames next to the hole.
+        for frame in Array(6...17) + [21, 25] {
+            #expect(handle.frame(atSourceTime: CMTime(value: CMTimeValue(frame), timescale: 20)) == nil, "frame \(frame)")
+        }
+    }
+
     @Test func hoverCancellationRetainsEmbeddingAndNegativePreview() async throws {
         let slow = SlowMockSAM2Backend()
         let provider = SAM2MatteProvider(backend: slow)
