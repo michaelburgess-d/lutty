@@ -136,7 +136,7 @@ public enum ContentComplexity {
         }
     }
 
-    private static func measure(_ asset: AVAsset, efficientCodec: Bool, output: URL) async throws -> Double? {
+    static func measure(_ asset: AVAsset, efficientCodec: Bool, output: URL) async throws -> Double? {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
         let (natural, transform, nominal, timeRange) = try await track.load(.naturalSize, .preferredTransform,
                                                                             .nominalFrameRate, .timeRange)
