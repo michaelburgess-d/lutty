@@ -129,6 +129,15 @@ class Session:
     def labels(self, pattern: str) -> list[str]:
         return [re.sub(r"^\d+ ", "", l) for l in self.ax("list", pattern).splitlines() if re.match(r"^\d+ ", l)]
 
+    def wait_for(self, pattern: str, timeout=15.0) -> bool:
+        """Waits for a control to appear. A busy Mac can take longer than any fixed pause."""
+        end = time.time() + timeout
+        while time.time() < end:
+            if self.labels(pattern):
+                return True
+            time.sleep(0.5)
+        return False
+
     def press(self, pattern: str, index=0, settle=0.7) -> bool:
         out = self.ax("press", pattern, str(index))
         time.sleep(settle)
@@ -631,8 +640,15 @@ class Tour:
         self.record("status-timeline-and-media-hidden", "status bar: timeline and media selector hidden",
                     s.snap("status-timeline-and-media-hidden"))
         s.press(r"\|Full Screen Preview\|", settle=1.2)
+        s.wait_for(r"\|Exit Full Screen")
         self.record("tray-full-screen-preview", "in-app Full Screen Preview", s.snap("tray-full-screen-preview"))
-        s.press(r"\|Exit Full Screen", settle=1.0)  # a synthetic Escape doesn't reach this mode
+        # A synthetic Escape doesn't reach this mode. Everything after this needs the inspector back.
+        for _ in range(3):
+            s.press(r"\|Exit Full Screen", settle=1.0)
+            if s.wait_for(r"lutty\.rail\.media\|"):
+                break
+        else:
+            raise RuntimeError("the app stayed in Full Screen Preview")
         s.press(r"lutty\.status\.reset-ui", settle=1.2)
         self.record("status-after-reset-ui", "after Reset UI", s.snap("status-after-reset-ui"))
 
