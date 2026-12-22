@@ -46,3 +46,9 @@ Work passed to a later wave. Delete a line when it is done.
 - Workflow "Default" location ignores the setting for High-def image, Archival TIFF, HDR Still and High-def video (2B).
 - Check by hand: the first video preset applies when the first video is selected.
 - Docs: CLI.md, README, DESIGN.md, OPEN_ISSUES setting count, CHANGELOG.
+
+## From Plan 140 (coordinator, before the wave 2 build)
+
+- Trimming a shot or removing a cut deleted transitions on other cuts (`SingleClipTimelineOperations.TimelineDocument`). Fix and test written; not yet built.
+- With Normalise on, an export lost dissolve sound and early or late audio at cuts (`AudioCalibrationCache`). Fix and media test written; not yet built. Add a changelog line for each.
+- Wave 3: preview measures loudness without transitions (`WorkspacePlayback.swift`, `MultiPreviewPlayback.swift`, `AudioPanel.swift`), so its level can differ slightly from the export's.
