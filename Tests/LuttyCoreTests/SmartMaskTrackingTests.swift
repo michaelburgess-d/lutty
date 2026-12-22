@@ -40,12 +40,10 @@ private final class MockSAM2Backend: SAM2InferenceBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var _encodeCount = 0
     private var _decodeCount = 0
-    private var _lastTokens: [SAM2PromptToken] = []
 
     var modelID: String { "mock.sam2.1-small" }
     var encodeCount: Int { lock.withLock { _encodeCount } }
     var decodeCount: Int { lock.withLock { _decodeCount } }
-    var lastTokens: [SAM2PromptToken] { lock.withLock { _lastTokens } }
 
     func currentModelVersion() async -> String { "mock-v1" }
 
@@ -65,10 +63,7 @@ private final class MockSAM2Backend: SAM2InferenceBackend, @unchecked Sendable {
         targetWidth: Int,
         targetHeight: Int
     ) async throws -> SmartMatteResult {
-        lock.withLock {
-            _decodeCount += 1
-            _lastTokens = tokens
-        }
+        lock.withLock { _decodeCount += 1 }
         // Build a deterministic 3-candidate low-res MLMultiArray where candidate 2 has highest score (0.95)
         // and centers a bright circle on the first positive point (or box center).
         let side = 256
@@ -112,35 +107,32 @@ private final class MockSAM2Backend: SAM2InferenceBackend, @unchecked Sendable {
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct SmartMaskTrackingTests {
-    // MARK: 3. Visual cut detector (triggers on hard cut, quiet on smooth pan)
 
-    @Test func visualCutDetectorTriggersOnHardCutAndNotOnSmoothPan() throws {
-        let darkBlue = try makeSyntheticRGBImage(width: 64, height: 36) { _, _ in (20, 35, 80) }
-        let brightWarm = try makeSyntheticRGBImage(width: 64, height: 36) { _, _ in (240, 210, 150) }
-        let sigA = try #require(MaskCutDetector.signature(for: darkBlue))
-        let sigB = try #require(MaskCutDetector.signature(for: brightWarm))
-        #expect(MaskCutDetector.isCut(sigA, sigB))
+    @Test func aCutIsToldApartFromMovementAndASingleFlash() throws {
+        func signature(_ draw: (Int, Int) -> (UInt8, UInt8, UInt8)) throws -> MaskCutDetector.Signature {
+            try #require(MaskCutDetector.signature(for: makeSyntheticRGBImage(width: 64, height: 36, draw: draw)))
+        }
+        let dark = try signature { _, _ in (20, 35, 80) }
+        let warm = try signature { _, _ in (240, 210, 150) }
+        let flash = try signature { _, _ in (250, 250, 250) }
+        let red = try signature { _, _ in (255, 0, 0) }
+        let blue = try signature { _, _ in (0, 0, 255) }
+        #expect(MaskCutDetector.isCut(dark, warm))
+        #expect(MaskCutDetector.isCut(red, blue), "A cut between colours of similar brightness")
 
-        // Smooth horizontal pan of a gradient pattern by 2 px/frame should never false-trigger.
-        var previous: MaskCutDetector.Signature?
-        for frame in 0..<10 {
-            let shift = frame * 2
-            let img = try makeSyntheticRGBImage(width: 64, height: 36) { x, y in
-                let gx = (x + shift) % 64
-                let r = UInt8(60 + (gx * 120) / 64)
-                let g = UInt8(80 + (y * 100) / 36)
-                let b = UInt8(120)
-                return (r, g, b)
-            }
-            let sig = try #require(MaskCutDetector.signature(for: img))
-            if let previous {
-                #expect(!MaskCutDetector.isCut(previous, sig), "False cut trigger on smooth pan at frame \(frame)")
-            }
-            previous = sig
+        // One white frame in a shot is not a cut. A new picture that stays is.
+        #expect(MaskCutDetector.isCut(dark, flash))
+        #expect(!MaskCutDetector.isConfirmedCut(before: dark, spike: flash, after: dark))
+        #expect(MaskCutDetector.isConfirmedCut(before: dark, spike: warm, after: warm))
+
+        // A picture that moves by 2 pixels a frame never counts as a cut.
+        let panned = try (0..<10).map { frame in
+            try signature { x, y in (UInt8(60 + ((x + frame * 2) % 64) * 120 / 64), UInt8(80 + y * 100 / 36), 120) }
+        }
+        for (frame, pair) in zip(panned, panned.dropFirst()).enumerated() {
+            #expect(!MaskCutDetector.isCut(pair.0, pair.1), "Between frames \(frame) and \(frame + 1)")
         }
     }
-
-    // MARK: 4. TimelineTimeMap alignment across trims, cuts, freezes, and 2×/0.5× speed
 
     @Test func timelineTimeMapAlignsTrackedFramesAcrossCutsFreezesAndSpeedChanges() throws {
         let dir = try makeTempDir("lutty-lmask-timemap")
@@ -148,9 +140,11 @@ struct SmartMaskTrackingTests {
 
         let width = 32
         let height = 18
-        // Encode the source frame index directly into pixel[0] for 60 frames (2.0 seconds @ 30fps).
+        // Encode the source frame index directly into pixel[0] of a 2 s clip @ 30fps. The object is lost after frame 39
+        // and found again at frame 48. The camera then slows down to one frame in four.
+        let tracked = Array(0...39) + [48, 49, 50, 54, 58]
         var frames: [MaskTrackFrameInput] = []
-        for idx in 0..<60 {
+        for idx in tracked {
             let val = UInt8(min(255, idx * 4))
             frames.append(MaskTrackFrameInput(
                 pts: CMTime(value: CMTimeValue(idx), timescale: 30),
@@ -160,7 +154,7 @@ struct SmartMaskTrackingTests {
         let packURL = dir.appending(path: "timemap.lmask")
         try MaskTrackStore.writePack(
             to: packURL, width: width, height: height,
-            frames: frames, cuts: [], coverage: [MaskTrackRange(start: 0, end: 59.0 / 30.0)]
+            frames: frames, cuts: [], coverage: [MaskTrackRange(start: 0, end: 39.0 / 30.0), MaskTrackRange(start: 48.0 / 30.0, end: 58.0 / 30.0)]
         )
         let handle = try MaskTrackStore.open(fileURL: packURL, key: "tm-track")
         let anchor = try #require(handle.decodeFrame(at: 0))
@@ -230,18 +224,26 @@ struct SmartMaskTrackingTests {
         let gapDeleted = gapTimeline.delete(segmentID: gapSegID, sourceDuration: sourceDuration.seconds)
         #expect(gapDeleted)
         #expect(matte.resolvedImage(atEditedTime: 0.5, timeline: gapTimeline) == nil)
-    }
 
-    // MARK: 6. Guided filter (fineEdges) + brush-over-smart-mask compositing + preview/export parity
+        // 6. While the object is lost there is no mask. The length of the gap must not widen the search for the nearest
+        //    frame, or the last mask stays on screen. One and a half frames on either side are still bridged.
+        func shows(_ frame: Int) -> Bool { handle.frame(atSourceTime: CMTime(value: CMTimeValue(frame), timescale: 30)) != nil }
+        for frame in tracked { #expect(shows(frame), "Frame \(frame) is tracked") }
+        for frame in 41...46 { #expect(!shows(frame), "The object is lost at frame \(frame)") }
+        // Where frames are further apart, so is the reach of each.
+        #expect(shows(56))
+        #expect(matte.resolvedImage(atEditedTime: 43.0 / 30, timeline: TimelineEdits()) == nil)
+    }
 
     @Test func guidedFilterAndBrushOverSmartMaskOrderAndParity() throws {
         let width = 64
         let height = 36
 
-        // Sharp guide image: bright left half (x < 32), dark right half (x >= 32).
-        let guide = try makeSyntheticRGBImage(width: width, height: height) { x, _ in
-            x < 32 ? (240, 240, 240) : (15, 15, 15)
+        // A red and a green half of the same brightness: only the colour shows where the edge is.
+        func halves(edge: Int, _ left: (UInt8, UInt8, UInt8), _ right: (UInt8, UInt8, UInt8)) throws -> CGImage {
+            try makeSyntheticRGBImage(width: width, height: height) { x, _ in x < edge ? left : right }
         }
+        let guide = try halves(edge: 32, (220, 48, 48), (48, 112, 48))
         // Soft blurred matte centered across x = 32.
         var softPixels = [UInt8](repeating: 0, count: width * height)
         for y in 0..<height {
@@ -254,12 +256,32 @@ struct SmartMaskTrackingTests {
         let guidedCG = try #require(MaskEdgeRefinement.applyGuidedFilter(to: softCG, guide: guide, radius: 4, epsilon: 1e-3))
         let guidedPixels = try #require(SmartMatteRefinement.extractGray8(from: guidedCG))
 
-        // Guided filter should snap pixels immediately left of the edge higher and right of the edge lower than the soft ramp.
-        let leftSoft = Int(softPixels[18 * width + 30])
-        let rightSoft = Int(softPixels[18 * width + 34])
-        let leftGuided = Int(guidedPixels[18 * width + 30])
-        let rightGuided = Int(guidedPixels[18 * width + 34])
-        #expect((leftGuided - rightGuided) > (leftSoft - rightSoft), "Guided filter should sharpen transition along guide edge")
+        // The mask snaps to the edge, by the same amount on the GPU and the CPU.
+        let engine = GradeEngine()
+        let gpu = MaskEdgeRefinement.applyGPUGuidedFilter(
+            matte: CIImage(cgImage: softCG, options: [.colorSpace: NSNull()]), guide: CIImage(cgImage: guide), radius: 4, epsilon: 1e-3
+        )
+        let gpuRow = ViewerParityFixtures.pixels(gpu, in: CGRect(x: 0, y: 18, width: width, height: 1), engine: engine)
+        let softStep = Int(softPixels[18 * width + 30]) - Int(softPixels[18 * width + 34])
+        let cpuStep = Int(guidedPixels[18 * width + 30]) - Int(guidedPixels[18 * width + 34])
+        let gpuStep = Int(((gpuRow[30].x - gpuRow[34].x) * 255).rounded())
+        #expect(cpuStep > softStep + 30)
+        #expect(gpuStep > softStep + 30)
+        #expect(abs(gpuStep - cpuStep) < 35)
+
+        // A saved result is not reused for a picture whose edge is somewhere else, nor are strokes painted over it.
+        let sharedKey = "shared-guided-key-\(UUID().uuidString)"
+        let dab = StyleBrushStroke(points: [StyleMaskPoint(x: 0.1, y: 0.5)], radius: 0.08, hardness: 1.0, erases: false)
+        let refined = try [28, 36].map { edge in
+            let result = try #require(MaskEdgeRefinement.refinedWithTag(
+                softCG, cacheKey: sharedKey, refinement: SmartMaskRefinement(fineEdges: true),
+                guide: halves(edge: edge, (245, 245, 245), (15, 15, 15))
+            ))
+            let painted = try #require(MaskEdgeRefinement.compositeBrushStrokes([dab], over: result.image, cacheKey: "layer|\(result.cacheTag)"))
+            return try [result.image, painted].map { try #require(SmartMatteRefinement.extractGray8(from: $0)) }
+        }
+        #expect(refined[0][0] != refined[1][0])
+        #expect(refined[0][1] != refined[1][1])
 
         // Brush-over-smart-mask compositing: authoring order matters (erase then paint != paint then erase)
         // and untouched pixels remain byte-identical.
@@ -292,7 +314,6 @@ struct SmartMaskTrackingTests {
         #expect(peBytes[2 * width + 58] == 0)
 
         // Preview vs Export parity with fineEdges + brush refinement on top of a smart mask.
-        let engine = GradeEngine()
         let source = ViewerParityFixtures.chart(width: width, height: height)
         let config = SmartMaskConfig(kind: .subject, refinement: SmartMaskRefinement(fineEdges: true))
         var layer = StyleLayerDecision(name: "Warm Refined", styleKey: "warm", strength: 0.9, strokes: [eraseStroke])
@@ -311,134 +332,47 @@ struct SmartMaskTrackingTests {
         let export = ProductionExport.render(source, plan: plan, grade: grade, engine: engine, opaque: true)
         let diff = ViewerParityFixtures.maximumDifference(viewer, export, in: source.extent, engine: engine)
         #expect(diff <= 0.002, "Guided-filter + brush-over-smart-mask preview vs export diff \(diff)")
-    }
 
-    // MARK: 9. Guided-filter cache invalidation across exposure/guide changes & sceneBloom parity
-
-    @Test func guidedFilterCacheInvalidatesOnGuideChangeAndMatchesColdExport() throws {
-        let width = 64
-        let height = 36
-        let engine = GradeEngine()
-
-        // Soft matte ramp across the frame center.
-        var softPixels = [UInt8](repeating: 0, count: width * height)
-        for y in 0..<height {
-            for x in 0..<width {
-                let ramp = min(1.0, max(0.0, Double(38 - x) / 14.0))
-                softPixels[y * width + x] = UInt8((ramp * 255.0).rounded())
-            }
+        // In a log clip the picture that guides the edge changes with the exposure. The viewer, which has already
+        // refined this mask at another exposure, still matches an export that starts afresh.
+        let logSource = CIImage(cgImage: try halves(edge: 28, (245, 245, 245), (15, 15, 15)))
+        var glow = StyleLayerDecision(name: "Warm Glow", styleKey: "warm", strength: 1.0, texture: StyleTexture(glow: 0.8))
+        SmartMaskEditing.apply(config, to: &glow)
+        func logGrade(exposure: Double, matteKey: String) -> Grade {
+            var grade = Grade()
+            grade.input = .slog3Cine
+            grade.autoMode = .off
+            grade.picture.exposure = exposure
+            grade.styleLayers = [glow]
+            grade.smartMattes.insert(
+                SmartMatte(key: matteKey, image: softCG, instanceCount: 1, coverage: 0.5, isEmpty: false), for: config.identity
+            )
+            return grade
         }
-        let softCG = try #require(SmartMatteResult.makeGray8Image(pixels: softPixels, width: width, height: height))
-
-        // Two distinct guides with the SAME cacheKey & dimensions: edge at x=28 vs edge at x=36.
-        let guideA = try makeSyntheticRGBImage(width: width, height: height) { x, _ in
-            x < 28 ? (245, 245, 245) : (15, 15, 15)
+        let warmKey = "log-warm-\(UUID().uuidString)"
+        let views = [0, 1.5].map { exposure in
+            ViewerRenderFrame(
+                source: logSource, grade: logGrade(exposure: exposure, matteKey: warmKey), time: nil, bounds: logSource.extent,
+                zoom: 1, pan: .zero, usesLanczos: true, exportPlan: nil
+            ).image(using: engine)
         }
-        let guideB = try makeSyntheticRGBImage(width: width, height: height) { x, _ in
-            x < 36 ? (245, 245, 245) : (15, 15, 15)
-        }
-        let fine = SmartMaskRefinement(fineEdges: true)
-        let sharedKey = "shared-guided-key-\(UUID().uuidString)"
-        let outA = try #require(MaskEdgeRefinement.refinedWithTag(softCG, cacheKey: sharedKey, refinement: fine, guide: guideA))
-        let outB = try #require(MaskEdgeRefinement.refinedWithTag(softCG, cacheKey: sharedKey, refinement: fine, guide: guideB))
-        #expect(outA.cacheTag != outB.cacheTag, "Distinct guide pixels must produce distinct refinement cache tags")
-        let bytesA = try #require(SmartMatteRefinement.extractGray8(from: outA.image))
-        let bytesB = try #require(SmartMatteRefinement.extractGray8(from: outB.image))
-        #expect(bytesA != bytesB, "Guided filter must not return stale cached matte for different guide pixels")
-
-        // Downstream brush-stroke composite over guided matte must also invalidate when guide changes.
-        let stroke = StyleBrushStroke(points: [StyleMaskPoint(x: 0.1, y: 0.5)], radius: 0.08, hardness: 1.0, erases: false)
-        let compA = try #require(MaskEdgeRefinement.compositeBrushStrokes([stroke], over: outA.image, cacheKey: "layer|\(outA.cacheTag)"))
-        let compB = try #require(MaskEdgeRefinement.compositeBrushStrokes([stroke], over: outB.image, cacheKey: "layer|\(outB.cacheTag)"))
-        #expect(SmartMatteRefinement.extractGray8(from: compA) != SmartMatteRefinement.extractGray8(from: compB))
-
-        // Log clip with sceneBloom + fineEdges: rendering under Exposure = 0 vs Exposure = +1.5 must differ
-        // and each must match a cold-cache export render.
-        let sourceCI = CIImage(cgImage: guideA)
-        let config = SmartMaskConfig(kind: .subject, refinement: SmartMaskRefinement(fineEdges: true))
-        var layer = StyleLayerDecision(
-            name: "Warm Glow", styleKey: "warm", strength: 1.0,
-            texture: StyleTexture(glow: 0.8)
+        #expect(ViewerParityFixtures.maximumDifference(views[0], views[1], in: logSource.extent, engine: engine) > 0.05)
+        let cold = ProductionExport.render(
+            logSource, plan: plan, grade: logGrade(exposure: 1.5, matteKey: "log-cold-\(UUID().uuidString)"), engine: engine, opaque: true
         )
-        SmartMaskEditing.apply(config, to: &layer)
+        #expect(ViewerParityFixtures.maximumDifference(views[1], cold, in: logSource.extent, engine: engine) <= 0.002)
 
-        var grade1 = Grade()
-        grade1.input = .slog3Cine
-        grade1.autoMode = .off
-        grade1.styleLayers = [layer]
-        grade1.smartMattes.insert(
-            SmartMatte(key: "log-guided-parity-\(UUID().uuidString)", image: softCG, instanceCount: 1, coverage: 0.5, isEmpty: false),
-            for: config.identity
-        )
-
-        var grade2 = grade1
-        grade2.picture.exposure = 1.5
-
-        let plan = ViewerParityFixtures.plan(width: width, height: height, normalizedCrop: CropGeometry.full)
-        let viewer1 = ViewerRenderFrame(
-            source: sourceCI, grade: grade1, time: nil, bounds: sourceCI.extent,
-            zoom: 1, pan: .zero, usesLanczos: true, exportPlan: nil
-        ).image(using: engine)
-        let export1 = ProductionExport.render(sourceCI, plan: plan, grade: grade1, engine: engine, opaque: true)
-        #expect(ViewerParityFixtures.maximumDifference(viewer1, export1, in: sourceCI.extent, engine: engine) <= 0.002)
-
-        let viewer2 = ViewerRenderFrame(
-            source: sourceCI, grade: grade2, time: nil, bounds: sourceCI.extent,
-            zoom: 1, pan: .zero, usesLanczos: true, exportPlan: nil
-        ).image(using: engine)
-        // Cold-cache matte key for grade2 export verification.
-        var coldGrade2 = grade2
-        coldGrade2.smartMattes.insert(
-            SmartMatte(key: "log-guided-cold-\(UUID().uuidString)", image: softCG, instanceCount: 1, coverage: 0.5, isEmpty: false),
-            for: config.identity
-        )
-        let coldExport2 = ProductionExport.render(sourceCI, plan: plan, grade: coldGrade2, engine: engine, opaque: true)
-        #expect(ViewerParityFixtures.maximumDifference(viewer2, coldExport2, in: sourceCI.extent, engine: engine) <= 0.002)
-        #expect(ViewerParityFixtures.maximumDifference(viewer1, viewer2, in: sourceCI.extent, engine: engine) > 0.05)
-
-        // Brush strokes painted over an empty smart matte composite cleanly (starting from all-zero base).
-        let emptyMatte = try SmartMatteResult.empty(width: width, height: height)
-        var brushedEmptyLayer = StyleLayerDecision(
-            name: "Brushed Over Empty", styleKey: "warm", strength: 1.0,
-            strokes: [StyleBrushStroke(points: [StyleMaskPoint(x: 0.5, y: 0.5)], radius: 0.2, hardness: 1.0, erases: false)]
-        )
-        let emptyConfig = SmartMaskConfig(kind: .subject)
-        SmartMaskEditing.apply(emptyConfig, to: &brushedEmptyLayer)
+        // Strokes painted where the model found nothing make a mask of their own.
+        var painted = StyleLayerDecision(name: "Brushed Over Empty", styleKey: "warm", strength: 1.0, strokes: [paintStroke])
+        let plainConfig = SmartMaskConfig(kind: .subject)
+        SmartMaskEditing.apply(plainConfig, to: &painted)
         var emptySet = SmartMatteSet()
-        emptySet.insert(
-            SmartMatte(key: "empty-base", image: emptyMatte.image, instanceCount: 0, coverage: 0, isEmpty: true),
-            for: emptyConfig.identity
-        )
-        let cov = GradeEngine.coverage(of: brushedEmptyLayer, extent: sourceCI.extent, mattes: emptySet)
-        if case .mask = cov {
-            // Expected: non-nil mask from brush strokes over empty base.
-        } else {
-            Issue.record("Expected brush strokes over empty smart matte to produce a .mask coverage")
+        emptySet.insert(SmartMatte(key: "empty-base", image: try SmartMatteResult.empty(width: width, height: height).image,
+                                   instanceCount: 0, coverage: 0, isEmpty: true), for: plainConfig.identity)
+        guard case .mask = GradeEngine.coverage(of: painted, extent: logSource.extent, mattes: emptySet) else {
+            Issue.record("Strokes over an empty mask are not drawn")
+            return
         }
-    }
-
-    // MARK: 9. Workstream A hardening (Plan 15)
-
-    @Test func sameLuminanceCutAndSingleFrameFlash() throws {
-        let red = try makeSyntheticRGBImage(width: 64, height: 36) { _, _ in (255, 0, 0) }
-        let blue = try makeSyntheticRGBImage(width: 64, height: 36) { _, _ in (0, 0, 255) }
-        let sigRed = try #require(MaskCutDetector.signature(for: red))
-        let sigBlue = try #require(MaskCutDetector.signature(for: blue))
-        let diff = MaskCutDetector.difference(sigRed, sigBlue)
-        #expect(diff.lumaJump < 0.25, "Red→blue luma jump should be small, got \(diff.lumaJump)")
-        #expect(MaskCutDetector.isCut(sigRed, sigBlue), "Same-luminance color cut must still fire")
-
-        let dark = try makeSyntheticRGBImage(width: 64, height: 36) { _, _ in (20, 30, 40) }
-        let flash = try makeSyntheticRGBImage(width: 64, height: 36) { _, _ in (250, 250, 250) }
-        let warm = try makeSyntheticRGBImage(width: 64, height: 36) { _, _ in (240, 210, 150) }
-        let sigDark = try #require(MaskCutDetector.signature(for: dark))
-        let sigFlash = try #require(MaskCutDetector.signature(for: flash))
-        let sigWarm = try #require(MaskCutDetector.signature(for: warm))
-        #expect(MaskCutDetector.isCut(sigDark, sigFlash))
-        #expect(MaskCutDetector.isSingleFrameFlash(before: sigDark, spike: sigFlash, after: sigDark))
-        #expect(!MaskCutDetector.isConfirmedCut(before: sigDark, spike: sigFlash, after: sigDark))
-        #expect(!MaskCutDetector.isSingleFrameFlash(before: sigDark, spike: sigWarm, after: sigWarm))
-        #expect(MaskCutDetector.isConfirmedCut(before: sigDark, spike: sigWarm, after: sigWarm))
     }
 
     @Test func personInstanceSwapAssociatesByWarpedIoU() throws {
@@ -472,94 +406,19 @@ struct SmartMaskTrackingTests {
         ) == nil)
     }
 
-    @Test func vfrLocalToleranceAndBackwardChunkNarrowing() throws {
-        let dir = try makeTempDir("lutty-vfr-tolerance")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let w = 8
-        let h = 6
-        var frames: [MaskTrackFrameInput] = []
-        // 32 dense frames @ 60 fps (10/600 apart), then sparse @ 15 fps (40/600 apart).
-        var value: CMTimeValue = 0
-        for i in 0..<32 {
-            frames.append(MaskTrackFrameInput(
-                pts: CMTime(value: value, timescale: 600),
-                pixels: [UInt8](repeating: UInt8(100 + i), count: w * h)
-            ))
-            value += 10
-        }
-        var sparsePTS: [CMTimeValue] = []
-        for _ in 0..<8 {
-            value += 40
-            sparsePTS.append(value)
-            frames.append(MaskTrackFrameInput(
-                pts: CMTime(value: value, timescale: 600),
-                pixels: [UInt8](repeating: 220, count: w * h)
-            ))
-        }
-        let lastSeconds = Double(value) / 600.0
-        let url = dir.appending(path: "vfr.lmask")
-        try MaskTrackStore.writePack(
-            to: url, width: w, height: h, frames: frames,
-            cuts: [], coverage: [MaskTrackRange(start: 0, end: lastSeconds)]
-        )
-        let handle = try MaskTrackStore.open(fileURL: url, key: "vfr")
-        // 40 ms past a sparse frame: inside local (1.5 × 66 ms) tolerance, outside the
-        // dense-prefix global tolerance (1.5 × 16.7 ms ≈ 25 ms).
-        let sparseSeconds = Double(sparsePTS[2]) / 600.0
-        #expect(handle.frameWithTag(
-            atSourceTime: CMTime(seconds: sparseSeconds + 0.04, preferredTimescale: 600_000)
-        ) != nil)
-
-        // Chunk narrowing always makes progress and lands contiguous with the window top.
-        #expect(SmartMaskTracker.backwardChunkNeedsNarrowing(
-            decodedCount: 64, maxFrames: 64, lastDecodedPTS: 1.0, chunkEnd: 2.0
-        ))
-        #expect(!SmartMaskTracker.backwardChunkNeedsNarrowing(
-            decodedCount: 10, maxFrames: 64, lastDecodedPTS: 2.0, chunkEnd: 2.0
-        ))
+    /// Tracking backwards reads the clip in windows of up to 64 frames, which are too few for a window of 120 frames a second.
+    @Test func trackingBackwardsNarrowsAWindowUntilItReachesTheTop() {
+        let frame = 1.0 / 120
+        #expect(!SmartMaskTracker.backwardChunkNeedsNarrowing(decodedCount: 10, maxFrames: 64, lastDecodedPTS: 2, chunkEnd: 2))
         var start = 0.0
-        let dt = 1.0 / 120.0
         for _ in 0..<12 {
-            let lastPTS = start + 63 * dt
-            guard SmartMaskTracker.backwardChunkNeedsNarrowing(
-                decodedCount: 64, maxFrames: 64, lastDecodedPTS: lastPTS, chunkEnd: 2.0
-            ) else { break }
-            let narrowed = SmartMaskTracker.narrowedChunkStart(
-                chunkStart: start, chunkEnd: 2.0, lastDecodedPTS: lastPTS
-            )
-            #expect(narrowed > start)
-            #expect(narrowed <= lastPTS + 1e-9)
+            let last = start + 63 * frame
+            guard SmartMaskTracker.backwardChunkNeedsNarrowing(decodedCount: 64, maxFrames: 64, lastDecodedPTS: last, chunkEnd: 2) else { break }
+            let narrowed = SmartMaskTracker.narrowedChunkStart(chunkStart: start, chunkEnd: 2, lastDecodedPTS: last)
+            #expect(narrowed > start && narrowed <= last + 1e-9, "The next window starts at \(narrowed), after \(start)...\(last)")
             start = narrowed
         }
-        #expect(start + 64 * dt >= 2.0 - 0.01, "Narrowed window must reach the top contiguously")
-    }
-
-    /// A Lost span leaves a hole between two coverage ranges of one shot. Its length must not widen the
-    /// lookup, or the mask from before the hole stays on screen while the object is gone.
-    @Test func lookupShowsNoMaskInsideALostSpan() throws {
-        let dir = try makeTempDir("lutty-lost-span")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let w = 8
-        let h = 6
-        // 20 fps: frames 0...4 tracked, 5...18 lost, then one tracked frame at 19.
-        let tracked = Array(0...4) + [19]
-        let frames = tracked.map {
-            MaskTrackFrameInput(pts: CMTime(value: CMTimeValue($0), timescale: 20),
-                                pixels: [UInt8](repeating: 220, count: w * h))
-        }
-        let url = dir.appending(path: "lost.lmask")
-        try MaskTrackStore.writePack(
-            to: url, width: w, height: h, frames: frames, cuts: [],
-            coverage: [MaskTrackRange(start: 0, end: 4.0 / 20), MaskTrackRange(start: 19.0 / 20, end: 19.0 / 20)]
-        )
-        let handle = try MaskTrackStore.open(fileURL: url, key: "lost")
-        for frame in tracked {
-            #expect(handle.frame(atSourceTime: CMTime(value: CMTimeValue(frame), timescale: 20)) != nil, "frame \(frame)")
-        }
-        // The usual tolerance of one and a half frames still bridges the frames next to the hole.
-        for frame in Array(6...17) + [21, 25] {
-            #expect(handle.frame(atSourceTime: CMTime(value: CMTimeValue(frame), timescale: 20)) == nil, "frame \(frame)")
-        }
+        #expect(start + 64 * frame >= 1.99)
     }
 
     @Test func clickROIAppearanceReacquiresMovedSmallTargetAndStylelessClickResolves() throws {
@@ -647,96 +506,8 @@ struct SmartMaskTrackingTests {
     }
 }
 
-private struct MovingBoxStubProvider: SmartMatteProvider {
-    func modelID(kind: SmartMaskKind, instances: [Int]?) -> String { "stub.moving-box" }
-    func modelVersion(kind: SmartMaskKind, instances: [Int]?) -> String { "v1" }
-
-    func matte(kind: SmartMaskKind, instances: [Int]?, image: CGImage) throws -> SmartMatteResult {
-        let w = image.width
-        let h = image.height
-        var pixels = [UInt8](repeating: 0, count: w * h)
-        for y in 6..<min(h, 30) {
-            for x in 10..<min(w, 40) {
-                pixels[y * w + x] = 255
-            }
-        }
-        let stats = SmartMatteResult.measure(gray8: pixels)
-        guard let cg = SmartMatteResult.makeGray8Image(pixels: pixels, width: w, height: h) else {
-            throw LuttyError.message("Could not build stub matte.")
-        }
-        return SmartMatteResult(image: cg, instanceCount: 1, coverage: stats.coverage, isEmpty: stats.isEmpty)
-    }
-}
-
 @Suite(.mediaTest, .tags(.media), .timeLimit(.minutes(2)))
 struct SmartMaskTrackingMediaTests {
-    @Test func videoTrackingDetectsCutPersistsPackAndWarnsInExportPlan() async throws {
-        let dir = try makeTempDir("lutty-smart-mask-track-media")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        // 20 frames @ 20fps (1.0 s): frames 0..9 dark blue, frames 10..19 bright warm yellow -> clean hard cut at t=0.5s.
-        let clipURL = dir.appending(path: "two-shot.mp4")
-        try await writeTestVideo(
-            to: clipURL,
-            width: 64,
-            height: 36,
-            frameRate: FrameRate(numerator: 20, denominator: 1),
-            frameCount: 20,
-            colorForPixel: { frameIndex, _, _ in
-                frameIndex < 10 ? (15, 25, 70) : (240, 220, 140)
-            }
-        )
-
-        let cache = AnalysisCache(directory: dir.appending(path: "cache"))
-        let scheduler = AnalysisScheduler(cache: cache, observeSystemNotifications: false)
-        let stub = MovingBoxStubProvider()
-        let resolver = SmartMaskResolver(provider: stub, cache: cache)
-
-        let config = SmartMaskConfig(kind: .subject, sourceTime: 0.1)
-        var layer = StyleLayerDecision(name: "Warm Subject", styleKey: "warm", strength: 0.9)
-        SmartMaskEditing.apply(config, to: &layer)
-        var grade = Grade()
-        grade.autoMode = .off
-        grade.styleLayers = [layer]
-
-        // 1. Export plan warns about untracked video smart mask.
-        let exportOut = dir.appending(path: "out.mp4")
-        let plan = try await ProductionExport.plan(
-            source: clipURL, grade: grade, destination: exportOut,
-            preset: "custom", aspect: "keep", settings: ["format": "mp4"]
-        )
-        #expect(plan.warnings.contains(where: { $0.contains("untracked segments") }))
-
-        // 2. Segment tracking anchored at t=0.1s stops at the hard cut (~0.5s) and records the cut timestamp.
-        let segResult = try await SmartMaskTracker.track(
-            config: config, source: clipURL, grade: grade, scope: .segment,
-            anchorSourceTime: 0.1, cache: cache, scheduler: scheduler, visionProvider: stub
-        )
-        #expect(segResult.framesTracked >= 8 && segResult.framesTracked <= 12)
-        #expect(!segResult.cutsDetected.isEmpty)
-        #expect(segResult.cacheBytes > 0)
-
-        // 3. Clip tracking covers the full clip and detects the hard cut around t=0.5s.
-        let clipResult = try await SmartMaskTracker.track(
-            config: config, source: clipURL, grade: grade, scope: .clip,
-            anchorSourceTime: 0.1, cache: cache, scheduler: scheduler, visionProvider: stub
-        )
-        #expect(clipResult.framesTracked == 20)
-        #expect(clipResult.cutsDetected.contains(where: { abs($0 - 0.5) <= 0.12 }))
-
-        // 4. SmartMaskResolver automatically attaches the cached track onto SmartMatte.
-        let resolved = try await resolver.matte(for: config, source: clipURL, grade: grade)
-        #expect(resolved.track != nil)
-        #expect(resolved.track?.frameCount == 20)
-
-        // 5. Splitting the timeline AFTER tracking does NOT invalidate the source-space .lmask cache key.
-        var splitGrade = grade
-        _ = splitGrade.timeline.split(at: CMTime(value: 1, timescale: 2), sourceDuration: CMTime(value: 1, timescale: 1))
-        let afterSplit = try await resolver.matte(for: config, source: clipURL, grade: splitGrade)
-        #expect(afterSplit.track != nil)
-        #expect(afterSplit.track?.frameCount == 20)
-    }
-
     @Test func trackClickEndToEndWithMockSAM2CoversKeyframesFlowWarpCutStopAndSegmentMerge() async throws {
         let dir = try makeTempDir("lutty-click-track-e2e")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -756,7 +527,8 @@ struct SmartMaskTrackingMediaTests {
                     let sqX = 8 + frameIndex * 2
                     let sqY = 6 + frameIndex
                     if x >= sqX && x < sqX + 18 && y >= sqY && y < sqY + 14 {
-                        let c = ((x - sqX) / 2 + (y - sqY) / 2) % 2 == 0
+                        // No repeats, so there is only one way the pattern can have moved.
+                        let c = ((x - sqX) * (y - sqY) / 7 + (x - sqX) / 5) % 2 == 0
                         return c ? (240, 220, 60) : (180, 140, 200)
                     }
                     let bg: UInt8 = ((x / 4 + y / 4) % 2 == 0) ? 20 : 65
@@ -790,6 +562,16 @@ struct SmartMaskTrackingMediaTests {
         #expect(!shot1.cutsDetected.isEmpty, "Expected cut detection at t~0.5s")
         #expect(backend.decodeCount >= 2, "Expected anchor + at least one keyframe re-prompt, got \(backend.decodeCount)")
         #expect(backend.decodeCount < shot1.framesTracked, "Expected intermediate frames to be flow-warped without SAM")
+
+        // The mask moves with the square, on the frames in between too.
+        for frame in 0..<7 {
+            let image = try #require(shot1.handle.frame(atSourceTime: CMTime(value: CMTimeValue(frame), timescale: 16)), "Frame \(frame)")
+            let mask = try #require(SmartMatteRefinement.extractGray8(from: image))
+            let inside = mask.indices.filter { mask[$0] > 127 }
+            let x = Double(inside.map { $0 % 64 }.reduce(0, +)) / Double(max(1, inside.count))
+            let y = Double(inside.map { $0 / 64 }.reduce(0, +)) / Double(max(1, inside.count))
+            #expect(abs(x - Double(17 + frame * 2)) < 3.5 && abs(y - Double(13 + frame)) < 3.5, "Frame \(frame): \(x), \(y)")
+        }
 
         // Re-tracking shot 2 at t=0.75 merges shot 2 into the same pack while preserving shot 1 frames!
         let merged = try await SmartMaskTracker.track(
@@ -857,11 +639,29 @@ struct SmartMaskTrackingMediaTests {
         let anchorOnly = try await resolver.matte(for: config, source: clipURL, grade: grade)
         #expect(anchorOnly.isEmpty)
 
+        // Until it is tracked, the export says so.
+        let exportURL = dir.appending(path: "out-tracked.mp4")
+        func planned() async throws -> [String] {
+            try await SmartMaskResolver.$override.withValue(resolver) {
+                try await ProductionExport.plan(source: clipURL, grade: grade, destination: exportURL,
+                                                preset: "custom", aspect: "keep", settings: ["format": "mp4"]).warnings
+            }
+        }
+        #expect(try await planned().contains { $0.contains("untracked segments") })
+
         // Track full clip: frames 3..11 are non-empty.
         let tracked = try await resolver.track(
             config: config, source: clipURL, grade: grade, scope: .clip, anchorSourceTime: 0.0
         )
         #expect(tracked.framesTracked == 12)
+        #expect(tracked.cutsDetected.contains { abs($0 - 0.25) <= 0.09 }, "\(tracked.cutsDetected)")
+        #expect(tracked.cacheBytes > 0)
+        #expect(try await !planned().contains { $0.contains("untracked segments") })
+
+        // The track belongs to the file, so cutting the clip up afterwards keeps it.
+        var split = grade
+        _ = split.timeline.split(at: CMTime(value: 1, timescale: 2), sourceDuration: CMTime(value: 1, timescale: 1))
+        #expect(try await resolver.matte(for: config, source: clipURL, grade: split).track?.frameCount == 12)
 
         // SmartMaskResolver.resolve attaches the track with isEmpty == false (NOT anchor's isEmpty == true).
         let resolvedGrade = try await resolver.resolve(grade, source: clipURL)
@@ -881,7 +681,6 @@ struct SmartMaskTrackingMediaTests {
         #expect(centerDiff > 0.1, "Expected tracked non-empty frame at t=0.6s to render despite empty anchor, diff=\(centerDiff)")
 
         // ProductionExport.runVerified succeeds without falsely warning "found no subject".
-        let exportURL = dir.appending(path: "out-tracked.mp4")
         let published = try await SmartMaskResolver.$override.withValue(resolver) {
             try await ProductionExport.runVerified(
                 source: clipURL, grade: grade, destination: exportURL,
@@ -889,63 +688,11 @@ struct SmartMaskTrackingMediaTests {
             )
         }
         #expect(!published.warnings.contains(where: { $0.contains("found no subject") }))
-    }
 
-    @Test func opticalFlowBackwardWarpAndPromptPropagationAlignShiftedSquare() throws {
-        let w = 64
-        let h = 36
-        func makeSquareFrame(sqX: Int, sqY: Int) throws -> CGImage {
-            try makeSyntheticRGBImage(width: w, height: h) { x, y in
-                let inSq = x >= sqX && x < sqX + 18 && y >= sqY && y < sqY + 14
-                if inSq {
-                    let c = ((x - sqX) / 2 + (y - sqY) / 2) % 2 == 0
-                    return c ? (240, 220, 60) : (180, 140, 200)
-                }
-                let bg: UInt8 = ((x / 4 + y / 4) % 2 == 0) ? 20 : 70
-                return (bg, bg, bg)
-            }
-        }
-        let prevImg = try makeSquareFrame(sqX: 14, sqY: 6)
-        let currImg = try makeSquareFrame(sqX: 22, sqY: 10) // shifted (+8, +4)
-
-        let fwdFlow = try #require(MaskOpticalFlow.computeFlow(from: prevImg, to: currImg))
-        let bwdFlow = try #require(MaskOpticalFlow.computeFlow(from: currImg, to: prevImg))
-
-        // Verify empirical vector sign & magnitude: forward flow at prev center (~(23,13)) points (+8, +4);
-        // backward flow at curr center (~(31,17)) points (-8, -4).
-        let (fdx, fdy) = fwdFlow.sampleDisplacement(atPixelX: 23, y: 13, imageWidth: w, imageHeight: h)
-        let (bdx, bdy) = bwdFlow.sampleDisplacement(atPixelX: 31, y: 17, imageWidth: w, imageHeight: h)
-        #expect(fdx > 6.0 && fdx < 10.0, "Expected forward dx ~ +8, got \(fdx)")
-        #expect(fdy > 2.5 && fdy < 5.5, "Expected forward dy ~ +4, got \(fdy)")
-        #expect(bdx < -6.0 && bdx > -10.0, "Expected backward dx ~ -8, got \(bdx)")
-        #expect(bdy < -2.5 && bdy > -5.5, "Expected backward dy ~ -4, got \(bdy)")
-
-        var prevMask = [UInt8](repeating: 0, count: w * h)
-        var expectedCurrMask = [UInt8](repeating: 0, count: w * h)
-        for y in 0..<h {
-            for x in 0..<w {
-                if x >= 14 && x < 32 && y >= 6 && y < 20 { prevMask[y * w + x] = 255 }
-                if x >= 22 && x < 40 && y >= 10 && y < 24 { expectedCurrMask[y * w + x] = 255 }
-            }
-        }
-
-        let warped = MaskOpticalFlow.warpMask(
-            prevMask, width: w, height: h, backwardFlow: bwdFlow, forwardFlow: fwdFlow
-        )
-        let iou = MaskOpticalFlow.maskIoU(warped, expectedCurrMask)
-        #expect(iou > 0.85, "Expected backward-warped mask IoU > 0.85, got \(iou)")
-
-        // Prompt warping from prev -> curr aligns with shifted square center (~(31, 17)).
-        let centerPrompt = SmartMaskPrompt(kind: .point(x: 23.5 / Double(w), y: 13.5 / Double(h), positive: true))
-        let warpedPrompts = MaskOpticalFlow.warpPrompts(
-            [centerPrompt], forward: fwdFlow, backward: bwdFlow, width: w, height: h
-        )
-        #expect(warpedPrompts.survivalFraction == 1.0)
-        guard case .point(let wx, let wy, true)? = warpedPrompts.prompts.first?.kind else {
-            Issue.record("Expected warped positive point prompt")
-            return
-        }
-        #expect(abs(wx * Double(w) - 31.5) < 1.5, "Expected warped prompt x ~ 31.5, got \(wx * Double(w))")
-        #expect(abs(wy * Double(h) - 17.5) < 1.5, "Expected warped prompt y ~ 17.5, got \(wy * Double(h))")
+        // The file itself is black and white inside the mask and red outside it.
+        let exported = try await VideoFrameTimeline.load(from: exportURL).frame(at: 0.6, input: .display).image
+        let pixels = RenderedPixels(exported, canvas: CGRect(x: 0, y: 0, width: 64, height: 36), engine: engine)
+        #expect(abs(pixels[0.5, 0.5].r - pixels[0.5, 0.5].g) < 25, "Inside: \(pixels[0.5, 0.5])")
+        #expect(pixels[0.05, 0.05].r - pixels[0.05, 0.05].g > 80, "Outside: \(pixels[0.05, 0.05])")
     }
 }

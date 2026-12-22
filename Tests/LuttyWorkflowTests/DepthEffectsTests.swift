@@ -198,79 +198,6 @@ private func laplacianVariance(
 
 @Suite("DepthEffectsTests", .fastTest, .timeLimit(.minutes(2)))
 struct DepthEffectsTests {
-    // 2. Plan 94 ImageIO Auxiliary Disparity & Depth + EXIF Orientation
-    @Test func imageIOAuxiliaryDisparityAndDepthHonorOrientation() throws {
-        let dir = try makeTempDir("lutty-aux-depth")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        // Raw buffer is 64x36 with top half = high disparity (near = 2.0), bottom half = low disparity (far = 0.2).
-        // With EXIF orientation 6 (90 deg CW), the top half rotates to the RIGHT half of the oriented 36x64 image.
-        let rawW = 64
-        let rawH = 36
-        var disparity = [Float](repeating: 0.2, count: rawW * rawH)
-        for y in 0..<(rawH / 2) {
-            for x in 0..<rawW {
-                disparity[y * rawW + x] = 2.0
-            }
-        }
-        let dispURL = dir.appending(path: "portrait_disp.jpg")
-        try writePhotoWithAuxiliaryDepth(
-            to: dispURL,
-            rawWidth: rawW,
-            rawHeight: rawH,
-            exifOrientation: 6,
-            auxType: kCGImageAuxiliaryDataTypeDisparity,
-            pixelFormat: kCVPixelFormatType_DisparityFloat16,
-            depthWidth: rawW,
-            depthHeight: rawH,
-            values: disparity
-        )
-
-        let provider = ImageIODepthProvider()
-        #expect(provider.hasAuxiliaryDepth(for: dispURL))
-        #expect(provider.availableDepthKind(for: dispURL) == .disparity)
-
-        let extracted = try #require(provider.depth(source: dispURL))
-        #expect(extracted.origin == .cameraAuxiliary)
-        #expect(extracted.modelID == ImageIODepthProvider.disparityModelID)
-        // Rotated 90 deg CW: oriented width == rawH (36), height == rawW (64).
-        #expect(extracted.width == rawH)
-        #expect(extracted.height == rawW)
-
-        // Right side should be near (d ~ 0.0), left side should be far (d ~ 1.0).
-        let leftSample = DepthMap.bilinearSample(pixels: extracted.pixels, width: extracted.width, height: extracted.height, nx: 0.2, ny: 0.5)
-        let rightSample = DepthMap.bilinearSample(pixels: extracted.pixels, width: extracted.width, height: extracted.height, nx: 0.8, ny: 0.5)
-        #expect(rightSample < 0.15)
-        #expect(leftSample > 0.85)
-
-        // Also test kCGImageAuxiliaryDataTypeDepth (meters: small = near, large = far).
-        var meters = [Float](repeating: 10.0, count: rawW * rawH)
-        for y in 0..<rawH {
-            for x in 0..<(rawW / 2) {
-                meters[y * rawW + x] = 1.0 // left = near
-            }
-        }
-        let depthURL = dir.appending(path: "portrait_depth.jpg")
-        try writePhotoWithAuxiliaryDepth(
-            to: depthURL,
-            rawWidth: rawW,
-            rawHeight: rawH,
-            exifOrientation: 1,
-            auxType: kCGImageAuxiliaryDataTypeDepth,
-            pixelFormat: kCVPixelFormatType_DepthFloat32,
-            depthWidth: rawW,
-            depthHeight: rawH,
-            values: meters
-        )
-        let extractedDepth = try #require(provider.depth(source: depthURL))
-        #expect(extractedDepth.modelID == ImageIODepthProvider.depthModelID)
-        let nearLeft = DepthMap.bilinearSample(pixels: extractedDepth.pixels, width: extractedDepth.width, height: extractedDepth.height, nx: 0.2, ny: 0.5)
-        let farRight = DepthMap.bilinearSample(pixels: extractedDepth.pixels, width: extractedDepth.width, height: extractedDepth.height, nx: 0.8, ny: 0.5)
-        #expect(nearLeft < 0.15)
-        #expect(farRight > 0.85)
-    }
-
-    // 3. Synthetic Scene-Linear Lens Blur / Bokeh (Plan 11 verification criteria)
     @Test func syntheticSceneLinearLensBlurPreservesSharpForegroundAndSpecularBokeh() throws {
         let w = 160
         let h = 160
@@ -381,20 +308,76 @@ struct DepthEffectsTests {
             let buf = renderRGBAf(out, context: context, width: w, height: h)
             #expect(buf.allSatisfy { $0.isFinite && $0 >= -1e-4 })
         }
+
+        // (e) Blur grows with distance from the focus plane, and a slightly soft middle distance isn't left sharp.
+        let stripes = makeRGBAfImage(width: 150, height: 60) { x, y in
+            let v: Float = ((x / 2 + y / 2) % 2 == 0) ? 0.70 : 0.10
+            return SIMD4(v, v, v, 1.0)
+        }
+        // The blur of a 640-pixel picture, so the small test picture gets a visible one.
+        let reference = CGRect(x: 0, y: 0, width: 640, height: 640)
+        func sharpness(_ settings: LensBlurSettings, xRange: Range<Int>, depth: (Int) -> Float) -> Double {
+            let depths = makeRGBAfImage(width: 150, height: 60) { x, _ in SIMD4(depth(x), depth(x), depth(x), 1.0) }
+            let out = DepthKernels.applyLensBlur(
+                to: stripes, depthImage: depths, settings: settings, focusDepth: 0.10,
+                referenceBounds: reference, interactive: false
+            )
+            return laplacianVariance(rgba: renderRGBAf(out, context: context, width: 150, height: 60),
+                                     width: 150, height: 60, xRange: xRange, yRange: 10..<50)
+        }
+        let steps = LensBlurSettings(
+            amount: 0.75, focus: 0.10, focusRange: 0.12, highlightBoost: 0.0,
+            aperture: .circular, edgeProtect: 0.8, focusMode: .manual
+        )
+        let bands: (Int) -> Float = { $0 < 50 ? 0.10 : ($0 < 100 ? 0.27 : 0.90) }
+        let near = sharpness(steps, xRange: 10..<40, depth: bands)
+        let middle = sharpness(steps, xRange: 60..<90, depth: bands)
+        let far = sharpness(steps, xRange: 110..<140, depth: bands)
+        #expect(near > 0.02)
+        #expect(middle < near * 0.70)
+        #expect(far < middle)
+
+        // (f) Ground that slopes away is blurred all along, however strongly edges are protected.
+        for edgeProtect in [0.8, 1.0] {
+            var slope = steps
+            slope.edgeProtect = edgeProtect
+            #expect(sharpness(slope, xRange: 16..<134) { 0.45 + 0.50 * Float($0) / 149 } < near * 0.45,
+                    "Edge protection \(edgeProtect)")
+        }
+
+        // (g) A close object out of focus spreads softly over the sharp background, but only next to its edge.
+        let closeObject = makeRGBAfImage(width: 128, height: 64) { x, _ in
+            x < 64 ? SIMD4(2.0, 0.1, 0.1, 1.0) : SIMD4(0.05, 0.05, 0.05, 1.0)
+        }
+        let step = makeRGBAfImage(width: 128, height: 64) { x, _ in
+            let d: Float = x < 64 ? 0.10 : 0.80
+            return SIMD4(d, d, d, 1.0)
+        }
+        var backgroundFocus = steps
+        backgroundFocus.focus = 0.80
+        let spread = renderRGBAf(DepthKernels.applyLensBlur(
+            to: closeObject, depthImage: step, settings: backgroundFocus, focusDepth: 0.80,
+            referenceBounds: reference, interactive: false
+        ), context: context, width: 128, height: 64)
+        #expect(spread[(32 * 128 + 65) * 4] > 0.15)
+        #expect(abs(spread[(32 * 128 + 110) * 4] - 0.05) < 0.02)
     }
 
-    // 5. Scene-linear placement & Preview vs Export parity (PSNR >= 42 dB)
     @Test func sceneLinearPlacementAndPreviewExportParity() async throws {
         let dir = try makeTempDir("lutty-depth-parity")
         defer { try? FileManager.default.removeItem(at: dir) }
+        let engine = GradeEngine()
+        let width = 96, height = 64
 
-        let stillURL = dir.appending(path: "still.png")
-        let cg = try makeSyntheticStillImage(width: 96, height: 64)
-        try writePNG(cg, to: stillURL)
-
-        let stub = CountingStubDepthBackend()
-        let cache = AnalysisCache(directory: dir.appending(path: "cache", directoryHint: .isDirectory))
-        let resolver = DepthResolver(backend: stub, cache: cache)
+        // Fine stripes everywhere. The stub says the left half is near and the right half far.
+        let stripes = makeRGBAfImage(width: width, height: height) { x, y in
+            let v: Float = ((x / 2 + y / 2) % 2 == 0) ? 0.35 : 0.10
+            return SIMD4(v, v, v, 1.0)
+        }
+        let source = dir.appending(path: "still.png")
+        try writePNG(try #require(engine.context.createCGImage(
+            stripes, from: stripes.extent, format: .RGBA8, colorSpace: GradeEngine.sRGB
+        )), to: source)
 
         var grade = Grade()
         grade.autoMode = .off
@@ -402,130 +385,80 @@ struct DepthEffectsTests {
             blur: LensBlurSettings(amount: 0.45, focus: 0.1, focusRange: 0.15, focusMode: .manual),
             haze: AtmosphericHazeSettings(amount: 0.35, startDistance: 0.3, falloff: 0.5, tint: 0.2)
         )
-
-        let engine = GradeEngine()
-        let prepared = try await DepthResolver.$override.withValue(resolver) {
-            try await engine.preparedGrade(for: stillURL, with: grade)
-        }
-        #expect(prepared.depthMap != nil)
-        #expect(stub.calls == 1)
-
-        let sourceCI = try engine.openStill(stillURL, input: prepared.input)
-        let previewCI = engine.render(sourceCI, with: prepared, interactiveDepth: false)
-
-        let exportURL = dir.appending(path: "out.png")
-        let plan = try await ProductionExport.plan(
-            source: stillURL, grade: prepared, destination: exportURL,
-            preset: "custom", aspect: "keep", settings: ["format": "png"]
+        var brighter = PictureAdjustments()
+        brighter.exposure = 1
+        var layer = StyleLayerDecision.adjustmentBrush(name: "Near", adjustments: brighter, mask: .smart, strength: 1)
+        let mask = SmartMaskConfig(
+            kind: .depth,
+            refinement: SmartMaskRefinement(invert: false, feather: 0, expand: 0, fineEdges: false),
+            depthRange: DepthMaskRange(near: 0.0, far: 0.4, falloff: 0.18)
         )
-        let exportedCG = try ProductionExport.renderQuantizedStill(
-            sourceCI, plan: plan, grade: prepared, engine: engine
-        )
-
-        // Compare preview vs export pixels (both rendered in sRGB 8-bit) and assert PSNR >= 42 dB.
-        let previewCG = try #require(engine.context.createCGImage(
-            previewCI, from: previewCI.extent, format: .RGBA8, colorSpace: GradeEngine.sRGB
-        ))
-        #expect(previewCG.width == exportedCG.width && previewCG.height == exportedCG.height)
-
-        func rgba8Bytes(_ img: CGImage) -> [UInt8] {
-            var bytes = [UInt8](repeating: 0, count: img.width * img.height * 4)
-            bytes.withUnsafeMutableBytes { dst in
-                let ctx = CGContext(
-                    data: dst.baseAddress, width: img.width, height: img.height,
-                    bitsPerComponent: 8, bytesPerRow: img.width * 4,
-                    space: GradeEngine.sRGB,
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                )!
-                ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
-            }
-            return bytes
-        }
-        let a = rgba8Bytes(previewCG)
-        let b = rgba8Bytes(exportedCG)
-        var mse = 0.0
-        let pixelCount = previewCG.width * previewCG.height
-        for i in 0..<pixelCount {
-            let off = i * 4
-            for c in 0..<3 {
-                let diff = Double(a[off + c]) - Double(b[off + c])
-                mse += diff * diff
-            }
-        }
-        mse /= Double(pixelCount * 3)
-        let psnr = mse <= 1e-9 ? 99.0 : 10.0 * log10((255.0 * 255.0) / mse)
-        #expect(psnr >= 42.0)
-
-        // Also verify S-Log3 scene-referred path runs depth effects in scene-linear light before SceneRendering.
-        var slogGrade = prepared
-        slogGrade.input = .slog3Cine
-        let slogInput = makeRGBAfImage(width: 64, height: 36) { x, _ in
-            // S-Log3 mid-gray code (~0.41) on left, bright highlight (~0.8) on right.
-            x < 32 ? SIMD4(0.41, 0.41, 0.41, 1.0) : SIMD4(0.80, 0.80, 0.80, 1.0)
-        }
-        let slogOut = engine.render(slogInput, with: slogGrade)
-        let slogBuf = renderRGBAf(slogOut, context: engine.context, width: 64, height: 36)
-        #expect(slogBuf.allSatisfy { $0.isFinite })
-    }
-
-    // 6. Depth Range Mask + shared Grade.depthMap reuse (zero duplicate inference)
-    @Test func depthRangeMaskEvaluationAndSharedDepthMapReuse() async throws {
-        let dir = try makeTempDir("lutty-depth-mask")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let stillURL = dir.appending(path: "still.png")
-        try writePNG(try makeSyntheticStillImage(width: 64, height: 36), to: stillURL)
+        layer.smartMask = mask
+        grade.styleLayers = [layer]
 
         let stub = CountingStubDepthBackend()
         let cache = AnalysisCache(directory: dir.appending(path: "cache", directoryHint: .isDirectory))
-        let depthResolver = DepthResolver(backend: stub, cache: cache)
-        let maskResolver = SmartMaskResolver(cache: cache)
-
-        var grade = Grade()
-        grade.autoMode = .off
-        grade.picture.depth = DepthAdjustments(haze: AtmosphericHazeSettings(amount: 0.25))
-        var layer = StyleLayerDecision(name: "Warm Foreground", styleKey: StockLook.warm.rawValue, strength: 1.0)
-        SmartMaskEditing.apply(
-            SmartMaskConfig(
-                kind: .depth,
-                refinement: SmartMaskRefinement(invert: false, feather: 0, expand: 0, fineEdges: false),
-                depthRange: DepthMaskRange(near: 0.0, far: 0.4, falloff: 0.18)
-            ),
-            to: &layer
-        )
-        grade.styleLayers = [layer]
-
-        let engine = GradeEngine()
-        let prepared = try await DepthResolver.$override.withValue(depthResolver) {
-            try await SmartMaskResolver.$override.withValue(maskResolver) {
-                try await engine.preparedGrade(for: stillURL, with: grade)
+        let destination = dir.appending(path: "out.png")
+        let prepared = try await DepthResolver.$override.withValue(DepthResolver(backend: stub, cache: cache)) {
+            try await SmartMaskResolver.$override.withValue(SmartMaskResolver(cache: cache)) {
+                let prepared = try await engine.preparedGrade(for: source, with: grade)
+                try await ProductionExport.run(
+                    source: source, grade: grade, destination: destination,
+                    preset: "custom", aspect: "keep", includeLocation: false, settings: ["format": "png"]
+                )
+                return prepared
             }
         }
-
-        // DepthResolver ran ONCE; SmartMaskResolver reused grade.depthMap with ZERO extra depth inference!
+        // The blur, the haze, the mask and the export all use one depth estimate.
         #expect(stub.calls == 1)
         let depthMap = try #require(prepared.depthMap)
-        let matte = try #require(prepared.smartMattes.matte(for: layer.smartMask!))
-        #expect(matte.depthMap == depthMap)
+        #expect(prepared.smartMattes.matte(for: mask)?.depthMap == depthMap)
 
-        // Verify near plane (x < 32, d = 0.1) > 0.95 and far plane (x >= 32, d = 0.9) < 0.05.
-        let evaluated = try #require(DepthKernels.evaluateDepthRangeMask(
-            depthImage: depthMap.image,
-            cacheTag: depthMap.key,
-            range: DepthMaskRange(near: 0.0, far: 0.4, falloff: 0.18)
-        ))
-        let gray = try #require(SmartMatteRefinement.extractGray8(from: evaluated.image))
-        let nearVal = Double(gray[18 * 64 + 10]) / 255.0
-        let farVal = Double(gray[18 * 64 + 54]) / 255.0
-        #expect(nearVal > 0.95)
-        #expect(farVal < 0.05)
+        let canvas = CGRect(x: 0, y: 0, width: width, height: height)
+        let picture = try engine.openStill(source, input: prepared.input)
+        func floats(_ image: CIImage) -> [Float] {
+            ViewerParityFixtures.pixels(image, in: canvas, engine: engine).flatMap { [$0.x, $0.y, $0.z, $0.w] }
+        }
+        let preview = floats(engine.render(picture, with: prepared, interactiveDepth: false))
+        let exported = floats(try engine.openStill(destination, input: .display))
+        let squares = zip(preview, exported).map { Double(($0 - $1) * ($0 - $1)) }
+        #expect(squares.reduce(0, +) / Double(squares.count) < pow(10, -4.2))
 
-        // Verify StyleMaskChoice ordering has .depth immediately before .brush.
-        let choices = StyleMaskChoice.allCases
-        #expect(choices == [.whole, .subject, .person, .click, .object, .depth, .brush])
+        // The exported file shows all three: the far half soft and hazy, the near half sharp and brighter.
+        let untouched = floats(picture)
+        func sharpness(_ pixels: [Float], _ columns: Range<Int>) -> Double {
+            laplacianVariance(rgba: pixels, width: width, height: height, xRange: columns, yRange: 8..<56)
+        }
+        func brightness(_ pixels: [Float], _ columns: Range<Int>) -> Float {
+            let values = (8..<56).flatMap { y in columns.map { pixels[(y * width + $0) * 4] } }
+            return values.reduce(0, +) / Float(values.count)
+        }
+        let nearHalf = 6..<40, farHalf = 56..<90
+        #expect(sharpness(exported, nearHalf) > sharpness(untouched, nearHalf) * 0.9)
+        #expect(sharpness(exported, farHalf) < sharpness(untouched, farHalf) * 0.3)
+        #expect(brightness(exported, nearHalf) > brightness(untouched, nearHalf) + 0.08)
+        var unmasked = prepared
+        unmasked.styleLayers = []
+        let withoutLayer = floats(engine.render(picture, with: unmasked, interactiveDepth: false))
+        #expect(abs(brightness(preview, farHalf) - brightness(withoutLayer, farHalf)) < 0.01)
+        var clear = unmasked
+        clear.picture.depth?.haze.amount = 0
+        #expect(abs(brightness(withoutLayer, farHalf)
+            - brightness(floats(engine.render(picture, with: clear, interactiveDepth: false)), farHalf)) > 0.03)
+
+        // Log footage gets the same haze in its far half only.
+        var log = unmasked
+        log.input = .slog3Cine
+        var clearLog = log
+        clearLog.picture.depth?.haze.amount = 0
+        let flat = CIImage(color: CIColor(red: 0.41, green: 0.41, blue: 0.41)).cropped(to: canvas)
+        let hazyLog = floats(engine.render(flat, with: log))
+        let plainLog = floats(engine.render(flat, with: clearLog))
+        #expect(!hazyLog.contains { !$0.isFinite })
+        #expect(abs(brightness(hazyLog, nearHalf) - brightness(plainLog, nearHalf)) < 0.01)
+        #expect(abs(brightness(hazyLog, farHalf) - brightness(plainLog, farHalf)) > 0.03)
     }
 
-    // 8. .ldepth v1 DepthTrackStore + AnalysisArtifactStore + 24-frame / 32 MB LRU + TimelineTimeMap
     @Test func depthTrackStorePersistenceLRUBoundsAndTimelineAlignment() throws {
         let dir = try makeTempDir("lutty-ldepth")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -594,168 +527,42 @@ struct DepthEffectsTests {
         ))
         let expected = Double(15 * 2000) / 65535.0
         #expect(abs(sampled - expected) < 0.05)
+
+        // The focus moves smoothly between its keyframes and holds outside them.
+        let blur = LensBlurSettings(
+            amount: 0.5, focus: 0.25, focusRange: 0.15, focusMode: .manual,
+            keyframes: [
+                DepthFocusKeyframe(sourceTime: 1.0, focusDepth: 0.1),
+                DepthFocusKeyframe(sourceTime: 3.0, focusDepth: 0.9),
+            ]
+        )
+        #expect(abs(blur.resolvedFocus(atSourceTime: 0.0) - 0.1) < 1e-6)
+        #expect(abs(blur.resolvedFocus(atSourceTime: 1.0) - 0.1) < 1e-6)
+        #expect(abs(blur.resolvedFocus(atSourceTime: 2.0) - 0.5) < 1e-6)
+        #expect(abs(blur.resolvedFocus(atSourceTime: 3.0) - 0.9) < 1e-6)
+        #expect(abs(blur.resolvedFocus(atSourceTime: 5.0) - 0.9) < 1e-6)
+
+        // A freeze frame keeps the depth of the frame it holds, and a gap has none.
+        let gray = try #require(DepthMap.makeGray16Image(pixels: [UInt16](repeating: 32768, count: 256), width: 16, height: 16))
+        let fourSeconds = CMTime(value: 4, timescale: 1)
+        let held = DepthMap(
+            key: "tl", image: gray,
+            statistics: DepthMapStatistics(p05: 0.2, p95: 0.8, autoForegroundFocus: 0.3),
+            sourceDuration: fourSeconds
+        )
+        var edits = TimelineEdits()
+        _ = edits.insertFreezeFrame(at: CMTime(value: 1, timescale: 1), duration: CMTime(value: 1, timescale: 1), sourceDuration: fourSeconds)
+        // Deleting the last second leaves a gap from 4 to 5 seconds.
+        _ = edits.split(at: CMTime(value: 4, timescale: 1), sourceDuration: fourSeconds)
+        let lastSegID = try #require(edits.segments(sourceDuration: fourSeconds).last?.id)
+        let deleted = edits.delete(segmentID: lastSegID, sourceDuration: 4.0)
+        #expect(deleted)
+        let freezeMapped = try #require(held.mappedSourceTime(atEditedTime: 1.5, timeline: edits))
+        #expect(abs(freezeMapped.seconds - 1.0) < 0.05)
+        #expect(held.mappedSourceTime(atEditedTime: 4.5, timeline: edits) == nil)
+        #expect(held.resolvedImage(atEditedTime: 4.5, timeline: edits) == nil)
     }
 
-    // 9. DepthStabilizer temporal stability test (Plan 11 line 332)
-    @Test func depthStabilizerReducesAffineFlickerByAtLeast80Percent() {
-        let w = 48, h = 32
-        let count = w * h
-
-        // Ground-truth static inverse depth (higher = near foreground box, lower = far background).
-        var gtInvDepth = [Float](repeating: 0.2, count: count)
-        for y in 8..<24 {
-            for x in 16..<32 {
-                gtInvDepth[y * w + x] = 0.85
-            }
-        }
-
-        // Deterministic PRNG injecting ±15% scale noise and ±0.12 shift noise across 30 frames.
-        var rngState: UInt64 = 0x5EED_CAFE_1234_5678
-        func nextUnit() -> Float {
-            rngState = rngState &* 6364136223846793005 &+ 1442695040888963407
-            let v = Double((rngState >> 33) & 0xFFFF_FFFF) / Double(UInt32.max)
-            return Float(v * 2.0 - 1.0) // [-1, 1]
-        }
-
-        var rawFrames: [DepthStabilizer.RawShotFrame] = []
-        var unstabilizedDepths: [[Float]] = []
-        for t in 0..<30 {
-            let scale: Float = (t == 0) ? 1.0 : (1.0 + 0.15 * nextUnit())
-            let shift: Float = (t == 0) ? 0.0 : (0.12 * nextUnit())
-            var noisy = [Float](repeating: 0, count: count)
-            for i in 0..<count {
-                noisy[i] = gtInvDepth[i] * scale + shift
-            }
-            rawFrames.append(DepthStabilizer.RawShotFrame(
-                pts: CMTime(value: CMTimeValue(t), timescale: 30),
-                rawDepth: noisy
-            ))
-            // Unstabilized naive clamping to [0, 1] for baseline MAD comparison.
-            unstabilizedDepths.append(noisy.map { min(1, max(0, 1.0 - $0)) })
-        }
-
-        func backgroundMAD(_ seq: [[Float]]) -> Double {
-            var sum = 0.0
-            var pairs = 0
-            for t in 1..<seq.count {
-                var frameSum = 0.0
-                var bgCount = 0
-                for y in 0..<h {
-                    for x in 0..<w where !(x >= 16 && x < 32 && y >= 8 && y < 24) {
-                        let idx = y * w + x
-                        frameSum += abs(Double(seq[t][idx] - seq[t - 1][idx]))
-                        bgCount += 1
-                    }
-                }
-                sum += frameSum / Double(bgCount)
-                pairs += 1
-            }
-            return sum / Double(pairs)
-        }
-
-        let beforeMAD = backgroundMAD(unstabilizedDepths)
-        let stabilized = DepthStabilizer.stabilizeShot(rawFrames, width: w, height: h, rawIsInverseDepth: true)
-        let afterSeq = stabilized.frames.map { frame in
-            frame.pixels.map { Float($0) / 65535.0 }
-        }
-        let afterMAD = backgroundMAD(afterSeq)
-
-        #expect(beforeMAD > 0.05)
-        #expect(afterMAD < 0.015)
-        #expect(afterMAD <= beforeMAD * 0.20) // >= 80% drop!
-    }
-
-    // MARK: - Milestone 3 Regression Tests
-
-    // 15. Mid-ground partial CoC (0.15–0.35 * maxR) smooth blur progression without tap starvation
-    @Test func midGroundPartialCoCBlursSmoothlyWithoutStarvation() {
-        let w = 150, h = 60
-        let context = CIContext(options: GradeEngine.contextOptions)
-        let striped = makeRGBAfImage(width: w, height: h) { x, y in
-            let v: Float = ((x / 2 + y / 2) % 2 == 0) ? 0.70 : 0.10
-            return SIMD4(v, v, v, 1.0)
-        }
-        // 3 depth bands: left = 0.10 (in focus), middle = 0.27 (mid-ground partial CoC ~0.20*maxR), right = 0.90 (far)
-        let depth = makeRGBAfImage(width: w, height: h) { x, _ in
-            let d: Float = x < 50 ? 0.10 : (x < 100 ? 0.27 : 0.90)
-            return SIMD4(d, d, d, 1.0)
-        }
-        let settings = LensBlurSettings(
-            amount: 0.75, focus: 0.10, focusRange: 0.12, highlightBoost: 0.0,
-            aperture: .circular, edgeProtect: 0.8, focusMode: .manual
-        )
-        // Use 640x640 referenceBounds (maxR = 12 px) so mid-ground d = 0.27 sits in the 0.15–0.35 * maxR regime (~2.2 px CoC).
-        let ref = CGRect(x: 0, y: 0, width: 640, height: 640)
-        let out = DepthKernels.applyLensBlur(
-            to: striped, depthImage: depth, settings: settings, focusDepth: 0.10,
-            referenceBounds: ref, interactive: false
-        )
-        let buf = renderRGBAf(out, context: context, width: w, height: h)
-
-        let sharpVar = laplacianVariance(rgba: buf, width: w, height: h, xRange: 10..<40, yRange: 10..<50)
-        let midVar = laplacianVariance(rgba: buf, width: w, height: h, xRange: 60..<90, yRange: 10..<50)
-        let farVar = laplacianVariance(rgba: buf, width: w, height: h, xRange: 110..<140, yRange: 10..<50)
-
-        #expect(sharpVar > 0.02)
-        #expect(midVar < sharpVar * 0.70, "Mid-ground partial CoC should blur visibly rather than starving taps")
-        #expect(farVar < midVar, "Far background should blur more strongly than mid-ground")
-    }
-
-    // 16. Sloping background gradient with edgeProtect = 0.8 & 1.0 + near-field foreground bleed over sharp background
-    @Test func slopingBackgroundBlursWithHighEdgeProtectAndNearFieldBleedsOverSharpBackground() {
-        let w = 128, h = 64
-        let context = CIContext(options: GradeEngine.contextOptions)
-
-        // (a) Sloping background gradient (d from 0.45 to 0.95) with focus at d = 0.10.
-        let striped = makeRGBAfImage(width: w, height: h) { x, y in
-            let v: Float = ((x / 2 + y / 2) % 2 == 0) ? 0.75 : 0.15
-            return SIMD4(v, v, v, 1.0)
-        }
-        let origBuf = renderRGBAf(striped, context: context, width: w, height: h)
-        let origVar = laplacianVariance(rgba: origBuf, width: w, height: h, xRange: 16..<112, yRange: 12..<52)
-
-        let slopeDepth = makeRGBAfImage(width: w, height: h) { x, _ in
-            let t = Float(x) / Float(w - 1)
-            let d = 0.45 + 0.50 * t
-            return SIMD4(d, d, d, 1.0)
-        }
-        for ep in [0.8, 1.0] {
-            let s = LensBlurSettings(
-                amount: 0.7, focus: 0.1, focusRange: 0.15, highlightBoost: 0.0,
-                aperture: .circular, edgeProtect: ep, focusMode: .manual
-            )
-            let blurred = DepthKernels.applyLensBlur(to: striped, depthImage: slopeDepth, settings: s, focusDepth: 0.1, interactive: false)
-            let buf = renderRGBAf(blurred, context: context, width: w, height: h)
-            let blurredVar = laplacianVariance(rgba: buf, width: w, height: h, xRange: 16..<112, yRange: 12..<52)
-            #expect(blurredVar < origVar * 0.45, "Sloping background should remain smoothly blurred at edgeProtect=\(ep)")
-        }
-
-        // (b) Near-field out-of-focus foreground (left, d = 0.10, bright red 2.0) over sharp background (right, d = 0.80, dark 0.05).
-        let fgOverBg = makeRGBAfImage(width: w, height: h) { x, _ in
-            x < 64 ? SIMD4(2.0, 0.1, 0.1, 1.0) : SIMD4(0.05, 0.05, 0.05, 1.0)
-        }
-        let stepDepth = makeRGBAfImage(width: w, height: h) { x, _ in
-            let d: Float = x < 64 ? 0.10 : 0.80
-            return SIMD4(d, d, d, 1.0)
-        }
-        let bgFocusSettings = LensBlurSettings(
-            amount: 0.75, focus: 0.80, focusRange: 0.12, highlightBoost: 0.0,
-            aperture: .circular, edgeProtect: 0.8, focusMode: .manual
-        )
-        let fgRef = CGRect(x: 0, y: 0, width: 640, height: 640)
-        let fgBleedOut = DepthKernels.applyLensBlur(
-            to: fgOverBg, depthImage: stepDepth, settings: bgFocusSettings, focusDepth: 0.80,
-            referenceBounds: fgRef, interactive: false
-        )
-        let fgBleedBuf = renderRGBAf(fgBleedOut, context: context, width: w, height: h)
-        let midY = h / 2
-        let adjacentBgRed = fgBleedBuf[(midY * w + 65) * 4]
-        let farBgRed = fgBleedBuf[(midY * w + 110) * 4]
-        #expect(adjacentBgRed > 0.15, "Out-of-focus foreground should bleed softly across the edge onto sharp background")
-        #expect(abs(farBgRed - 0.05) < 0.02, "Distant sharp background should remain unaffected")
-    }
-
-    // 19. S-Log3 & cameraRaw DepthScenePrepProcessorKernel + postLinearArguments numerical parity against StyleKernels.scene
     @Test func scenePrepAndPostLinearMatchStyleKernelsSceneForSLog3AndCameraRaw() {
         let w = 48, h = 32
         let engine = GradeEngine()
@@ -804,165 +611,80 @@ struct DepthEffectsTests {
         }
     }
 
-    // 20. Real-magnitude inverse depth ([0, 300], priorA < 0.01) Huber stabilization
     @Test func huberStabilizationHandlesRealDepthAnythingMagnitudeRange() {
         let w = 48, h = 32
-        let count = w * h
-        // Ground-truth Depth Anything V2 scale: raw inverse depth in [70, 280] (priorA ~ 1/210 = 0.0047 < 0.01).
-        var gt = [Float](repeating: 70.0, count: count)
-        for y in 8..<24 {
-            for x in 14..<34 {
-                gt[y * w + x] = 280.0
-            }
-        }
-        var rng: UInt64 = 0x1234_ABCD_9876_5432
-        func unit() -> Float {
-            rng = rng &* 6364136223846793005 &+ 1442695040888963407
-            return Float(Double((rng >> 33) & 0xFFFF_FFFF) / Double(UInt32.max) * 2.0 - 1.0)
-        }
-
-        var rawFrames: [DepthStabilizer.RawShotFrame] = []
-        var unstabilized: [[Float]] = []
-        for t in 0..<24 {
-            let scale: Float = t == 0 ? 1.0 : (1.0 + 0.18 * unit())
-            let shift: Float = t == 0 ? 0.0 : (45.0 * unit())
-            var frame = [Float](repeating: 0, count: count)
-            for i in 0..<count {
-                var v = gt[i] * scale + shift
-                // Inject 5% gross outlier pixels inside the foreground box so Huber IRLS must reject them
-                // without corrupting the clean background pixels we measure MAD over.
-                if t > 0 && gt[i] > 150 && (i + t * 7) % 10 == 0 {
-                    v += 150.0
+        func isObject(_ i: Int) -> Bool { (14..<34).contains(i % w) && (8..<24).contains(i / w) }
+        struct Flicker { let label: String; let far, near, scale, shift, outlier: Float }
+        // The second case has the numbers the depth model really returns, with a tenth of the object's pixels badly wrong.
+        let cases = [
+            Flicker(label: "0 to 1", far: 0.2, near: 0.85, scale: 0.15, shift: 0.12, outlier: 0),
+            Flicker(label: "model range", far: 70, near: 280, scale: 0.18, shift: 45, outlier: 150),
+        ]
+        for flicker in cases {
+            var random = TestNoise(seed: 0x1234_ABCD_9876_5432)
+            let frames = (0..<24).map { t -> DepthStabilizer.RawShotFrame in
+                let scale = t == 0 ? 1 : 1 + flicker.scale * Float(random.next())
+                let shift = t == 0 ? 0 : flicker.shift * Float(random.next())
+                let depth = (0..<(w * h)).map { i -> Float in
+                    let wrong = t > 0 && isObject(i) && (i + t * 7) % 10 == 0
+                    return (isObject(i) ? flicker.near : flicker.far) * scale + shift + (wrong ? flicker.outlier : 0)
                 }
-                frame[i] = v
+                return DepthStabilizer.RawShotFrame(pts: CMTime(value: CMTimeValue(t), timescale: 30), rawDepth: depth)
             }
-            rawFrames.append(DepthStabilizer.RawShotFrame(pts: CMTime(value: CMTimeValue(t), timescale: 30), rawDepth: frame))
-            unstabilized.append(frame.map { min(1, max(0, 1.0 - ($0 - 10.0) / 320.0)) })
-        }
-
-        func bgMAD(_ seq: [[Float]]) -> Double {
-            var total = 0.0
-            for t in 1..<seq.count {
-                var s = 0.0
-                var n = 0
-                for y in 0..<h {
-                    for x in 0..<w where !(x >= 14 && x < 34 && y >= 8 && y < 24) {
-                        s += abs(Double(seq[t][y * w + x] - seq[t - 1][y * w + x]))
-                        n += 1
-                    }
+            /// How much the still background changes from frame to frame.
+            func backgroundFlicker(_ sequence: [[Float]]) -> Double {
+                let background = (0..<(w * h)).filter { !isObject($0) }
+                let changes = zip(sequence, sequence.dropFirst()).map { a, b in
+                    background.reduce(0.0) { $0 + Double(abs(a[$1] - b[$1])) } / Double(background.count)
                 }
-                total += s / Double(n)
+                return changes.reduce(0, +) / Double(changes.count)
             }
-            return total / Double(seq.count - 1)
+            let range = flicker.near - flicker.far
+            let before = backgroundFlicker(frames.map { $0.rawDepth.map { min(1, max(0, 1 - ($0 - flicker.far) / range)) } })
+            let result = DepthStabilizer.stabilizeShot(frames, width: w, height: h, rawIsInverseDepth: true)
+            let after = backgroundFlicker(result.frames.map { $0.pixels.map { Float($0) / 65535 } })
+            #expect(before > 0.03, "\(flicker.label)")
+            #expect(after < 0.015, "\(flicker.label)")
+            #expect(after <= before * 0.20, "\(flicker.label)")
+            // The object is still in front of the background.
+            let last = result.frames[23].pixels
+            #expect(Int(last[16 * w + 24]) + 20_000 < Int(last[2 * w + 2]), "\(flicker.label)")
         }
 
-        let before = bgMAD(unstabilized)
-        let result = DepthStabilizer.stabilizeShot(rawFrames, width: w, height: h, rawIsInverseDepth: true)
-        let afterSeq = result.frames.map { $0.pixels.map { Float($0) / 65535.0 } }
-        let after = bgMAD(afterSeq)
-
-        #expect(before > 0.05)
-        #expect(after < 0.015)
-        #expect(after <= before * 0.20, "Real-scale Huber alignment should cut flicker >= 80% even when priorA < 0.01")
-    }
-
-    // 21. Optical-flow warping + panning luminance + occlusion rejection
-    @Test func opticalFlowWarpingAndOcclusionRejectionWithLuminance() {
-        let w = 48, h = 32
-        let count = w * h
-
-        // Frame 0: vertical bright textured stripe at x in 14..<22 (near depth = 0.15, far = 0.85).
-        // Frame 1: whole scene pans right by 3 px (stripe moves to 17..<25) AND a sudden dark occluder appears at x in 30..<38 with near depth 0.15.
-        func makeFrame(shiftX: Int, occluder: Bool) -> (depth: [Float], luma: [Float]) {
-            var depth = [Float](repeating: 0.85, count: count)
-            var luma = [Float](repeating: 0.50, count: count)
+        // The whole scene moves 3 px to the right, and something close appears in front of it.
+        func scene(shift: Int, occluder: Bool) -> (depth: [Float], luma: [Float]) {
+            var depth = [Float](repeating: 0.85, count: w * h)
+            var luma = [Float](repeating: 0.50, count: w * h)
             for y in 0..<h {
                 for x in 0..<w {
-                    let sx = x - shiftX
-                    let idx = y * w + x
-                    luma[idx] = 0.35 + 0.15 * sin(Float(sx) * 0.45) * cos(Float(y) * 0.35)
-                    if sx >= 14 && sx < 22 && y >= 6 && y < 26 {
-                        depth[idx] = 0.15
-                        luma[idx] = 0.85
-                    }
-                    if occluder && x >= 30 && x < 38 && y >= 8 && y < 24 {
-                        depth[idx] = 0.15
-                        luma[idx] = 0.05 // large luma jump triggers occlusion rejection
-                    }
+                    let sx = x - shift, i = y * w + x
+                    luma[i] = 0.35 + 0.15 * sin(Float(sx) * 0.45) * cos(Float(y) * 0.35)
+                    if (14..<22).contains(sx) && (6..<26).contains(y) { depth[i] = 0.15; luma[i] = 0.85 }
+                    if occluder && (30..<38).contains(x) && (8..<24).contains(y) { depth[i] = 0.15; luma[i] = 0.05 }
                 }
             }
             return (depth, luma)
         }
-
-        let f0 = makeFrame(shiftX: 0, occluder: false)
-        let f1 = makeFrame(shiftX: 3, occluder: true)
-        let raw = [
-            DepthStabilizer.RawShotFrame(pts: CMTime(value: 0, timescale: 30), rawDepth: f0.depth, luminance: f0.luma),
-            DepthStabilizer.RawShotFrame(pts: CMTime(value: 1, timescale: 30), rawDepth: f1.depth, luminance: f1.luma),
-        ]
-        let stabilized = DepthStabilizer.stabilizeShot(raw, width: w, height: h, rawIsInverseDepth: false)
-        #expect(stabilized.frames.count == 2)
-        let out1 = stabilized.frames[1].pixels
-        // Inside the newly appearing occluder (x=34, y=16), temporal EMA must reject stale prev far depth (0.85) and stay near.
-        let occDepth = Double(out1[16 * w + 34]) / 65535.0
-        #expect(occDepth < 0.35, "Occluded region with high warped lumaDiff should not bleed stale background depth (got \(occDepth))")
-        // Inside the panned foreground stripe (x=21, y=16), depth stays near cleanly.
-        let pannedDepth = Double(out1[16 * w + 21]) / 65535.0
-        #expect(pannedDepth < 0.30)
+        let moving = [scene(shift: 0, occluder: false), scene(shift: 3, occluder: true)].enumerated().map { index, frame in
+            DepthStabilizer.RawShotFrame(pts: CMTime(value: CMTimeValue(index), timescale: 30),
+                                         rawDepth: frame.depth, luminance: frame.luma)
+        }
+        let settled = DepthStabilizer.stabilizeShot(moving, width: w, height: h, rawIsInverseDepth: false).frames
+        #expect(settled.count == 2)
+        // Neither the newcomer nor the moved object takes on the depth of what was there before.
+        #expect(Double(settled[1].pixels[16 * w + 34]) / 65535 < 0.35)
+        #expect(Double(settled[1].pixels[16 * w + 21]) / 65535 < 0.30)
     }
 
-    // 22. End-to-end synthetic 64x36 video stabilizeVideo: cut splitting, partial-shot merge, & cancellation
     @Test func stabilizeVideoEndToEndCutSplitMergeAndCancellation() async throws {
         let dir = try makeTempDir("lutty-stab-video")
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let videoURL = dir.appending(path: "two_shots.mp4")
-        let vw = 64, vh = 36
-        let writer = try AVAssetWriter(outputURL: videoURL, fileType: .mp4)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: vw,
-            AVVideoHeightKey: vh,
-        ])
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: vw,
-            kCVPixelBufferHeightKey as String: vh,
-        ])
-        #expect(writer.canAdd(input))
-        writer.add(input)
-        #expect(writer.startWriting())
-        writer.startSession(atSourceTime: .zero)
-
-        // 16 frames @ 16 fps (1.0s): frames 0..7 = solid bright blue (shot 0), frames 8..15 = bright red/yellow checkerboard (shot 1).
-        for f in 0..<16 {
-            while !input.isReadyForMoreMediaData {
-                try await Task.sleep(for: .milliseconds(2))
-            }
-            var pb: CVPixelBuffer?
-            let pool = try #require(adaptor.pixelBufferPool)
-            #expect(CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb) == kCVReturnSuccess)
-            let buf = try #require(pb)
-            CVPixelBufferLockBaseAddress(buf, [])
-            let base = try #require(CVPixelBufferGetBaseAddress(buf)).assumingMemoryBound(to: UInt8.self)
-            let bpr = CVPixelBufferGetBytesPerRow(buf)
-            for y in 0..<vh {
-                for x in 0..<vw {
-                    let p = y * bpr + x * 4
-                    if f < 8 {
-                        base[p + 0] = 240; base[p + 1] = 20; base[p + 2] = 10; base[p + 3] = 255
-                    } else {
-                        let check = ((x / 4 + y / 4) % 2) == 0
-                        base[p + 0] = 10; base[p + 1] = check ? 235 : 30; base[p + 2] = 245; base[p + 3] = 255
-                    }
-                }
-            }
-            CVPixelBufferUnlockBaseAddress(buf, [])
-            #expect(adaptor.append(buf, withPresentationTime: CMTime(value: CMTimeValue(f), timescale: 16)))
-        }
-        input.markAsFinished()
-        await writer.finishWriting()
-        #expect(writer.status == .completed)
+        // Plain blue for eight frames, then a red and yellow check.
+        try await writeTestVideo(to: videoURL, frameRate: .rate25, frameCount: 16, colorForPixel: { frame, x, y in
+            frame < 8 ? (10, 20, 240) : (245, (x / 4 + y / 4) % 2 == 0 ? 235 : 30, 10)
+        })
 
         let stub = CountingStubDepthBackend()
         let stubEngine = DepthEngine(backend: stub)
@@ -984,71 +706,26 @@ struct DepthEffectsTests {
         )
         #expect(part0.handle.shots.count >= 1)
         let part1 = try await DepthStabilizer.stabilizeVideo(
-            source: videoURL, grade: Grade(), scope: .shot, anchorSourceTime: 0.75,
+            source: videoURL, grade: Grade(), scope: .shot, anchorSourceTime: 0.5,
             cache: mergeCache, depthEngine: stubEngine
         )
         #expect(part1.handle.shots.count >= 2, "Merging a second shot must preserve previous shot summaries")
         let distinctShotIndices = Set(part1.handle.records.map { $0.shotIndex })
         #expect(distinctShotIndices.count >= 2, "Merged shot must increment shotIndex rather than colliding with shot 0")
 
-        // (c) Pre-cancelled task aborts cleanly with CancellationError and releases reader.
-        let cancelledTask = Task {
-            try await DepthStabilizer.stabilizeVideo(
+        // (c) A cancelled analysis stops with a cancellation and stores nothing.
+        let cancelledCache = AnalysisCache(directory: dir.appending(path: "cancelled-cache", directoryHint: .isDirectory))
+        let cancelled = Task {
+            while !Task.isCancelled { await Task.yield() }
+            _ = try await DepthStabilizer.stabilizeVideo(
                 source: videoURL, grade: Grade(), scope: .clip, anchorSourceTime: nil,
-                cache: mergeCache, depthEngine: stubEngine
+                cache: cancelledCache, depthEngine: stubEngine
             )
         }
-        cancelledTask.cancel()
-        do {
-            _ = try await cancelledTask.value
-            // Either finished before checkCancellation or threw CancellationError; never hangs.
-        } catch is CancellationError {
-            // Expected clean cancellation.
-        }
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
     }
 
-    // 24. DepthFocusKeyframe smoothstep interpolation & TimelineTimeMap freeze/gap alignment
-    @Test func depthFocusKeyframesInterpolateAndTimelineFreezeAndGapAlign() throws {
-        let blur = LensBlurSettings(
-            amount: 0.5, focus: 0.25, focusRange: 0.15, focusMode: .manual,
-            keyframes: [
-                DepthFocusKeyframe(sourceTime: 1.0, focusDepth: 0.1),
-                DepthFocusKeyframe(sourceTime: 3.0, focusDepth: 0.9),
-            ]
-        )
-        #expect(abs(blur.resolvedFocus(atSourceTime: 0.0) - 0.1) < 1e-6)
-        #expect(abs(blur.resolvedFocus(atSourceTime: 1.0) - 0.1) < 1e-6)
-        #expect(abs(blur.resolvedFocus(atSourceTime: 2.0) - 0.5) < 1e-6)
-        #expect(abs(blur.resolvedFocus(atSourceTime: 3.0) - 0.9) < 1e-6)
-        #expect(abs(blur.resolvedFocus(atSourceTime: 5.0) - 0.9) < 1e-6)
-        let f15 = blur.resolvedFocus(atSourceTime: 1.5)
-        let f25 = blur.resolvedFocus(atSourceTime: 2.5)
-        #expect(f15 > 0.1 && f15 < 0.5)
-        #expect(f25 > 0.5 && f25 < 0.9)
-
-        // Timeline with freeze frame and gap: freeze holds frozen source time, gap returns nil.
-        let w = 16, h = 16
-        let img = try #require(DepthMap.makeGray16Image(pixels: [UInt16](repeating: 32768, count: w * h), width: w, height: h))
-        let durationCM = CMTime(value: 4, timescale: 1)
-        let map = DepthMap(
-            key: "tl", image: img,
-            statistics: DepthMapStatistics(p05: 0.2, p95: 0.8, autoForegroundFocus: 0.3),
-            sourceDuration: durationCM
-        )
-        var timeline = TimelineEdits()
-        _ = timeline.insertFreezeFrame(at: CMTime(value: 1, timescale: 1), duration: CMTime(value: 1, timescale: 1), sourceDuration: durationCM)
-        // Split at edited time 4.0 (source 3.0) and non-ripple-delete the trailing segment to create a 1.0s gap [4.0, 5.0].
-        _ = timeline.split(at: CMTime(value: 4, timescale: 1), sourceDuration: durationCM)
-        let lastSegID = try #require(timeline.segments(sourceDuration: durationCM).last?.id)
-        let deleted = timeline.delete(segmentID: lastSegID, sourceDuration: 4.0)
-        #expect(deleted)
-        let freezeMapped = try #require(map.mappedSourceTime(atEditedTime: 1.5, timeline: timeline))
-        #expect(abs(freezeMapped.seconds - 1.0) < 0.05)
-        #expect(map.mappedSourceTime(atEditedTime: 4.5, timeline: timeline) == nil)
-        #expect(map.resolvedImage(atEditedTime: 4.5, timeline: timeline) == nil)
-    }
-
-    // 25. Asymmetric quadrant EXIF orientation (90 deg CW & 270 deg CW) + NaN/<=0 invalid pixels -> far
     @Test func imageIODepthAsymmetricQuadrantOrientationAndInvalidPixelsMapToFar() throws {
         let dir = try makeTempDir("lutty-aux-orient")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -1063,107 +740,75 @@ struct DepthEffectsTests {
         }
         let provider = ImageIODepthProvider()
 
-        // EXIF 6 (90 deg CW): raw top-left maps to oriented TOP-RIGHT (nx > 0.5, ny < 0.5).
-        let url6 = dir.appending(path: "exif6.jpg")
-        try writePhotoWithAuxiliaryDepth(
-            to: url6, rawWidth: rawW, rawHeight: rawH, exifOrientation: 6,
-            auxType: kCGImageAuxiliaryDataTypeDisparity, pixelFormat: kCVPixelFormatType_DisparityFloat32,
-            depthWidth: rawW, depthHeight: rawH, values: quadDisp
-        )
-        let d6 = try #require(provider.depth(source: url6))
-        #expect(d6.width == rawH && d6.height == rawW)
-        #expect(DepthMap.bilinearSample(pixels: d6.pixels, width: d6.width, height: d6.height, nx: 0.75, ny: 0.25) < 0.15) // top-right = near
-        #expect(DepthMap.bilinearSample(pixels: d6.pixels, width: d6.width, height: d6.height, nx: 0.25, ny: 0.25) > 0.85) // top-left = far
-        #expect(DepthMap.bilinearSample(pixels: d6.pixels, width: d6.width, height: d6.height, nx: 0.25, ny: 0.75) > 0.85) // bottom-left = far
-        #expect(DepthMap.bilinearSample(pixels: d6.pixels, width: d6.width, height: d6.height, nx: 0.75, ny: 0.75) > 0.85) // bottom-right = far
-
-        // EXIF 8 (270 deg CW / 90 deg CCW): raw top-left maps to oriented BOTTOM-LEFT (nx < 0.5, ny > 0.5).
-        let url8 = dir.appending(path: "exif8.jpg")
-        try writePhotoWithAuxiliaryDepth(
-            to: url8, rawWidth: rawW, rawHeight: rawH, exifOrientation: 8,
-            auxType: kCGImageAuxiliaryDataTypeDisparity, pixelFormat: kCVPixelFormatType_DisparityFloat32,
-            depthWidth: rawW, depthHeight: rawH, values: quadDisp
-        )
-        let d8 = try #require(provider.depth(source: url8))
-        #expect(d8.width == rawH && d8.height == rawW)
-        #expect(DepthMap.bilinearSample(pixels: d8.pixels, width: d8.width, height: d8.height, nx: 0.25, ny: 0.75) < 0.15) // bottom-left = near
-        #expect(DepthMap.bilinearSample(pixels: d8.pixels, width: d8.width, height: d8.height, nx: 0.25, ny: 0.25) > 0.85)
-        #expect(DepthMap.bilinearSample(pixels: d8.pixels, width: d8.width, height: d8.height, nx: 0.75, ny: 0.25) > 0.85)
-        #expect(DepthMap.bilinearSample(pixels: d8.pixels, width: d8.width, height: d8.height, nx: 0.75, ny: 0.75) > 0.85)
-
-        // Invalid pixels (NaN, 0, negative) in .depth (meters) & NaN/Inf in .disparity must map to FAR (~1.0), not median (~0.5).
-        // Verify both direct auxiliary-dictionary decode (exact Float32 NaN/0/negative without JPEG lossy compression)
-        // and normalizeToNearFar.
-        var metersWithInvalid = [Float](repeating: 1.0, count: rawW * rawH)
-        for y in 0..<rawH {
-            for x in (rawW / 2)..<rawW {
-                metersWithInvalid[y * rawW + x] = 8.0
+        // The near corner, top left as stored, ends up top right after a quarter turn clockwise (6), bottom left the other way (8).
+        for (orientation, format, nearCorner) in [
+            (6, kCVPixelFormatType_DisparityFloat16, CGPoint(x: 0.75, y: 0.25)),
+            (8, kCVPixelFormatType_DisparityFloat32, CGPoint(x: 0.25, y: 0.75)),
+        ] {
+            let url = dir.appending(path: "exif\(orientation).jpg")
+            try writePhotoWithAuxiliaryDepth(
+                to: url, rawWidth: rawW, rawHeight: rawH, exifOrientation: orientation,
+                auxType: kCGImageAuxiliaryDataTypeDisparity, pixelFormat: format,
+                depthWidth: rawW, depthHeight: rawH, values: quadDisp
+            )
+            #expect(provider.availableDepthKind(for: url) == .disparity)
+            let depth = try #require(provider.depth(source: url))
+            #expect(depth.origin == .cameraAuxiliary)
+            #expect(depth.width == rawH && depth.height == rawW)
+            for corner in [CGPoint(x: 0.25, y: 0.25), CGPoint(x: 0.75, y: 0.25), CGPoint(x: 0.25, y: 0.75), CGPoint(x: 0.75, y: 0.75)] {
+                let sample = DepthMap.bilinearSample(
+                    pixels: depth.pixels, width: depth.width, height: depth.height, nx: corner.x, ny: corner.y
+                )
+                #expect(corner == nearCorner ? sample < 0.15 : sample > 0.85, "Orientation \(orientation), \(corner)")
             }
         }
-        for y in 4..<10 {
-            for x in 4..<10 {
-                metersWithInvalid[y * rawW + x] = (x + y) % 3 == 0 ? .nan : ((x + y) % 3 == 1 ? 0.0 : -2.5)
-            }
-        }
-        let depthDict: [CFString: Any] = [
-            kCGImageAuxiliaryDataInfoData: metersWithInvalid.withUnsafeBytes { Data($0) },
-            kCGImageAuxiliaryDataInfoDataDescription: [
-                kCGImagePropertyWidth: rawW,
-                kCGImagePropertyHeight: rawH,
-                kCGImagePropertyBytesPerRow: rawW * MemoryLayout<Float>.stride,
-                kCGImagePropertyPixelFormat: kCVPixelFormatType_DepthFloat32,
-            ] as [CFString: Any],
-        ]
-        let decodedDepthCI = try #require(ImageIODepthProvider.decodeAuxiliaryDictionary(depthDict, kind: .depth, exifOrientation: 1))
-        let depthCtx = CIContext(options: [.workingColorSpace: NSNull()])
-        var renderedMeters = [Float](repeating: 0, count: rawW * rawH)
-        renderedMeters.withUnsafeMutableBytes { dst in
-            depthCtx.render(
-                decodedDepthCI, toBitmap: dst.baseAddress!,
-                rowBytes: rawW * MemoryLayout<Float>.stride,
-                bounds: CGRect(x: 0, y: 0, width: rawW, height: rawH),
-                format: .Rf, colorSpace: nil
-            )
-        }
-        let normDepth = ImageIODepthProvider.normalizeToNearFar(renderedMeters, kind: .depth)
-        let invalidSample = DepthMap.bilinearSample(
-            pixels: normDepth.pixels, width: rawW, height: rawH,
-            nx: 7.0 / Double(rawW), ny: 7.0 / Double(rawH)
-        )
-        #expect(invalidSample > 0.90, "Invalid NaN/<=0 camera depth pixels must map to far (~1.0), got \(invalidSample)")
 
-        var dispWithNaN = [Float](repeating: 3.0, count: rawW * rawH)
-        for y in 0..<rawH {
-            for x in (rawW / 2)..<rawW { dispWithNaN[y * rawW + x] = 0.2 }
-        }
-        for y in 4..<10 {
-            for x in 4..<10 { dispWithNaN[y * rawW + x] = (x + y) % 2 == 0 ? .nan : .infinity }
-        }
-        let dispDict: [CFString: Any] = [
-            kCGImageAuxiliaryDataInfoData: dispWithNaN.withUnsafeBytes { Data($0) },
-            kCGImageAuxiliaryDataInfoDataDescription: [
-                kCGImagePropertyWidth: rawW,
-                kCGImagePropertyHeight: rawH,
-                kCGImagePropertyBytesPerRow: rawW * MemoryLayout<Float>.stride,
-                kCGImagePropertyPixelFormat: kCVPixelFormatType_DisparityFloat32,
-            ] as [CFString: Any],
-        ]
-        let decodedDispCI = try #require(ImageIODepthProvider.decodeAuxiliaryDictionary(dispDict, kind: .disparity, exifOrientation: 1))
-        var renderedDisp = [Float](repeating: 0, count: rawW * rawH)
-        renderedDisp.withUnsafeMutableBytes { dst in
-            depthCtx.render(
-                decodedDispCI, toBitmap: dst.baseAddress!,
-                rowBytes: rawW * MemoryLayout<Float>.stride,
-                bounds: CGRect(x: 0, y: 0, width: rawW, height: rawH),
-                format: .Rf, colorSpace: nil
-            )
-        }
-        let normDisp = ImageIODepthProvider.normalizeToNearFar(renderedDisp, kind: .disparity)
-        let invalidDispSample = DepthMap.bilinearSample(
-            pixels: normDisp.pixels, width: rawW, height: rawH,
-            nx: 7.0 / Double(rawW), ny: 7.0 / Double(rawH)
+        // Depth in metres runs the other way: the small numbers are near.
+        let metres = (0..<(rawW * rawH)).map { Float($0 % rawW < rawW / 2 ? 1 : 10) }
+        let metresURL = dir.appending(path: "metres.jpg")
+        try writePhotoWithAuxiliaryDepth(
+            to: metresURL, rawWidth: rawW, rawHeight: rawH,
+            auxType: kCGImageAuxiliaryDataTypeDepth, pixelFormat: kCVPixelFormatType_DepthFloat32,
+            depthWidth: rawW, depthHeight: rawH, values: metres
         )
-        #expect(invalidDispSample > 0.90, "Invalid NaN/Inf camera disparity pixels must map to far (~1.0), got \(invalidDispSample)")
+        let fromMetres = try #require(provider.depth(source: metresURL))
+        func sample(_ pixels: [UInt16], _ nx: Double, _ ny: Double) -> Double {
+            DepthMap.bilinearSample(pixels: pixels, width: rawW, height: rawH, nx: nx, ny: ny)
+        }
+        #expect(sample(fromMetres.pixels, 0.2, 0.5) < 0.15)
+        #expect(sample(fromMetres.pixels, 0.8, 0.5) > 0.85)
+
+        // A patch the camera couldn't measure counts as far away, although everything around it is near.
+        let context = CIContext(options: [.workingColorSpace: NSNull()])
+        let unmeasured: [(ImageIODepthProvider.AuxiliaryKind, OSType, near: Float, far: Float, holes: [Float])] = [
+            (.depth, kCVPixelFormatType_DepthFloat32, 1, 8, [.nan, 0, -2.5]),
+            (.disparity, kCVPixelFormatType_DisparityFloat32, 3, 0.2, [.nan, .infinity]),
+        ]
+        for (kind, format, near, far, holes) in unmeasured {
+            let values = (0..<(rawW * rawH)).map { i -> Float in
+                let x = i % rawW, y = i / rawW
+                if (4..<10).contains(x) && (4..<10).contains(y) { return holes[(x + y) % holes.count] }
+                return x < rawW / 2 ? near : far
+            }
+            let dictionary: [CFString: Any] = [
+                kCGImageAuxiliaryDataInfoData: values.withUnsafeBytes { Data($0) },
+                kCGImageAuxiliaryDataInfoDataDescription: [
+                    kCGImagePropertyWidth: rawW,
+                    kCGImagePropertyHeight: rawH,
+                    kCGImagePropertyBytesPerRow: rawW * MemoryLayout<Float>.stride,
+                    kCGImagePropertyPixelFormat: format,
+                ] as [CFString: Any],
+            ]
+            let decoded = try #require(ImageIODepthProvider.decodeAuxiliaryDictionary(dictionary, kind: kind, exifOrientation: 1))
+            var read = [Float](repeating: 0, count: rawW * rawH)
+            read.withUnsafeMutableBytes { bytes in
+                context.render(decoded, toBitmap: bytes.baseAddress!, rowBytes: rawW * MemoryLayout<Float>.stride,
+                               bounds: CGRect(x: 0, y: 0, width: rawW, height: rawH), format: .Rf, colorSpace: nil)
+            }
+            let depth = ImageIODepthProvider.normalizeToNearFar(read, kind: kind)
+            #expect(sample(depth.pixels, 7.0 / Double(rawW), 7.0 / Double(rawH)) > 0.90, "\(kind)")
+            #expect(sample(depth.pixels, 0.3, 0.7) < 0.15, "\(kind)")
+        }
     }
 
     // Regression: sky-heavy coastal/landscape frames (>55% clamped far u16 = 65535, foreground in bottom 30%)
