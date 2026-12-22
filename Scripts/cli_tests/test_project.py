@@ -9,7 +9,7 @@ from pathlib import Path
 import shutil
 
 from .fixtures import tiny_png
-from .harness import scenario
+from .harness import cli_path, scenario
 
 
 def _pcall(cli, project_path, *args, expected=None, env_overrides=None):
@@ -344,8 +344,8 @@ def project_relink_folder(cli, root):
     shutil.copy2(kept, found)
     shutil.copy(replaced, impostor)
     os.utime(impostor, (1_000_000, 1_000_000))
-    expected_match = [{"old": str(kept.resolve()), "new": str(found.resolve())}]
-    expected_unclear = [{"old": str(replaced.resolve()), "candidates": [str(impostor.resolve())]}]
+    expected_match = [{"old": cli_path(kept), "new": cli_path(found)}]
+    expected_unclear = [{"old": cli_path(replaced), "candidates": [cli_path(impostor)]}]
     shutil.rmtree(original)
 
     # Another reader has the project open. A dry run only reads too, so it works; relinking has to wait its turn.

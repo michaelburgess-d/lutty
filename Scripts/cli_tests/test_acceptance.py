@@ -1566,7 +1566,8 @@ def ui_basic_actions(cli, root):
         ("drag-crop", [0.25, 0.25, 0.5, 0.5], {"cropEdited": True}),
         ("hover-scrub", 1.5, {"playing": False, "playhead": 0}),
         ("scrub", 1.5, {"playing": False, "playhead": 1.5}),
-        ("key", {"key": "grave", "file": str(PHOTO)}, {"compare": "creative"}),
+        ("key", {"key": "grave", "file": str(PHOTO)}, {"compare": "normalized"}),
+        ("key", {"key": "grave", "shift": True, "file": str(PHOTO)}, {"compare": "creative"}),
     ]
     for action, value, expected in actions:
         result = cli.call("ui", "action", action, "--value", dumps(value), without_workspace=True)
