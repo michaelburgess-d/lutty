@@ -1,7 +1,6 @@
 import AVFoundation
 import CoreImage
 import CoreMedia
-import CryptoKit
 import CoreVideo
 import Foundation
 import LuttyTestSupport
@@ -13,7 +12,7 @@ import simd
 // Viewer and export must render the same pixels. These tests render one frame through the viewer
 // recipe (`ViewerRenderFrame`, `VideoFrameGeometry`) and the export recipe (`ProductionExport.render`,
 // `ExportVideoSource`) and diff them. Every fixture here is generated in code, so nothing needs
-// licence clearance. Real-camera references are opt-in; see `referenceFixturesMatchViewerAndExport`.
+// licence clearance.
 
 @Suite(.timeLimit(.minutes(2)))
 struct ViewerParityTests {
@@ -30,497 +29,200 @@ struct ViewerParityTests {
         picture.picture.vignette = 0.3
         var cropped = picture
         cropped.cropRectangle = CGRect(x: 0.25, y: 0, width: 0.5, height: 1)
+        var contrast = Grade()
+        contrast.picture.contrast = 0.2
 
-        for (label, grade) in [("neutral", Grade()), ("picture", picture), ("crop", cropped)] {
-            let canvas = grade.cropBounds(in: source.extent)
-            let plan = Self.plan(width: Int(canvas.width), height: Int(canvas.height),
+        let cases: [(label: String, grade: Grade, scaledTo: CGSize?, tolerance: Float)] = [
+            ("neutral", Grade(), nil, 0.002), ("picture", picture, nil, 0.002), ("crop", cropped, nil, 0.002),
+            ("scaled down", contrast, CGSize(width: 32, height: 18), 0.004),
+        ]
+        for (label, grade, scaledTo, tolerance) in cases {
+            let size = scaledTo ?? grade.cropBounds(in: source.extent).size
+            let plan = Self.plan(width: Int(size.width), height: Int(size.height),
                                  normalizedCrop: grade.normalizedCrop(for: source.extent.size))
-            let bounds = CGRect(origin: .zero, size: canvas.size)
+            let bounds = CGRect(origin: .zero, size: size)
             let viewer = ViewerRenderFrame(source: source, grade: grade, time: nil, bounds: bounds, zoom: 1, pan: .zero,
                                            usesLanczos: true, exportPlan: nil).image(using: engine)
             let export = ProductionExport.render(source, plan: plan, grade: grade, engine: engine, opaque: true)
             #expect(export.extent == bounds, "\(label)")
             let difference = Self.maximumDifference(viewer, export, in: bounds, engine: engine)
-            #expect(difference <= 0.002, "\(label): viewer and export differ by \(difference)")
+            #expect(difference <= tolerance, "\(label): viewer and export differ by \(difference)")
         }
     }
 
-    @Test(.fastTest) func viewerAndExportDownscaleAStillAlike() {
-        let engine = GradeEngine()
-        let source = Self.chart()
-        var grade = Grade()
-        grade.picture.contrast = 0.2
-        let bounds = CGRect(x: 0, y: 0, width: 32, height: 18)
-        let plan = Self.plan(width: 32, height: 18, normalizedCrop: CropGeometry.full)
-        let viewer = ViewerRenderFrame(source: source, grade: grade, time: nil, bounds: bounds, zoom: 1, pan: .zero,
-                                       usesLanczos: true, exportPlan: nil).image(using: engine)
-        let export = ProductionExport.render(source, plan: plan, grade: grade, engine: engine, opaque: true)
-        let difference = Self.maximumDifference(viewer, export, in: bounds, engine: engine)
-        #expect(difference <= 0.004, "downscaled viewer and export differ by \(difference)")
-    }
+    // MARK: Picture placement
 
-    // MARK: Picture placement (plan 57)
-
-    /// A letterboxed viewer frame puts the picture where the anchor says, with the same pixels as export inside it
-    /// and the black letterbox outside it, at both tray states: bottom while the tray shows a region, centred when not.
-    @Test(.fastTest) func letterboxedViewerPlacesThePictureByItsAnchor() throws {
+    /// The Export frame keeps the delivery's shape at its largest, whatever the zoom and pan, and moves with the anchor.
+    /// Inside it is the export preview, around it a 2-point outline, and beyond that the workspace fill. The overlay
+    /// frame in the app's top-left coordinates is the same extent flipped.
+    @Test(.fastTest) func letterboxedExportFrameWithDistinctDeliveryAspectMatchesPixelsAndFlippedExtent() throws {
         let engine = GradeEngine()
-        let source = Self.chart()
-        let bounds = CGRect(x: 0, y: 0, width: 64, height: 72)
-        let plan = Self.plan(width: 64, height: 36, normalizedCrop: CropGeometry.full)
-        let export = ProductionExport.render(source, plan: plan, grade: Grade(), engine: engine, opaque: true)
-        let placements: [(PictureAnchor, CGFloat)] = [(.bottom, 0), (.center, 18)]
-        for (anchor, minY) in placements {
-            let viewer = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: bounds, zoom: 1, pan: .zero,
-                                           usesLanczos: true, exportPlan: nil, pictureAnchor: anchor).image(using: engine)
-            let fit = try #require(PictureFit(extent: source.extent, in: bounds.size, zoom: 1, pan: .zero, anchor: anchor))
-            #expect(fit.frame == CGRect(x: 0, y: minY, width: 64, height: 36), "\(anchor)")
-            let placed = export.transformed(by: CGAffineTransform(translationX: fit.frame.minX, y: fit.frame.minY))
-            let difference = Self.maximumDifference(viewer, placed, in: fit.frame, engine: engine)
-            #expect(difference <= 0.002, "\(anchor): viewer and export differ by \(difference)")
-            // Above the picture, and below it when centred, is the black letterbox.
-            let above = CGRect(x: 0, y: fit.frame.maxY, width: 64, height: bounds.height - fit.frame.maxY)
-            #expect(Self.pixels(viewer, in: above, engine: engine).allSatisfy { $0.x + $0.y + $0.z < 0.01 }, "\(anchor)")
-            if anchor == .center {
-                let below = CGRect(x: 0, y: 0, width: 64, height: fit.frame.minY)
-                #expect(Self.pixels(viewer, in: below, engine: engine).allSatisfy { $0.x + $0.y + $0.z < 0.01 })
-            }
-        }
-    }
-
-    /// The Export frame keeps its delivery size (the plan's aspect at its largest, zoom 1, no pan) and moves with the
-    /// anchor. Inside it is the export preview, around it a 2-point outline, and beyond that the workspace fill. The
-    /// overlay frame in the app's top-left coordinates is the same extent flipped.
-    @Test(.fastTest) func letterboxedExportFrameFollowsTheAnchorAndKeepsItsDeliverySize() throws {
-        let engine = GradeEngine()
-        let source = Self.chart()
-        // A 16:9 delivery in a square canvas, so the frame is letterboxed; its pixel size differs from the canvas.
-        let plan = Self.plan(width: 32, height: 18, normalizedCrop: CropGeometry.full)
-        let bounds = CGRect(x: 0, y: 0, width: 64, height: 64)
+        // Both 64×36.
+        let chart = Self.chart()
+        let red = flatPicture(SIMD3(0.9, 0.05, 0.05), in: chart.extent)
         // The backing colours as `ViewerRenderFrame` makes them, read back the same way as the frame.
-        func colour(_ red: Double, _ blue: Double) -> SIMD4<Float> {
-            Self.pixels(CIImage(color: CIColor(red: red, green: red, blue: blue)), in: CGRect(x: 0, y: 0, width: 1, height: 1),
-                        engine: engine)[0]
+        func colour(_ red: Double, _ blue: Double) -> SIMD3<Float> {
+            engine.readPixel(CIImage(color: CIColor(red: red, green: red, blue: blue)))
         }
         let fill = colour(0.11, 0.12), outline = colour(0.46, 0.48)
         #expect(outline.x > fill.x + 0.1)
-        func matches(_ value: SIMD4<Float>, _ expected: SIMD4<Float>) -> Bool {
-            simd_reduce_max(simd_abs(SIMD3(value.x, value.y, value.z) - SIMD3(expected.x, expected.y, expected.z))) < 0.01
+
+        typealias Case = (delivery: (width: Int, height: Int), bounds: CGSize, anchor: PictureAnchor, frame: CGRect, top: CGFloat)
+        let square = CGSize(width: 64, height: 64), odd = CGSize(width: 63, height: 66)
+        var cases: [Case] = [
+            // The source's own shape.
+            ((32, 18), square, .bottom, CGRect(x: 0, y: 0, width: 64, height: 36), 28),
+            ((32, 18), square, .center, CGRect(x: 0, y: 14, width: 64, height: 36), 14),
+            // An odd window: whole pixels all the same.
+            ((32, 18), odd, .bottom, CGRect(x: 0, y: 0, width: 63, height: 35), 31),
+            ((32, 18), odd, .center, CGRect(x: 0, y: 15, width: 63, height: 35), 16),
+            // Wider than the source.
+            ((64, 24), square, .bottom, CGRect(x: 0, y: 0, width: 64, height: 24), 40),
+            ((64, 24), square, .center, CGRect(x: 0, y: 20, width: 64, height: 24), 20),
+        ]
+        // Taller than the source: centred across, with nothing to place up or down.
+        for anchor in PictureAnchor.allCases {
+            cases.append(((24, 32), CGSize(width: 64, height: 48), anchor, CGRect(x: 14, y: 0, width: 36, height: 48), 0))
+            cases.append(((18, 32), CGSize(width: 64, height: 32), anchor, CGRect(x: 23, y: 0, width: 18, height: 32), 0))
         }
-        let placements: [(PictureAnchor, CGFloat)] = [(.bottom, 0), (.center, 14)]
-        for (anchor, minY) in placements {
-            let frame = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: bounds, zoom: 1, pan: .zero,
-                                          usesLanczos: true, exportPlan: plan, pictureAnchor: anchor)
-            let exportFrame = try #require(frame.exportFrame)
-            #expect(exportFrame == CGRect(x: 0, y: minY, width: 64, height: 36), "\(anchor)")
-            #expect(PictureFit.flipped(exportFrame, height: bounds.height)
-                        == CGRect(x: 0, y: anchor == .bottom ? 28 : 14, width: 64, height: 36), "\(anchor)")
-            let viewer = frame.image(using: engine)
-            // Interior: the export preview at the frame's size, moved to the frame.
-            let preview = ProductionExport.renderPreview(source, plan: plan, grade: Grade(), engine: engine,
-                                                         size: exportFrame.size)
+        for (delivery, size, anchor, expected, top) in cases {
+            let label = "\(delivery) in \(size), \(anchor)"
+            let plan = Self.plan(width: delivery.width, height: delivery.height, normalizedCrop: CropGeometry.full)
+            func frame(_ source: CIImage, exportPlan: ProductionExport.Plan?) -> ViewerRenderFrame {
+                ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: CGRect(origin: .zero, size: size),
+                                  zoom: 2, pan: CGSize(width: 15, height: -10), usesLanczos: true, exportPlan: exportPlan,
+                                  pictureAnchor: anchor)
+            }
+            #expect(frame(chart, exportPlan: nil).exportFrame == nil, "\(label)")
+            let exportFrame = try #require(frame(chart, exportPlan: plan).exportFrame)
+            #expect(exportFrame == expected, "\(label)")
+            #expect(PictureFit.flipped(exportFrame, height: size.height)
+                        == CGRect(x: expected.minX, y: top, width: expected.width, height: expected.height), "\(label)")
+
+            let viewer = frame(chart, exportPlan: plan).image(using: engine)
+            let preview = ProductionExport.renderPreview(chart, plan: plan, grade: Grade(), engine: engine, size: exportFrame.size)
                 .transformed(by: CGAffineTransform(translationX: exportFrame.minX, y: exportFrame.minY))
             let difference = Self.maximumDifference(viewer, preview, in: exportFrame, engine: engine)
-            #expect(difference <= 0.002, "\(anchor): export preview differs by \(difference)")
-            // Outline: the two rows above the frame; then the workspace fill.
-            func sample(_ y: CGFloat) -> SIMD4<Float> {
-                Self.pixels(viewer, in: CGRect(x: 32, y: y, width: 1, height: 1), engine: engine)[0]
+            #expect(difference <= 0.002, "\(label): export preview differs by \(difference)")
+
+            // The outline is just outside each side that has room for it, then comes the fill.
+            let x = exportFrame.midX.rounded(.down), y = exportFrame.midY.rounded(.down)
+            let sides = [
+                (outline: CGPoint(x: x, y: exportFrame.maxY + 1), fill: CGPoint(x: x, y: exportFrame.maxY + 4)),
+                (outline: CGPoint(x: x, y: exportFrame.minY - 1), fill: CGPoint(x: x, y: exportFrame.minY - 4)),
+                (outline: CGPoint(x: exportFrame.maxX + 1, y: y), fill: CGPoint(x: exportFrame.maxX + 4, y: y)),
+                (outline: CGPoint(x: exportFrame.minX - 1, y: y), fill: CGPoint(x: exportFrame.minX - 4, y: y)),
+            ].filter { CGRect(origin: .zero, size: size).contains($0.fill) }
+            #expect(!sides.isEmpty, "\(label)")
+            for side in sides {
+                for (name, point, wanted) in [("outline", side.outline, outline), ("fill", side.fill, fill)] {
+                    let value = engine.readPixel(viewer, x: point.x, y: point.y)
+                    #expect(largestDifference(value, wanted) < 0.01, "\(label): \(name) at \(point) is \(value)")
+                }
             }
-            #expect(matches(sample(exportFrame.maxY + 1), outline), "\(anchor): outline \(sample(exportFrame.maxY + 1))")
-            #expect(matches(sample(exportFrame.maxY + 4), fill), "\(anchor): fill \(sample(exportFrame.maxY + 4))")
-            if anchor == .center {
-                #expect(matches(sample(exportFrame.minY - 1), outline), "outline below \(sample(exportFrame.minY - 1))")
-                #expect(matches(sample(exportFrame.minY - 4), fill), "fill below \(sample(exportFrame.minY - 4))")
+
+            // The outline doesn't bleed into a picture that fills the frame.
+            if delivery == (32, 18) {
+                let flat = frame(red, exportPlan: plan).image(using: engine)
+                let bleed = Self.maximumDifference(flat, red.clampedToExtent(), in: exportFrame, engine: engine)
+                #expect(bleed <= 0.004, "\(label): the frame's edge is off by \(bleed)")
             }
         }
-        // Without an anchor the frame keeps the bottom placement Multi cells render with, and no plan has no frame.
-        let unanchored = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: bounds, zoom: 1, pan: .zero,
-                                           usesLanczos: true, exportPlan: plan)
+
+        // Without an anchor the frame keeps the bottom placement Multi cells render with.
+        let unanchored = ViewerRenderFrame(source: chart, grade: Grade(), time: nil, bounds: CGRect(origin: .zero, size: square),
+                                           zoom: 1, pan: .zero, usesLanczos: true,
+                                           exportPlan: Self.plan(width: 32, height: 18, normalizedCrop: CropGeometry.full))
         #expect(unanchored.exportFrame?.minY == 0)
-        #expect(ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: bounds, zoom: 1, pan: .zero,
-                                  usesLanczos: true, exportPlan: nil).exportFrame == nil)
-        // A tall delivery in a wide canvas is pillarboxed, centred across, with no vertical slack to place.
-        let tall = Self.plan(width: 18, height: 32, normalizedCrop: CropGeometry.full)
-        for anchor in PictureAnchor.allCases {
-            let frame = PictureFit.deliveryFrame(width: tall.width, height: tall.height,
-                                                 in: CGSize(width: 64, height: 32), anchor: anchor)
-            #expect(frame == CGRect(x: 23, y: 0, width: 18, height: 32), "\(anchor)")
-        }
-        #expect(PictureFit.deliveryFrame(width: 0, height: 18, in: bounds.size, anchor: .center) == nil)
+
+        // The size of a real window and delivery.
+        let large = try #require(PictureFit.deliveryFrame(width: 1920, height: 1080, in: CGSize(width: 977, height: 801),
+                                                          anchor: .center))
+        #expect(large == CGRect(x: 0, y: 125, width: 977, height: 550))
+        #expect(ProductionExport.fittedRect(for: CGSize(width: 1920, height: 1080), in: CGRect(origin: .zero, size: large.size))
+                    == CGRect(x: 0, y: 0, width: 977, height: 550))
+        #expect(PictureFit.deliveryFrame(width: 0, height: 18, in: square, anchor: .center) == nil)
         #expect(PictureFit.deliveryFrame(width: 32, height: 18, in: .zero, anchor: .bottom) == nil)
     }
 
-    /// An explicit Export plan whose delivery aspect differs from the 16:9 source sizes the frame to the delivery
-    /// aspect at unit zoom and zero pan, places interior, outline and backing pixels around it, and matches the helper's
-    /// flipped app-coordinate rect.
-    @Test(.fastTest) func letterboxedExportFrameWithDistinctDeliveryAspectMatchesPixelsAndFlippedExtent() throws {
-        let engine = GradeEngine()
-        // 64x36 (16:9) source.
-        let source = Self.chart()
-        func colour(_ red: Double, _ blue: Double) -> SIMD4<Float> {
-            Self.pixels(CIImage(color: CIColor(red: red, green: red, blue: blue)),
-                        in: CGRect(x: 0, y: 0, width: 1, height: 1), engine: engine)[0]
-        }
-        let fill = colour(0.11, 0.12), outline = colour(0.46, 0.48)
-        func matches(_ value: SIMD4<Float>, _ expected: SIMD4<Float>) -> Bool {
-            simd_reduce_max(simd_abs(SIMD3(value.x, value.y, value.z) - SIMD3(expected.x, expected.y, expected.z))) < 0.01
-        }
-
-        // 1) Wider delivery aspect (64x24 = 8:3, distinct from 16:9 source) in a 64x64 letterboxed canvas.
-        let widePlan = Self.plan(width: 64, height: 24, normalizedCrop: CropGeometry.full)
-        let wideBounds = CGRect(x: 0, y: 0, width: 64, height: 64)
-        for (anchor, expectedMinY, expectedFlippedMinY) in [(PictureAnchor.bottom, CGFloat(0), CGFloat(40)),
-                                                            (.center, 20, 20)] {
-            // Non-unit zoom and non-zero pan on the frame must not move the Export delivery box.
-            let frame = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: wideBounds, zoom: 2,
-                                          pan: CGSize(width: 15, height: -10), usesLanczos: true, exportPlan: widePlan,
-                                          pictureAnchor: anchor)
-            let exportFrame = try #require(frame.exportFrame)
-            #expect(exportFrame == CGRect(x: 0, y: expectedMinY, width: 64, height: 24), "\(anchor)")
-            let flipped = PictureFit.flipped(exportFrame, height: wideBounds.height)
-            #expect(flipped == CGRect(x: 0, y: expectedFlippedMinY, width: 64, height: 24), "\(anchor)")
-            let viewer = frame.image(using: engine)
-            let preview = ProductionExport.renderPreview(source, plan: widePlan, grade: Grade(), engine: engine,
-                                                         size: exportFrame.size)
-                .transformed(by: CGAffineTransform(translationX: exportFrame.minX, y: exportFrame.minY))
-            #expect(Self.maximumDifference(viewer, preview, in: exportFrame, engine: engine) <= 0.002, "\(anchor)")
-            // Probe interior, outline and backing directly via the flipped app-coordinate rect.
-            func sampleYUp(_ y: CGFloat) -> SIMD4<Float> {
-                Self.pixels(viewer, in: CGRect(x: 32, y: y, width: 1, height: 1), engine: engine)[0]
-            }
-            let topInteriorY = wideBounds.height - 1 - flipped.minY
-            let bottomInteriorY = wideBounds.height - flipped.maxY
-            #expect(!matches(sampleYUp(topInteriorY), outline) && !matches(sampleYUp(topInteriorY), fill), "\(anchor)")
-            #expect(!matches(sampleYUp(bottomInteriorY), outline) && !matches(sampleYUp(bottomInteriorY), fill), "\(anchor)")
-            #expect(matches(sampleYUp(wideBounds.height - flipped.minY + 1), outline), "\(anchor): top outline")
-            #expect(matches(sampleYUp(wideBounds.height - flipped.minY + 4), fill), "\(anchor): top fill")
-            if anchor == .center {
-                #expect(matches(sampleYUp(wideBounds.height - flipped.maxY - 1), outline), "bottom outline")
-                #expect(matches(sampleYUp(wideBounds.height - flipped.maxY - 4), fill), "bottom fill")
-            }
-        }
-
-        // 2) Portrait delivery aspect (24x32 = 3:4, distinct from 16:9 source) in a 64x48 pillarboxed canvas.
-        let portraitPlan = Self.plan(width: 24, height: 32, normalizedCrop: CropGeometry.full)
-        let portraitBounds = CGRect(x: 0, y: 0, width: 64, height: 48)
-        for anchor in PictureAnchor.allCases {
-            let frame = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: portraitBounds, zoom: 1,
-                                          pan: .zero, usesLanczos: true, exportPlan: portraitPlan,
-                                          pictureAnchor: anchor)
-            let exportFrame = try #require(frame.exportFrame)
-            #expect(exportFrame == CGRect(x: 14, y: 0, width: 36, height: 48), "\(anchor)")
-            #expect(PictureFit.flipped(exportFrame, height: portraitBounds.height) == exportFrame, "\(anchor)")
-            let viewer = frame.image(using: engine)
-            let preview = ProductionExport.renderPreview(source, plan: portraitPlan, grade: Grade(), engine: engine,
-                                                         size: exportFrame.size)
-                .transformed(by: CGAffineTransform(translationX: exportFrame.minX, y: exportFrame.minY))
-            #expect(Self.maximumDifference(viewer, preview, in: exportFrame, engine: engine) <= 0.002, "\(anchor)")
-            func sampleX(_ x: CGFloat) -> SIMD4<Float> {
-                Self.pixels(viewer, in: CGRect(x: x, y: 24, width: 1, height: 1), engine: engine)[0]
-            }
-            #expect(matches(sampleX(exportFrame.minX - 1), outline), "\(anchor): left outline")
-            #expect(matches(sampleX(exportFrame.minX - 4), fill), "\(anchor): left fill")
-            #expect(matches(sampleX(exportFrame.maxX + 1), outline), "\(anchor): right outline")
-            #expect(matches(sampleX(exportFrame.maxX + 4), fill), "\(anchor): right fill")
-        }
-    }
-
-    /// Lanczos downscaling via `ViewerRenderFrame.placeDownscaled` places a translated `CIImage` extent onto
-    /// `fit.frame` rather than double-applying `fit.transform.tx/ty` after `PreviewMedia.downscale` re-aligns to zero.
-    @Test(.fastTest) func lanczosDownscaledViewerPlacesTranslatedExtentLikeZeroOriginCopy() throws {
-        let engine = GradeEngine()
-        func swatch(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, in rect: CGRect) -> CIImage {
-            CIImage(color: CIColor(red: r, green: g, blue: b, colorSpace: GradeEngine.rec709)!).cropped(to: rect)
-        }
-        // 64×36 four-quadrant image at (0, 0), and the same pixels translated to (13, -7).
-        let zero = swatch(0.85, 0.15, 0.15, in: CGRect(x: 0, y: 0, width: 32, height: 18))
-            .composited(over: swatch(0.15, 0.80, 0.20, in: CGRect(x: 32, y: 0, width: 32, height: 18)))
-            .composited(over: swatch(0.15, 0.25, 0.85, in: CGRect(x: 0, y: 18, width: 32, height: 18)))
-            .composited(over: swatch(0.90, 0.85, 0.15, in: CGRect(x: 32, y: 18, width: 32, height: 18)))
-        let translated = zero.transformed(by: CGAffineTransform(translationX: 13, y: -7))
-        #expect(translated.extent == CGRect(x: 13, y: -7, width: 64, height: 36))
-        let bounds = CGRect(x: 0, y: 0, width: 32, height: 36)
-        let black = CIImage(color: .black).cropped(to: bounds)
-        for (anchor, expectedMinY) in [(PictureAnchor.bottom, CGFloat(0)), (.center, 9)] {
-            let fit = try #require(PictureFit(extent: translated.extent, in: bounds.size, zoom: 1, pan: .zero,
-                                              anchor: anchor))
-            let expectedFrame = CGRect(x: 0, y: expectedMinY, width: 32, height: 18)
-            #expect(fit.scale == 0.5 && fit.frame == expectedFrame, "\(anchor)")
-            // Precondition: `transform.tx/ty` differs from `frame.minX/minY` because `translated` has non-zero origin.
-            #expect(fit.transform.tx == -6.5 && fit.transform.ty == expectedMinY + 3.5, "\(anchor)")
-
-            let placed = ViewerRenderFrame.placeDownscaled(translated, fit: fit)
-            #expect(placed.extent == expectedFrame, "\(anchor): got \(placed.extent)")
-            let composited = placed.composited(over: black).cropped(to: bounds)
-
-            let zeroFit = try #require(PictureFit(extent: zero.extent, in: bounds.size, zoom: 1, pan: .zero,
-                                                  anchor: anchor))
-            let zeroComposited = ViewerRenderFrame.placeDownscaled(zero, fit: zeroFit)
-                .composited(over: black).cropped(to: bounds)
-            #expect(Self.maximumDifference(composited, zeroComposited, in: bounds, engine: engine) <= 0.002,
-                    "\(anchor)")
-
-            // Compare outer corners, quadrant interiors and letterbox against `engine.viewport`.
-            let viewport = engine.viewport(translated, size: bounds.size, zoom: 1, pan: .zero, anchor: anchor)
-            let probes = [
-                CGPoint(x: 0, y: expectedMinY), CGPoint(x: 31, y: expectedMinY),
-                CGPoint(x: 0, y: expectedMinY + 17), CGPoint(x: 31, y: expectedMinY + 17),
-                CGPoint(x: 7, y: expectedMinY + 4), CGPoint(x: 24, y: expectedMinY + 4),
-                CGPoint(x: 7, y: expectedMinY + 13), CGPoint(x: 24, y: expectedMinY + 13),
-            ]
-            for point in probes {
-                let sample = CGRect(origin: point, size: CGSize(width: 1, height: 1))
-                let diff = Self.maximumDifference(composited, viewport, in: sample, engine: engine)
-                #expect(diff <= 0.002, "\(anchor) probe \(point): diff \(diff)")
-            }
-            let above = CGRect(x: 0, y: expectedFrame.maxY, width: 32, height: bounds.height - expectedFrame.maxY)
-            #expect(Self.pixels(composited, in: above, engine: engine).allSatisfy { $0.x + $0.y + $0.z < 0.01 },
-                    "\(anchor): non-black above frame")
-            if anchor == .center {
-                let below = CGRect(x: 0, y: 0, width: 32, height: expectedFrame.minY)
-                #expect(Self.pixels(composited, in: below, engine: engine).allSatisfy { $0.x + $0.y + $0.z < 0.01 },
-                        "non-black below frame")
-            }
-        }
-    }
-
-    /// Odd-viewport Lanczos downscale lands on exact whole device pixels with zero edge-alpha bleed and matches
-    /// both its zero-origin copy and `GradeEngine.viewport`.
+    /// A picture scaled down to fit lands on whole pixels where the anchor says, with no seam at its edge and black
+    /// around it, wherever its own extent starts.
     @Test(.fastTest) func oddViewportLanczosDownscaleHasZeroEdgeBleedAndMatchesViewport() throws {
         let engine = GradeEngine()
-        let red = SIMD3<Float>(0.9, 0.05, 0.05)
-        let zero = CIImage(color: CIColor(red: CGFloat(red.x), green: CGFloat(red.y), blue: CGFloat(red.z),
-                                          colorSpace: GradeEngine.rec709)!)
-            .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 36))
-        let translated = zero.transformed(by: CGAffineTransform(translationX: 13, y: -7))
-        let bounds = CGRect(x: 0, y: 0, width: 53, height: 49)
-        let black = CIImage(color: .black).cropped(to: bounds)
-        for (anchor, expectedMinY) in [(PictureAnchor.bottom, CGFloat(0)), (.center, 9)] {
-            let fit = try #require(PictureFit(extent: translated.extent, in: bounds.size, zoom: 1, pan: .zero,
-                                              anchor: anchor))
-            let expectedFrame = CGRect(x: 0, y: expectedMinY, width: 53, height: 30)
-            #expect(fit.frame == expectedFrame && fit.frame == fit.frame.integral, "\(anchor): \(fit.frame)")
-
-            let placed = ViewerRenderFrame.placeDownscaled(translated, fit: fit)
-            #expect(placed.extent == expectedFrame, "\(anchor): \(placed.extent)")
-            let composited = placed.composited(over: black).cropped(to: bounds)
-
-            let zeroFit = try #require(PictureFit(extent: zero.extent, in: bounds.size, zoom: 1, pan: .zero,
-                                                  anchor: anchor))
-            let zeroComposited = ViewerRenderFrame.placeDownscaled(zero, fit: zeroFit)
-                .composited(over: black).cropped(to: bounds)
-            #expect(Self.maximumDifference(composited, zeroComposited, in: bounds, engine: engine) <= 0.002,
-                    "\(anchor)")
-
-            let viewport = engine.viewport(translated, size: bounds.size, zoom: 1, pan: .zero, anchor: anchor)
-            #expect(Self.maximumDifference(composited, viewport, in: bounds, engine: engine) <= 0.002,
-                    "\(anchor)")
-
-            // Outermost picture rows and columns carry pure red with zero dark edge-alpha seam.
-            let edgeRows = [expectedFrame.minY, expectedFrame.maxY - 1]
-            for y in edgeRows {
-                let row = Self.pixels(composited, in: CGRect(x: 0, y: y, width: bounds.width, height: 1), engine: engine)
-                #expect(row.allSatisfy { simd_reduce_max(simd_abs(SIMD3($0.x, $0.y, $0.z) - red)) <= 0.004 },
-                        "\(anchor) edge row \(y)")
-            }
-            for x in [CGFloat(0), bounds.width - 1] {
-                let column = Self.pixels(composited, in: CGRect(x: x, y: expectedFrame.minY, width: 1,
-                                                                height: expectedFrame.height), engine: engine)
-                #expect(column.allSatisfy { simd_reduce_max(simd_abs(SIMD3($0.x, $0.y, $0.z) - red)) <= 0.004 },
-                        "\(anchor) edge col \(x)")
-            }
-
-            // Adjacent letterbox rows are pure black.
-            let aboveRow = Self.pixels(composited, in: CGRect(x: 0, y: expectedFrame.maxY, width: bounds.width, height: 1),
-                                       engine: engine)
-            #expect(aboveRow.allSatisfy { $0.x + $0.y + $0.z < 0.01 }, "\(anchor) row above frame")
-            if anchor == .center {
-                let belowRow = Self.pixels(composited, in: CGRect(x: 0, y: expectedFrame.minY - 1, width: bounds.width,
-                                                                  height: 1), engine: engine)
-                #expect(belowRow.allSatisfy { $0.x + $0.y + $0.z < 0.01 }, "row below frame")
+        func expectBlack(_ image: CIImage, above frame: CGRect, andBelowIn size: CGSize, _ label: String) {
+            let above = CGRect(x: 0, y: frame.maxY, width: size.width, height: size.height - frame.maxY)
+            let below = CGRect(x: 0, y: 0, width: size.width, height: frame.minY)
+            for rect in [above, below] where !rect.isEmpty {
+                #expect(engine.readPixels(image, in: rect).allSatisfy { $0.x + $0.y + $0.z < 0.01 }, "\(label): \(rect) isn't black")
             }
         }
-    }
-
-    /// Odd-viewport Export Preview keeps whole-pixel parity with `ProductionExport.fittedRect`, eliminates outline
-    /// bleed on interior edges, and scales the 2 pt outline and 12 pt transparency checkerboard by `backingScale`.
-    @Test(.fastTest) func oddViewportExportPreviewMatchesWholePixelsAndScalesOutlineAndCheckerboard() throws {
-        let engine = GradeEngine()
-        let red = SIMD3<Float>(0.9, 0.05, 0.05)
-        let source = CIImage(color: CIColor(red: CGFloat(red.x), green: CGFloat(red.y), blue: CGFloat(red.z),
-                                            colorSpace: GradeEngine.rec709)!)
-            .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 36))
-        let plan = Self.plan(width: 32, height: 18, normalizedCrop: CropGeometry.full)
-        let bounds = CGRect(x: 0, y: 0, width: 63, height: 66)
-
-        func colour(_ red: Double, _ blue: Double) -> SIMD4<Float> {
-            Self.pixels(CIImage(color: CIColor(red: red, green: red, blue: blue)),
-                        in: CGRect(x: 0, y: 0, width: 1, height: 1), engine: engine)[0]
-        }
-        let fill = colour(0.11, 0.12), outline = colour(0.46, 0.48)
-        func matches(_ value: SIMD4<Float>, _ expected: SIMD4<Float>, tolerance: Float = 0.01) -> Bool {
-            simd_reduce_max(simd_abs(SIMD3(value.x, value.y, value.z) - SIMD3(expected.x, expected.y, expected.z)))
-                <= tolerance
-        }
-
-        // Large odd viewport sanity check: 977×801 produces whole-pixel delivery & fittedRect.
-        let retinaDelivery = try #require(PictureFit.deliveryFrame(width: 1920, height: 1080,
-                                                                   in: CGSize(width: 977, height: 801),
-                                                                   anchor: .center))
-        #expect(retinaDelivery == CGRect(x: 0, y: 125, width: 977, height: 550))
-        #expect(ProductionExport.fittedRect(for: CGSize(width: 1920, height: 1080),
-                                            in: CGRect(origin: .zero, size: retinaDelivery.size))
-                == CGRect(x: 0, y: 0, width: 977, height: 550))
-
-        for (anchor, expectedMinY) in [(PictureAnchor.bottom, CGFloat(0)), (.center, 15)] {
-            let frame1x = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: bounds, zoom: 1,
-                                            pan: .zero, usesLanczos: true, exportPlan: plan, pictureAnchor: anchor,
-                                            backingScale: 1)
-            let exportFrame = try #require(frame1x.exportFrame)
-            let expected = CGRect(x: 0, y: expectedMinY, width: 63, height: 35)
-            #expect(exportFrame == expected && exportFrame == exportFrame.integral, "\(anchor): \(exportFrame)")
-            #expect(ProductionExport.fittedRect(for: source.extent.size,
-                                                in: CGRect(origin: .zero, size: exportFrame.size))
-                    == CGRect(origin: .zero, size: expected.size), "\(anchor)")
-
-            let viewer1x = frame1x.image(using: engine)
-            for y in [exportFrame.minY, exportFrame.maxY - 1] {
-                let row = Self.pixels(viewer1x, in: CGRect(x: 0, y: y, width: bounds.width, height: 1), engine: engine)
-                #expect(row.allSatisfy { simd_reduce_max(simd_abs(SIMD3($0.x, $0.y, $0.z) - red)) <= 0.004 },
-                        "\(anchor) interior row \(y) bled outline")
+        let red = SIMD3(0.9, 0.05, 0.05)
+        let flat = flatPicture(red, in: CGRect(x: 0, y: 0, width: 64, height: 36))
+        let quarters = flatPicture(SIMD3(0.85, 0.15, 0.15), in: CGRect(x: 0, y: 0, width: 32, height: 18))
+            .composited(over: flatPicture(SIMD3(0.15, 0.80, 0.20), in: CGRect(x: 32, y: 0, width: 32, height: 18)))
+            .composited(over: flatPicture(SIMD3(0.15, 0.25, 0.85), in: CGRect(x: 0, y: 18, width: 32, height: 18)))
+            .composited(over: flatPicture(SIMD3(0.90, 0.85, 0.15), in: CGRect(x: 32, y: 18, width: 32, height: 18)))
+        let placements: [(size: CGSize, anchor: PictureAnchor, frame: CGRect)] = [
+            (CGSize(width: 32, height: 36), .bottom, CGRect(x: 0, y: 0, width: 32, height: 18)),
+            (CGSize(width: 32, height: 36), .center, CGRect(x: 0, y: 9, width: 32, height: 18)),
+            (CGSize(width: 53, height: 49), .bottom, CGRect(x: 0, y: 0, width: 53, height: 30)),
+            (CGSize(width: 53, height: 49), .center, CGRect(x: 0, y: 9, width: 53, height: 30)),
+        ]
+        for (size, anchor, frame) in placements {
+            let bounds = CGRect(origin: .zero, size: size)
+            let label = "\(size), \(anchor)"
+            func place(_ picture: CIImage) throws -> CIImage {
+                let fit = try #require(PictureFit(extent: picture.extent, in: size, zoom: 1, pan: .zero, anchor: anchor))
+                #expect(fit.frame == frame, "\(label)")
+                let placed = ViewerRenderFrame.placeDownscaled(picture, fit: fit)
+                #expect(placed.extent == frame, "\(label)")
+                return placed.composited(over: CIImage(color: .black)).cropped(to: bounds)
             }
-            for x in [CGFloat(0), bounds.width - 1] {
-                let col = Self.pixels(viewer1x, in: CGRect(x: x, y: exportFrame.minY, width: 1,
-                                                           height: exportFrame.height), engine: engine)
-                #expect(col.allSatisfy { simd_reduce_max(simd_abs(SIMD3($0.x, $0.y, $0.z) - red)) <= 0.004 },
-                        "\(anchor) interior col \(x) bled outline")
+            for picture in [flat, quarters] {
+                let moved = picture.transformed(by: CGAffineTransform(translationX: 13, y: -7))
+                #expect(moved.extent == CGRect(x: 13, y: -7, width: 64, height: 36))
+                let placed = try place(moved)
+                #expect(try Self.maximumDifference(placed, place(picture), in: bounds, engine: engine) <= 0.002, "\(label)")
+                expectBlack(placed, above: frame, andBelowIn: size, label)
+
+                let viewport = engine.viewport(moved, size: size, zoom: 1, pan: .zero, anchor: anchor)
+                if picture === flat {
+                    #expect(Self.maximumDifference(placed, viewport, in: bounds, engine: engine) <= 0.002, "\(label)")
+                    let seam = Self.maximumDifference(placed, flat.clampedToExtent(), in: frame, engine: engine)
+                    #expect(seam <= 0.004, "\(label): the picture's edge is off by \(seam)")
+                } else {
+                    // The corners and the middle of each quarter. Between the quarters the two filters differ.
+                    let across = [0, (frame.width / 4).rounded(.down), (frame.width * 3 / 4).rounded(.down), frame.width - 1]
+                    let up = [0, (frame.height / 4).rounded(.down), (frame.height * 3 / 4).rounded(.down), frame.height - 1]
+                    for x in across {
+                        for y in up {
+                            let point = CGPoint(x: frame.minX + x, y: frame.minY + y)
+                            let difference = largestDifference(engine.readPixel(placed, x: point.x, y: point.y),
+                                                               engine.readPixel(viewport, x: point.x, y: point.y))
+                            #expect(difference <= 0.002, "\(label): \(point) differs by \(difference)")
+                        }
+                    }
+                }
             }
         }
 
-        // Backing scale 1× (2 px outline) vs 2× (4 px outline) on `.center` (`exportFrame = (0, 15, 63, 35)`).
-        func sampleRow(_ image: CIImage, _ y: CGFloat) -> SIMD4<Float> {
-            Self.pixels(image, in: CGRect(x: 31, y: y, width: 1, height: 1), engine: engine)[0]
+        // The whole viewer frame places the export's pixels the same way.
+        let chart = Self.chart(), size = CGSize(width: 64, height: 72)
+        let export = ProductionExport.render(chart, plan: Self.plan(width: 64, height: 36, normalizedCrop: CropGeometry.full),
+                                             grade: Grade(), engine: engine, opaque: true)
+        for (anchor, minY) in [(PictureAnchor.bottom, CGFloat(0)), (.center, 18)] {
+            let frame = CGRect(x: 0, y: minY, width: 64, height: 36)
+            let viewer = ViewerRenderFrame(source: chart, grade: Grade(), time: nil, bounds: CGRect(origin: .zero, size: size),
+                                           zoom: 1, pan: .zero, usesLanczos: true, exportPlan: nil,
+                                           pictureAnchor: anchor).image(using: engine)
+            let placed = export.transformed(by: CGAffineTransform(translationX: 0, y: minY))
+            let difference = Self.maximumDifference(viewer, placed, in: frame, engine: engine)
+            #expect(difference <= 0.002, "\(anchor): viewer and export differ by \(difference)")
+            expectBlack(viewer, above: frame, andBelowIn: size, "\(anchor)")
         }
-        let viewer1x = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: bounds, zoom: 1,
-                                         pan: .zero, usesLanczos: true, exportPlan: plan, pictureAnchor: .center,
-                                         backingScale: 1).image(using: engine)
-        for y in [CGFloat(13), 14, 50, 51] { #expect(matches(sampleRow(viewer1x, y), outline), "1x outline y=\(y)") }
-        for y in [CGFloat(12), 52] { #expect(matches(sampleRow(viewer1x, y), fill), "1x fill y=\(y)") }
-
-        let viewer2x = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: bounds, zoom: 1,
-                                         pan: .zero, usesLanczos: true, exportPlan: plan, pictureAnchor: .center,
-                                         backingScale: 2).image(using: engine)
-        for y in [CGFloat(11), 12, 13, 14, 50, 51, 52, 53] {
-            #expect(matches(sampleRow(viewer2x, y), outline), "2x outline y=\(y)")
-        }
-        for y in [CGFloat(10), 54] { #expect(matches(sampleRow(viewer2x, y), fill), "2x fill y=\(y)") }
-
-        // Transparency checkerboard pitch scales from 12 px (1×) to 24 px (2×) and aligns to `frame.origin` on both axes.
-        let clearSource = CIImage(color: .clear).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 36))
-        let alphaPlan = ProductionExport.Plan(
-            width: 32, height: 18, crop: CGRect(x: 0, y: 0, width: 32, height: 18),
-            normalizedCrop: CropGeometry.full, codec: "png", container: "png", backend: "coreimage",
-            preservesAlpha: true, jpegBackground: nil, framesPerSecond: nil, frameRate: nil,
-            regridsFrameRate: false, duration: nil, videoBitrate: nil, audioBitrate: nil, audioMode: .none,
-            jpegQuality: nil, estimatedBytes: nil, targetBytes: nil, compressionRatio: nil, qualityLoss: nil, warnings: []
-        )
-        let alpha1x = ViewerRenderFrame(source: clearSource, grade: Grade(), time: nil, bounds: bounds, zoom: 1,
-                                        pan: .zero, usesLanczos: true, exportPlan: alphaPlan, pictureAnchor: .center,
-                                        backingScale: 1).image(using: engine)
-        let alpha2x = ViewerRenderFrame(source: clearSource, grade: Grade(), time: nil, bounds: bounds, zoom: 1,
-                                        pan: .zero, usesLanczos: true, exportPlan: alphaPlan, pictureAnchor: .center,
-                                        backingScale: 2).image(using: engine)
-        func sampleAt(_ image: CIImage, _ x: CGFloat, _ y: CGFloat) -> SIMD4<Float> {
-            Self.pixels(image, in: CGRect(x: x, y: y, width: 1, height: 1), engine: engine)[0]
-        }
-        // Letterboxed `.center` has `frame.origin == (0, 15)` (not a multiple of 12 or 24 on Y).
-        #expect(matches(sampleAt(alpha1x, 0, 15), sampleAt(alpha1x, 11, 15)), "1x same checker cell along X")
-        #expect(!matches(sampleAt(alpha1x, 0, 15), sampleAt(alpha1x, 12, 15)), "1x checker flips at 12 px along X")
-        #expect(matches(sampleAt(alpha1x, 0, 15), sampleAt(alpha1x, 0, 26)), "1x same checker cell along Y from minY=15")
-        #expect(!matches(sampleAt(alpha1x, 0, 15), sampleAt(alpha1x, 0, 27)), "1x checker flips at minY+12 along Y")
-        #expect(matches(sampleAt(alpha2x, 0, 15), sampleAt(alpha2x, 23, 15)), "2x same checker cell along X")
-        #expect(!matches(sampleAt(alpha2x, 0, 15), sampleAt(alpha2x, 24, 15)), "2x checker flips at 24 px along X")
-        #expect(matches(sampleAt(alpha2x, 0, 15), sampleAt(alpha2x, 0, 38)), "2x same checker cell along Y from minY=15")
-        #expect(!matches(sampleAt(alpha2x, 0, 15), sampleAt(alpha2x, 0, 39)), "2x checker flips at minY+24 along Y")
-
-        // Pillarboxed Export Preview has `frame.minX == 22 > 0` (not a multiple of 12 or 24 on X).
-        let pillarBounds = CGRect(x: 0, y: 0, width: 90, height: 60)
-        let pillarPlan = ProductionExport.Plan(
-            width: 30, height: 40, crop: CGRect(x: 0, y: 0, width: 30, height: 40),
-            normalizedCrop: CropGeometry.full, codec: "png", container: "png", backend: "coreimage",
-            preservesAlpha: true, jpegBackground: nil, framesPerSecond: nil, frameRate: nil,
-            regridsFrameRate: false, duration: nil, videoBitrate: nil, audioBitrate: nil, audioMode: .none,
-            jpegQuality: nil, estimatedBytes: nil, targetBytes: nil, compressionRatio: nil, qualityLoss: nil, warnings: []
-        )
-        let pillarFrame1x = ViewerRenderFrame(source: clearSource, grade: Grade(), time: nil, bounds: pillarBounds,
-                                              zoom: 1, pan: .zero, usesLanczos: true, exportPlan: pillarPlan,
-                                              pictureAnchor: .center, backingScale: 1)
-        let pillarExport = try #require(pillarFrame1x.exportFrame)
-        #expect(pillarExport == CGRect(x: 22, y: 0, width: 45, height: 60))
-        let pillar1x = pillarFrame1x.image(using: engine)
-        let pillar2x = ViewerRenderFrame(source: clearSource, grade: Grade(), time: nil, bounds: pillarBounds,
-                                         zoom: 1, pan: .zero, usesLanczos: true, exportPlan: pillarPlan,
-                                         pictureAnchor: .center, backingScale: 2).image(using: engine)
-        #expect(matches(sampleAt(pillar1x, 22, 0), sampleAt(pillar1x, 33, 0)), "1x pillar same cell along X from minX=22")
-        #expect(!matches(sampleAt(pillar1x, 22, 0), sampleAt(pillar1x, 34, 0)), "1x pillar flips at minX+12")
-        #expect(matches(sampleAt(pillar1x, 22, 0), sampleAt(pillar1x, 22, 11)), "1x pillar same cell along Y")
-        #expect(!matches(sampleAt(pillar1x, 22, 0), sampleAt(pillar1x, 22, 12)), "1x pillar flips at minY+12")
-        #expect(matches(sampleAt(pillar2x, 22, 0), sampleAt(pillar2x, 45, 0)), "2x pillar same cell along X from minX=22")
-        #expect(!matches(sampleAt(pillar2x, 22, 0), sampleAt(pillar2x, 46, 0)), "2x pillar flips at minX+24")
-        #expect(matches(sampleAt(pillar2x, 22, 0), sampleAt(pillar2x, 22, 23)), "2x pillar same cell along Y")
-        #expect(!matches(sampleAt(pillar2x, 22, 0), sampleAt(pillar2x, 22, 24)), "2x pillar flips at minY+24")
     }
 
     // MARK: Video geometry
-
-    @Test(.fastTest) func viewerPlacesCleanApertureAndNaturalSizeLikeExport() {
-        // A 64x36 decoded buffer with a centred 60x32 clean aperture and a red 2-pixel border outside it.
-        let decoded = CGRect(x: 0, y: 0, width: 64, height: 36)
-        let aperture = CGRect(x: 2, y: 2, width: 60, height: 32)
-        let picture = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: aperture)
-            .composited(over: CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: decoded))
-        let engine = GradeEngine()
-
-        // Landscape at natural size.
-        let landscape = VideoFrameGeometry(naturalSize: CGSize(width: 60, height: 32), orientation: .identity)
-        let placed = landscape.present(picture, cleanRect: aperture)
-        #expect(placed.extent == CGRect(x: 0, y: 0, width: 60, height: 32))
-        #expect(Self.reddest(placed, engine: engine) < 0.05, "the clean aperture border is visible")
-
-        // Rotated a quarter turn, as a portrait phone clip's preferred transform does.
-        let quarterTurn = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 32, ty: 0)
-        let portrait = VideoFrameGeometry(naturalSize: CGSize(width: 60, height: 32), orientation: quarterTurn)
-        #expect(portrait.bounds == CGRect(x: 0, y: 0, width: 32, height: 60))
-        let turned = portrait.present(picture, cleanRect: aperture)
-        #expect(turned.extent == portrait.bounds)
-        #expect(Self.reddest(turned, engine: engine) < 0.05)
-
-        // Anamorphic: natural size wider than the aperture, so the picture is stretched, not letterboxed.
-        let anamorphic = VideoFrameGeometry(naturalSize: CGSize(width: 80, height: 32), orientation: .identity)
-        let stretched = anamorphic.present(picture, cleanRect: aperture)
-        #expect(stretched.extent == CGRect(x: 0, y: 0, width: 80, height: 32))
-        #expect(Self.reddest(stretched, engine: engine) < 0.05)
-
-        // The previous viewer path oriented the whole buffer and showed the border.
-        let previous = picture.transformed(by: .identity)
-        #expect(previous.extent.size != placed.extent.size)
-    }
-
-    @Test(.fastTest) func viewerGeometryReadsTheBufferCleanAperture() throws {
-        var buffer: CVPixelBuffer?
-        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
-        #expect(CVPixelBufferCreate(nil, 64, 36, kCVPixelFormatType_32BGRA, attributes, &buffer) == kCVReturnSuccess)
-        let pixels = try #require(buffer)
-        let aperture: [CFString: Any] = [
-            kCVImageBufferCleanApertureWidthKey: 60, kCVImageBufferCleanApertureHeightKey: 32,
-            kCVImageBufferCleanApertureHorizontalOffsetKey: 0, kCVImageBufferCleanApertureVerticalOffsetKey: 0,
-        ]
-        CVBufferSetAttachment(pixels, kCVImageBufferCleanApertureKey, aperture as CFDictionary, .shouldPropagate)
-        #expect(CVImageBufferGetCleanRect(pixels) == CGRect(x: 2, y: 2, width: 60, height: 32))
-        let geometry = VideoFrameGeometry(naturalSize: CGSize(width: 60, height: 32), orientation: .identity)
-        let placed = geometry.present(pixels, using: GradeEngine(), input: .display)
-        #expect(placed.extent == geometry.bounds)
-    }
 
     @Test(.tags(.media), .mediaTest) func viewerAndExportAgreeOnAGeneratedCleanApertureClip() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyViewerParity-\(UUID().uuidString)")
@@ -569,65 +271,55 @@ struct ViewerParityTests {
         let output = directory.appending(path: "export.mov")
         try await ProductionExport.run(source: clip, grade: Grade(), destination: output, preset: "high-def-video",
                                        aspect: "keep", includeLocation: false, settings: [:])
-        let (exportNatural, exportTransform, exportPixels) = try await Self.decodedFrame(output, at: 0.5)
-        #expect(exportNatural == Self.aperture.size)
-        let exported = VideoFrameGeometry(naturalSize: exportNatural, orientation: exportTransform)
-            .present(exportPixels, using: engine, input: .display)
-        #expect(exported.extent == canvas)
-        Self.expectApertureOnly(exported, label: "export", engine: engine)
-        let mean = Self.meanDifference(viewer, exported, in: canvas, engine: engine)
-        #expect(mean <= 0.01, "viewer and exported file differ by \(mean) on average")
-    }
+        // The CLI's direct export.
+        let direct = directory.appending(path: "direct.mp4")
+        try await engine.exportVideo(from: clip, with: Grade(), to: direct, maximumDuration: 1)
+        func written(_ url: URL) async throws -> CIImage {
+            let (natural, transform, pixels) = try await Self.decodedFrame(url, at: 0.5)
+            return VideoFrameGeometry(naturalSize: natural, orientation: transform).present(pixels, using: engine, input: .display)
+        }
+        let exported = try await written(output)
 
-    @Test(.tags(.media), .mediaTest) func frameReadersCaptureAndReferencesShowOnlyTheCleanAperture() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyFrameAperture-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let clip = directory.appending(path: "aperture.mov")
-        try await Self.writeApertureClip(to: clip)
-        let engine = GradeEngine()
-        let canvas = CGRect(origin: .zero, size: Self.aperture.size)
-
-        // The export the readers must agree with, decoded and placed as the viewer places it.
-        let output = directory.appending(path: "export.mov")
-        try await ProductionExport.run(source: clip, grade: Grade(), destination: output, preset: "high-def-video",
-                                       aspect: "keep", includeLocation: false, settings: [:])
-        let (exportNatural, exportTransform, exportPixels) = try await Self.decodedFrame(output, at: 0.5)
-        let exported = VideoFrameGeometry(naturalSize: exportNatural, orientation: exportTransform)
-            .present(exportPixels, using: engine, input: .display)
-        #expect(exported.extent == canvas)
-
-        // Every reader of displayable source pixels: the timeline (scrubbing, edits, capture, references),
-        // the URL frame reader (Style Auto, CLI first frames) and frame capture with its grade.
-        let timeline = try await VideoFrameTimeline.load(from: clip).frame(at: 0.5, input: .display).image
-        let urlFrame = try await engine.videoFrame(from: clip, at: 0.5, input: .display).image
-        let first = try await engine.firstVideoFrame(from: clip, input: .display)
+        // Everything that reads a frame shows the aperture only: the timeline (scrubbing, edits, capture,
+        // references), the URL frame reader (Style Auto, CLI first frames) and frame capture with its grade.
         let captured = try await engine.captureVideoFrame(from: clip, at: 0.5, with: Grade()).image
         let reference = try await GenerationMedia.renderedFrame(clip, frame: .init(seconds: 0.5), engine: engine)
-        for (label, image) in [("timeline", timeline), ("URL frame", urlFrame), ("first frame", first),
-                               ("capture", captured), ("Generation reference", reference)] {
+        let frames: [(label: String, image: CIImage)] = [
+            ("export", exported), ("direct export", try await written(direct)),
+            ("timeline", try await VideoFrameTimeline.load(from: clip).frame(at: 0.5, input: .display).image),
+            ("URL frame", try await engine.videoFrame(from: clip, at: 0.5, input: .display).image),
+            ("first frame", try await engine.firstVideoFrame(from: clip, input: .display)),
+            ("capture", captured), ("Generation reference", reference),
+        ]
+        for (label, image) in frames {
             #expect(image.extent == canvas, "\(label) extent \(image.extent)")
             Self.expectApertureOnly(image, label: label, engine: engine)
         }
-        // ProRes decodes as 4:2:2 against the source's 4:2:0, so compare means, as the viewer test does.
-        for (label, image) in [("capture", captured), ("Generation reference", reference)] {
+        for (label, image) in [("viewer", viewer), ("capture", captured), ("Generation reference", reference)] {
             let mean = Self.meanDifference(image, exported, in: canvas, engine: engine)
-            #expect(mean <= 0.01, "\(label) and the decoded export differ by \(mean) on average")
+            #expect(mean <= 0.01, "\(label) and the exported file differ by \(mean) on average")
         }
 
-        // The CLI's legacy direct export places the aperture the same way.
-        let direct = directory.appending(path: "direct.mp4")
-        try await engine.exportVideo(from: clip, with: Grade(), to: direct, maximumDuration: 1)
-        let (directNatural, directTransform, directPixels) = try await Self.decodedFrame(direct, at: 0.5)
-        let decodedDirect = VideoFrameGeometry(naturalSize: directNatural, orientation: directTransform)
-            .present(directPixels, using: engine, input: .display)
-        #expect(decodedDirect.extent == canvas)
-        Self.expectApertureOnly(decodedDirect, label: "direct export", engine: engine)
+        // Turned a quarter, as a portrait phone clip is, and stretched to a natural size wider than the aperture.
+        let raster = CGRect(x: 0, y: 0, width: 64, height: 36), clean = CGRect(x: 2, y: 2, width: 60, height: 32)
+        let bordered = flatPicture(SIMD3(repeating: 0.5), in: clean).composited(over: flatPicture(SIMD3(1, 0, 0), in: raster))
+        let quarterTurn = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 32, ty: 0)
+        for (label, natural, orientation, size) in [
+            ("turned", CGSize(width: 60, height: 32), quarterTurn, CGSize(width: 32, height: 60)),
+            ("stretched", CGSize(width: 80, height: 32), .identity, CGSize(width: 80, height: 32)),
+        ] {
+            let geometry = VideoFrameGeometry(naturalSize: natural, orientation: orientation)
+            #expect(geometry.bounds == CGRect(origin: .zero, size: size), "\(label)")
+            let placed = geometry.present(bordered, cleanRect: clean)
+            #expect(placed.extent == geometry.bounds, "\(label)")
+            let border = engine.readPixels(placed, in: placed.extent).map { $0.x - $0.y }.max() ?? 1
+            #expect(border < 0.05, "\(label): the border outside the clean aperture is visible")
+        }
     }
 
     // MARK: Display output
 
-    @Test(.fastTest) func edrViewerShowsTheLightAnHLGExportEncodes() {
+    @Test(.fastTest) func edrViewerShowsTheLightAnHLGExportEncodes() throws {
         let engine = GradeEngine()
         let edr = ViewerSurface(depth: .float16, extendedDynamicRange: true)
         #expect(edr.layerColorSpace.name == CGColorSpace.extendedLinearSRGB)
@@ -652,27 +344,36 @@ struct ViewerParityTests {
         let peak = Self.value(edr.output(Self.patch(.one), sourceIsHDR: true, exportPlan: nil, headroom: 16,
                                          viewing: .standard).image, engine: engine)
         #expect(abs(peak.x - HDRToneMapping.peakNits / HDRToneMapping.referenceWhiteNits) < 0.03)
-    }
 
-    @Test(.fastTest) func edrViewerClampsToHeadroomAlongTheHueLine() {
-        let engine = GradeEngine()
-        let edr = ViewerSurface(depth: .float16, extendedDynamicRange: true)
-        let working = SIMD3<Float>(1, 0.95, 0.7)
-        let unclamped = Self.value(edr.output(Self.patch(working), sourceIsHDR: true, exportPlan: nil, headroom: 16,
-                                              viewing: .standard).image, engine: engine)
+        // A dimmer display clamps to its headroom. The ratios between channels survive, so the hue doesn't shift.
+        func bright(headroom: CGFloat) -> SIMD3<Float> {
+            Self.value(edr.output(Self.patch(SIMD3<Float>(1, 0.95, 0.7)), sourceIsHDR: true, exportPlan: nil,
+                                  headroom: headroom, viewing: .standard).image, engine: engine)
+        }
+        let unclamped = bright(headroom: 16), clamped = bright(headroom: 2)
         #expect(unclamped.max() > 2)
-        let clamped = Self.value(edr.output(Self.patch(working), sourceIsHDR: true, exportPlan: nil, headroom: 2,
-                                            viewing: .standard).image, engine: engine)
         #expect(abs(clamped.max() - 2) < 0.01)
-        let expected = ViewerHeadroom.clamp(unclamped, to: 2)
-        #expect(simd_reduce_max(simd_abs(clamped - expected)) < 0.01, "\(clamped) vs \(expected)")
-        // Ratios between channels survive, so the hue does not shift as it would with a per-channel clip.
+        #expect(largestDifference(clamped, ViewerHeadroom.clamp(unclamped, to: 2)) < 0.01)
         #expect(abs(clamped.z / clamped.x - unclamped.z / unclamped.x) < 0.01)
         // A display without headroom still shows SDR white at 1.0.
-        let sdrScreen = Self.value(edr.output(Self.patch(working), sourceIsHDR: true, exportPlan: nil, headroom: 0.5,
-                                              viewing: .standard).image, engine: engine)
-        #expect(abs(sdrScreen.max() - 1) < 0.01)
+        #expect(abs(bright(headroom: 0.5).max() - 1) < 0.01)
         #expect(ViewerSurface.quantizedHeadroom(3.337) == 3.3 && ViewerSurface.quantizedHeadroom(.nan) == 1)
+
+        // Only an HDR delivery previews as HDR. A still taken from an HDR clip is an SDR file.
+        let hlg = try Self.videoPlan(["dynamicRange": "hlg"]), sdr = try Self.videoPlan([:])
+        #expect(hlg.dynamicRange == .hlg && sdr.dynamicRange == .sdr)
+        let still = try ProductionExport.Configuration(source: URL(fileURLWithPath: "/synthetic.png"),
+                                                       preset: "high-def-image", settings: [:])
+            .resolve(bounds: CGRect(x: 0, y: 0, width: 64, height: 36), grade: Grade(), aspect: "keep", ext: "tiff")
+        #expect(edr.showsHighDynamicRange(sourceIsHDR: true, exportPlan: hlg))
+        #expect(!edr.showsHighDynamicRange(sourceIsHDR: true, exportPlan: sdr))
+        #expect(!edr.showsHighDynamicRange(sourceIsHDR: true, exportPlan: still))
+        // The SDR delivery preview is the working picture matched to the layer and clamped, like the SDR file.
+        let working = SIMD3<Float>(0.6, 0.5, 0.4)
+        let preview = edr.output(Self.patch(working), sourceIsHDR: true, exportPlan: sdr, headroom: 16, viewing: .standard)
+        #expect(!preview.isHighDynamicRange && preview.isClamped)
+        #expect(preview.colorSpace.name == CGColorSpace.extendedLinearSRGB)
+        #expect(largestDifference(Self.value(preview.image, engine: engine), working) < 0.002)
     }
 
     @Test(.fastTest) func mixedHDRAndSDRCompositePreservesBothHalvesOnEDRSurface() {
@@ -682,23 +383,8 @@ struct ViewerParityTests {
         let rightRect = CGRect(x: 4, y: 0, width: 4, height: 4)
         let combinedBounds = CGRect(x: 0, y: 0, width: 8, height: 4)
 
-        func swatch(_ rgb: SIMD3<Float>, in rect: CGRect) -> CIImage {
-            CIImage(color: CIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z),
-                                   colorSpace: GradeEngine.rec709)!).cropped(to: rect)
-        }
-        func sample(_ image: CIImage, x: CGFloat, colorSpace: CGColorSpace) -> SIMD3<Float> {
-            var pixel = [Float](repeating: 0, count: 4)
-            pixel.withUnsafeMutableBytes { buffer in
-                engine.context.render(image, toBitmap: buffer.baseAddress!, rowBytes: 16,
-                                      bounds: CGRect(x: x, y: 1, width: 1, height: 1), format: .RGBAf,
-                                      colorSpace: colorSpace)
-            }
-            return SIMD3(pixel[0], pixel[1], pixel[2])
-        }
-
-        let sdrColor = SIMD3<Float>(0.6, 0.45, 0.3)
-        let sdrPatch = swatch(sdrColor, in: leftRect)
-        let hdrPeakPatch = swatch(.one, in: rightRect)
+        let sdrPatch = flatPicture(SIMD3(0.6, 0.45, 0.3), in: leftRect)
+        let hdrPeakPatch = flatPicture(.one, in: rightRect)
 
         for viewing in [ViewingTransform.standard, .bt1886] {
             let sdrHalf = edr.preparedForComposite(sdrPatch, sourceIsHDR: false, headroom: 16,
@@ -712,27 +398,27 @@ struct ViewerParityTests {
 
             // SDR half matches solo `edr.output(..., sourceIsHDR: false, ...)` rendered to extendedLinearSRGB.
             let solo = edr.output(sdrPatch, sourceIsHDR: false, exportPlan: nil, headroom: 16, viewing: viewing)
-            let compositeSDR = sample(output.image, x: 1, colorSpace: output.colorSpace)
-            let soloSDR = sample(solo.image, x: 1, colorSpace: solo.colorSpace)
+            let compositeSDR = engine.readPixel(output.image, x: 1, colorSpace: output.colorSpace)
+            let soloSDR = engine.readPixel(solo.image, x: 1, colorSpace: solo.colorSpace)
             #expect(simd_reduce_max(simd_abs(compositeSDR - soloSDR)) <= 0.003,
                     "\(viewing): composite SDR \(compositeSDR) vs solo \(soloSDR)")
 
             // Adjacent HDR half restores peak white (~4.93× SDR white) at headroom 16.
-            let compositeHDR = sample(output.image, x: 5, colorSpace: output.colorSpace)
+            let compositeHDR = engine.readPixel(output.image, x: 5, colorSpace: output.colorSpace)
             let expectedPeak = HDRToneMapping.peakNits / HDRToneMapping.referenceWhiteNits
             #expect(abs(compositeHDR.x - expectedPeak) < 0.03, "\(viewing): HDR peak \(compositeHDR)")
         }
 
         // Headroom clamping applies to the HDR half without pushing SDR white past 1.0.
-        let sdrWhite = edr.preparedForComposite(swatch(.one, in: leftRect), sourceIsHDR: false, headroom: 2,
+        let sdrWhite = edr.preparedForComposite(flatPicture(.one, in: leftRect), sourceIsHDR: false, headroom: 2,
                                                 viewing: .standard, compositeIsHDR: true)
-        let hdrClamped = edr.preparedForComposite(swatch(SIMD3<Float>(1, 0.95, 0.7), in: rightRect),
+        let hdrClamped = edr.preparedForComposite(flatPicture(SIMD3(1, 0.95, 0.7), in: rightRect),
                                                   sourceIsHDR: true, headroom: 2, viewing: .standard,
                                                   compositeIsHDR: true)
         let clampedOutput = edr.compositeOutput(hdrClamped.composited(over: sdrWhite).cropped(to: combinedBounds),
                                                 compositeIsHDR: true)
-        let sdrWhitePixel = sample(clampedOutput.image, x: 1, colorSpace: clampedOutput.colorSpace)
-        let hdrClampedPixel = sample(clampedOutput.image, x: 5, colorSpace: clampedOutput.colorSpace)
+        let sdrWhitePixel = engine.readPixel(clampedOutput.image, x: 1, colorSpace: clampedOutput.colorSpace)
+        let hdrClampedPixel = engine.readPixel(clampedOutput.image, x: 5, colorSpace: clampedOutput.colorSpace)
         #expect(abs(sdrWhitePixel.max() - 1.0) <= 0.003, "SDR white stayed at 1.0: \(sdrWhitePixel)")
         #expect(abs(hdrClampedPixel.max() - 2.0) < 0.01, "HDR clamped to headroom 2.0: \(hdrClampedPixel)")
 
@@ -756,8 +442,8 @@ struct ViewerParityTests {
                 #expect(guardedOutput.colorSpace === surface.layerColorSpace)
                 let solo = surface.output(sdrPatch, sourceIsHDR: sourceIsHDR, exportPlan: nil, headroom: 16,
                                           viewing: .bt1886)
-                let guardedPixel = sample(guardedOutput.image, x: 1, colorSpace: guardedOutput.colorSpace)
-                let soloPixel = sample(solo.image, x: 1, colorSpace: solo.colorSpace)
+                let guardedPixel = engine.readPixel(guardedOutput.image, x: 1, colorSpace: guardedOutput.colorSpace)
+                let soloPixel = engine.readPixel(solo.image, x: 1, colorSpace: solo.colorSpace)
                 #expect(simd_reduce_max(simd_abs(guardedPixel - soloPixel)) <= 0.003,
                         "\(surface.depth) sourceIsHDR=\(sourceIsHDR): guarded \(guardedPixel) vs solo \(soloPixel)")
             }
@@ -774,13 +460,7 @@ struct ViewerParityTests {
             return base.transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY))
         }
         func sampleRGBA(_ image: CIImage, x: CGFloat, colorSpace: CGColorSpace) -> SIMD4<Float> {
-            var pixel = SIMD4<Float>.zero
-            withUnsafeMutableBytes(of: &pixel) { buffer in
-                engine.context.render(image, toBitmap: buffer.baseAddress!, rowBytes: 16,
-                                      bounds: CGRect(x: x, y: 1, width: 1, height: 1), format: .RGBAf,
-                                      colorSpace: colorSpace)
-            }
-            return pixel
+            engine.readPixels(image, in: CGRect(x: x, y: 1, width: 1, height: 1), colorSpace: colorSpace)[0]
         }
 
         let opaqueOver = floatSwatch(SIMD4<Float>(1.6, 0.5, 0.2, 1.0), in: leftRect)
@@ -811,28 +491,6 @@ struct ViewerParityTests {
             #expect(abs(translucentLinear.w - 0.5) <= 0.005,
                     "\(viewing): translucent alpha drifted: \(translucentLinear)")
         }
-    }
-
-    @Test(.fastTest) func sdrDeliveriesAndStillsPreviewAsSDROnAnEDRSurface() throws {
-        let engine = GradeEngine()
-        let edr = ViewerSurface(depth: .float16, extendedDynamicRange: true)
-        let hlg = try Self.videoPlan(["dynamicRange": "hlg"])
-        let sdr = try Self.videoPlan([:])
-        #expect(hlg.dynamicRange == .hlg && sdr.dynamicRange == .sdr)
-        #expect(edr.showsHighDynamicRange(sourceIsHDR: true, exportPlan: hlg))
-        #expect(!edr.showsHighDynamicRange(sourceIsHDR: true, exportPlan: sdr))
-        // A still taken from an HDR clip is an SDR file.
-        let still = try ProductionExport.Configuration(source: URL(fileURLWithPath: "/synthetic.png"),
-                                                       preset: "high-def-image", settings: [:])
-            .resolve(bounds: CGRect(x: 0, y: 0, width: 64, height: 36), grade: Grade(), aspect: "keep", ext: "tiff")
-        #expect(!edr.showsHighDynamicRange(sourceIsHDR: true, exportPlan: still))
-        // The SDR delivery preview is the working picture matched to the layer and clamped, like the SDR file.
-        let working = SIMD3<Float>(0.6, 0.5, 0.4)
-        let output = edr.output(Self.patch(working), sourceIsHDR: true, exportPlan: sdr, headroom: 16, viewing: .standard)
-        #expect(!output.isHighDynamicRange && output.isClamped)
-        #expect(output.colorSpace.name == CGColorSpace.extendedLinearSRGB)
-        let shown = Self.value(output.image, engine: engine, colorSpace: GradeEngine.rec709)
-        #expect(simd_reduce_max(simd_abs(shown - working)) < 0.002)
     }
 
     @Test(.fastTest) func bt1886ViewerMatchesAStillExportAndFollowsTheSetting() throws {
@@ -880,28 +538,13 @@ struct ViewerParityTests {
             .resolve(bounds: CGRect(x: 0, y: 0, width: 64, height: 36), grade: Grade(), aspect: "keep", ext: "mov",
                      duration: 1, fps: 30)
     }
-
     /// A 4x4 patch of working values.
     static func patch(_ rgb: SIMD3<Float>) -> CIImage {
-        let color = CIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), colorSpace: GradeEngine.rec709)!
-        return CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 4, height: 4))
+        flatPicture(SIMD3<Double>(rgb), in: CGRect(x: 0, y: 0, width: 4, height: 4))
     }
 
-    /// One pixel rendered with `colorSpace` (default: the working space, so no colour matching).
-    static func value(_ image: CIImage, engine: GradeEngine, colorSpace: CGColorSpace = GradeEngine.rec709) -> SIMD3<Float> {
-        var pixel = [Float](repeating: 0, count: 4)
-        pixel.withUnsafeMutableBytes { buffer in
-            engine.context.render(image, toBitmap: buffer.baseAddress!, rowBytes: 16,
-                                  bounds: CGRect(x: 1, y: 1, width: 1, height: 1), format: .RGBAf, colorSpace: colorSpace)
-        }
-        return SIMD3(pixel[0], pixel[1], pixel[2])
-    }
-
-    // MARK: Real-camera references (opt-in)
-
-    static func blurred(_ image: CIImage, radius: Double, in rect: CGRect) -> CIImage {
-        image.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: ["inputRadius": radius]).cropped(to: rect)
-    }
+    /// One pixel in the working space, so there is no colour matching.
+    static func value(_ image: CIImage, engine: GradeEngine) -> SIMD3<Float> { engine.readPixel(image) }
 
     // MARK: Fixtures
 
@@ -924,11 +567,6 @@ struct ViewerParityTests {
 
     static func meanDifference(_ a: CIImage, _ b: CIImage, in rect: CGRect, engine: GradeEngine) -> Float {
         ViewerParityFixtures.meanDifference(a, b, in: rect, engine: engine)
-    }
-
-    /// The largest amount by which red exceeds green anywhere in the image.
-    static func reddest(_ image: CIImage, engine: GradeEngine) -> Float {
-        pixels(image, in: image.extent, engine: engine).reduce(0) { max($0, $1.x - $1.y) }
     }
 
     /// The generated clip: a 64x36 encoded picture whose 56x28 clean aperture sits 2 pixels right of

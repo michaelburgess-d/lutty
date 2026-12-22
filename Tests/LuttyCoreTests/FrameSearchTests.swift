@@ -6,52 +6,20 @@ import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct FrameSearchTests {
-    @Test func parsesValidElapsedTimestamps() throws {
-        #expect(try FrameSearch.seconds("0") == 0)
-        #expect(try FrameSearch.seconds("0.0") == 0)
-        #expect(try FrameSearch.seconds("60") == 60)
-        #expect(try FrameSearch.seconds("  62.125  ") == 62.125)
-        #expect(try FrameSearch.seconds(".5") == 0.5)
-        #expect(try FrameSearch.seconds("01:07") == 67)
-        #expect(try FrameSearch.seconds("05:38.750") == 338.75)
-        #expect(try FrameSearch.seconds("05:38,750") == 338.75)
-        #expect(try FrameSearch.seconds("90:00.000") == 5400)
-        #expect(try FrameSearch.seconds("00:12:34.500") == 754.5)
-        #expect(try FrameSearch.seconds("00:01:07.000") == 67)
-        #expect(try FrameSearch.seconds("1:02:03,250") == 3723.25)
-        #expect(try FrameSearch.seconds("100:00:00.000") == 360_000)
-    }
-
-    @Test func rejectsMalformedNegativeAndSMPTETimestamps() {
-        let invalid = [
-            "",
-            "   ",
-            "-1",
-            "-00:01:00.000",
-            "+12.5",
-            "NaN",
-            "inf",
-            "1e3",
-            "12s",
-            "12.",
-            "12,34",
-            "01:60.000",
-            "00:60:00.000",
-            "00:00:60.000",
-            "01:02.",
-            "01:02:03:04",
-            "01:02:03;15",
-            "01:02;15",
-            "abc:def",
+    @Test func parsesSRTWithBOMCRLFDuplicatesOverlapsAndWarnings() async throws {
+        let times: [(text: String, seconds: Double)] = [
+            ("0", 0), ("0.0", 0), ("60", 60), ("  62.125  ", 62.125), (".5", 0.5), ("01:07", 67),
+            ("05:38.750", 338.75), ("05:38,750", 338.75), ("90:00.000", 5400), ("00:12:34.500", 754.5),
+            ("00:01:07.000", 67), ("1:02:03,250", 3723.25), ("100:00:00.000", 360_000),
         ]
-        for sample in invalid {
-            #expect(throws: LuttyError.self) {
-                _ = try FrameSearch.seconds(sample)
-            }
+        for time in times { #expect(try FrameSearch.seconds(time.text) == time.seconds, "\(time.text)") }
+        for text in [
+            "", "   ", "-1", "-00:01:00.000", "+12.5", "NaN", "inf", "1e3", "12s", "12.", "12,34", "01:60.000",
+            "00:60:00.000", "00:00:60.000", "01:02.", "01:02:03:04", "01:02:03;15", "01:02;15", "abc:def",
+        ] {
+            #expect(throws: LuttyError.self, "\(text)") { try FrameSearch.seconds(text) }
         }
-    }
 
-    @Test func parsesSRTWithBOMCRLFDuplicatesOverlapsAndWarnings() {
         let srt = "\u{FEFF}"
             + "19\r\n"
             + "00:05:38,750 --> 00:05:42,000 X1:40 X2:600\r\n"
@@ -102,10 +70,9 @@ struct FrameSearchTests {
         #expect(result.cues[3].start == 365.0)
         #expect(result.cues[3].end == 366.0)
         #expect(result.cues[3].text == "No printed number")
-    }
 
-    @Test func recoversMissingBlankLineBetweenSRTCues() {
-        let srt = """
+        // A missing blank line doesn't join two cues.
+        let joined = """
         1
         00:00:01,000 --> 00:00:02,000
         First line
@@ -113,16 +80,15 @@ struct FrameSearchTests {
         00:00:03,000 --> 00:00:04,500
         Second line
         """
-        let result = FrameSearch.parse(srt)
-        #expect(result.warnings.isEmpty)
-        #expect(result.cues.count == 2)
-        #expect(result.cues[0].number == 1)
-        #expect(result.cues[0].text == "First line")
-        #expect(result.cues[1].number == 2)
-        #expect(result.cues[1].text == "Second line")
-    }
+        let recovered = FrameSearch.parse(joined)
+        #expect(recovered.warnings.isEmpty)
+        #expect(recovered.cues.count == 2)
+        #expect(recovered.cues[0].number == 1)
+        #expect(recovered.cues[0].text == "First line")
+        #expect(recovered.cues[1].number == 2)
+        #expect(recovered.cues[1].text == "Second line")
 
-    @Test func parsesWebVTTHeadersBlocksSettingsAndIdentifiers() {
+        // WebVTT, with its own headers, blocks and settings.
         let vtt = """
         \u{FEFF}WEBVTT - Sintel Excerpt
         Kind: captions
@@ -152,22 +118,55 @@ struct FrameSearchTests {
         not-a-timestamp --> 00:06:00.000
         Broken cue
         """
-        let result = FrameSearch.parse(vtt)
-        #expect(result.cues.count == 2)
-        #expect(result.warnings.count == 1)
-        #expect(result.warnings[0].contains("Line 26:"))
+        let web = FrameSearch.parse(vtt)
+        #expect(web.cues.count == 2)
+        #expect(web.warnings.count == 1)
+        #expect(web.warnings[0].contains("Line 26:"))
 
-        #expect(result.cues[0].id == 1)
-        #expect(result.cues[0].number == nil)
-        #expect(abs(result.cues[0].start - 109.0) < 1e-9)
-        #expect(abs(result.cues[0].end - 109.22) < 1e-9)
-        #expect(result.cues[0].text == "<v Narrator>First <c.emphasis>line</c></v>")
+        #expect(web.cues[0].id == 1)
+        #expect(web.cues[0].number == nil)
+        #expect(abs(web.cues[0].start - 109.0) < 1e-9)
+        #expect(abs(web.cues[0].end - 109.22) < 1e-9)
+        #expect(web.cues[0].text == "<v Narrator>First <c.emphasis>line</c></v>")
 
-        #expect(result.cues[1].id == 2)
-        #expect(result.cues[1].number == 42)
-        #expect(result.cues[1].start == 338.75)
-        #expect(result.cues[1].end == 342.0)
-        #expect(result.cues[1].text == "<00:05:39.000>Scales!")
+        #expect(web.cues[1].id == 2)
+        #expect(web.cues[1].number == 42)
+        #expect(web.cues[1].start == 338.75)
+        #expect(web.cues[1].end == 342.0)
+        #expect(web.cues[1].text == "<00:05:39.000>Scales!")
+
+        // Files in the encodings subtitles come in.
+        try await TempDirectory.withTemporaryDirectory(prefix: "frame-search-ext") { dir in
+            let srtURL = dir.appending(path: "sample.srt")
+            try "1\n00:00:01,000 --> 00:00:02,500\nHello world\n".write(
+                to: srtURL,
+                atomically: true,
+                encoding: .utf8
+            )
+            let loaded = try await FrameSearch.load(srtURL)
+            #expect(loaded.warnings.isEmpty)
+            #expect(loaded.cues.count == 1)
+            #expect(loaded.cues[0].text == "Hello world")
+
+            let dialogue = "0\r\n00:00:01,000 --> 00:00:02,500\r\nCafé\r\n"
+            for encoding: String.Encoding in [.utf16, .windowsCP1252] {
+                try dialogue.write(to: srtURL, atomically: true, encoding: encoding)
+                let legacy = try await FrameSearch.load(srtURL)
+                #expect(legacy.cues.first?.text == "Café")
+                #expect(legacy.warnings.isEmpty == (encoding == .utf16))
+            }
+
+            let missing = dir.appending(path: "missing.srt")
+            await #expect(throws: LuttyError.self) {
+                _ = try await FrameSearch.load(missing)
+            }
+
+            let binary = dir.appending(path: "invalid.bin")
+            try Data([0xFF, 0xFE, 0x80, 0xC0]).write(to: binary)
+            await #expect(throws: LuttyError.self) {
+                _ = try await FrameSearch.load(binary)
+            }
+        }
     }
 
     @Test func matchesLiteralUnicodeTagsEntitiesRegexAndAdjacentCues() throws {
@@ -237,39 +236,5 @@ struct FrameSearchTests {
 
         // No matches returns empty list.
         #expect(try FrameSearch.matches(cues, text: "nonexistent phrase").isEmpty)
-    }
-
-    @Test func loadsExternalSubtitleFilesAndRejectsInvalidInputs() async throws {
-        try await TempDirectory.withTemporaryDirectory(prefix: "frame-search-ext") { dir in
-            let srtURL = dir.appending(path: "sample.srt")
-            try "1\n00:00:01,000 --> 00:00:02,500\nHello world\n".write(
-                to: srtURL,
-                atomically: true,
-                encoding: .utf8
-            )
-            let loaded = try await FrameSearch.load(srtURL)
-            #expect(loaded.warnings.isEmpty)
-            #expect(loaded.cues.count == 1)
-            #expect(loaded.cues[0].text == "Hello world")
-
-            let dialogue = "0\r\n00:00:01,000 --> 00:00:02,500\r\nCafé\r\n"
-            for encoding: String.Encoding in [.utf16, .windowsCP1252] {
-                try dialogue.write(to: srtURL, atomically: true, encoding: encoding)
-                let legacy = try await FrameSearch.load(srtURL)
-                #expect(legacy.cues.first?.text == "Café")
-                #expect(legacy.warnings.isEmpty == (encoding == .utf16))
-            }
-
-            let missing = dir.appending(path: "missing.srt")
-            await #expect(throws: LuttyError.self) {
-                _ = try await FrameSearch.load(missing)
-            }
-
-            let binary = dir.appending(path: "invalid.bin")
-            try Data([0xFF, 0xFE, 0x80, 0xC0]).write(to: binary)
-            await #expect(throws: LuttyError.self) {
-                _ = try await FrameSearch.load(binary)
-            }
-        }
     }
 }
