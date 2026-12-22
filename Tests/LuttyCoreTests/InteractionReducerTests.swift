@@ -335,6 +335,18 @@ struct InteractionReducerTests {
         #expect(noSegmentSelected.headlessPaletteUnavailableReason(for: .resetSegmentSpeed) == "Needs a selected shot on the timeline")
     }
 
+    @Test func deleteNeverActsOnATimelineThatIsOffScreen() {
+        var context = ShortcutContext(page: "looks", hasSelection: true, isVideo: true, selectedTimelineSegment: true)
+        #expect(context.activeScopes().contains(.timelineSelection))
+        #expect(context.canPerformAppShortcut(.deleteSection) == nil, "the app checks what is selected")
+        context.timelineInView = false
+        #expect(!context.activeScopes().contains(.timelineSelection))
+        #expect(context.canPerformAppShortcut(.deleteSection) == false)
+        context.selectedTimelineSegment = false
+        context.selectedTimelineItem = true
+        #expect(!context.activeScopes().contains(.timelineSelection))
+    }
+
     // MARK: - PaletteCatalog
 
     @Test func paletteCatalogBuildsStableCLIAndAppEntriesInExpectedOrder() throws {

@@ -254,8 +254,11 @@ extension Workspace {
     func reportAudioPreviewIssue(of session: AudioEditing.PlaybackSession, item: AVPlayerItem) {
         Task { [weak self, weak item] in
             try? await Task.sleep(for: .seconds(1))
-            guard let self, let item, player.currentItem === item, audioPlaybackSession === session,
-                  let issue = session.issue else { return }
+            guard let self, let item, player.currentItem === item, audioPlaybackSession === session else { return }
+            guard let issue = session.issue else {
+                succeeded(doing: "play this clip’s sound edits")
+                return
+            }
             report(FailureText(doing: "play this clip’s sound edits", unaffected: "The edits are kept.",
                                reason: "This sound can’t be processed in the preview.", details: issue))
         }
@@ -303,42 +306,102 @@ extension Workspace {
     func splitTimeline() { splitTimeline(at: playhead) }
 
     /// Cuts the shot at `seconds`. With `trimming`, also drops the part before or after that cut, as one edit.
+    /// Cuts are made in order, so clicking again before the last one is finished makes both.
     func splitTimeline(at seconds: Double, trimming side: TimelineEdits.TrimSide? = nil) {
-        guard let selected = selection, isVideo, seconds > 0, seconds < duration else { return }
-        let cuts = grade.timeline
-        let revision = navigationRevision
-        Task { [weak self] in
-            guard let self else { return }
+        guard let selected = selection, isVideo else { return }
+        guard seconds > 0, seconds < duration else {
+            status = "Nothing cut. Move the playhead inside a shot first."
+            return
+        }
+        guard timelineCuts.add(.init(file: selected, time: seconds, trimming: side, timeline: grade.timeline,
+                                     revision: navigationRevision)) else { return }
+        Task { [weak self] in await self?.makeWaitingCuts() }
+    }
+
+    private func makeWaitingCuts() async {
+        // The playhead follows each cut, unless it was moved after the click.
+        var ownRevision = 0
+        while let cut = timelineCuts.next() {
+            guard selection == cut.file else {
+                let count = timelineCuts.clear() + 1
+                status = "\(count == 1 ? "A cut was" : "\(count) cuts were") not made because you opened another clip."
+                continue
+            }
+            await make(cut, ownRevision: &ownRevision)
+        }
+    }
+
+    private func make(_ cut: TimelineCutQueue.Cut, ownRevision: inout Int) async {
+        while selection == cut.file {
+            let cuts = grade.timeline
+            guard let seconds = cut.time(on: cuts, sourceDuration: sourceDurationTime) else {
+                status = "Nothing cut. That part of the shot has gone."
+                return
+            }
             var updatedCuts = cuts
-            let frames: VideoFrameTimeline
+            let split: (id: UUID, time: CMTime)?
+            let snapped: [TimelineSegment]?
             do {
-                frames = try await videoTimeline()
+                let frames = try await videoTimeline()
+                split = try await updatedCuts.split(at: seconds, using: frames)
+                snapped = cuts.hasRetimeEdits ? nil : try? await frames.snappedSegments(for: updatedCuts)
             } catch {
-                if selection == selected, navigationRevision == revision { reportTimelineReadFailure(error) }
+                // Another edit prepared the clip again, which stops this read. Read the frames once more.
+                if error is CancellationError || grade.timeline != cuts {
+                    await Task.yield()
+                    continue
+                }
+                timelineCuts.clear()
+                if selection == cut.file { reportTimelineReadFailure(error) }
                 return
             }
-            guard let split = try? await updatedCuts.split(at: seconds, using: frames) else { return }
-            let snapped = cuts.hasRetimeEdits ? nil : try? await frames.snappedSegments(for: updatedCuts)
-            guard selection == selected, grade.timeline == cuts, navigationRevision == revision else { return }
-            var next = grade
-            next.timeline = updatedCuts
-            TimelineEdits.syncShotGrades(&next.shotGrades, from: cuts, to: next.timeline)
-            if let side {
-                next.timeline.rippleDelete = rippleDelete
-                guard let kept = next.timeline.dropShotPart(side, atCut: split.id, sourceDuration: sourceDuration) else { return }
-                finishTrimToPlayhead(next, side: side, kept: kept, from: cuts, through: updatedCuts, in: selected)
+            // Another edit was made while the frames were read, so work this cut out again on the new timeline.
+            guard selection == cut.file, grade.timeline == cuts else { continue }
+            guard let split else {
+                status = "Nothing cut. " + cutUnavailableReason(at: seconds)
                 return
             }
-            if let snapped { cacheSnappedShotSegments(snapped, for: selected, timeline: next.timeline) }
-            edit("Split Shot", scope: .timeline, grade: next)
-            if tutorials.run?.source == selected { tutorials.perform(.split) }
-            selectedTimelineSegment = split.id
-            if cuts.hasRetimeEdits {
-                reloadTimeline(selected, at: split.time)
-            } else {
-                playhead = split.time.seconds
-                queueSeek(to: split.time, precise: true)
+            let movesPlayhead = navigationRevision == max(cut.revision, ownRevision)
+            commit(split, of: updatedCuts, from: cuts, snapped: snapped, trimming: cut.trimming, in: cut.file,
+                   movesPlayhead: movesPlayhead)
+            ownRevision = movesPlayhead ? navigationRevision : ownRevision
+            return
+        }
+    }
+
+    private func cutUnavailableReason(at seconds: Double) -> String {
+        guard let segment = TimelineSegment.containing(seconds, in: timelineSegments) else {
+            return "Move the playhead inside a shot first."
+        }
+        if segment.isGap { return "A gap has no footage to cut." }
+        if segment.isFreeze { return "A freeze holds one frame. Cut the shot beside it instead." }
+        return "There is already a cut here."
+    }
+
+    private func commit(_ split: (id: UUID, time: CMTime), of updatedCuts: TimelineEdits, from cuts: TimelineEdits,
+                        snapped: [TimelineSegment]?, trimming side: TimelineEdits.TrimSide?, in url: URL,
+                        movesPlayhead: Bool) {
+        var next = grade
+        next.timeline = updatedCuts
+        TimelineEdits.syncShotGrades(&next.shotGrades, from: cuts, to: next.timeline)
+        if let side {
+            next.timeline.rippleDelete = rippleDelete
+            guard let kept = next.timeline.dropShotPart(side, atCut: split.id, sourceDuration: sourceDuration) else {
+                status = "Nothing trimmed. Move the playhead inside a shot first."
+                return
             }
+            finishTrimToPlayhead(next, side: side, kept: kept, from: cuts, through: updatedCuts, in: url)
+            return
+        }
+        if let snapped { cacheSnappedShotSegments(snapped, for: url, timeline: next.timeline) }
+        edit("Split Shot", scope: .timeline, grade: next)
+        if tutorials.run?.source == url { tutorials.perform(.split) }
+        selectedTimelineSegment = split.id
+        if cuts.hasRetimeEdits {
+            reloadTimeline(url, at: movesPlayhead ? split.time : TimelineEdits.roundedTime(playhead))
+        } else if movesPlayhead {
+            playhead = split.time.seconds
+            queueSeek(to: split.time, precise: true)
         }
     }
 
@@ -346,26 +409,31 @@ extension Workspace {
                                       from original: TimelineEdits, through split: TimelineEdits, in url: URL) {
         var next = trimmed
         TimelineEdits.syncShotGrades(&next.shotGrades, from: split, to: next.timeline)
-        if hasTimedTextOverlays, sourceDurationTime.isNumeric, sourceDurationTime > .zero {
-            let map = TimelineRetimingMap(from: original, to: next.timeline, sourceDuration: sourceDurationTime)
-            next.textOverlays = map.remap(next.textOverlays)
-        }
+        next.keepTimedItemsInStep(from: original, sourceDuration: sourceDurationTime)
+        let removedFreeze = side == .start
+            && next.timeline.segments(sourceDuration: sourceDuration).count(where: \.isFreeze)
+                < original.segments(sourceDuration: sourceDuration).count(where: \.isFreeze)
         edit(side == .start ? "Trim Start to Playhead" : "Trim End to Playhead", scope: .timeline, grade: next)
         selectedTimelineSegment = kept
         let shot = next.timeline.segments(sourceDuration: sourceDuration).first { $0.id == kept }
-        reloadTimeline(url, at: (side == .start ? shot?.start : shot?.end) ?? playhead)
-        let notice = "Trimmed the shot's \(side == .start ? "start" : "end") to the playhead — ⌘Z restores it."
+        reloadTimeline(url, at: (side == .start ? shot?.start : shot?.lastFrameTime(frameRate: effectiveTimelineFPS))
+            ?? playhead)
+        let notice = "Trimmed the shot's \(side == .start ? "start" : "end") to the playhead"
+            + (removedFreeze ? " and removed the freeze before it" : "") + " — ⌘Z restores it."
         lastCommandNotice = notice
         status = notice
     }
 
-    func deleteTimelineSegment(_ id: UUID) {
-        guard let url = selection, let segment = timelineSegments.first(where: { $0.id == id }) else { return }
+    /// Returns whether anything was deleted.
+    @discardableResult
+    func deleteTimelineSegment(_ id: UUID) -> Bool {
+        guard let url = selection, let segment = timelineSegments.first(where: { $0.id == id }) else { return false }
         let previousTimeline = grade.timeline
         var next = grade
         next.timeline.rippleDelete = rippleDelete
-        guard next.timeline.delete(segmentID: id, sourceDuration: sourceDuration) else { return }
+        guard next.timeline.delete(segmentID: id, sourceDuration: sourceDuration) else { return false }
         TimelineEdits.syncShotGrades(&next.shotGrades, from: previousTimeline, to: next.timeline)
+        next.keepTimedItemsInStep(from: previousTimeline, sourceDuration: sourceDurationTime)
         let label = segment.isFreeze ? "Remove Freeze Frame" : segment.isGap ? "Close Gap" : "Delete Shot"
         edit(label, scope: .timeline, grade: next)
         selectedTimelineSegment = nil
@@ -373,14 +441,17 @@ extension Workspace {
         let resumeTime = rippleDelete ? segment.startTime :
             (currentTime.isNumeric ? currentTime : TimelineEdits.roundedTime(playhead))
         reloadTimeline(url, at: resumeTime)
+        return true
     }
 
     func resetTimeline() {
         guard let url = selection, grade.timeline.hasEdits else { return }
         let originalTime = grade.timeline.sourceTime(at: playhead, sourceDuration: sourceDuration) ?? playhead
+        let previousTimeline = grade.timeline
         var next = grade
         next.timeline.reset()
         next.shotGrades.resetAll()
+        next.keepTimedItemsInStep(from: previousTimeline, sourceDuration: sourceDurationTime)
         edit("Reset All Cuts", scope: .timeline, grade: next, resetCuts: true)
         selectedTimelineSegment = nil
         reloadTimeline(url, at: originalTime)
@@ -692,6 +763,7 @@ extension Workspace {
                     guard !Task.isCancelled, self.playing, self.bufferedPlaybackActive else { return }
                     while queue.count > 1, queue[0].time.seconds > target { queue.removeFirst() }
                     if let frame = queue.first, frame.time != shown {
+                        if shown == nil { self.succeeded(doing: "play smoothly in reverse") }
                         shown = frame.time
                         self.lastPixels = frame.pixels
                         self.recordDisplayedFrame(at: frame.time)
@@ -902,10 +974,12 @@ extension Workspace {
 
     private func videoTimeline() async throws -> VideoFrameTimeline {
         let selection = selection
-        return try await timelineLoad.value {
+        let timeline = try await timelineLoad.value {
             guard let selection else { throw LuttyError.message("No video is selected.") }
             return try await VideoFrameTimeline.load(from: selection)
         }
+        succeeded(doing: "read this clip’s frames")
+        return timeline
     }
 
     /// Say why a split or frame step did nothing, so the user knows to try again.

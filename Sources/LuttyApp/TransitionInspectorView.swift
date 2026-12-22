@@ -340,7 +340,8 @@ private struct TransitionInspectorControls: View {
                 readout: String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), effectiveAudioXfade),
                 resetTo: min(Self.audioCrossfadeRange.upperBound, current.duration),
                 accessibilityTitle: "Audio crossfade duration",
-                defaultLabel: String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), current.duration),
+                defaultLabel: String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"),
+                                         min(Self.audioCrossfadeRange.upperBound, current.duration)),
                 onEditingChanged: workspace.sliderEditing
             )
             .accessibilityIdentifier("lutty.video.transitions.audioCrossfade")

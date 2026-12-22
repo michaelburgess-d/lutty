@@ -12,7 +12,7 @@ struct NLETrimPreviewTests {
     private func preview(_ timeline: TimelineEdits, shot index: Int, _ edge: NLETrimEdge, by delta: Double) throws -> NLETrimPreview {
         let segments = timeline.segments(sourceDuration: source)
         return try #require(SingleClipTimelineOperations.trimPreview(
-            timeline: timeline, segments: segments, segmentID: segments[index].id, edge: edge, deltaSeconds: delta,
+            from: .init(timeline), segments: segments, segmentID: segments[index].id, edge: edge, deltaSeconds: delta,
             sourceDuration: 10, frameRate: 30
         ))
     }
@@ -67,6 +67,50 @@ struct NLETrimPreviewTests {
         let longer = try preview(timeline, shot: 0, .trailing, by: 1)
         #expect(isClose(longer.newDuration, 5) && longer.addedRange == nil)
         #expect(isClose(longer.removedRange?.start, 4) && isClose(longer.removedRange?.end, 5))
+    }
+
+    /// The first shot is 4 s at normal speed. The second plays 6 s of footage at double speed, so it lasts 3 s.
+    private func cutBetweenSpeeds() throws -> TimelineEdits {
+        var timeline = TimelineEdits()
+        let split = timeline.split(at: CMTime(value: 4, timescale: 1), sourceDuration: source)
+        let second = try #require(split)
+        let double = try #require(RationalRate(numerator: 2, denominator: 1))
+        let changed = timeline.setSpeed(segmentID: second, rate: double, sourceDuration: source)
+        #expect(changed)
+        return timeline
+    }
+
+    @Test func movingACutBetweenSpeedsShadesOnlyTheFootageThatGoes() throws {
+        let timeline = try cutBetweenSpeeds()
+
+        // One more second of the first shot takes half a second of the second as it is drawn.
+        let longer = try preview(timeline, shot: 0, .trailing, by: 1)
+        #expect(isClose(longer.edgeTime, 5) && isClose(longer.newDuration, 5))
+        #expect(isClose(longer.removedRange?.start, 4) && isClose(longer.removedRange?.end, 4.5))
+
+        // From the other side of the cut, the same drag is the same edit.
+        let later = try preview(timeline, shot: 1, .leading, by: 1)
+        #expect(isClose(later.edgeTime, 5) && isClose(later.newDuration, 2.5))
+        #expect(isClose(later.removedRange?.start, 4) && isClose(later.removedRange?.end, 4.5))
+
+        let earlier = try preview(timeline, shot: 1, .leading, by: -1)
+        #expect(isClose(earlier.edgeTime, 3) && isClose(earlier.newDuration, 3.5))
+        #expect(isClose(earlier.removedRange?.start, 3) && isClose(earlier.removedRange?.end, 4))
+    }
+
+    @Test func aMovedCutReportsWhereItLanded() throws {
+        let timeline = try cutBetweenSpeeds()
+        let segments = timeline.segments(sourceDuration: source)
+        for (index, edge, delta) in [(0, NLETrimEdge.trailing, 1.0), (0, .trailing, 30), (1, .leading, -1), (1, .leading, 30)] {
+            let trimmed = SingleClipTimelineOperations.trimEdge(
+                in: timeline, segmentID: segments[index].id, edge: edge, deltaSeconds: delta, sourceDuration: source,
+                frameRate: 30, rippleDelete: true
+            )
+            let made = try #require(trimmed)
+            let after = made.timeline.segments(sourceDuration: source)
+            #expect(isClose(made.resumeTime, after[1].start, within: 1e-6), "shot \(index) by \(delta)")
+            #expect(isClose(made.resumeTime, after[0].end, within: 1e-6))
+        }
     }
 
     @Test func aDragPastTheLimitStopsThere() throws {

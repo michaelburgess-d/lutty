@@ -82,7 +82,7 @@ struct ClipTimelineTools: View {
             .tutorialTarget(.speed)
             .popover(isPresented: $workspace.showingSegmentSpeedPopover, arrowEdge: .top) {
                 if let freeze = workspace.selectedFreezeFrame {
-                    FreezeFramePopover(workspace: workspace, segment: freeze)
+                    FreezeFramePopover(workspace: workspace, segment: freeze).id(freeze.id)
                 } else if let target = workspace.speedTarget {
                     SegmentSpeedPopover(workspace: workspace, segment: target)
                 }

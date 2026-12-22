@@ -35,7 +35,6 @@ package struct NLETransitionJoinView: View {
     @StateObject private var joinState = JoinState()
     @GestureState private var isLengthPressed = false
 
-    private static let durationRange: ClosedRange<Double> = 0.05...5
     /// One arrow key press or VoiceOver step, in seconds.
     private static let durationStep = 0.1
 
@@ -232,12 +231,8 @@ package struct NLETransitionJoinView: View {
     }
 
     private func changeLength(by change: Double) {
-        let next = Self.clampedDuration(join.duration + change)
+        let next = join.limitedDuration(join.duration + change)
         if next != join.duration { onResize(next) }
-    }
-
-    private static func clampedDuration(_ seconds: Double) -> Double {
-        min(durationRange.upperBound, max(durationRange.lowerBound, seconds))
     }
 
     private var lengthGesture: some Gesture {
@@ -264,7 +259,7 @@ package struct NLETransitionJoinView: View {
     /// The chip is centred on the cut, so its end moves half as far as its length changes.
     private func draggedLength(_ value: DragGesture.Value) -> Double? {
         guard pixelsPerSecond > 0 else { return nil }
-        return Self.clampedDuration(join.duration + 2 * Double(value.translation.width) / pixelsPerSecond)
+        return join.limitedDuration(join.duration + 2 * Double(value.translation.width) / pixelsPerSecond)
     }
 
     private func stopLengthDrag() {

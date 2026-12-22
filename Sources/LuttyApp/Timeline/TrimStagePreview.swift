@@ -15,6 +15,8 @@ final class TrimStagePreview {
 
     private weak var workspace: Workspace?
     private var playheadBefore: Double?
+    /// The clip being trimmed. Another one may be open by the time the drag ends.
+    private var file: URL?
     private var shownTime: Double?
     private var showsSource = false
 
@@ -36,6 +38,7 @@ final class TrimStagePreview {
         guard let workspace else { return }
         if playheadBefore == nil {
             playheadBefore = workspace.playhead
+            file = workspace.selection
             workspace.stopTransport()
             workspace.beginScrubbing()
             Self.active = self
@@ -62,7 +65,7 @@ final class TrimStagePreview {
         workspace.scrubbing = false
         workspace.shotPictureScrubbingChanged()
         // A trim loads the new edit at its own frame.
-        if !committed { workspace.scrub(to: before, precise: true) }
+        if !committed, workspace.selection == file { workspace.scrub(to: before, precise: true) }
     }
 
     private func movePlayhead(to time: Double) {

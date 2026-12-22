@@ -70,6 +70,37 @@ struct TimelineEditNavigationTests {
         #expect(abs(timeline.duration(sourceDuration: 6.0) - 6) < 0.01)
     }
 
+    @Test func trimmingAShotsStartKeepsTheTransitionIntoIt() throws {
+        for ripple in [true, false] {
+            var timeline = try threeShots(ripple: ripple)
+            let shots = timeline.segments(sourceDuration: 6.0)
+            timeline.setTransition(TimelineTransition(incomingSectionID: shots[1].id, kind: .wipe, duration: 0.3,
+                                                      audioSplitOffset: -0.2))
+            timeline.setTransition(TimelineTransition(incomingSectionID: shots[2].id, kind: .dipBlack, duration: 0.4))
+            let split = timeline.split(at: 3.0, sourceDuration: 6.0)
+            let cut = try #require(split)
+            let trimmed = timeline.dropShotPart(.start, atCut: cut, sourceDuration: 6.0)
+            let kept = try #require(trimmed)
+
+            let next = timeline.transition(forIncomingSectionID: shots[2].id)
+            #expect(next?.kind == .dipBlack)
+            let moved = timeline.transition(forIncomingSectionID: kept)
+            if ripple {
+                #expect(moved?.kind == .wipe && moved?.duration == 0.3 && moved?.audioSplitOffset == -0.2)
+                #expect(timeline.transitions.count == 2)
+            } else {
+                #expect(moved == nil, "A gap has no cut for a transition to play on.")
+            }
+        }
+    }
+
+    @Test func aShotsLastFrameIsNotTheNextShotsFirst() throws {
+        let shot = try #require(threeShots().segments(sourceDuration: 6.0).first)
+        #expect(shot.end == 2)
+        #expect(abs(shot.lastFrameTime(frameRate: 25) - 1.98) < 1e-9)
+        #expect(shot.lastFrameTime(frameRate: 0.1) == 0)
+    }
+
     @Test func trimToPlayheadRefusesAnythingThatIsNotACut() throws {
         var timeline = try threeShots()
         let before = timeline

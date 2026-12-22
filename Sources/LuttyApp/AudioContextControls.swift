@@ -83,7 +83,7 @@ struct AudioContextScopeCard: View {
     }
 }
 
-/// Contextual card in `Video › Audio` surfacing per-shot Audio Speed Mode and cut-join Audio Crossfade + J/L Cut Offset (`Plan 113`).
+/// Contextual card in `Video › Audio` surfacing each shot's Audio choice and cut-join Audio Crossfade + J/L Cut Offset (`Plan 113`).
 @MainActor
 struct AudioShotAndJoinCard: View {
     @ObservedObject var workspace: Workspace
@@ -160,7 +160,7 @@ struct AudioShotAndJoinCard: View {
         return VStack(alignment: .leading, spacing: 5) {
             LuttyValueRow("Selected Shot", value: shotName)
             LuttySegments(
-                title: "Audio Speed Mode",
+                title: "Audio",
                 selection: Binding(
                     get: { segment.audioMode },
                     set: { nextMode in
@@ -181,9 +181,9 @@ struct AudioShotAndJoinCard: View {
                         }
                     }
                 ),
-                choices: SegmentAudioSpeedMode.allCases.map { LuttyChoice($0, Self.audioModeTitle($0)) },
+                choices: SegmentAudioSpeedMode.allCases.map { LuttyChoice($0, $0.title) },
                 showsTitle: true,
-                detail: { Self.audioModeTooltip($0) }
+                detail: { $0.detail }
             )
             .disabled(!workspace.hasAudioTrack)
             .opacity(workspace.hasAudioTrack ? 1 : LuttyTheme.disabledOpacity)
@@ -219,7 +219,8 @@ struct AudioShotAndJoinCard: View {
                     readout: String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), effectiveAudioXfade),
                     resetTo: min(Self.audioCrossfadeRange.upperBound, current.duration),
                     accessibilityTitle: "Cut audio crossfade duration",
-                    defaultLabel: String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), current.duration),
+                    defaultLabel: String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"),
+                                         min(Self.audioCrossfadeRange.upperBound, current.duration)),
                     onEditingChanged: workspace.sliderEditing
                 )
                 .accessibilityIdentifier("lutty.audio.joinCrossfade")
@@ -249,22 +250,6 @@ struct AudioShotAndJoinCard: View {
                 "J / L Cut Offset",
                 detail: "Negative values bring incoming audio in early (J-Cut); positive values let outgoing audio trail past the cut (L-Cut)."
             )
-        }
-    }
-
-    private static func audioModeTitle(_ mode: SegmentAudioSpeedMode) -> String {
-        switch mode {
-        case .keepPitch: "Keep Pitch"
-        case .varispeed: "Varispeed"
-        case .mute: "Silent"
-        }
-    }
-
-    private static func audioModeTooltip(_ mode: SegmentAudioSpeedMode) -> String {
-        switch mode {
-        case .keepPitch: "Keep voices and instruments at their original pitch when shot speed changes."
-        case .varispeed: "Let pitch rise and fall naturally with shot speed."
-        case .mute: "Silence this shot's audio only."
         }
     }
 }

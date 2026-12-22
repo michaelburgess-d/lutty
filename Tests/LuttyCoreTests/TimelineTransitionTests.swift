@@ -189,6 +189,7 @@ struct TimelineTransitionTests {
         )
         #expect(edgeSpan.effectiveDuration == 0.0)
         #expect(edgeSpan.wasClampedByHandles)
+        #expect(edgeSpan.maximumDuration == 0)
 
         // 4. Retimed outgoing (2x speed) halves its edited tail handle.
         let fastRate = try #require(RationalRate(numerator: 2, denominator: 1))
@@ -216,6 +217,7 @@ struct TimelineTransitionTests {
             sourceDuration: 10.0
         )
         #expect(abs(retimedSpan.effectiveDuration - 1.0) < 1e-6)
+        #expect(abs(retimedSpan.maximumDuration - 1.0) < 1e-6)
         #expect(retimedSpan.wasClampedByHandles)
     }
 

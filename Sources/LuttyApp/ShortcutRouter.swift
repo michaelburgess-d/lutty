@@ -56,6 +56,10 @@ final class ShortcutRouter {
         return nil
     }
 
+    func isHolding(_ actions: Set<ShortcutAction>) -> Bool {
+        held.values.contains { actions.contains($0.action) }
+    }
+
     func cancelHeld() {
         held.removeAll()
         onCancelHeld()

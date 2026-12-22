@@ -22,10 +22,18 @@ final class LuttyEditSession {
     /// The caller that heard "began", so it is also the one that hears "ended", even if the view moved to another item.
     private var target: ((Bool) -> Void)?
     private var ending: Task<Void, Never>?
+    /// The sessions that have reported "began" and not yet "ended".
+    private static let open = NSHashTable<LuttyEditSession>.weakObjects()
+
+    /// Ends every open session, so a burst of keys counts for the file it was made on.
+    fileprivate static func endAll() {
+        for session in open.allObjects { session.end() }
+    }
 
     func begin(_ source: ValueGestureGroup.Source, reportingTo report: @escaping (Bool) -> Void) {
         ending?.cancel()
         ending = nil
+        Self.open.add(self)
         for editing in group.begin(source) {
             if editing { target = report }
             target?(editing)
@@ -45,9 +53,21 @@ final class LuttyEditSession {
     func end() {
         ending?.cancel()
         ending = nil
+        Self.open.remove(self)
         let report = target
         target = nil
         for editing in group.end() { report?(editing) }
+    }
+}
+
+/// Edits that are still open when the thing being edited is about to change.
+@MainActor
+package enum LuttyOpenEdits {
+    /// Applies what is being typed and ends any burst of keys. Call it before another file is shown, because most
+    /// controls write to the file on screen.
+    package static func finish() {
+        if let window = NSApp.keyWindow, window.firstResponder is NSText { window.makeFirstResponder(nil) }
+        LuttyEditSession.endAll()
     }
 }
 
@@ -119,6 +139,9 @@ final class LuttyValueInteraction: ObservableObject {
     private var pressIsReset = false
     private var knownFormat: ValueEntryFormat?
     private var openingText = ""
+    /// The value the field was opened for, and how it reads. The control may show something else by the time typing
+    /// ends.
+    private var entry: (spec: LuttyValueSpec, format: ValueEntryFormat)?
 
     /// Call while drawing, so every action uses the current value.
     func configure(_ spec: LuttyValueSpec, isEnabled: Bool, takeFocus: @escaping () -> Void) {
@@ -129,8 +152,8 @@ final class LuttyValueInteraction: ObservableObject {
 
     // MARK: Changing the value
 
-    private func set(_ next: Double, exact: Bool = false) {
-        guard let spec else { return }
+    private func set(_ next: Double, exact: Bool = false, on target: LuttyValueSpec? = nil) {
+        guard let spec = target ?? self.spec else { return }
         let next = spec.track.clamped(next)
         let remembered = exact ? next : nil
         if exactValue != remembered { exactValue = remembered }
@@ -177,6 +200,7 @@ final class LuttyValueInteraction: ObservableObject {
 
     /// Ends anything unfinished, when the control goes away, is disabled or loses focus.
     func close() {
+        if isEnabled { entryLostFocus() } else { cancelEntry(keepingFocus: false) }
         isPressed = false
         drag = nil
         if isDragging { isDragging = false }
@@ -311,6 +335,8 @@ final class LuttyValueInteraction: ObservableObject {
     func beginEntry(typing typed: String = "") {
         guard let spec, isEnabled, !isEntering else { return }
         session.end()
+        let format = self.format
+        entry = (spec, format)
         openingText = spec.mixed ? "" : format.startingText(readout: readout, value: spec.value.wrappedValue)
         entryText = typed.isEmpty ? openingText : typed
         entryWasSeeded = !typed.isEmpty
@@ -325,12 +351,11 @@ final class LuttyValueInteraction: ObservableObject {
 
     /// Return: applies the text, or keeps the field open and says what can be typed.
     func submitEntry() {
-        guard isEntering, let spec else { return }
+        guard isEntering, let (spec, format) = entry else { return }
         guard entryText != openingText else { return cancelEntry(keepingFocus: true) }
         switch format.parse(entryText, range: spec.track.range, quantize: spec.quantize) {
         case .value(let value):
-            isEntering = false
-            entryMessage = nil
+            endEntry()
             commit(value, spec)
             restoreFocus()
         case .rejected(let message):
@@ -341,9 +366,8 @@ final class LuttyValueInteraction: ObservableObject {
 
     /// Clicking or tabbing away applies a value that can be used and drops one that can't.
     func entryLostFocus() {
-        guard isEntering, let spec else { return }
-        isEntering = false
-        entryMessage = nil
+        guard isEntering, let (spec, format) = entry else { return }
+        endEntry()
         guard entryText != openingText,
               case .value(let value) = format.parse(entryText, range: spec.track.range, quantize: spec.quantize) else {
             return
@@ -353,14 +377,19 @@ final class LuttyValueInteraction: ObservableObject {
 
     func cancelEntry(keepingFocus: Bool) {
         guard isEntering else { return }
+        endEntry()
+        if keepingFocus { restoreFocus() }
+    }
+
+    private func endEntry() {
         isEntering = false
         entryMessage = nil
-        if keepingFocus { restoreFocus() }
+        entry = nil
     }
 
     private func commit(_ value: Double, _ spec: LuttyValueSpec) {
         session.begin(.entry, reportingTo: spec.onEditingChanged)
-        set(value, exact: spec.quantize == nil)
+        set(value, exact: spec.quantize == nil, on: spec)
         session.end()
     }
 

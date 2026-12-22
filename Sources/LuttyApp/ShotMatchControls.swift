@@ -83,18 +83,12 @@ enum ShotMatchFormat {
     }
 
     static func time(_ seconds: Double) -> String {
-        let clamped = max(0, seconds)
-        let minutes = Int(clamped) / 60
-        let rest = clamped - Double(minutes * 60)
-        return String(format: "%02d:%05.2f", minutes, rest)
+        LuttyTimeFormat.centiseconds(seconds)
     }
 
     /// Compact timestamp for hover-scrubbed reference tiles (`"0:03.1"`, `"0:12.4"`, `UX-213`, `UX-280`).
     static func shortTime(_ seconds: Double) -> String {
-        let clamped = max(0, seconds)
-        let minutes = Int(clamped) / 60
-        let rest = clamped - Double(minutes * 60)
-        return String(format: "%d:%04.1f", minutes, rest)
+        LuttyTimeFormat.tenths(seconds)
     }
 
     static func modeTitle(_ mode: ShotMatchReference.Mode) -> String {
@@ -232,7 +226,7 @@ struct MatchReferencePickerPopover: View {
             }
             if let pending = workspace.shotMatchState.pendingReference {
                 LuttyIconButton(title: "Match to \(workspace.mediaTitle(pending))", systemImage: "checkmark.circle",
-                                detail: "Use the item you chose in the media selector as the reference.",
+                                detail: "Use the item you chose in the Media Tray as the reference.",
                                 prominent: true, showsTitle: true) {
                     workspace.matchCurrent(to: .file(url: pending), referenceMode: mode)
                 }

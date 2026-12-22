@@ -252,6 +252,7 @@ struct CompositeTimeline: View {
 
     @StateObject private var pinchState = NLEPinchGestureState()
     @StateObject private var waveformDrag = SourceWaveformDragState()
+    @GestureState private var isWaveformPressed = false
     /// The suggested scene showing its Accept and Remove buttons.
     @StateObject private var selectedSuggestion = ValueBox<String?>(nil)
 
@@ -289,6 +290,12 @@ struct CompositeTimeline: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.composite.timeline")
         .onAppear { composite.showsTimelineTools = true }
+        .onChange(of: isWaveformPressed) { _, pressed in
+            // Reached without `onEnded` when the gesture was taken away.
+            guard !pressed, waveformDrag.draggingSourceID != nil else { return }
+            waveformDrag.draggingSourceID = nil
+            if nleState.drag.isLive(waveformDrag.token) { nleState.drag.cancel() }
+        }
         .onDisappear {
             composite.showsTimelineTools = false
             nleState.drag.cancel()
@@ -806,6 +813,7 @@ struct CompositeTimeline: View {
 
     private func offsetDrag(for source: CompositeSource, pixelsPerSecond: Double) -> some Gesture {
         DragGesture(minimumDistance: 3)
+            .updating($isWaveformPressed) { _, pressed, _ in pressed = true }
             .onChanged { value in
                 guard pixelsPerSecond > 0, source.region == nil else { return }
                 if waveformDrag.draggingSourceID != source.id || waveformDrag.startLocation != value.startLocation {

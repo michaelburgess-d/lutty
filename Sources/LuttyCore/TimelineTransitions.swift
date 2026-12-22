@@ -193,6 +193,8 @@ public struct ResolvedTransitionSpan: Equatable, Hashable, Sendable {
     public let transition: TimelineTransition
     public let joinEditedTime: Double
     public let effectiveDuration: Double
+    /// The longest this transition can play, from the shots' lengths and the footage beyond the cut.
+    public let maximumDuration: Double
     public let effectiveAudioCrossfade: Double
     public let effectiveAudioSplitOffset: Double
     public let wasClampedByHandles: Bool
@@ -219,6 +221,7 @@ public struct ResolvedTransitionSpan: Equatable, Hashable, Sendable {
         joinEditedTime: Double,
         joinTime: CMTime? = nil,
         effectiveDuration: Double,
+        maximumDuration: Double = TimelineTransition.durationRange.upperBound,
         effectiveAudioCrossfade: Double,
         effectiveAudioSplitOffset: Double,
         wasClampedByHandles: Bool
@@ -232,6 +235,7 @@ public struct ResolvedTransitionSpan: Equatable, Hashable, Sendable {
         self.joinTimeValue = resolvedJoinTime.value
         self.joinTimeScale = resolvedJoinTime.timescale
         self.effectiveDuration = effectiveDuration
+        self.maximumDuration = maximumDuration
         self.effectiveAudioCrossfade = effectiveAudioCrossfade
         self.effectiveAudioSplitOffset = effectiveAudioSplitOffset
         self.wasClampedByHandles = wasClampedByHandles
@@ -340,6 +344,7 @@ public struct ResolvedTransitionSpan: Equatable, Hashable, Sendable {
             joinEditedTime: joinEdited,
             joinTime: joinTime,
             effectiveDuration: effectiveDuration == 0 ? 0 : effectiveDuration,
+            maximumDuration: min(maxVideoDuration, TimelineTransition.durationRange.upperBound),
             effectiveAudioCrossfade: effectiveAudioCrossfade == 0 ? 0 : effectiveAudioCrossfade,
             effectiveAudioSplitOffset: effectiveAudioSplitOffset == 0 ? 0 : effectiveAudioSplitOffset,
             wasClampedByHandles: videoClamped || splitClamped || audioXfadeClamped

@@ -132,7 +132,7 @@ public enum SingleClipShotNaming {
     }
 
     /// Popover header for `SegmentSpeedPopover` (`UX-085`):
-    /// `"Shot Speed — Shot 2 (2.00–4.40 s) · 1×"` (or with `" · Ramp: Pulse Slow-Mo"`).
+    /// `"Shot Speed — Shot 2 (2.00–4.40 s) · 1×"` (or with `" · Ramp: Dip"`).
     public static func shotSpeedPopoverTitle(
         for segment: TimelineSegment,
         in segments: [TimelineSegment],
@@ -287,6 +287,17 @@ public enum SingleClipTimelineOperations {
         return max(0.05, 1.0 / fps)
     }
 
+    /// A timeline read once for a run of trims from the same start, so a drag doesn't read it again at every move.
+    public struct TrimSource: Sendable {
+        public let timeline: TimelineEdits
+        fileprivate let document: TimelineDocument?
+
+        public init(_ timeline: TimelineEdits) {
+            self.timeline = timeline
+            document = TimelineDocument.decode(from: timeline)
+        }
+    }
+
     /// Trims an outer head/tail edge, rolls an interior cut boundary, or resizes a freeze frame.
     public static func trimEdge(
         in timeline: TimelineEdits,
@@ -297,8 +308,23 @@ public enum SingleClipTimelineOperations {
         frameRate: Double = 30.0,
         rippleDelete: Bool
     ) -> TrimOutcome? {
+        trimEdge(in: TrimSource(timeline), segmentID: segmentID, edge: edge, deltaSeconds: deltaSeconds,
+                 sourceDuration: sourceDuration, frameRate: frameRate, rippleDelete: rippleDelete)
+    }
+
+    /// The same trim from a timeline that has already been read.
+    public static func trimEdge(
+        in source: TrimSource,
+        segmentID: UUID,
+        edge: NLETrimEdge,
+        deltaSeconds: Double,
+        sourceDuration: CMTime,
+        frameRate: Double = 30.0,
+        rippleDelete: Bool
+    ) -> TrimOutcome? {
         guard deltaSeconds.isFinite, abs(deltaSeconds) > 1e-5,
               sourceDuration.isNumeric, sourceDuration.seconds > 0 else { return nil }
+        let timeline = source.timeline
         let sourceTotal = sourceDuration.seconds
         let segments = timeline.segments(sourceDuration: sourceDuration)
         guard let segIndex = segments.firstIndex(where: { $0.id == segmentID }) else { return nil }
@@ -327,7 +353,7 @@ public enum SingleClipTimelineOperations {
         }
 
         guard segment.kind == .clip else { return nil }
-        guard var doc = TimelineDocument.decode(from: timeline) else { return nil }
+        guard var doc = source.document else { return nil }
         doc.rippleDelete = rippleDelete
         let minDur = minimumShotDuration(frameRate: frameRate)
         let segRate = max(0.1, segment.rationalRate?.value ?? segment.ramp?.averageRate ?? 1.0)
@@ -359,20 +385,20 @@ public enum SingleClipTimelineOperations {
                     let minBoundary = prevStart + minDur
                     let maxBoundary = secEnd - minDur
                     guard minBoundary < maxBoundary else { return nil }
-                    let proposed = min(maxBoundary, max(minBoundary, secStart + sourceDelta))
+                    // The cut lands where the shot before it ends, so that shot's speed sets how much footage it passes.
+                    let previousRate = max(0.1, prevSegment.rationalRate?.value ?? prevSegment.ramp?.averageRate ?? 1.0)
+                    let proposed = min(maxBoundary, max(minBoundary, secStart + deltaSeconds * previousRate))
                     guard abs(proposed - secStart) > 1e-4 else { return nil }
                     doc.sections[secIndex].setStart(TimelineEdits.roundedTime(proposed))
                     guard let rebuilt = doc.encodeToTimeline() else { return nil }
                     let rebuiltSegments = rebuilt.segments(sourceDuration: sourceDuration)
                     guard !rebuiltSegments.isEmpty else { return nil }
-                    let newEditedDur = rebuiltSegments
-                        .first(where: { $0.id == segment.id })
-                        .map { $0.end - $0.start } ?? max(minDur, segment.end - segment.start)
+                    let moved = rebuiltSegments.first(where: { $0.id == segment.id })
                     return TrimOutcome(
                         timeline: rebuilt,
                         kind: .interiorRoll,
-                        resumeTime: max(0, segment.start + deltaSeconds),
-                        newDuration: newEditedDur
+                        resumeTime: moved?.start ?? segment.start,
+                        newDuration: moved.map { $0.end - $0.start } ?? max(minDur, segment.end - segment.start)
                     )
                 }
             }
@@ -472,14 +498,12 @@ public enum SingleClipTimelineOperations {
                     guard let rebuilt = doc.encodeToTimeline() else { return nil }
                     let rebuiltSegments = rebuilt.segments(sourceDuration: sourceDuration)
                     guard !rebuiltSegments.isEmpty else { return nil }
-                    let newEditedDur = rebuiltSegments
-                        .first(where: { $0.id == segment.id })
-                        .map { $0.end - $0.start } ?? max(minDur, segment.end - segment.start)
+                    let moved = rebuiltSegments.first(where: { $0.id == segment.id })
                     return TrimOutcome(
                         timeline: rebuilt,
                         kind: .interiorRoll,
-                        resumeTime: max(0, segment.end + deltaSeconds),
-                        newDuration: newEditedDur
+                        resumeTime: moved?.end ?? segment.end,
+                        newDuration: moved.map { $0.end - $0.start } ?? max(minDur, segment.end - segment.start)
                     )
                 }
             }
@@ -741,8 +765,8 @@ public enum SingleClipTimelineOperations {
 
     // MARK: - Private Codable Mirror of TimelineEdits
 
-    private struct TimelineDocument: Codable {
-        struct Section: Codable {
+    fileprivate struct TimelineDocument: Codable, Sendable {
+        struct Section: Codable, Sendable {
             var id: UUID
             var start: Double
             var startValue: Int64?

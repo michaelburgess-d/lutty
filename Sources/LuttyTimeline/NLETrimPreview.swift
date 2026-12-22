@@ -23,13 +23,26 @@ public struct NLETrimPreview: Equatable, Sendable {
     /// Whether the item's own sound is trimmed with it.
     public let includesAudio: Bool
 
-    /// `movesCut` means the neighbour gives up what this item gains.
+    /// The cut between this item and its neighbour moves, so one of them gives up what the other gains.
+    public struct CutMove: Equatable, Sendable {
+        /// Where the cut lands, less where it is now. The item's own length changes by another amount when the two
+        /// play at different speeds.
+        public let shift: Double
+        /// The footage that goes, from whichever of the two gives it up, as it is drawn now.
+        public let removed: NLETimeRange
+
+        public init(shift: Double, removed: NLETimeRange) {
+            self.shift = shift
+            self.removed = removed
+        }
+    }
+
     public init(itemID: String, edge: NLETrimEdge, range: NLETimeRange, newDuration: Double,
-                movesCut: Bool = false, sourceTime: Double? = nil, shownTime: Double? = nil,
+                cutMove: CutMove? = nil, sourceTime: Double? = nil, shownTime: Double? = nil,
                 includesAudio: Bool = false) {
         let length = newDuration.isFinite ? max(0, newDuration) : range.duration
         let change = length - range.duration
-        let moved = edge == .leading ? -change : change
+        let moved = cutMove?.shift ?? (edge == .leading ? -change : change)
         let from = edge == .leading ? range.start : range.end
         self.itemID = itemID
         self.edge = edge
@@ -41,8 +54,13 @@ public struct NLETrimPreview: Equatable, Sendable {
         self.includesAudio = includesAudio
         let span = NLETimeRange(start: min(from, from + moved), end: max(from, from + moved))
         let hasMoved = abs(moved) > 1e-4
-        removedRange = hasMoved && (change < 0 || movesCut) ? span : nil
-        addedRange = hasMoved && change > 0 && !movesCut && !span.isEmpty ? span : nil
+        if let cutMove {
+            removedRange = hasMoved ? cutMove.removed : nil
+            addedRange = nil
+        } else {
+            removedRange = hasMoved && change < 0 ? span : nil
+            addedRange = hasMoved && change > 0 && !span.isEmpty ? span : nil
+        }
     }
 
     /// Whether letting go would change anything.
@@ -53,7 +71,7 @@ extension SingleClipTimelineOperations {
     /// Runs the real trim and reports what it would do, so the drag shows exactly what letting go commits.
     /// Nil only when there is no such shot. A drag past a limit reports the edge at that limit.
     public static func trimPreview(
-        timeline: TimelineEdits,
+        from start: TrimSource,
         segments: [TimelineSegment],
         segmentID: UUID,
         edge: NLETrimEdge,
@@ -61,10 +79,11 @@ extension SingleClipTimelineOperations {
         sourceDuration: Double,
         frameRate: Double = 30.0
     ) -> NLETrimPreview? {
+        let timeline = start.timeline
         guard let segment = segments.first(where: { $0.id == segmentID }), !segment.isGap,
               sourceDuration.isFinite, sourceDuration > 0 else { return nil }
         let outcome = trimEdge(
-            in: timeline, segmentID: segmentID, edge: edge, deltaSeconds: deltaSeconds,
+            in: start, segmentID: segmentID, edge: edge, deltaSeconds: deltaSeconds,
             sourceDuration: TimelineEdits.roundedTime(sourceDuration), frameRate: frameRate,
             rippleDelete: timeline.rippleDelete
         )
@@ -88,9 +107,18 @@ extension SingleClipTimelineOperations {
         let shown: Double? = segment.isFreeze ? segment.start
             : timeline.editedTime(forSourceTime: source, sourceDuration: sourceDuration)
                 .flatMap { $0 >= segment.start - 1e-6 && $0 < segment.end ? $0 : nil }
+        var cutMove: NLETrimPreview.CutMove?
+        if outcome?.kind == .interiorRoll {
+            let cut = edge == .leading ? segment.start : segment.end
+            // The new cut's own frame, found where it is drawn now: everything between the two cuts goes.
+            let footage = timeline.editedTime(forSourceTime: edge == .leading ? result.sourceStart : result.sourceEnd,
+                                              sourceDuration: sourceDuration) ?? cut
+            cutMove = .init(shift: (edge == .leading ? result.start : result.end) - cut,
+                            removed: NLETimeRange(start: min(cut, footage), end: max(cut, footage)))
+        }
         return NLETrimPreview(
             itemID: segmentID.uuidString, edge: edge, range: NLETimeRange(start: segment.start, end: segment.end),
-            newDuration: result.end - result.start, movesCut: outcome?.kind == .interiorRoll,
+            newDuration: result.end - result.start, cutMove: cutMove,
             sourceTime: source, shownTime: shown, includesAudio: !segment.isFreeze
         )
     }

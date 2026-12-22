@@ -945,7 +945,8 @@ private struct WorkspaceTrayTimelineStack: View {
                 ctx.interaction.trimOverlay(id: id, edge: edge, delta: delta)
             },
             onMoveKeyframe: { item, targetTime in
-                timelineFocused = true
+                // Moved by keys, the keyframe has the focus and keeps it for the next press.
+                if workspace.sliderGesture == nil { timelineFocused = true }
                 workspace.moveTimelineKeyframe(item: item, to: targetTime)
             },
             itemNativeMenu: { item in

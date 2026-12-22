@@ -600,7 +600,7 @@ package struct NLEZoomToolbarControls: View {
             Button {
                 state.toggleSnapping()
             } label: {
-                Image(systemName: "magnet")
+                Image(systemName: "arrow.right.and.line.vertical.and.arrow.left")
                     .font(LuttyTheme.captionFont.weight(.semibold))
                     .foregroundStyle(state.snappingEnabled ? LuttyTheme.accent : LuttyTheme.secondary)
                     .frame(width: iconWidth, height: buttonHeight)

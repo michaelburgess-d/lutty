@@ -346,6 +346,8 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let depthOverlay: DepthOverlayMode?
     let pickingFocusPoint: Bool
     let overlayCount: Int
+    /// Shots with their own grade.
+    let shotGradeCount: Int
     let timelineDuration: Double?
     let moments: [Moment]?
     let selectedMomentID: UUID?
@@ -600,6 +602,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             styleLayers: layers, maskOverlay: maskOverlay, maskObjects: maskObjectsSnapshot, depthOverlay: depthOverlay,
             pickingFocusPoint: pickingFocusPoint,
             overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
+            shotGradeCount: (grade?.shotGrades ?? original?.shotGrades)?.count ?? 0,
             timelineDuration: source.flatMap { edits.duration(for: $0, in: state) },
             moments: moments.isEmpty ? nil : moments, selectedMomentID: selectedMomentID,
             shotSuggestions: source.flatMap { edits.shotSuggestions(for: $0, in: state) }, history: edits.entries,

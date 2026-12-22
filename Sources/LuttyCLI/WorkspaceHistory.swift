@@ -276,19 +276,19 @@ struct WorkspaceHistory: Codable {
             DecisionDomain.allCases.compactMap { $0.delta(from: before, to: after) }
         }
 
-        var changesTimedText: Bool {
-            guard case .text(let before, let after) = self else { return false }
-            return WorkspaceHistory.timedOverlaysChanged(before, after)
-        }
-
-        var changesTimedVideoFX: Bool {
-            guard case .videoFX(let before, let after) = self else { return false }
-            return WorkspaceHistory.timedVideoFXChanged(before, after)
-        }
-
-        var changesMotionKeyframes: Bool {
-            guard case .clipMotion(let before, let after) = self else { return false }
-            return (before?.hasKeyframes == true) || (after?.hasKeyframes == true)
+        /// Whether this changes something a timeline edit moves with its footage, so the later of the two is undone first.
+        var changesTimedItems: Bool {
+            switch self {
+            case .text(let before, let after): WorkspaceHistory.timedItemsChanged(before, after) { $0.start != nil || $0.end != nil }
+            case .videoFX(let before, let after): WorkspaceHistory.timedItemsChanged(before, after) { $0.startTime != nil || $0.endTime != nil }
+            case .clipMotion(let before, let after): before?.hasKeyframes == true || after?.hasKeyframes == true
+            case .styles(let before, let after):
+                WorkspaceHistory.timedItemsChanged(before.styleLayers, after.styleLayers) { $0.isTimeRanged }
+            case .retouch(let before, let after):
+                WorkspaceHistory.timedItemsChanged(before.spots, after.spots) { $0.isTimed }
+                    || WorkspaceHistory.timedItemsChanged(before.operations, after.operations) { $0.isTimed }
+            default: false
+            }
         }
 
         var beforeLookPaths: Set<String> {
@@ -488,9 +488,7 @@ struct WorkspaceHistory: Codable {
         let touchesMoments: Bool
         let touchesMarks: Bool
         let touchesNotes: Bool
-        let changesTimedText: Bool
-        let changesTimedVideoFX: Bool
-        let changesMotionKeyframes: Bool
+        let changesTimedItems: Bool
         let isFullReset: Bool
 
         func conflicts(with other: Self) -> Bool {
@@ -500,10 +498,10 @@ struct WorkspaceHistory: Codable {
             if isFullReset && (!other.domains.isEmpty || other.isFullReset) { return true }
             if other.isFullReset && (!domains.isEmpty || isFullReset) { return true }
             if !domains.isDisjoint(with: other.domains) { return true }
-            if domains.contains(.timeline) && (other.domains.contains(.shotGrades) || other.changesTimedText || other.changesTimedVideoFX || other.changesMotionKeyframes) {
+            if domains.contains(.timeline) && (other.domains.contains(.shotGrades) || other.changesTimedItems) {
                 return true
             }
-            if other.domains.contains(.timeline) && (domains.contains(.shotGrades) || changesTimedText || changesTimedVideoFX || changesMotionKeyframes) {
+            if other.domains.contains(.timeline) && (domains.contains(.shotGrades) || changesTimedItems) {
                 return true
             }
             return false
@@ -1063,41 +1061,31 @@ struct WorkspaceHistory: Codable {
                 var domains = Set<DecisionDomain>()
                 if let domain = field.domain { domains.insert(domain) }
                 if patch.companionShotGrades != nil { domains.insert(.shotGrades) }
-                let changesTimedText: Bool
-                let changesTimedVideoFX: Bool
-                let changesMotionKeyframes: Bool
-                if case .text(let before) = patch.before, case .text(let after) = patch.after {
-                    changesTimedText = WorkspaceHistory.timedOverlaysChanged(before, after)
-                } else {
-                    changesTimedText = false
-                }
-                if case .videoFX(let before) = patch.before, case .videoFX(let after) = patch.after {
-                    changesTimedVideoFX = WorkspaceHistory.timedVideoFXChanged(before, after)
-                } else {
-                    changesTimedVideoFX = false
-                }
-                if case .clipMotion(let before) = patch.before, case .clipMotion(let after) = patch.after {
-                    changesMotionKeyframes = (before?.hasKeyframes == true) || (after?.hasKeyframes == true)
-                } else {
-                    changesMotionKeyframes = false
+                let changesTimedItems = switch (patch.before, patch.after) {
+                case let (.text(before), .text(after)):
+                    WorkspaceHistory.timedItemsChanged(before, after) { $0.start != nil || $0.end != nil }
+                case let (.videoFX(before), .videoFX(after)):
+                    WorkspaceHistory.timedItemsChanged(before, after) { $0.startTime != nil || $0.endTime != nil }
+                case let (.clipMotion(before), .clipMotion(after)):
+                    before?.hasKeyframes == true || after?.hasKeyframes == true
+                case let (.styles(before), .styles(after)):
+                    WorkspaceHistory.timedItemsChanged(before, after) { $0.isTimeRanged }
+                case let (.retouch(before), .retouch(after)):
+                    WorkspaceHistory.timedItemsChanged(before?.spots, after?.spots) { $0.isTimed }
+                        || WorkspaceHistory.timedItemsChanged(before?.operations, after?.operations) { $0.isTimed }
+                default: false
                 }
                 return FileFootprint(domains: domains, touchesMoments: field == .moments,
                                      touchesMarks: field == .mark, touchesNotes: field == .notes,
-                                     changesTimedText: changesTimedText,
-                                     changesTimedVideoFX: changesTimedVideoFX,
-                                     changesMotionKeyframes: changesMotionKeyframes,
+                                     changesTimedItems: changesTimedItems,
                                      isFullReset: false)
             case .compound(_, _, let patches, let isFullReset, _):
                 guard let patch = patches.first(where: { $0.file == file }) else { return nil }
                 let domains = isFullReset ? Set(DecisionDomain.allCases) : Set(patch.changedDomains)
-                let changesTimedText = patch.deltas.contains(where: \.changesTimedText)
-                let changesTimedVideoFX = patch.deltas.contains(where: \.changesTimedVideoFX)
-                let changesMotionKeyframes = patch.deltas.contains(where: \.changesMotionKeyframes)
+                let changesTimedItems = patch.deltas.contains(where: \.changesTimedItems)
                 return FileFootprint(domains: domains, touchesMoments: patch.changesMoments,
                                      touchesMarks: false, touchesNotes: false,
-                                     changesTimedText: changesTimedText,
-                                     changesTimedVideoFX: changesTimedVideoFX,
-                                     changesMotionKeyframes: changesMotionKeyframes,
+                                     changesTimedItems: changesTimedItems,
                                      isFullReset: isFullReset)
             case .compositeProject, .recordAttachments:
                 return nil
@@ -1152,16 +1140,9 @@ struct WorkspaceHistory: Codable {
         "automation apply", "auto bias update",
     ]
 
-    private static func timedOverlaysChanged(_ before: [TextOverlay]?, _ after: [TextOverlay]?) -> Bool {
-        let beforeTimed = (before ?? []).filter { $0.start != nil || $0.end != nil }
-        let afterTimed = (after ?? []).filter { $0.start != nil || $0.end != nil }
-        return beforeTimed != afterTimed
-    }
-
-    private static func timedVideoFXChanged(_ before: [VideoFXSpan]?, _ after: [VideoFXSpan]?) -> Bool {
-        let beforeTimed = (before ?? []).filter { $0.startTime != nil || $0.endTime != nil }
-        let afterTimed = (after ?? []).filter { $0.startTime != nil || $0.endTime != nil }
-        return beforeTimed != afterTimed
+    private static func timedItemsChanged<Item: Equatable>(_ before: [Item]?, _ after: [Item]?,
+                                                           isTimed: (Item) -> Bool) -> Bool {
+        (before ?? []).filter(isTimed) != (after ?? []).filter(isTimed)
     }
 
     private static func conflictMessage(for later: Entry) -> String {
@@ -1378,8 +1359,11 @@ struct WorkspaceHistory: Codable {
                 if let before = before.postNotes { files.formUnion(before.keys) }
                 if let after = after.postNotes { files.formUnion(after.keys) }
             }
-            if field == .timeline,
-               files.contains(where: { (before.decision($0).textOverlays ?? []) != (after.decision($0).textOverlays ?? []) }) {
+            // A timeline edit that moved anything timed puts it all back in the same undo.
+            if field == .timeline, files.contains(where: { file in
+                DomainDelta.diff(from: before.decision(file), to: after.decision(file))
+                    .contains { $0.domain != .timeline && $0.domain != .shotGrades }
+            }) {
                 let compoundPatches = files.sorted().compactMap { file -> CompoundPatch? in
                     var oldDecision = before.decision(file)
                     var newDecision = after.decision(file)
@@ -1401,6 +1385,9 @@ struct WorkspaceHistory: Codable {
                     case "timeline freeze": "Insert Freeze Frame"
                     case "timeline trim": "Trim Timeline"
                     case "timeline close-gap": "Close Gap"
+                    case "timeline delete": "Delete Shot"
+                    case "timeline reset": "Reset All Cuts"
+                    case "media moments keep-only": "Keep Only Moments"
                     default: id
                     }
                     history.append(Entry(sequence: history.sequence, command: id, scope: .timeline, label: label,
