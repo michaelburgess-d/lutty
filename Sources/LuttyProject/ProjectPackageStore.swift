@@ -389,7 +389,11 @@ public enum ProjectPackageStore: Sendable {
         manifest.packagePath = storedPackagePath(standardizedPackage)
         if var folderRef = manifest.linkedFolder, let newFolderURL = resolvedLinkedFolder {
             let newFolderPath = LibraryPathKey.normalizedFolderPath(newFolderURL.path)
-            if newFolderPath != LibraryPathKey.normalizedFolderPath(folderRef.absolutePath) {
+            let oldFolderPath = LibraryPathKey.normalizedFolderPath(folderRef.absolutePath)
+            if newFolderPath != oldFolderPath {
+                // Files removed from the folder stay removed where it is now.
+                let moved = ProjectPathRemap(packageMove: .init(from: oldFolderPath, to: newFolderPath))
+                manifest.removedMedia = manifest.removedMedia.map { $0.following(moved) }
                 folderRef.absolutePath = newFolderPath
                 folderRef.siblingRelativePath = ProjectPathResolver.relativePath(
                     from: standardizedPackage.deletingLastPathComponent(),

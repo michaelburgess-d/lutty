@@ -56,6 +56,7 @@ extension OpenedProjectPackage {
         next.compositeProject = live.composite ?? compositeProject
         next.recordState = live.record ?? recordState
         next.batchState = live.batch ?? batchState
+        next.manifest.removedMedia = live.manifest.removedMedia
         // Paths already pointing into the copy are left alone, so this is safe for parts that came from the copy.
         try pathRemap.apply(to: &next)
         let movedEdits = try pathRemap.updated(edits)
@@ -105,6 +106,7 @@ extension OpenedProjectPackage {
     public func movesFiles(of live: ProjectSidecars) throws -> Bool {
         if remappedEditCount > 0 { return true }
         if live.manifest.mediaItems.contains(where: { pathRemap.newPath(for: $0.absolutePath) != nil }) { return true }
+        if live.manifest.removedMedia.contains(where: { pathRemap.newPath(for: $0.path) != nil }) { return true }
         if try pathRemap.updated(live.exportConfiguration) != nil { return true }
         if let state = live.unify, try pathRemap.updated(state) != nil { return true }
         if let composite = live.composite, try pathRemap.updated(composite) != nil { return true }

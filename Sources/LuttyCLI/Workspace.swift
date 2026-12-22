@@ -128,7 +128,10 @@ struct WorkspaceState: Codable {
     var placeNames: [String: String]?
     var styleURLs: [URL] { looks.filter { $0.status != "unsupported" }.map { URL(fileURLWithPath: $0.path) } }
     var files: [String] = []
+    /// Files added one by one rather than by opening `folder`. Opening another folder keeps them.
     var dropped: [String] = []
+    /// Files taken out of the project. Reading a folder leaves them out; adding one brings it back.
+    var removed: [String]?
     var selected: [String] = []
     var current: String?
     var looks: [Look] = []
@@ -158,7 +161,7 @@ struct WorkspaceState: Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case folder, files, dropped, selected, current, looks, customStyles, decisions, history, momentsByFile, filter, view, transport, jobs
+        case folder, files, dropped, removed, selected, current, looks, customStyles, decisions, history, momentsByFile, filter, view, transport, jobs
         case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile, placeNames
         case postNotes, profileGridOrder, stream, compositeProject, recordAttachments
         case storedLastExport = "lastExport"
@@ -431,9 +434,14 @@ struct WorkspaceState: Codable {
 
     mutating func open(_ path: String, recursive: Bool) throws {
         let root = URL(fileURLWithPath: path)
-        files = try MediaFiles.scan(root, recursive: recursive).map(\.path)
+        // Before the first folder, every file was added by itself.
+        let added = folder == nil ? files : dropped
+        let hidden = Set(removed ?? [])
+        let found = try MediaFiles.scan(root, recursive: recursive).map(\.path).filter { !hidden.contains($0) }
+        let known = Set(found)
+        files = found + added.filter { !known.contains($0) }
         folder = root.standardizedFileURL.path
-        dropped = []
+        dropped = added
         select(Array(files.prefix(1)))
         AdditionalCommands.recordFolder(in: &self)
     }
@@ -452,10 +460,16 @@ struct WorkspaceState: Codable {
             Self.lookExtensions.contains($0.pathExtension.lowercased()) && !MediaFiles.isMedia($0)
         }.map(\.path) : []
         if drop { additions.removeAll { lookPaths.contains($0.path) } }
+        // Dropping a folder opens it, which doesn't bring back what was taken out of the project.
+        let individual = Set(urls.map(\.path))
+        if drop, !folders.isEmpty, let removed {
+            additions.removeAll { removed.contains($0.path) && !individual.contains($0.path) }
+        }
         for url in additions {
             guard MediaFiles.isMedia(url) else {
                 throw CLIError.failed("E_MEDIA", "Unsupported media item \(url.lastPathComponent).")
             }
+            removed?.removeAll { $0 == url.path }
             if !files.contains(url.path) {
                 files.append(url.path)
                 if folder != nil { dropped.append(url.path) }

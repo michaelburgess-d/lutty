@@ -22,6 +22,7 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 - **Save As with media while a new Reel's folder is still loading** can start the Reel without its clips.
 - **Relinking a missing file in the app** moves its edits and marks, but nothing found updates a Reel or Composite that uses it. Not tested; the CLI does it.
 - **Small targets on an edited timeline** — Title and moment bars are 15–16 pt tall, effect chips 16 pt tall and cut buttons 16 pt wide, below the 24 pt in the criteria.
+- **Recent Folders starts empty at each launch.** The list is read once at startup from the shared library, but an open project saves it to its own database, which is never read back.
 - **Quitting during a long media copy** waits for the copy to finish.
 - **Volume for each shot** is planned separately ([Plan 140](../Plans/140-volume-for-each-shot-NEXT.md)).
 - **Dead code** to remove after the performance branch is merged: `TimelineEditor`, `TimelineEditorLeadingControls`, `AudioTimeline`, `centreStatusText` and the progress slot in `InfoTray`.
@@ -35,11 +36,6 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 - `retimedSpeedAndFreezeMediaParityAcrossPreviewMultiCaptureAndExport` — At half speed, one frame in the preview differs from Save Frame and the export.
 - `translatingSquareOcclusionMarksLostGapRejectsDistractorAndResumes` — A tracked mask is drawn where the object is lost.
 - `loudnessNormalizationMeasuresAfterEQAndHandlesIsolatedPeak` — Normalise lands up to 1.4 LU off its target, by a different amount each run.
-
-**Owner questions**
-- Should Remove from Library forget a file's edits, or only hide the file?
-- Should Info in Media start open?
-- Opening a different folder in a project replaces the whole Media Tray, including files added one by one. Their edits return if the files are added again. Should those files stay instead?
 
 **Needs hardware or hands**
 - A camera or microphone unplugged mid-take; closing the output window on air; the notification fallback on an unsigned build; menu bar redraw rate in a long recording.

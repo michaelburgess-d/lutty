@@ -64,6 +64,8 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Exports keep what you pressed Export on** — Editing, or starting a second export, while Lutty prepares one no longer changes the first. A log clip exported as soon as it opens gets its camera's input.
 - **Large video exports in HEVC** — Clips too large for H.264, such as open-gate 4:3 at 4K, now export as HEVC, and the export card says so first. A target file size is planned for HEVC too.
 - **Missing files stay in your project** — Opening a project while a disk is disconnected no longer drops its files from the project when you save. Files added from elsewhere also stay when the linked folder is scanned again.
+- **Remove from Project** — Take files out of a project from a tile's menu or Media › Selection. Originals and edits are kept, so ⌘Z, Put Back in Media › Library or adding a file again brings it back as it was. A file the Reel or Composite uses is not removed.
+- **Files you add stay when you open another folder** — Only the previous folder's own files make way. The command line does the same with `media open`.
 - **Move or rename a project freely** — Everything inside it, takes included, is found again. Renaming, copying and Save As wait until a recording, broadcast or export has finished.
 - **Keep working during Save As** — Changes you make while Lutty copies a project are in the copy too.
 - **Closing asks before it stops anything** — Lutty asks about unsaved work, recordings and exports first, and Cancel leaves them all running.

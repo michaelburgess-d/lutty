@@ -881,6 +881,10 @@ final class Workspace: ObservableObject {
     let rawPreviewCache = PreviewMedia.RawPreviewCache()
     /// What the last scan of `currentFolder` found. Anything else in `media` was added from elsewhere.
     var folderFiles: Set<URL> = []
+    /// Files the person added themselves. Opening another folder keeps them.
+    var individuallyAddedFiles: Set<URL> = []
+    /// Files the person took out of the project, which reading the folder leaves out.
+    @Published var removedMedia: [URL] = []
     var currentFolder: URL? {
         didSet {
             if let folder = currentFolder, folder != oldValue, !isCaptureSession {

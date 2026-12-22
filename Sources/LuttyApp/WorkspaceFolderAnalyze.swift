@@ -194,7 +194,7 @@ extension Workspace {
     /// then analyses only those newly arrived files.
     private func handleWatchedFolderNewFiles(_ newFiles: [URL], in folder: URL) {
         guard currentFolder == folder, folderAnalyzeSetting, folderScan == nil else { return }
-        let existing = Set(media)
+        let existing = Set(media).union(removedMedia)
         let arrivals = newFiles
             .map(\.standardizedFileURL)
             .filter { MediaFiles.isMedia($0) && !existing.contains($0) }
@@ -202,7 +202,7 @@ extension Workspace {
         folderFiles.formUnion(arrivals)
         // `finishAdd` preserves `selection` and `playhead` when `replaceMedia == false` and `selection != nil`,
         // records `inheritedDefaults` without `analyzeOnOpen`/`enhance`, and schedules analysis on `imported`.
-        add(arrivals, replaceMedia: false, preservingOrder: true)
+        add(arrivals, replaceMedia: false, preservingOrder: true, individually: false)
     }
 
     // MARK: Pausing

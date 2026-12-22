@@ -113,7 +113,7 @@ extension Workspace {
         for url in examples {
             extraPathsSet.insert(LibraryPathKey.normalizedFilePath(url.path))
         }
-        for url in activeCompositeSourceURLs() {
+        for url in activeCompositeSourceURLs() + (unifyLoaded ? unify.selection : []) {
             extraPathsSet.insert(LibraryPathKey.normalizedFilePath(url.path))
         }
         for url in sampleMissingFiles + projectSession.unresolvedMedia.missingURLs + looseFiles {
@@ -167,7 +167,7 @@ extension Workspace {
         if previousPostNotes != overlaid.postNotes {
             postNotesRevision += 1
         }
-        var loaded = extraPaths
+        var loaded = prepared.extraPaths
         loaded.formUnion(prepared.foundMediaPaths)
         loaded.formUnion(overlaid.edits.keys)
         loaded.formUnion(overlaid.momentsByFile.keys)
@@ -175,6 +175,8 @@ extension Workspace {
         loaded.formUnion(overlaid.enhanceByFile.keys)
         loaded.formUnion(overlaid.inheritedDefaults.keys)
         loaded.formUnion(overlaid.postNotes.keys)
+        // Changed while the folder was being read, so only their unsaved changes are here. They are read when needed.
+        loaded.subtract(extraPaths.subtracting(prepared.extraPaths).subtracting(prepared.foundMediaPaths))
         loadedLibraryFiles = loaded
         workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
         missingFiles = missingIncludingUnresolved(sampleMissingFiles)
@@ -183,7 +185,9 @@ extension Workspace {
     /// The files to show as missing: `found`, plus every file the project lists that still can't be found. Those stay
     /// until they are removed or relinked, whichever folder is open.
     func missingIncludingUnresolved(_ found: [URL]) -> [URL] {
-        Self.mergeMissingFileURLs(found, projectSession.unresolvedMedia.missingURLs)
+        // A file taken out of the project isn't missed when it goes from the disk as well.
+        let removed = Set(removedMedia)
+        return Self.mergeMissingFileURLs(found.filter { !removed.contains($0) }, projectSession.unresolvedMedia.missingURLs)
     }
 
     /// Loads per-file library state for specific URLs not yet present in `loadedLibraryFiles`, overlays pending
@@ -418,7 +422,7 @@ extension Workspace {
             FileManager.default.fileExists(atPath: $0.path)
         }
         guard !returned.isEmpty else { return }
-        add(returned, preservingOrder: true, completion: { [weak self] in
+        add(returned, preservingOrder: true, individually: false, completion: { [weak self] in
             guard let self else { return }
             for url in returned where media.contains(url) { projectSession.unresolvedMedia.forget(url) }
             missingFiles.removeAll { returned.contains($0) && self.media.contains($0) }

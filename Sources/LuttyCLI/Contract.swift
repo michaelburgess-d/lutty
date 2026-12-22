@@ -562,7 +562,7 @@ struct Command {
         .init("project tabs set [--enable TAB] [--disable TAB] [--reset]",
               0...0, values: ["enable", "disable"], flags: ["reset"], repeatable: ["enable", "disable"], nameWords: 3),
         .init("project media add PATH...", 1...5_000, nameWords: 3),
-        .init("project media remove PATH...", 1...5_000, nameWords: 3),
+        .init("project media remove PATH... [--from-reel]", 1...5_000, flags: ["from-reel"], nameWords: 3),
         .init("project media relink OLD NEW", 2...2, nameWords: 3),
         .init("project media status", 0...0, nameWords: 3),
         .init("project consolidate [--include-styles] [--dry-run]", 0...0, flags: ["include-styles", "dry-run"], nameWords: 2),

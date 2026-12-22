@@ -355,6 +355,21 @@ public struct EditHistoryNoteChange: Equatable, Sendable {
     }
 }
 
+/// A file taken out of the project, or put back. It says nothing about the file's edits, which are kept either way.
+public struct EditHistoryMembershipChange: Equatable, Sendable {
+    public let media: URL
+    /// True when the change put the file into the project.
+    public let isAdded: Bool
+    /// Where the file was, or went, in the list of files.
+    public let position: Int
+
+    public init(media: URL, isAdded: Bool, position: Int) {
+        self.media = media
+        self.isAdded = isAdded
+        self.position = position
+    }
+}
+
 public struct EditHistoryEntry: Identifiable, Sendable {
     public let id: UUID
     public let sequence: UInt64
@@ -418,6 +433,8 @@ public struct EditHistoryApplication: Sendable {
     public let marks: [URL: MediaMark]
     /// Updated post notes for items whose patches changed caption or alt text.
     public let notes: [URL: PostNotes]
+    /// Files to take out of the project or put back, in the order of their positions.
+    public let membership: [EditHistoryMembershipChange]
 }
 
 /// One in-memory journal for global and selective undo. Patches contain only committed edit values.
@@ -469,6 +486,15 @@ public struct EditHistory: Sendable {
     ) -> Bool {
         recordPatches(changes.compactMap(MediaPatch.init), label: label, scope: scope,
                       coalescingKey: coalescingKey, gesture: nil, updateLabelOnCoalesce: true, at: time)
+    }
+
+    /// Records files taken out of the project or put back.
+    @discardableResult
+    public mutating func record(
+        _ changes: [EditHistoryMembershipChange], label: String, at time: ContinuousClock.Instant = .now
+    ) -> Bool {
+        recordPatches(changes.map(MediaPatch.init), label: label, scope: .media,
+                      coalescingKey: nil, gesture: nil, updateLabelOnCoalesce: false, at: time)
     }
 
     private mutating func recordPatches(
@@ -574,6 +600,7 @@ public struct EditHistory: Sendable {
         var moments: [URL: ClipMoments] = [:]
         var marks: [URL: MediaMark] = [:]
         var notes: [URL: PostNotes] = [:]
+        var membership: [URL: EditHistoryMembershipChange] = [:]
         // Global undo walks newest first. Conflicting entries must have been undone in that
         // order, so reversing undo order also replays their dependencies first.
         for index in selected {
@@ -602,6 +629,12 @@ public struct EditHistory: Sendable {
                           value == expected else { return nil }
                     notes[patch.media] = direction == .undo ? delta.before : delta.after
                 }
+                // Opening a folder also changes which files are in the project, so what is there now isn't checked:
+                // the step only says where each file ends up.
+                if let change = patch.membership {
+                    membership[patch.media] = EditHistoryMembershipChange(
+                        media: change.media, isAdded: change.isAdded == (direction == .redo), position: change.position)
+                }
             }
         }
 
@@ -616,7 +649,10 @@ public struct EditHistory: Sendable {
             }
         }
         return EditHistoryApplication(entries: selected.map { transactions[$0].entry },
-                                      grades: grades, moments: moments, marks: marks, notes: notes)
+                                      grades: grades, moments: moments, marks: marks, notes: notes,
+                                      membership: membership.values.sorted {
+                                          ($0.position, $0.media.path) < ($1.position, $1.media.path)
+                                      })
     }
 
     /// Retarget an asset's journal entries after the caller has checked for decision collisions.
@@ -625,7 +661,12 @@ public struct EditHistory: Sendable {
         for index in transactions.indices where transactions[index].entry.media.contains(old) {
             let previous = transactions[index]
             let patches = previous.patches.map { patch in
-                patch.media == old ? MediaPatch(media: replacement, deltas: patch.deltas, moments: patch.moments, mark: patch.mark, notes: patch.notes) : patch
+                patch.media == old ? MediaPatch(
+                    media: replacement, deltas: patch.deltas, moments: patch.moments, mark: patch.mark,
+                    notes: patch.notes,
+                    membership: patch.membership.map {
+                        .init(media: replacement, isAdded: $0.isAdded, position: $0.position)
+                    }) : patch
             }
             var entry = previous.entry
             entry.media = patches.map(\.media)
@@ -666,7 +707,7 @@ public struct EditHistory: Sendable {
     private func merge(_ earlier: [MediaPatch], with later: [MediaPatch]) -> [MediaPatch]? {
         var result: [MediaPatch] = []
         for (a, b) in zip(earlier, later) {
-            guard a.media == b.media else { return nil }
+            guard a.media == b.media, a.membership == nil, b.membership == nil else { return nil }
             var merged: [FieldDelta] = []
             // One step of a drag can change a field the last one left alone, such as a trim that reaches a title.
             for field in Field.allCases {
@@ -752,17 +793,24 @@ private struct MediaPatch: Sendable {
     let moments: MomentsDelta?
     let mark: MarkDelta?
     let notes: NoteDelta?
+    let membership: EditHistoryMembershipChange?
 
     var isMarkOnly: Bool {
-        mark != nil && deltas.isEmpty && moments == nil && notes == nil
+        mark != nil && deltas.isEmpty && moments == nil && notes == nil && membership == nil
     }
 
-    init(media: URL, deltas: [FieldDelta], moments: MomentsDelta?, mark: MarkDelta? = nil, notes: NoteDelta? = nil) {
+    init(media: URL, deltas: [FieldDelta], moments: MomentsDelta?, mark: MarkDelta? = nil, notes: NoteDelta? = nil,
+         membership: EditHistoryMembershipChange? = nil) {
         self.media = media
         self.deltas = deltas
         self.moments = moments
         self.mark = mark
         self.notes = notes
+        self.membership = membership
+    }
+
+    init(_ change: EditHistoryMembershipChange) {
+        self.init(media: change.media, deltas: [], moments: nil, membership: change)
     }
 
     init?(_ change: EditHistoryChange) {
@@ -794,6 +842,7 @@ private struct MediaPatch: Sendable {
         if moments != nil, other.moments != nil { return true }
         if mark != nil, other.mark != nil { return true }
         if notes != nil, other.notes != nil { return true }
+        if membership != nil, other.membership != nil { return true }
         return deltas.contains { ours in
             other.deltas.contains { theirs in
                 ours.field == theirs.field ||

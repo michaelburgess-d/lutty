@@ -614,6 +614,19 @@ enum CanonicalMediaThumbnailMenu {
         ) {
             NSWorkspace.shared.activateFileViewerSelecting(Array(menuTargets))
         }
+        LuttyNativeMenu.addSeparator(to: menu)
+        let removeProblem = workspace.removeFromProjectProblem(menuTargets)
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: menuTargets.count > 1
+                ? "Remove \(menuTargets.count) Files from Project" : Workspace.removeFromProjectLabel,
+            symbol: "minus.circle",
+            enabled: removeProblem == nil,
+            toolTip: removeProblem ?? "Take \(menuTargets.count > 1 ? "them" : "it") out of this project. "
+                + "Originals and edits are kept, so adding a file again brings its edits back."
+        ) {
+            workspace.removeFromProject(menuTargets)
+        }
 
         LuttyNativeMenu.trimTrailingSeparators(in: menu)
         return menu

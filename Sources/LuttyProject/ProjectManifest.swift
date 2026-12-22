@@ -98,6 +98,9 @@ public struct ProjectMediaRef: Codable, Equatable, Hashable, Identifiable, Senda
     public var fingerprint: UnifyFileFingerprint?
     public var addedAt: Date
     public var roleHint: String?
+    /// True when the person added this file themselves, so opening another folder leaves it in the project. Nil for a
+    /// file that came with a folder.
+    public var addedIndividually: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -107,7 +110,8 @@ public struct ProjectMediaRef: Codable, Equatable, Hashable, Identifiable, Senda
         bookmarkData: Data? = nil,
         fingerprint: UnifyFileFingerprint? = nil,
         addedAt: Date = Date(),
-        roleHint: String? = nil
+        roleHint: String? = nil,
+        addedIndividually: Bool? = nil
     ) {
         self.id = id
         self.packageRelativePath = packageRelativePath
@@ -117,6 +121,7 @@ public struct ProjectMediaRef: Codable, Equatable, Hashable, Identifiable, Senda
         self.fingerprint = fingerprint
         self.addedAt = addedAt
         self.roleHint = roleHint
+        self.addedIndividually = addedIndividually
     }
 }
 
@@ -209,6 +214,9 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
     public var mediaStorageMode: MediaStorageMode
     public var linkedFolder: ProjectFolderRef?
     public var mediaItems: [ProjectMediaRef]
+    /// Files the person removed. Reading the linked folder leaves them out. Their edits stay saved, for when they are
+    /// added again. A file listed in `mediaItems` is never listed here once saved.
+    public var removedMedia: [RemovedProjectMedia]
     public var includesExamples: Bool
     public var tabOverrides: ProjectTabOverrides
     public var viewState: ProjectViewState
@@ -228,6 +236,7 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
         mediaStorageMode: MediaStorageMode = .referenced,
         linkedFolder: ProjectFolderRef? = nil,
         mediaItems: [ProjectMediaRef] = [],
+        removedMedia: [RemovedProjectMedia] = [],
         includesExamples: Bool = false,
         tabOverrides: ProjectTabOverrides = .init(),
         viewState: ProjectViewState = .init(),
@@ -244,6 +253,7 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
         self.mediaStorageMode = mediaStorageMode
         self.linkedFolder = linkedFolder
         self.mediaItems = mediaItems
+        self.removedMedia = removedMedia
         self.includesExamples = includesExamples
         self.tabOverrides = tabOverrides
         self.viewState = viewState
@@ -262,6 +272,7 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
         case mediaStorageMode
         case linkedFolder
         case mediaItems
+        case removedMedia
         case includesExamples
         case tabOverrides
         case viewState
@@ -282,6 +293,7 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
         mediaStorageMode = try container.decodeIfPresent(MediaStorageMode.self, forKey: .mediaStorageMode) ?? .referenced
         linkedFolder = try container.decodeIfPresent(ProjectFolderRef.self, forKey: .linkedFolder)
         mediaItems = try container.decodeIfPresent([ProjectMediaRef].self, forKey: .mediaItems) ?? []
+        removedMedia = try container.decodeIfPresent([RemovedProjectMedia].self, forKey: .removedMedia) ?? []
         includesExamples = try container.decodeIfPresent(Bool.self, forKey: .includesExamples) ?? false
         tabOverrides = try container.decodeIfPresent(ProjectTabOverrides.self, forKey: .tabOverrides) ?? .init()
         viewState = try container.decodeIfPresent(ProjectViewState.self, forKey: .viewState) ?? .init()
@@ -301,6 +313,7 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
         try container.encode(mediaStorageMode, forKey: .mediaStorageMode)
         try container.encodeIfPresent(linkedFolder, forKey: .linkedFolder)
         try container.encode(mediaItems, forKey: .mediaItems)
+        if !removedMedia.isEmpty { try container.encode(removedMedia, forKey: .removedMedia) }
         try container.encode(includesExamples, forKey: .includesExamples)
         try container.encode(tabOverrides, forKey: .tabOverrides)
         try container.encode(viewState, forKey: .viewState)
@@ -314,7 +327,7 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
         ProjectTabPolicy(kind: kind, overrides: tabOverrides)
     }
 
-    /// Returns a normalised copy (name trimmed) after checking the schema version, name, required
+    /// Returns a normalised copy (name trimmed, files that are back taken off `removedMedia`) after checking the schema version, name, required
     /// capabilities and package-relative media paths. Throws `ProjectError`; callers must not mutate a
     /// package whose manifest fails validation.
     public func validated(supportedCapabilities: Set<String> = ProjectCapability.supported) throws -> ProjectManifest {
@@ -341,6 +354,7 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
         }
         var copy = self
         copy.name = trimmedName
+        copy.removedMedia = RemovedProjectMedia.list(removedMedia, without: mediaItems.map(\.absolutePath))
         return copy
     }
 }

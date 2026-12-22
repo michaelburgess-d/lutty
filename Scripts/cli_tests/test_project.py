@@ -326,6 +326,78 @@ def project_lifecycle(cli, root):
     cli.call("settings", "reset", "--all", without_workspace=True)
 
 
+@scenario(name="project_folders_and_removed_media", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("project", "media"))
+def project_folders_and_removed_media(cli, root):
+    """Opening another folder keeps files added one by one, and a removed file only leaves the project's list."""
+    first, second, loose = root / "First", root / "Second", root / "Loose"
+    for folder in (first, second, loose):
+        folder.mkdir()
+    shot, picked, other = first / "shot.png", first / "picked.png", second / "other.png"
+    cover = loose / "cover.png"
+    for index, path in enumerate((shot, picked, other, cover)):
+        tiny_png(path, rgb=(40 + index * 40, 120, 90))
+    proj = root / "Folders.luttyproj"
+    cli.call("project", "init", proj, "--kind", "edit", "--name", "Folders", without_workspace=True)
+
+    def names():
+        listed = _pcall(cli, proj, "project", "media", "status")
+        return sorted(Path(item["absolutePath"]).name for item in listed["items"])
+
+    def look(path):
+        return _pcall(cli, proj, "grade", "show", "--file", path)["look"]
+
+    # Added one by one, one of them from the folder opened next.
+    _pcall(cli, proj, "project", "media", "add", picked, cover)
+    for path in (picked, cover):
+        _pcall(cli, proj, "media", "select", path)
+        _pcall(cli, proj, "look", "select", "warm")
+        _pcall(cli, proj, "media", "mark", "pick")
+    _pcall(cli, proj, "media", "open", first)
+    assert names() == ["cover.png", "picked.png", "shot.png"], names()
+    # Each call opens and saves the project again, so this is also what a person finds the next day.
+    _pcall(cli, proj, "media", "open", second)
+    assert names() == ["cover.png", "other.png", "picked.png"], names()
+    assert look(picked) == "warm" and look(cover) == "warm"
+    listed = {Path(item["path"]).name: item for item in _pcall(cli, proj, "media", "list")["items"]}
+    assert listed["cover.png"]["mark"] == "pick" and listed["picked.png"]["mark"] == "pick", listed
+    # Reading the same folder again doesn't drop them either.
+    _pcall(cli, proj, "media", "open", second)
+    assert names() == ["cover.png", "other.png", "picked.png"], names()
+
+    # Remove: the folder doesn't bring it back, and its original and edits stay.
+    _pcall(cli, proj, "media", "select", other)
+    _pcall(cli, proj, "look", "select", "cool")
+    removed = _pcall(cli, proj, "project", "media", "remove", other)
+    assert removed["mediaCount"] == 2 and other.is_file(), removed
+    _pcall(cli, proj, "media", "open", second)
+    _pcall(cli, proj, "media", "drop", second)
+    assert names() == ["cover.png", "picked.png"], names()
+    hidden = _pcall(cli, proj, "project", "media", "status")["removed"]
+    assert [Path(path).name for path in hidden] == ["other.png"], hidden
+
+    # Adding it again brings its edits back, through either command.
+    _pcall(cli, proj, "project", "media", "add", other)
+    assert look(other) == "cool"
+    assert _pcall(cli, proj, "project", "media", "status")["removed"] == []
+    _pcall(cli, proj, "project", "media", "remove", other)
+    _pcall(cli, proj, "media", "add", other)
+    assert look(other) == "cool" and "other.png" in names(), names()
+    assert _pcall(cli, proj, "project", "media", "status")["removed"] == []
+
+    # A Reel keeps its shots: removing one it plays is refused unless that is asked for.
+    reel = root / "Shots.luttyproj"
+    cli.call("project", "init", reel, "--kind", "reel", "--name", "Shots", without_workspace=True)
+    _pcall(cli, reel, "project", "media", "add", shot, cover)
+    _pcall(cli, reel, "media", "open", second)
+    files = json.loads((reel / "unify.json").read_text())["commit"]["files"]
+    assert len(files) == 2 and "cover.png" in str(files), files
+    _pcall(cli, reel, "project", "media", "remove", cover, expected=("E_MEDIA", 1))
+    assert json.loads((reel / "unify.json").read_text())["commit"]["files"] == files
+    _pcall(cli, reel, "project", "media", "remove", cover, "--from-reel")
+    files = json.loads((reel / "unify.json").read_text())["commit"]["files"]
+    assert len(files) == 1 and "shot.png" in str(files), files
+
+
 @scenario(name="project_relink_folder", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("project", "media"))
 def project_relink_folder(cli, root):
     """The project's own record of a file finds it where its folder's name doesn't, and rules out another file."""

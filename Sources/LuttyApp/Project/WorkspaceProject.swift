@@ -489,6 +489,13 @@ extension Workspace {
         // of them may be taken for this project's own.
         media = []
         folderFiles = []
+        individuallyAddedFiles = Set(resolved.filter { $0.updatedRef.addedIndividually == true }.map {
+            ($0.resolvedURL ?? URL(fileURLWithPath: $0.updatedRef.absolutePath)).standardizedFileURL
+        })
+        removedMedia = manifest.removedMedia.map { URL(fileURLWithPath: $0.path).standardizedFileURL }
+        individuallyAddedFiles.formUnion(zip(manifest.removedMedia, removedMedia).filter {
+            $0.0.addedIndividually == true
+        }.map(\.1))
         currentFolder = nil
         missingFiles = missingIncludingUnresolved(sampleMissingFiles)
         let mediaLoaded: () -> Void = { [weak self] in
@@ -498,19 +505,20 @@ extension Workspace {
             restoreProjectSelection(viewState: viewState, manifest: manifest, resolved: resolved)
         }
         if let linkedFolder = opened.resolvedLinkedFolder {
-            openFolder(linkedFolder) { [weak self] in
+            openFolder(linkedFolder, opensProject: true) { [weak self] in
                 guard let self, projectSession.mountID == mountID else { return }
-                let extras = explicitURLs.filter { !self.media.contains($0) }
+                // One removed while the folder was being read stays out.
+                let extras = explicitURLs.filter { !self.media.contains($0) && !self.removedMedia.contains($0) }
                 if extras.isEmpty {
                     mediaLoaded()
                 } else {
-                    add(extras, preservingOrder: true, completion: mediaLoaded)
+                    add(extras, preservingOrder: true, individually: false, completion: mediaLoaded)
                 }
             }
         } else if !explicitURLs.isEmpty {
             currentFolder = nil
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                add(explicitURLs, replaceMedia: true, preservingOrder: true, completion: {
+                add(explicitURLs, replaceMedia: true, preservingOrder: true, individually: false, completion: {
                     continuation.resume()
                 })
             }
@@ -1935,6 +1943,9 @@ extension Workspace {
         workflow.lastExport = nil
         lastCommandNotice = nil
         currentFolder = nil
+        folderFiles = []
+        individuallyAddedFiles = []
+        removedMedia = []
         mediaDates = [:]
         missingFiles = sampleMissingFiles
         librarySlice = LibraryFolderSlice()
@@ -2058,12 +2069,23 @@ extension Workspace {
         // person removes or relinks it: its bookmark and fingerprint are how it is found again.
         let unresolved = projectSession.unresolvedMedia
         let missing = Set(missingFiles.map { LibraryPathKey.normalizedFilePath($0.path) })
+        let individual = Set(individuallyAddedFiles.map { LibraryPathKey.normalizedFilePath($0.path) })
         let items = UnresolvedProjectMedia.list(
             existing: manifest.mediaItems,
             present: media,
             isKept: { unresolved.keeps($0) || missing.contains($0) },
-            makeRef: { ProjectPathResolver.makeMediaRef(for: $0, packageURL: project.packageURL) })
+            makeRef: { ProjectPathResolver.makeMediaRef(for: $0, packageURL: project.packageURL) }
+        ).map { ref in
+            guard ref.addedIndividually != true,
+                  individual.contains(LibraryPathKey.normalizedFilePath(ref.absolutePath)) else { return ref }
+            var ref = ref
+            ref.addedIndividually = true
+            return ref
+        }
         manifest.mediaItems = items
+        manifest.removedMedia = RemovedProjectMedia.list(removedMedia.map {
+            RemovedProjectMedia(path: $0.path, addedIndividually: individuallyAddedFiles.contains($0))
+        }, without: items.map(\.absolutePath))
         if !examples.isEmpty {
             manifest.includesExamples = media.contains(where: { examples.contains($0) })
         }

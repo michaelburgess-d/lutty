@@ -301,6 +301,7 @@ extension ProjectPathRemap {
     /// Updates everything in memory that names a file in a project, except its manifest.
     func apply(to project: inout OpenedProjectPackage) throws {
         guard !isEmpty else { return }
+        project.manifest.removedMedia = project.manifest.removedMedia.map { $0.following(self) }
         if let changed = try updated(project.exportConfiguration) { project.exportConfiguration = changed }
         if let state = project.unifyState, let changed = try updated(state) { project.unifyState = changed }
         if let composite = project.compositeProject, let changed = try updated(composite) {

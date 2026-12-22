@@ -416,6 +416,16 @@ extension Workspace {
                                                 currentMoments: { clipMoments(for: $0) },
                                                 currentMark: { workflow.mark(for: $0) },
                                                 currentNotes: { postNotes(for: $0) }) else { return }
+        if let problem = historyMembershipProblem(application.membership) {
+            status = problem
+            luttyAnnounce(problem)
+            return
+        }
+        let returning = application.membership.filter(\.isAdded).map(\.media)
+        if needsSavedEdits(returning) {
+            loadSavedEdits(returning) { [weak self] in self?.applyHistory(direction, scope: scope, through: target) }
+            return
+        }
         editHistory = history
         if let target = automation.recordingAsset {
             let updatedGrade = application.grades[target]
@@ -458,10 +468,12 @@ extension Workspace {
         if !application.notes.isEmpty {
             applyHistoryNotes(application.notes)
         }
+        let lost = applyHistoryMembership(application.membership)
         let affected = Set(application.grades.keys)
             .union(application.moments.keys)
             .union(application.marks.keys)
             .union(application.notes.keys)
+            .union(application.membership.map(\.media))
         if let currentSelection, application.grades[currentSelection] != nil,
            isVideo, grade.timeline != originalTimeline {
             let time = originalTime.flatMap { grade.timeline.editedTime(forSourceTime: $0, sourceDuration: sourceDuration) }
@@ -481,6 +493,11 @@ extension Workspace {
         }
         setHistoryNotice(direction, actionTitle: actionTitle)
         status = direction == .undo ? "Edit undone." : "Edit redone."
+        if let first = lost.first {
+            status = lost.count == 1
+                ? "\(first.lastPathComponent) isn’t where it was, so it couldn’t be put back."
+                : "\(lost.count) files aren’t where they were, so they couldn’t be put back."
+        }
     }
 
     private func repairEditSelection() {

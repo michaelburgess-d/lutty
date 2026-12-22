@@ -204,6 +204,16 @@ enum ProjectWorkspaceBridge {
             }
         }
         state.files = files
+        state.dropped = opened.resolvedMedia.compactMap { item in
+            guard let path = idToPath[item.ref.id] else { return nil }
+            let isLoose = item.ref.addedIndividually == true || state.folder.map {
+                !LinkedFolderMedia.isInReach(
+                    URL(fileURLWithPath: path), of: URL(fileURLWithPath: $0, isDirectory: true),
+                    recursive: opened.manifest.linkedFolder?.includeSubfolders ?? false)
+            } ?? false
+            return isLoose ? path : nil
+        }
+        state.removed = opened.manifest.removedMedia.isEmpty ? nil : opened.manifest.removedMedia.map(\.path)
 
         var selected: [String] = []
         if let selectedIDs = opened.batchState?.selectedMediaIDs, !selectedIDs.isEmpty {
@@ -547,10 +557,12 @@ enum ProjectWorkspaceBridge {
         var seenPaths: Set<String> = []
         nextMediaItems.reserveCapacity(updated.files.count)
 
+        let individual = Set((updated.folder == nil ? updated.files.filter { !previous.files.contains($0) } : updated.dropped)
+            .map(LibraryPathKey.normalizedFilePath))
         for rawFile in updated.files {
             let key = LibraryPathKey.normalizedFilePath(rawFile)
             guard !key.isEmpty, seenPaths.insert(key).inserted else { continue }
-            let ref: ProjectMediaRef
+            var ref: ProjectMediaRef
             if let existing = existingByPath[key] {
                 ref = existing
             } else {
@@ -559,12 +571,16 @@ enum ProjectWorkspaceBridge {
                     packageURL: opened.packageURL
                 )
             }
+            if individual.contains(key) { ref.addedIndividually = true }
             nextMediaItems.append(ref)
             pathToID[key] = ref.id
         }
 
         var nextManifest = opened.manifest
         nextManifest.mediaItems = nextMediaItems
+        let removed = Set(updated.removed ?? [])
+        nextManifest.removedMedia = RemovedProjectMedia.list(
+            opened.manifest.removedMedia.filter { removed.contains($0.path) }, without: updated.files)
 
         if updated.folder != previous.folder {
             if let folderPath = updated.folder {
