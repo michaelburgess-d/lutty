@@ -124,25 +124,28 @@ package final class AudioPreviewRenderer: @unchecked Sendable {
             signalReady()
         }
 
-        func waitUntilReady(frames: Int, timeout: Double) -> Bool {
+        func waitUntilReady(frames: Int, stallLimit: Double) -> Bool {
             let requiredFrames = Int64(frames)
-            let deadline = Date(timeIntervalSinceNow: max(0, timeout))
+            var deadline = Date(timeIntervalSinceNow: max(0, stallLimit))
+            var progress: (run: UInt64, end: Int64)?
+            var timedOut = false
             readyCondition.lock()
             defer { readyCondition.unlock() }
             while true {
-                let check = state.withLock { state -> (ready: Bool, stopped: Bool) in
+                let check = state.withLock { state -> (ready: Bool, stopped: Bool, run: UInt64, end: Int64) in
                     let ready = state.active == state.requested
                         && (state.ended || state.failed || state.end - state.origin >= requiredFrames)
-                    return (ready, state.stopped)
+                    return (ready, state.stopped, state.active, state.end)
                 }
                 if check.ready { return true }
                 if check.stopped { return false }
-                if !readyCondition.wait(until: deadline) {
-                    return state.withLock { state in
-                        state.active == state.requested
-                            && (state.ended || state.failed || state.end - state.origin >= requiredFrames)
-                    }
+                if let progress, progress == (check.run, check.end) {
+                    if timedOut { return false }
+                } else {
+                    progress = (check.run, check.end)
+                    deadline = Date(timeIntervalSinceNow: max(0, stallLimit))
                 }
+                timedOut = !readyCondition.wait(until: deadline)
             }
         }
 
@@ -398,10 +401,11 @@ package final class AudioPreviewRenderer: @unchecked Sendable {
 
     /// Waits, off the real-time thread, until the current run holds `frames` from its start, has
     /// ended or has failed. For readers that drive a tap faster than real time: they bypass a tap
-    /// whose callback takes longer than its slice lasts.
+    /// whose callback takes longer than its slice lasts. A busy Mac can take longer to render the
+    /// frames than they last, so this gives up only when no new frames arrive for `stallLimit` seconds.
     @discardableResult
-    package func waitUntilReady(frames: Int, timeout: Double) -> Bool {
-        core.waitUntilReady(frames: frames, timeout: timeout)
+    package func waitUntilReady(frames: Int, stallLimit: Double) -> Bool {
+        core.waitUntilReady(frames: frames, stallLimit: stallLimit)
     }
 
     /// Asks the thread to finish. Never blocks.
