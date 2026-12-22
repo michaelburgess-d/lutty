@@ -517,7 +517,7 @@ def media_missing(cli, root):
 
     # Dismiss edited missing item `b`: must strip stale history references so `history undo` succeeds
     # without E_HISTORY, and relinking another missing item (`d`) to `b`'s path succeeds cleanly.
-    dismissed_one = cli.call("media", "missing", "dismiss", b)
+    dismissed_one = cli.call("media", "missing", "dismiss", b.resolve())
     assert dismissed_one["dismissed"] == [cli_path(b)]
     assert set(dismissed_one["remaining"]) == {cli_path(c), cli_path(d)}
     assert cli.call("media", "missing", "list")["count"] == 2
