@@ -316,8 +316,8 @@ public enum StabilisationSolver {
             ? [simd_double3x3](repeating: matrix_identity_double3x3, count: n)
             : []
 
-        // Optional cumulative rolling-shutter shear S[k].
-        let useShear = settings.rollingShutter != .off && track.shearSlopes != nil
+        // Optional cumulative rolling-shutter shear S[k]. The camera's own motion data holds the exact correction.
+        let useShear = settings.rollingShutter != .off && track.shearSlopes != nil && track.camera == nil
         let shearMultiplier = settings.rollingShutter.shearMultiplier
         var cumShear = useShear ? [Double](repeating: 0, count: n) : []
 
@@ -345,13 +345,20 @@ public enum StabilisationSolver {
         // 2. Compute raw corrective warps E[k] (in full source pixel coords) & raw corrective shear alpha[k].
         // Keep similarity parameters for Smooth mode so damping interpolation is exact and always well-conditioned.
         var rawSimCorrections: [StabilisationMath.Similarity]? = nil
+        var cameraPath: StabilisationCameraPath? = nil
         var rawHomographies = [simd_double3x3](repeating: matrix_identity_double3x3, count: n)
         var rawShears = [Double](repeating: 0, count: n)
 
         switch settings.mode {
         case .smooth:
             let sigma = smoothingSigmaSeconds(forStrength: settings.strength)
-            if sigma > 0 {
+            if let camera = track.camera, camera.count == track.frameCount {
+                let path = StabilisationCameraPath(Array(camera[slice.indices]), sigma: sigma) {
+                    gaussianSmooth($0, times: seconds, sigmaSeconds: $1, boundary: .linearExtrapolate)
+                }
+                rawHomographies = path.homographies
+                cameraPath = path
+            } else if sigma > 0 {
                 let smoothTX = gaussianSmooth(tx, times: seconds, sigmaSeconds: sigma, boundary: .linearExtrapolate)
                 let smoothTY = gaussianSmooth(ty, times: seconds, sigmaSeconds: sigma, boundary: .linearExtrapolate)
                 let smoothAngle = gaussianSmooth(angle, times: seconds, sigmaSeconds: sigma, boundary: .linearExtrapolate)
@@ -488,6 +495,10 @@ public enum StabilisationSolver {
 
         // 4. Crop-to-Fill: exact required zoom + soft border clamping under settings.maxZoom.
         let maxZoom = settings.maxZoom
+        var limited = [Bool](repeating: false, count: n)
+        if let cameraPath, rawHomographies.contains(where: { boundary.requiredZoom(homography: $0, shear: 0) > maxZoom }) {
+            (rawHomographies, limited) = cameraPath.homographies(within: maxZoom) { boundary.requiredZoom(homography: $0, shear: 0) }
+        }
         var weightsRaw = [Double](repeating: 1.0, count: n)
         var rawZooms = [Double](repeating: 1.0, count: n)
         var anyClamped = false
@@ -537,9 +548,9 @@ public enum StabilisationSolver {
                     frameTimes: frameTimes,
                     warps: warps,
                     minimumZoom: segmentZoom,
-                    clampedFrameCount: 0
+                    clampedFrameCount: limited.filter { $0 }.count
                 ),
-                clampedRanges: []
+                clampedRanges: clampedRanges(limited, seconds: seconds)
             )
         }
 
@@ -552,9 +563,6 @@ public enum StabilisationSolver {
         var finalHomographies = [simd_double3x3](repeating: matrix_identity_double3x3, count: n)
         var finalShears = [Double](repeating: 0, count: n)
         var segmentZoom = 1.0
-        var clampedCount = 0
-        var clampedRanges: [StabilisationSolution.ClampedRange] = []
-        var activeClampStart: Double? = nil
 
         for k in 0..<n {
             var w = weightsFinal[k]
@@ -583,20 +591,7 @@ public enum StabilisationSolver {
             if z.isFinite {
                 segmentZoom = max(segmentZoom, min(maxZoom, z))
             }
-            let isClamped = w < 1.0 - 1e-4
-            if isClamped {
-                clampedCount += 1
-                if activeClampStart == nil {
-                    activeClampStart = seconds[k]
-                }
-            } else if let start = activeClampStart {
-                let end = k > 0 ? seconds[k - 1] : start
-                clampedRanges.append(.init(startSeconds: start, endSeconds: end))
-                activeClampStart = nil
-            }
-        }
-        if let start = activeClampStart {
-            clampedRanges.append(.init(startSeconds: start, endSeconds: seconds[n - 1]))
+            limited[k] = w < 1.0 - 1e-4
         }
 
         let warps = (0..<n).map { k in
@@ -615,10 +610,26 @@ public enum StabilisationSolver {
                 frameTimes: frameTimes,
                 warps: warps,
                 minimumZoom: segmentZoom,
-                clampedFrameCount: clampedCount
+                clampedFrameCount: limited.filter { $0 }.count
             ),
-            clampedRanges: clampedRanges
+            clampedRanges: clampedRanges(limited, seconds: seconds)
         )
+    }
+
+    /// The times of the first and last frame in every run of limited frames.
+    private static func clampedRanges(_ limited: [Bool], seconds: [Double]) -> [StabilisationSolution.ClampedRange] {
+        var ranges: [StabilisationSolution.ClampedRange] = []
+        var start: Double?
+        for k in limited.indices {
+            if limited[k] {
+                start = start ?? seconds[k]
+            } else if let from = start {
+                ranges.append(.init(startSeconds: from, endSeconds: seconds[k - 1]))
+                start = nil
+            }
+        }
+        if let start, let last = seconds.last { ranges.append(.init(startSeconds: start, endSeconds: last)) }
+        return ranges
     }
 
     /// Horizontal displacement (top minus bottom in pixels) that `homography` applies to the

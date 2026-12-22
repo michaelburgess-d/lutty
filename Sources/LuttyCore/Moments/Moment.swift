@@ -202,7 +202,8 @@ public struct ClipMoments: Codable, Equatable, Sendable {
     }
 
     /// Merges committed moments with detector suggestions, keeping all `.kept` moments and dropping
-    /// any suggestion overlapping a `.dismissed` or `.kept` moment by more than 50% of its duration.
+    /// any suggestion overlapping a `.dismissed` or `.kept` moment by more than 50% of its duration. A suggestion the
+    /// user made on the camera goes only by its own ID: two marks close together are still two marks.
     public static func resolve(committed: ClipMoments, suggested: [Moment]) -> [Moment] {
         let committedIDs = Set(committed.moments.map(\.id))
         let kept = committed.moments.filter { $0.state == .kept }
@@ -222,6 +223,7 @@ public struct ClipMoments: Codable, Equatable, Sendable {
 
         let surviving = suggested.filter { candidate in
             guard candidate.state == .suggested, !committedIDs.contains(candidate.id) else { return false }
+            if candidate.origin == .user { return true }
             return !overlapsSignificantly(candidate, against: dismissed)
                 && !overlapsSignificantly(candidate, against: kept)
         }

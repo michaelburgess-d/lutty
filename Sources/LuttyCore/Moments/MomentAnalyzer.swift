@@ -97,13 +97,13 @@ public enum MomentAnalyzer {
             timeline: timeline,
             parameters: parameters
         )
-        return Result(
+        return ShotMarkMoments.adding(to: Result(
             signals: bundle,
             suggested: detected.suggested,
             interest: detected.interest,
             usedAudioCache: cachedAudio != nil,
             usedVisualCache: cachedVisual != nil
-        )
+        ), for: url, committed: committed, timeline: timeline)
     }
 
     /// Public cache lookup helper using the shared `AnalysisCache`.
@@ -244,13 +244,13 @@ public enum MomentAnalyzer {
             parameters: parameters
         )
         context?.reportProgress(AnalysisProgress(fraction: 1.0, stage: "Finished", detail: url.lastPathComponent))
-        return Result(
+        return ShotMarkMoments.adding(to: Result(
             signals: bundle,
             suggested: detected.suggested,
             interest: detected.interest,
             usedAudioCache: usedAudioCache,
             usedVisualCache: usedVisualCache
-        )
+        ), for: url, committed: committed, timeline: timeline)
     }
 
     // MARK: - Cache Helpers

@@ -398,8 +398,10 @@ public actor CullAnalyzer {
     }
 
     /// Returns the preferred normalized ROI (Vision bottom-left coords) for a 1:1 native-resolution tie-break crop:
-    /// the primary face's upper-face / eye band when a prominent face is present, or `nil` for a center crop.
+    /// where the camera focused when that was not on a face, the primary face's upper-face / eye band when a prominent
+    /// face is present, or `nil` for a center crop.
     public static func preferredSharpnessROI(for analysis: CullAnalysis) -> CGRect? {
+        if let focus = CullFocus.comparisonRegion(for: analysis) { return focus }
         guard let primary = CullScoring.primaryFaces(in: analysis.faces).first,
               primary.boundingBox.height >= CullScoring.primaryFaceMinHeightForBlur else {
             return nil
@@ -457,6 +459,12 @@ public actor CullAnalyzer {
     private static func decodeNativeROICrop(from url: URL, roiNormalized: CGRect?) -> CGImage? {
         let ext = url.pathExtension.lowercased()
         let isRaw = rawFileExtensions.contains(ext)
+
+        if let image = CullFocus.fullSizeImage(in: url) {
+            let extent = image.extent.integral
+            let cropRect = nativeCropRectBottomLeft(fullExtent: extent, roiNormalized: roiNormalized, maxSide: CGFloat(maxNativeROISide))
+            return nativeCropContext.createCGImage(image, from: cropRect, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+        }
 
         if isRaw, let rawFilter = CIRAWFilter(imageURL: url) {
             rawFilter.scaleFactor = 1.0
@@ -688,6 +696,7 @@ public actor CullAnalyzer {
     ) async throws -> CullAnalysis {
         try Task.checkCancellation()
         let poster = try await PreviewMedia.poster(from: url, longEdge: analysisLongEdge)
+        let focusRegion = await CullFocus.region(in: url)
         try Task.checkCancellation()
 
         return try autoreleasepool {
@@ -705,7 +714,7 @@ public actor CullAnalyzer {
             }
 
             try Task.checkCancellation()
-            return try analyzeCGImageSync(image, captureDate: captureDate)
+            return CullFocus.scoring(try analyzeCGImageSync(image, captureDate: captureDate), of: image, at: focusRegion)
         }
     }
 
@@ -1384,7 +1393,7 @@ public actor CullAnalyzer {
         return SharpnessBuffers(smoothed: smoothed, lapSmoothed: lapSmoothed, immerkaer: immerkaer)
     }
 
-    private static func computeNoiseCompensatedSharpnessOnly(
+    static func computeNoiseCompensatedSharpnessOnly(
         cgImage: CGImage,
         useTopDecile: Bool
     ) throws -> Float {
@@ -1952,7 +1961,9 @@ package extension CullAnalysis {
             anyChannelClippedHighlights: anyChannelClippedHighlights,
             achromaticClippedHighlights: achromaticClippedHighlights,
             faceMedianLuminance: faceMedianLuminance,
-            faceClippedHighlights: faceClippedHighlights
+            faceClippedHighlights: faceClippedHighlights,
+            focusRegion: focusRegion,
+            focusSharpnessScore: focusSharpnessScore
         )
     }
 }
