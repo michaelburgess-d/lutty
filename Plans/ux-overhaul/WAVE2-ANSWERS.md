@@ -85,3 +85,18 @@ If a file changed since you read it, read it again. Never revert another stream'
 
 - New setting keys: the stream that adds one also adds its registry entry, CLI access and test.
 - If something you need from another stream isn't there yet, finish your other work first. If it's still missing, report it and don't build a second version.
+
+## Seen in the round-one app (`.build/ux/r1-projects/shots/`)
+
+These are the current look, so use them instead of the old captures. A full set is being written to `.build/ux/r1/`.
+
+| Seen | Who |
+|---|---|
+| `project-stream`: "Allow Camera" appears three times (header, Sources, stage). Keep it in the header and on the stage; the Sources row states the fact only | 2D |
+| `project-stream`: two filled blue buttons at once ("Choose Screen…" and "Allow Camera"). One filled button per view | 2D |
+| `project-stream`: a white outline round the whole stage with no keyboard use. Show the focus ring only for keyboard focus | 2D |
+| `project-stream`: the page, a section and the tab are all called "Stream", and "6 Camera" reads as six cameras. Name the scene clearly | 2D |
+| `project-edit-media`: Library has an icon-only button alone on the right, with large gaps. Label it and join it to the group | 2B |
+| `project-edit-export`: the Export button doesn't say what it will do; the card repeats only "Original Size". Covered by your step 3 | 2B |
+| `project-edit-media`, `-export`: a faint smudge beside the tab titles, before "Collapse All" | 2D |
+| `project-edit-media`: the timeline tools are ten unnamed icons in a tight block. Covered by A28 | 2D |
