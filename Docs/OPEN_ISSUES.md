@@ -2,6 +2,39 @@
 
 This file tracks the v0.3.0 backlog and its verification. The numbered sections preserve the original requests and acceptance criteria. The execution record identifies measured results and outstanding release checks.
 
+## UX overhaul (branch `experiment/ux-overhaul`) · 22 December 2026
+
+Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Plans/ux-overhaul/`.
+
+**Known gaps**
+- **Reels refuse retimed clips** — A clip with a speed change, freeze frame, Silent shot or changed frame rate can't join a Reel, in the export too. The app and CLI say why.
+- **Relinking can't be undone** — This applies to one file and to Locate Folder…. The summary beforehand is the safeguard.
+- **Automation doesn't record Composite scene edits**, including title card edits.
+- **Composite previews** play a clip's equaliser and noise edits only where the clip has a dissolve. For other clips the preview leaves out equaliser, limiter and gain above the file's own level; the export includes them. Composite exports ignore Normalise.
+- **Composite can't relink a missing file** — Its message says to open the sources again.
+- **Brighten Face** lightens whole people unless the photo carries the camera's skin mask. A real face mask is new engine work.
+- **Typing on the picture** doesn't cover mirrored cards or text parts placed on a Composite layout. Automatic correction, text replacement and Writing Tools are off while typing there.
+- **Layout Studio handles** take the keyboard after a click only, because Tab cycles its parts.
+- **A tutorial cut short by a crash** leaves its practice project on the Hub as unsaved work.
+- **Volume for each shot** is planned separately ([Plan 140](../Plans/140-volume-for-each-shot-NEXT.md)).
+- **Dead code** to remove after the performance branch is merged: `TimelineEditor`, `TimelineEditorLeadingControls`, `AudioTimeline`, `centreStatusText` and the progress slot in `InfoTray`.
+
+**Failing media tests, also on `main`** (being fixed on `integration/bug-fixes`)
+- `retimedSpeedAndFreezeMediaParityAcrossPreviewMultiCaptureAndExport` — At half speed, one frame in the preview differs from Save Frame and the export.
+- `translatingSquareOcclusionMarksLostGapRejectsDistractorAndResumes` — A tracked mask is drawn where the object is lost.
+- `loudnessNormalizationMeasuresAfterEQAndHandlesIsolatedPeak` — Normalise lands up to 1.4 LU off its target, by a different amount each run.
+
+**Owner questions**
+- Should Remove from Library forget a file's edits, or only hide the file?
+- Should Info in Media start open?
+
+**Needs hardware or hands**
+- A camera or microphone unplugged mid-take; closing the output window on air; the notification fallback on an unsigned build; menu bar redraw rate in a long recording.
+- Typing on the picture with Japanese input, dictation and the emoji picker.
+- Changing the sound output device while a Reel plays live.
+- The Composite preview's sound on a retimed clip with a dissolve, while playing, seeking, shuttling and changing speed.
+- The menu bar popover's tooltips.
+
 ## Find Frames verification · 16 December 2026
 
 - **Viewer** — The native debug app builds. Exercise Still Colour & Looks, the four-way comparison sheet, sequence controls, the credit strip, search, timeline dragging, pinned replacements, changing tracks, keyboard and VoiceOver navigation, and closing the temporary inspector on macOS. Compare an edited selection saved by the app with CLI replay, especially when a project has text tokens or temporal effects. The headless tests cover edited CLI replay and exact retimed output ticks.
