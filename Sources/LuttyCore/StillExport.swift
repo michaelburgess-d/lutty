@@ -104,6 +104,11 @@ extension ProductionExport {
                 exif[kCGImagePropertyExifPixelXDimension as String] = width
                 exif[kCGImagePropertyExifPixelYDimension as String] = height
                 exif[kCGImagePropertyExifMakerNote as String] = nil
+                // These name the owner or their equipment, and no reader of the picture needs them.
+                for tag in [kCGImagePropertyExifBodySerialNumber, kCGImagePropertyExifLensSerialNumber,
+                            kCGImagePropertyExifCameraOwnerName] {
+                    exif[tag as String] = nil
+                }
                 // EXIF 1 is sRGB; 0xFFFF (uncalibrated) defers to the embedded wide-gamut / HDR ICC profile.
                 exif[kCGImagePropertyExifColorSpace as String] = (!stillHDR && colorSpace == .sRGB) ? 1 : 0xFFFF
                 metadata[exifKey] = exif

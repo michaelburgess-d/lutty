@@ -51,7 +51,7 @@ public extension GradeEngine {
         VideoDecode.effectiveTransfer(pixels, input: input)?.isHDR == true
     }
 
-    func videoFrame(_ pixels: CVPixelBuffer, orientation: CGAffineTransform, input: InputProfile) -> CIImage {
+    package func videoFrame(_ pixels: CVPixelBuffer, orientation: CGAffineTransform, input: InputProfile) -> CIImage {
         var image: CIImage
         if let transfer = VideoDecode.effectiveTransfer(pixels, input: input) {
             let primaries = CVBufferCopyAttachment(pixels, kCVImageBufferColorPrimariesKey, nil) as? String
