@@ -56,16 +56,10 @@ Add one optional field to each section in `TimelineEdits` (`Section`, `Sources/L
 ```
 
 - Leave it out at 0 dB. An absent, malformed or non-finite value reads as 0, following the section's existing `try?` rule. Clamp out-of-range values.
-- Old projects have no field, so every new path must return early and give **bit-identical** audio.
+- A clip with no shot volumes has no field. Every new path must return early for it and give **bit-identical** audio.
 - It lives on the section, not in a separate list like `ShotGrades`, so splits, trims and undo carry it with the shot.
 
-**What an older Lutty does.** Left alone, it would open the project, play the shot at 0 dB and drop the value the next time it saved that clip: unknown fields are kept on the edit row (`LibrarySnapshot.Edit.unknownFields`) but not inside `TimelineEdits`.
-
-Lutty already has a gate for this. `LibraryCapability.required(for:)` (`Sources/LuttyProject/LibraryModels.swift:93`) records the features each edit needs, and an older build refuses the library without changing it: "requires features not supported by this version of Lutty". Add `shotVolume.v1` when any section has a non-zero gain. Project packages keep their edits in the same store (`edits.sqlite`, opened through `LibraryStore` in `ProjectPackageStore.swift`), so one change covers both.
-
-- The refusal covers the **whole** library or project, not one clip. It lifts when the last shot volume is cleared (`LibraryStoreTests.swift`, the `reelCover.v1` test, proves that pattern).
-- Cut transitions shipped without a gate, so practice is mixed. See owner decision 1.
-- `LibraryDatabase.schemaVersion` and `ProjectManifest.currentSchemaVersion` stay as they are.
+No migration, version gate or schema change. The owner decided on 2026-12-22 that Lutty has no users yet, so older versions and existing projects don't matter.
 
 ## Design
 
@@ -163,7 +157,6 @@ Use generated clips: 64×36, 1–2 s, a 1 kHz tone at 48 kHz, two or three shots
 | `ShotLevelsTests` (new, no media) | Steps, 20 ms ramps, very short shots, handle gains, same result for any buffer size. |
 | `TimelineEditsTests` | Old JSON decodes and re-encodes unchanged; bad values read as 0; split, freeze, keep-only, speed and reset follow the table above. |
 | `NLETimelineTests` | Trim, roll and Remove Cut keep volume **and transitions**. |
-| `LibraryStoreTests` | `shotVolume.v1` appears, blocks an older reader without changing the file, and clears. |
 | `RetimedAudioPlaybackTests`, `AudioDeliveryMediaTests` | Preview PCM equals lossless export PCM within the tolerance those suites already use, for: volume only, a straight split, a dissolve, a J cut and a 2× shot. |
 | Same suites | All volumes at 0 dB give bit-identical samples to a clip without the field. |
 | Same suites | A +12 dB shot stays under the ceiling in preview and export with neutral audio settings. |
@@ -200,9 +193,9 @@ Both come from reading the code. Write a failing test for each first; if one doe
 
 ### Stage 1: sound, saving and CLI (L)
 
-`ShotLevels`, the saved field and gate, all three audio paths, Automation and the CLI. Preview and export ship together because they must match. The app plays and exports CLI-set volumes, but has no control yet.
+`ShotLevels`, the saved field, all three audio paths, Automation and the CLI. Preview and export ship together because they must match. The app plays and exports CLI-set volumes, but has no control yet.
 
-*Files:* new `ShotLevels.swift`; `TimelineEdits.swift`, `AudioEditing.swift`, `RetimedAudioPlan.swift`, `RetimedAudioStream.swift`, `AudioExportPipe.swift`, `VideoExport.swift`, `ProductionExport.swift`, `AudioProcessing.swift`, `AudioMatchEditedPCM.swift`, `Enhance.swift` (it measures loudness too), `SingleClipTimelineOperations.swift`, `LibraryModels.swift`, `UnifyMedia.swift`, `UnifyPCMStream.swift`, `CompositePlanner.swift`, `AutomationWorkflow.swift`, `EditSummaryGenerator.swift`; in the app, `WorkspacePlayback.swift`, `MultiPreviewPlayback.swift` and `AudioPanel.swift`; the CLI files. *Risk:* high; a missed path makes preview and export differ. *Accept:* every non-UI test above passes, and old projects are bit-identical.
+*Files:* new `ShotLevels.swift`; `TimelineEdits.swift`, `AudioEditing.swift`, `RetimedAudioPlan.swift`, `RetimedAudioStream.swift`, `AudioExportPipe.swift`, `VideoExport.swift`, `ProductionExport.swift`, `AudioProcessing.swift`, `AudioMatchEditedPCM.swift`, `Enhance.swift` (it measures loudness too), `SingleClipTimelineOperations.swift`, `UnifyMedia.swift`, `UnifyPCMStream.swift`, `CompositePlanner.swift`, `AutomationWorkflow.swift`, `EditSummaryGenerator.swift`; in the app, `WorkspacePlayback.swift`, `MultiPreviewPlayback.swift` and `AudioPanel.swift`; the CLI files. *Risk:* high; a missed path makes preview and export differ. *Accept:* every non-UI test above passes, and clips without shot volumes are bit-identical.
 
 ### Stage 2: slider and live sound (M)
 
@@ -233,10 +226,8 @@ Update `Docs/CLI.md`, `Docs/CHANGELOG.md`, `Docs/DESIGN.md` and `Plans/README.md
 
 **Biggest risk:** the audio is built in many places, and one missed path makes preview and export differ. Required arguments and the parity tests are the protection.
 
-Owner decisions:
+Decided by the owner on 2026-12-22. Build it after the UX overhaul's release.
 
-1. **Should an older Lutty refuse a library that uses shot volumes?** *Recommended: yes.* The alternative silently loses the volumes. The cost is that one changed shot blocks the whole library in older versions until it is reset.
-2. **When joined shots have different volumes, keep the left one?** *Recommended: yes, and say so.* Refusing the join is safer but leaves a cut the person can't remove without knowing why.
-3. **Should the line show only shot volume?** *Recommended: yes.* Today's curve also includes Gain, so a dragged line would sit away from its own value. Gain would no longer appear on the lane.
-4. **Is −24 to +12 dB right, with Silent as the only mute?** *Recommended: yes.*
-5. **Approve building, and Stage 0 now?** *Recommended: do Stage 0 either way*, if its tests confirm the bugs.
+1. When joined shots have different volumes, keep the left one and say so.
+2. The line shows only shot volume. Today's curve also includes Gain, which no longer appears on the lane.
+3. The range is −24 to +12 dB, and Silent is the only mute.
