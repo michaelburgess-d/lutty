@@ -88,7 +88,7 @@ struct MediaInfoSection: View {
                             }
                         }
                     case .failed(let message):
-                        Text("Couldn’t read info: \(message)")
+                        Text("Couldn’t read this file’s details. \(message)")
                             .foregroundStyle(LuttyTheme.secondary)
                     }
                 } else {
@@ -156,7 +156,7 @@ struct MediaInfoSection: View {
             outcome = .info(try await MediaMetadataReader.read(file))
         } catch {
             guard !Task.isCancelled else { return }
-            outcome = .failed(error.localizedDescription)
+            outcome = .failed(FailureText.plainReason(for: error))
         }
         guard !Task.isCancelled, self.key == key else { return }
         presentation.loaded = Loaded(key: key, outcome: outcome)

@@ -728,7 +728,7 @@ private struct WorkspaceTrayTimelineStack: View {
         .onChange(of: workspace.selection) { _, _ in
             nleState.fitToView()
             nleState.activeSnapGuide = nil
-            nleState.activeTrimTooltip = nil
+            nleState.drag.cancel()
             nleState.selectedTransitionID = nil
             nleState.highlightedItemID = nil
         }
@@ -737,6 +737,8 @@ private struct WorkspaceTrayTimelineStack: View {
             if hasEdits { settings.dismissTip(TimelineTrimTip.tipID) }
         }
         .onDisappear {
+            nleState.drag.cancel()
+            nleState.cutTool.hide()
             filmstripLoader.cancelAll()
         }
     }
@@ -846,6 +848,19 @@ private struct WorkspaceTrayTimelineStack: View {
                     )
                 }
 
+                // Does nothing until the Split key is held.
+                NLECutToolOverlay(
+                    tool: nleState.cutTool,
+                    state: nleState,
+                    duration: workspace.duration,
+                    pixelsPerSecond: pps,
+                    snapTargets: ctx.snapTargets,
+                    snappingEnabled: nleState.snappingEnabled && ctx.snapshot.capabilities.canSnap,
+                    onCut: { ctx.interaction.split(at: $0) }
+                )
+                .frame(width: contentWidth, height: ctx.metrics.videoHeight + ctx.metrics.audioHeight)
+                .offset(y: ctx.metrics.totalHeight - ctx.metrics.videoHeight - ctx.metrics.audioHeight)
+
                 WorkspaceTrayPlayheadOverlay(
                     workspace: workspace,
                     nleState: nleState,
@@ -885,6 +900,7 @@ private struct WorkspaceTrayTimelineStack: View {
             compact: ctx.metrics.isCompact,
             snapTargets: ctx.snapTargets,
             snappingEnabled: nleState.snappingEnabled && ctx.snapshot.capabilities.canSnap,
+            nudgeSeconds: 1 / max(1, ctx.snapshot.frameRate),
             state: nleState,
             onSelectItem: { id in
                 timelineFocused = true
@@ -916,6 +932,7 @@ private struct WorkspaceTrayTimelineStack: View {
             compact: true,
             snapTargets: ctx.snapTargets,
             snappingEnabled: nleState.snappingEnabled && ctx.snapshot.capabilities.canSnap,
+            nudgeSeconds: 1 / max(1, ctx.snapshot.frameRate),
             state: nleState,
             onSelectItem: { id in
                 timelineFocused = true
@@ -966,6 +983,7 @@ private struct WorkspaceTrayTimelineStack: View {
             fileWideEffects: ctx.snapshot.fileWideEffects,
             snapTargets: ctx.snapTargets,
             snappingEnabled: nleState.snappingEnabled && ctx.snapshot.capabilities.canSnap,
+            nudgeSeconds: 1 / max(1, ctx.snapshot.frameRate),
             state: nleState,
             filmstripLoader: filmstripLoader,
             interaction: ctx.interaction,

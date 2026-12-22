@@ -606,11 +606,14 @@ extension Workspace {
             }
             let advice: FrameAdvice
             switch outcome {
-            case .success(let value): advice = value
+            case .success(let value):
+                succeeded(doing: "find a better crop")
+                advice = value
             case .failure(let error):
-                cropRegion.autoFrameReason = error.localizedDescription
+                let failure = FailureText(doing: "find a better crop", unaffected: "The crop is unchanged.", error: error)
+                cropRegion.autoFrameReason = failure.text
                 cropRegion.autoFrameHasPendingSuggestion = false
-                reportCrop(error.localizedDescription)
+                report(failure)
                 return
             }
             // A held handle, pinch or slider is an edit in progress even before it has moved anything.
@@ -672,7 +675,7 @@ extension Workspace {
 
     private func reportCrop(_ message: String) {
         status = message
-        AccessibilityNotification.Announcement(message).post()
+        luttyAnnounce(message)
     }
 
     func currentDraftGrade() -> Grade {

@@ -1420,6 +1420,7 @@ struct MediaFilterControls: View {
                 choices: MediaOrientationFilter.allCases.map { .init($0, $0.rawValue) },
                 isActive: workspace.mediaFilter.orientation != .any
             )
+            .optionTooltip("Orientation", detail: "Show only files of this shape.")
 
             LuttyPicker(
                 "Length",

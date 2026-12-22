@@ -1315,7 +1315,7 @@ public enum MediaPlaces {
                     return (
                         ResolutionEntry(
                             coordinate: coordinate,
-                            status: .failed(error.localizedDescription),
+                            status: .failed(FailureText.loggedReason(for: error, doing: "look up a place name")),
                             displayName: MediaPlaces.coordinateFallback(coordinate)
                         ),
                         attempts

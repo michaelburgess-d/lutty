@@ -395,14 +395,19 @@ extension FrameCommands {
             plan.track = track
         }
         let delivered = try await FrameFinder.export(source: video, grade: grade, plan: plan, directory: directory,
-                                                      sheet: sheet, savePlan: save, dryRun: dryRun)
+                                                      sheet: sheet, numbersSheet: c["contact-sheet"] != nil,
+                                                      savePlan: save, dryRun: dryRun)
         var result = try json(delivered) as? [String: Any] ?? [:]
         result["count"] = delivered.picks.count
         result["dryRun"] = dryRun
         result["video"] = video.path
         result["directory"] = directory?.path
-        result["manifest"] = directory?.appendingPathComponent("frames.json").path
-        result["sheet"] = sheet?.path
+        result["manifest"] = directory.map {
+            FrameFinder.numbered($0.appendingPathComponent("frames.json"), delivered.setNumber).path
+        }
+        result["sheet"] = sheet.map {
+            c["contact-sheet"] == nil ? $0.path : FrameFinder.numbered($0, delivered.setNumber).path
+        }
         result["savedPlan"] = save?.path
         return result
     }

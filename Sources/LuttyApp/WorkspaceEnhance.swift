@@ -370,9 +370,9 @@ extension Workspace {
             self.endEnhanceProgress()
             switch outcome {
             case .failure(let error):
-                if error is CancellationError { return }
-                self.reportEnhance("Enhance couldn’t finish: \(error.localizedDescription)", asset: asset)
+                self.report(error, doing: "finish Enhance", unaffected: "The picture is unchanged.")
             case .success(let result):
+                self.succeeded(doing: "finish Enhance")
                 self.commitEnhance(result, asset: asset, fingerprint: fingerprint, target: target,
                                    savedDeclines: savedDeclines, keptDraft: keptDraft, label: label,
                                    scope: scope, steps: steps, single: single)
@@ -626,7 +626,7 @@ extension Workspace {
     func reportEnhance(_ message: String, asset: URL? = nil, notice: Bool = true) {
         if notice, let asset = asset ?? selection { enhanceNotice = (asset, message) }
         status = message
-        AccessibilityNotification.Announcement(message).post()
+        luttyAnnounce(message)
     }
 }
 

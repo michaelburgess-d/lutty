@@ -567,96 +567,8 @@ public enum CompositeRenderer {
         )
 
         // 2. Typography overlays reusing Lutty's `TextPreset`, `TextOverlay`, and `TextTokens`
-        let presetOverlay = card.resolvedPreset()?.overlay()
-        let baseFont = card.fontName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? presetOverlay?.fontName
-            ?? "HelveticaNeue-Bold"
-        let secondaryFont = "HelveticaNeue-Medium"
-        let primaryColor = card.textColorHex.flatMap(parseOverlayColor) ?? OverlayColor.white
-        let accentColor = card.accentColorHex.flatMap(parseOverlayColor)
-            ?? OverlayColor(red: primaryColor.red, green: primaryColor.green, blue: primaryColor.blue, alpha: 0.82)
-        let metaColor = OverlayColor(red: primaryColor.red, green: primaryColor.green, blue: primaryColor.blue, alpha: 0.68)
-
-        let resolvedTitle = TextTokens.resolve(card.title, in: tokenContext).text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedSubtitle = card.subtitle.map {
-            TextTokens.resolve($0, in: tokenContext).text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }?.nilIfEmpty
-        let resolvedSpeaker = card.speaker.map {
-            TextTokens.resolve($0, in: tokenContext).text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }?.nilIfEmpty
-        let resolvedDate = card.date.map {
-            TextTokens.resolve($0, in: tokenContext).text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }?.nilIfEmpty
-
-        let marginX = localBounds.width * 0.08
-        func alignHorizontally(_ overlay: inout TextOverlay) {
-            switch card.alignment {
-            case .center:
-                overlay.position.x = 0.5
-            case .left:
-                if let layout = overlay.layout(in: localBounds, context: tokenContext), localBounds.width > 0 {
-                    let halfW = layout.rect.width * 0.5
-                    let centerX = min(localBounds.width - halfW, marginX + halfW)
-                    overlay.position.x = centerX / localBounds.width
-                } else {
-                    overlay.position.x = 0.08
-                }
-            case .right:
-                if let layout = overlay.layout(in: localBounds, context: tokenContext), localBounds.width > 0 {
-                    let halfW = layout.rect.width * 0.5
-                    let centerX = max(halfW, localBounds.width - marginX - halfW)
-                    overlay.position.x = centerX / localBounds.width
-                } else {
-                    overlay.position.x = 0.92
-                }
-            }
-        }
-
-        var overlays: [TextOverlay] = []
-
-        let hasSubtitle = resolvedSubtitle != nil
-        let hasFooter = resolvedSpeaker != nil || resolvedDate != nil
-
-        if !resolvedTitle.isEmpty {
-            var titleOverlay = TextOverlay(kind: .text)
-            titleOverlay.content = resolvedTitle
-            titleOverlay.fontName = baseFont
-            titleOverlay.fontScale = presetOverlay?.fontScale ?? 0.095
-            titleOverlay.color = primaryColor
-            titleOverlay.alignment = card.alignment
-            titleOverlay.position = CGPoint(
-                x: 0.5,
-                y: hasSubtitle ? 0.59 : (hasFooter ? 0.55 : 0.50)
-            )
-            alignHorizontally(&titleOverlay)
-            overlays.append(titleOverlay)
-        }
-
-        if let resolvedSubtitle {
-            var subtitleOverlay = TextOverlay(kind: .text)
-            subtitleOverlay.content = resolvedSubtitle
-            subtitleOverlay.fontName = secondaryFont
-            subtitleOverlay.fontScale = 0.048
-            subtitleOverlay.color = accentColor
-            subtitleOverlay.alignment = card.alignment
-            subtitleOverlay.position = CGPoint(x: 0.5, y: hasFooter ? 0.43 : 0.39)
-            alignHorizontally(&subtitleOverlay)
-            overlays.append(subtitleOverlay)
-        }
-
-        let footerParts = [resolvedSpeaker, resolvedDate].compactMap { $0 }
-        if !footerParts.isEmpty {
-            var footerOverlay = TextOverlay(kind: .text)
-            footerOverlay.content = footerParts.joined(separator: "  ·  ")
-            footerOverlay.fontName = secondaryFont
-            footerOverlay.fontScale = 0.036
-            footerOverlay.color = metaColor
-            footerOverlay.alignment = card.alignment
-            footerOverlay.position = CGPoint(x: 0.5, y: 0.24)
-            alignHorizontally(&footerOverlay)
-            overlays.append(footerOverlay)
-        }
+        let overlays = CompositeTitleCardLayout(card, size: rect.size, tokenContext: tokenContext)
+            .lines.map(\.overlay).filter { !$0.content.isEmpty }
 
         if !overlays.isEmpty {
             if let engine {
@@ -873,7 +785,7 @@ public enum CompositeRenderer {
         return CIColor(cgColor: cgColor)
     }
 
-    private static func parseOverlayColor(_ hex: String) -> OverlayColor? {
+    static func parseOverlayColor(_ hex: String) -> OverlayColor? {
         guard let rgba = parseHexColor(hex) else { return nil }
         return OverlayColor(
             red: Double(rgba.r),
@@ -1502,11 +1414,5 @@ public enum CompositeRenderer {
                 .transformed(by: CGAffineTransform(a: sx, b: 0, c: 0, d: sy, tx: targetRect.minX, ty: targetRect.minY))
                 .cropped(to: targetRect)
         }
-    }
-}
-
-private extension String {
-    var nilIfEmpty: String? {
-        isEmpty ? nil : self
     }
 }

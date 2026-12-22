@@ -290,7 +290,7 @@ struct ExportVideoSource {
                     let trackRange = try await audioTrack.load(.timeRange)
                     let input = try RetimedAudioExportInput(
                         asset: original, track: audioTrack, segments: retimedSegments,
-                        trackRange: trackRange, sampleRate: delivery.sampleRate)
+                        trackRange: trackRange, sampleRate: delivery.sampleRate, transitions: resolvedTransitions)
                     guard input.plan.runs.contains(where: { $0.sourceFrames != nil }) else { continue }
                     retimedInput = input
                     boundaries = .empty

@@ -356,7 +356,7 @@ extension Workspace {
             let message = "Enhanced \(changes.count) of \(total) unedited \(total == 1 ? "file" : "files") in "
                 + "\(folder.lastPathComponent). Undo restores them."
             status = message
-            AccessibilityNotification.Announcement(message).post()
+            luttyAnnounce(message)
         } else if marked {
             scheduleLibraryWrite()
         }
@@ -387,7 +387,7 @@ struct FolderEnhanceToggle: View {
         if workspace.currentFolder != nil, workspace.saveEnabled {
             Toggle("Enhance on Open", isOn: Binding(get: { workspace.folderEnhanceEnabled },
                                                     set: { workspace.setFolderEnhance($0) }))
-                .help("Run the ticked Enhance steps once on files in this folder that have no edits yet, including "
+                .optionTooltip("Enhance on Open", detail: "Run the ticked Enhance steps once on files in this folder that have no edits yet, including "
                     + "files added later. One Undo restores each run. Saved for this folder only.")
         }
     }

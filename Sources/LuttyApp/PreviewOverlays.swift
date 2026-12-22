@@ -56,6 +56,7 @@ struct PreviewOverlays: ViewModifier {
     @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var fullscreenHint = FullscreenHintState()
     @ObservedObject private var playbackGlyph = CanvasPlaybackGlyphNotifier.shared
+    @ObservedObject private var titleTyping = TextCanvasTyping.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let inset: CGFloat = 9
@@ -194,6 +195,7 @@ struct PreviewOverlays: ViewModifier {
     /// Export preview (`Export preview · <Preset> · W × H · padded`) > Multi (`Multi · N files`).
     private func resolvedStagePill() -> CanvasModeBarModel? {
         let _ = (
+            titleTyping.isActive,
             depthSession.isPickingFocus,
             depthSession.hoverSampledDepth,
             depthSession.depthMaskPickLayerID,
@@ -987,13 +989,7 @@ private struct CompareControl: View {
     }
 
     private func announce(_ message: String) {
-        if let app = NSApp {
-            NSAccessibility.post(
-                element: app,
-                notification: .announcementRequested,
-                userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue]
-            )
-        }
+        luttyAnnounce(message, group: "compare")
     }
 }
 

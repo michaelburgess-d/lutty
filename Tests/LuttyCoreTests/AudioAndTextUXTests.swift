@@ -41,7 +41,7 @@ struct AudioAndTextUXTests {
         #expect(edits.eqPresetID == AudioEQPreset.podcast.rawValue)
         #expect(AudioEQPreset.provenance(for: edits) == .exact(.podcast))
 
-        // Nudging a band away from Speech Clearer keeps provenance as .modified(origin: .podcast).
+        // Nudging a band away from Speech keeps provenance as .modified(origin: .podcast).
         edits.setEQGain(-2, for: .bass, channel: .both)
         #expect(edits.eqPresetID == AudioEQPreset.podcast.rawValue)
         #expect(AudioEQPreset.provenance(for: edits) == .modified(origin: .podcast))

@@ -372,7 +372,7 @@ extension Workspace {
                 return
             } catch {
                 if selection == selected, navigationRevision == revision {
-                    status = "Could not read this clip's frames: \(error.localizedDescription) Try again."
+                    report(error, doing: "add a freeze frame", unaffected: "The clip is unchanged.")
                 }
                 return
             }
@@ -382,6 +382,7 @@ extension Workspace {
                 }
                 return
             }
+            succeeded(doing: "add a freeze frame")
             guard let id else {
                 status = "Could not freeze this frame. It may already be held, or sit on a cut that has one."
                 return
@@ -516,7 +517,8 @@ extension Workspace {
         }
         edit(label, scope: .timeline, grade: next,
              mergeKey: continuous ? "transition.audioSplit.\(sectionID.uuidString)" : nil)
-        if next.timeline.hasTransitions != hadTransitions {
+        // A clip with speed changes or a silent shot plays from a carrier that was built with these offsets.
+        if next.timeline.hasTransitions != hadTransitions || retimedCarrier != nil {
             stopTransport()
             reloadTransitionPlayback(url, continuous: continuous)
         } else {

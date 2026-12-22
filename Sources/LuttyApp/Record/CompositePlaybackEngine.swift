@@ -211,6 +211,8 @@ final class CompositePlaybackEngine: ObservableObject {
     private var playAnchorHostTime: CFTimeInterval = 0
     private var playAnchorMasterTime: Double = 0
     private var seekRevision: UInt64 = 0
+    /// The sound of clips whose cuts have a transition, which the picture players can't mix.
+    private let editedSound = CompositeEditedSoundPlayer()
 
     weak var metalView: CompositeCanvasMTKView?
 
@@ -223,6 +225,14 @@ final class CompositePlaybackEngine: ObservableObject {
             self.engine = GradeEngine(context: CIContext(mtlCommandQueue: queue, options: GradeEngine.contextOptions))
         } else {
             self.engine = GradeEngine()
+        }
+        editedSound.onReady = { [weak self] in
+            guard let self, self.isPlaying, self.playbackRate > 0 else { return }
+            self.syncPlayersDuringPlayback(at: self.currentTime)
+        }
+        editedSound.onFailure = { [weak self] text in
+            guard let self, self.loadError == nil else { return }
+            self.loadError = text
         }
     }
 
@@ -290,6 +300,10 @@ final class CompositePlaybackEngine: ObservableObject {
         }
 
         let voicesByID = Dictionary(uniqueKeysWithValues: plan.audioVoices.map { ($0.sourceID, $0) })
+        editedSound.update(voices: plan.audioVoices, urls: Dictionary(
+            plan.project.sources.map { ($0.id, $0.resolvedURL(relativeTo: effectiveBase)) },
+            uniquingKeysWith: { first, _ in first }
+        ))
 
         // First pass: determine which shared non-still file groups need a video output.
         struct BaseChannelGroup: Hashable {
@@ -462,7 +476,7 @@ final class CompositePlaybackEngine: ObservableObject {
                 if let image = CompositeRender.loadNormalizedStill(url: url, inputProfile: stillKey.inputProfile, engine: engineRef) {
                     loadedStills.append((stillKey, image))
                 } else if firstError == nil {
-                    firstError = "Could not load still \(url.lastPathComponent)."
+                    firstError = "Couldn’t open \(url.lastPathComponent). It is damaged or isn’t in a form Lutty can read."
                 }
             }
 
@@ -492,7 +506,7 @@ final class CompositePlaybackEngine: ObservableObject {
                     loadedChannels.append((channelKey, channel))
                 } catch {
                     if firstError == nil {
-                        firstError = "Could not open \(url.lastPathComponent): \(error.localizedDescription)"
+                        firstError = FailureText(doing: "open \(url.lastPathComponent)", error: error).text
                     }
                 }
             }
@@ -552,7 +566,8 @@ final class CompositePlaybackEngine: ObservableObject {
             }
 
             if self.isLoading { self.isLoading = false }
-            if self.loadError != firstError { self.loadError = firstError }
+            let shownError = firstError ?? self.editedSound.failure
+            if self.loadError != shownError { self.loadError = shownError }
             if self.isPlaying {
                 self.syncPlayersDuringPlayback(at: self.currentTime)
             } else {
@@ -610,6 +625,7 @@ final class CompositePlaybackEngine: ObservableObject {
         for channel in channels.values {
             channel.player.pause()
         }
+        editedSound.pause()
         // Switch back to full-resolution paused frame immediately (Plan 80 line 207).
         syncPlayersForScrub(at: currentTime)
         requestRedraw()
@@ -1210,6 +1226,7 @@ final class CompositePlaybackEngine: ObservableObject {
         guard let plan else { return }
         let masterTime = TimelineEdits.roundedTime(masterSeconds)
         let tolerance = CMTime(seconds: 0.04, preferredTimescale: 600)
+        editedSound.pause()
         for (channelKey, channel) in channels {
             if channel.player.rate != 0 {
                 channel.player.pause()
@@ -1264,6 +1281,7 @@ final class CompositePlaybackEngine: ObservableObject {
         let masterTime = TimelineEdits.roundedTime(masterSeconds)
         let voicesByID = Dictionary(uniqueKeysWithValues: plan.audioVoices.map { ($0.sourceID, $0) })
         let blurredIDs = activeBlurredSourceIDs(in: plan, at: masterTime)
+        editedSound.play(plan.audioVoices, at: masterSeconds, rate: playbackRate, forceSeek: forceSeek)
 
         for (channelKey, channel) in channels {
             guard let sample = sampleTime(for: channel, in: plan, at: masterTime) else {
@@ -1286,17 +1304,9 @@ final class CompositePlaybackEngine: ObservableObject {
             let targetTime = sample.sourceTime
             let shouldPlay = !sample.isHeld && !sample.isFrozen && sample.instantaneousRate > 0
 
-            if let voiceID = channel.audioVoiceSourceID, let voice = voicesByID[voiceID], shouldPlay {
-                let effectiveGain = CompositionAudioVoice.evaluateEffectiveGain(
-                    atMasterTime: masterSeconds,
-                    voiceStartSeconds: voice.masterOffset.seconds,
-                    editedDurationSeconds: voice.editedDuration.seconds,
-                    baseGain: voice.baseGain,
-                    gainEnvelope: voice.gainEnvelope,
-                    fadeInDuration: voice.fadeInDuration,
-                    fadeOutDuration: voice.fadeOutDuration
-                )
-                let clampedVolume = Float(min(1.0, max(0.0, effectiveGain)))
+            if let voiceID = channel.audioVoiceSourceID, let voice = voicesByID[voiceID], shouldPlay,
+               !editedSound.carries(voiceID) {
+                let clampedVolume = voice.previewVolume(atMasterTime: masterSeconds)
                 channel.player.isMuted = clampedVolume <= 0
                 channel.player.volume = clampedVolume
             } else {
@@ -1369,6 +1379,7 @@ final class CompositePlaybackEngine: ObservableObject {
     }
 
     private func tearDownAllChannels() {
+        editedSound.tearDown()
         for channel in channels.values {
             channel.tearDown()
         }

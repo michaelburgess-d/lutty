@@ -124,7 +124,7 @@ public extension Unify {
     }
 }
 
-private struct UnifyWriter {
+struct UnifyWriter {
     let plan: UnifyPlan
     let options: UnifyOptions
     let compositor: UnifyCompositor
@@ -294,7 +294,7 @@ private struct UnifyWriter {
         ]
     }
 
-    private static func pcmFormat() throws -> CMAudioFormatDescription {
+    static func pcmFormat() throws -> CMAudioFormatDescription {
         var description = AudioStreamBasicDescription(
             mSampleRate: UnifyAudioMixer.rate, mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, mBytesPerPacket: 8, mFramesPerPacket: 1,
@@ -310,8 +310,8 @@ private struct UnifyWriter {
         return format
     }
 
-    private static func sampleBuffer(_ samples: [Float], at position: Int,
-                                     format: CMAudioFormatDescription) throws -> CMSampleBuffer {
+    static func sampleBuffer(_ samples: [Float], at position: Int,
+                             format: CMAudioFormatDescription) throws -> CMSampleBuffer {
         let frames = samples.count / 2
         let bytes = samples.count * MemoryLayout<Float>.size
         var block: CMBlockBuffer?

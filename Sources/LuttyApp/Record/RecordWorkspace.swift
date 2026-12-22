@@ -1045,6 +1045,9 @@ final class RecordWorkspace: ObservableObject {
     @Published private(set) var hasCompletedTake: Bool = RecordDevicePreferenceStore.hasCompletedTake
     /// Optional status-notice hook wired by Batch 2 so discard/readiness notices appear in the info area.
     var onStatusNotice: ((String) -> Void)?
+    /// Shows a failure in the status bar until it is dismissed or `onSuccess` names the same action.
+    var onFailure: ((FailureText) -> Void)?
+    var onSuccess: ((String) -> Void)?
     private var hasUserChosenLayout = false
     private var sectionHighlightGeneration: UInt64 = 0
 
@@ -1606,7 +1609,7 @@ final class RecordWorkspace: ObservableObject {
         NSWorkspace.shared.openApplication(at: appURL, configuration: config) { [weak self] _, error in
             Task { @MainActor in
                 if let error {
-                    self?.relaunchError = "Lutty couldn’t reopen itself. Quit and open it again. \(error.localizedDescription)"
+                    self?.relaunchError = "Lutty couldn’t reopen itself. Quit and open it again. \(FailureText.plainReason(for: error))"
                 } else {
                     NSApp.terminate(nil)
                 }
@@ -2256,30 +2259,36 @@ final class RecordWorkspace: ObservableObject {
             return
         }
         userStyles.append(captured)
-        do {
-            try RecordLayoutAssetStore.saveUserStyles(userStyles)
-        } catch {
-            onStatusNotice?("Couldn’t save style: \(Self.describe(error))")
-        }
+        saveUserStyles()
     }
 
     func renameCustomStyle(id: String, name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let idx = userStyles.firstIndex(where: { $0.id == id }) else { return }
         userStyles[idx].name = trimmed
-        do {
-            try RecordLayoutAssetStore.saveUserStyles(userStyles)
-        } catch {
-            onStatusNotice?("Couldn’t rename style: \(Self.describe(error))")
-        }
+        saveUserStyles()
     }
 
     func deleteCustomStyle(id: String) {
         userStyles.removeAll { $0.id == id }
+        saveUserStyles()
+    }
+
+    private func saveUserStyles() {
         do {
             try RecordLayoutAssetStore.saveUserStyles(userStyles)
+            onSuccess?("save your styles")
         } catch {
-            onStatusNotice?("Couldn’t delete style: \(Self.describe(error))")
+            onFailure?(Self.failure("save your styles", unaffected: "The change lasts until you quit Lutty.", error))
+        }
+    }
+
+    private func saveUserLayouts() {
+        do {
+            try RecordLayoutAssetStore.saveUserLayouts(userLayouts)
+            onSuccess?("save your layouts")
+        } catch {
+            onFailure?(Self.failure("save your layouts", unaffected: "The change lasts until you quit Lutty.", error))
         }
     }
 
@@ -2293,11 +2302,7 @@ final class RecordWorkspace: ObservableObject {
         saved.number = nextNumber
         guard (try? saved.validate()) != nil else { return nil }
         userLayouts.append(saved)
-        do {
-            try RecordLayoutAssetStore.saveUserLayouts(userLayouts)
-        } catch {
-            onStatusNotice?("Couldn’t save layout: \(Self.describe(error))")
-        }
+        saveUserLayouts()
         return saved
     }
 
@@ -2308,11 +2313,7 @@ final class RecordWorkspace: ObservableObject {
 
     func deleteNamedLayout(id: String) {
         userLayouts.removeAll { $0.id == id }
-        do {
-            try RecordLayoutAssetStore.saveUserLayouts(userLayouts)
-        } catch {
-            onStatusNotice?("Couldn’t delete layout: \(Self.describe(error))")
-        }
+        saveUserLayouts()
     }
 
     private func captureSourceSize(for partID: String) -> CGSize? {
@@ -2407,7 +2408,7 @@ final class RecordWorkspace: ObservableObject {
         do {
             importedPath = try RecordLayoutAssetStore.importBorderImage(from: standardized)
         } catch {
-            onStatusNotice?("Couldn’t import image: \(Self.describe(error))")
+            onFailure?(Self.failure("add the picture", unaffected: "The layout is unchanged.", error))
             return
         }
         overlaySourcePathsByImportedPath[importedPath] = standardized.path
@@ -2444,7 +2445,7 @@ final class RecordWorkspace: ObservableObject {
         do {
             importedPath = try RecordLayoutAssetStore.importBorderImage(from: url)
         } catch {
-            onStatusNotice?("Couldn’t import visual border image: \(Self.describe(error))")
+            onFailure?(Self.failure("add the border picture", unaffected: "The layout is unchanged.", error))
             return
         }
         let updated: CompositeLayout
@@ -2475,7 +2476,7 @@ final class RecordWorkspace: ObservableObject {
         do {
             imported = try RecordLayoutAssetStore.importFont(from: url)
         } catch {
-            onStatusNotice?("Couldn’t import custom font: \(Self.describe(error))")
+            onFailure?(Self.failure("add the font", unaffected: "The layout is unchanged.", error))
             return
         }
         let updated = activeLayout.updatingCustomPart(id: partID) { part in
@@ -3358,10 +3359,11 @@ final class RecordWorkspace: ObservableObject {
                 let found = try await SystemRecordScreenTargetDiscovery().discoverTargets()
                 guard !Task.isCancelled else { return }
                 self?.receiveScreenTargets(found)
+                self?.onSuccess?("list your displays and windows")
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.loadingScreenTargets = false
-                self?.onStatusNotice?("Couldn’t refresh screen targets: \(Self.describe(error))")
+                self?.onFailure?(Self.failure("list your displays and windows", error))
             }
         }
         cleanupStorage.setTask(task, forKey: "screenTargets")
@@ -3978,6 +3980,10 @@ final class RecordWorkspace: ObservableObject {
 
     func dismissChangedSources() { changedSourcesNotice = nil }
 
+    func dismissMonitorError() { monitorError = nil }
+
+    func dismissReviewError() { reviewError = nil }
+
     /// Snapshot of current Capture settings for Quick Capture resolution and availability checks.
     func currentPlanSettingsSnapshot() -> RecordPlanSettings {
         planSettings()
@@ -4160,7 +4166,7 @@ final class RecordWorkspace: ObservableObject {
                 for count in [3, 2, 1] {
                     guard !Task.isCancelled else { return }
                     phase = .countdown(count)
-                    AccessibilityNotification.Announcement("\(count)").post()
+                    luttyAnnounce("\(count)")
                     try? await Task.sleep(for: .seconds(1))
                 }
             }
@@ -4578,7 +4584,7 @@ final class RecordWorkspace: ObservableObject {
                 self.marks.append(RecordMark(elapsed: markElapsed))
                 self.cueCount += 1
                 self.lastCueFeedback = "Mark"
-                AccessibilityNotification.Announcement("Mark \(self.marks.count)").post()
+                luttyAnnounce("Mark \(self.marks.count)")
                 self.controls.refresh()
             } catch {
                 // A Mark pressed as the take stops has nothing to be saved in.
@@ -4642,7 +4648,7 @@ final class RecordWorkspace: ObservableObject {
                    let layout = CompositeLayout.builtIn.first(where: { $0.number == number }) {
                     self.lastCueFeedback = "\(number). \(layout.name)"
                 }
-                AccessibilityNotification.Announcement("Cue: \(action.shortLabel)").post()
+                luttyAnnounce("Cue: \(action.shortLabel)")
                 self.controls.refresh()
             } catch {
                 guard let self, self.coordinator === coordinator, self.phase == .recording else { return }
@@ -5298,7 +5304,7 @@ final class RecordWorkspace: ObservableObject {
                     baseDirectoryOverride: directory
                 )
             } catch {
-                self.reviewError = "Could not start Quick Export: \(Self.describe(error))"
+                self.reviewError = Self.failure("start Quick Export", unaffected: "The take is saved.", error).text
             }
         }
     }
@@ -5342,7 +5348,7 @@ final class RecordWorkspace: ObservableObject {
                 // The take is still there, so it plays again.
                 if self.phase == .review {
                     self.selectReviewFile(file)
-                    self.reviewError = "Lutty couldn’t move the take to the Bin: \(error.localizedDescription)"
+                    self.reviewError = Self.failure("move the take to the Bin", unaffected: "The take is still here.", error).text
                 }
             }
         }
@@ -5446,8 +5452,13 @@ final class RecordWorkspace: ObservableObject {
 
     static func describe(_ error: Error) -> String {
         if case let RecordCaptureAdapterError.permissionDenied(stream, _) = error { return permissionMessage(stream) }
-        if let error = error as? LocalizedError, let text = error.errorDescription { return text }
-        return error.localizedDescription
+        return FailureText.plainReason(for: error)
+    }
+
+    /// `describe` keeps the way to allow a permission, which `FailureText` can't know.
+    private static func failure(_ doing: String, unaffected: String? = nil, _ error: any Error) -> FailureText {
+        let general = FailureText(doing: doing, error: error)
+        return FailureText(doing: doing, unaffected: unaffected, reason: describe(error), details: general.details)
     }
 
     // MARK: Files & Host Clock

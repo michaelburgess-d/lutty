@@ -156,7 +156,7 @@ struct EditsSummaryLine: View {
             }
             .font(LuttyTheme.secondaryFont)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .help(line.fullText)
+            .optionTooltip("Edits", detail: line.fullText)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(prefix.map { "\($0) \(line.fullText)" } ?? "Edits: \(line.fullText)")
         }

@@ -59,14 +59,16 @@ struct UnifyPrimaryActionHeader: View {
                             message: "Recording steps into “\(automation.draft.name)”",
                             systemImage: "record.circle",
                             actionTitle: "Pause",
-                            action: automation.pause
+                            action: automation.pause,
+                            dismissal: .whileTrue("Clears when you pause recording."),
+                            announces: false
                         )
                     }
                     if let notice = workflowNotice.text {
                         LuttyBanner(
                             severity: .info,
                             message: notice,
-                            dismissAction: { workflowNotice.text = nil }
+                            dismissal: .dismiss { workflowNotice.text = nil }
                         )
                     }
                 }
@@ -171,9 +173,10 @@ struct ReelExportResultBanner: View {
                             workspace.exportCurrentProject()
                         }
                     },
-                    dismissAction: { unify.dismissExport(export.id) }
+                    dismissal: .dismiss { unify.dismissExport(export.id) }
                 )
                 .accessibilityIdentifier("lutty.unify.export.failed")
+                .onAppear { unify.exportFailureShown() }
             case .completed:
                 LuttyBanner(
                     severity: export.notice == nil ? .info : .warning,
@@ -182,7 +185,7 @@ struct ReelExportResultBanner: View {
                     systemImage: export.notice == nil ? "checkmark.circle" : nil,
                     actionTitle: "Show in Finder",
                     action: { NSWorkspace.shared.activateFileViewerSelecting([export.output]) },
-                    dismissAction: { unify.dismissExport(export.id) }
+                    dismissal: .dismiss { unify.dismissExport(export.id) }
                 )
                 .accessibilityIdentifier("lutty.unify.export.done")
             case .preparing, .rendering, .cancelled:
@@ -816,7 +819,8 @@ struct UnifyPanel: View {
                 severity: .warning,
                 message: issue,
                 actionTitle: "Retry Soundtrack",
-                action: unify.retrySoundtrack
+                action: unify.retrySoundtrack,
+                dismissal: .whileTrue("Clears when the soundtrack can be read, or when you remove it.")
             )
         }
     }

@@ -192,7 +192,6 @@ struct DepthEffectsControls: View {
                         .luttyDisabled(reason: focusReason)
                 }
             }
-            .padding(.leading, LuttyTheme.groupIndent)
         }
         .resetAction(title: "Reset Background Blur",
                      detail: "Turn blur off and reset its focus and shape.",
@@ -409,7 +408,6 @@ struct DepthEffectsControls: View {
                 }
                 .luttyDisabled(reason: haze.amount > 0 ? nil : "Raise the haze amount first.")
             }
-            .padding(.leading, LuttyTheme.groupIndent)
         }
         .resetAction(title: "Reset Haze",
                      detail: "Turn haze off and reset its distance and tint.",
@@ -460,7 +458,8 @@ struct DepthEffectsControls: View {
             }
 
             if case .ready(_, true, _) = status {
-                LuttyBanner(severity: .info, message: "This picture has little depth, so the effect may be subtle.")
+                LuttyBanner(severity: .info, message: "This picture has little depth, so the effect may be subtle.",
+                            dismissal: .whileTrue("Shown while this picture is selected."))
             }
         }
     }

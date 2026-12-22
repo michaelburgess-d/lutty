@@ -189,7 +189,7 @@ extension Workspace {
                 }
                 if kind == .mediaEdit { tutorials.perform(.newProject) }
             } catch {
-                presentProjectError(error)
+                presentProjectError(error, doing: "create the project")
             }
         }
     }
@@ -288,7 +288,8 @@ extension Workspace {
                 }
                 _ = discovery
             } catch {
-                projectSession.errorMessage = error.localizedDescription
+                presentProjectError(error, doing: "import the earlier edits for this folder",
+                                    unaffected: "The original edits are unchanged.")
             }
         }
         openFolder(standardized, completion: completion)
@@ -394,7 +395,7 @@ extension Workspace {
                 }
                 if !scratch { tutorials.perform(.openProject) }
             } catch {
-                presentProjectError(error)
+                presentProjectError(error, doing: "open the project")
             }
         }
     }
@@ -465,7 +466,7 @@ extension Workspace {
         flushingLibrary = false
         libraryRevision = 0
         savedLibraryRevision = 0
-        libraryWriteError = nil
+        succeeded(doing: Self.savingChanges)
         libraryRecoveryMessage = nil
         saveEnabled = !opened.isReadOnly && !isCaptureSession
         libraryMarksLoaded = true
@@ -680,6 +681,7 @@ extension Workspace {
         await withProjectTransition {
             if await flushProject() {
                 projectSession.showSaved()
+                succeeded(doing: "save the project")
                 if let current = projectSession.activeProject {
                     status = "Saved ‘\(current.displayName)’."
                 }
@@ -713,7 +715,12 @@ extension Workspace {
         do {
             try persistProjectSidecarsNow()
         } catch {
-            projectSession.errorMessage = error.localizedDescription
+            let tryAgain = LuttyRemedy("Try Again", detail: "Saves the project again.") { [weak self] in
+                guard let self else { return }
+                Task { await self.saveProject() }
+            }
+            presentProjectError(error, doing: "save the project", unaffected: "Your changes are still open in Lutty.",
+                                next: tryAgain)
             return false
         }
         saveProjectThumbnail()
@@ -757,7 +764,8 @@ extension Workspace {
         await withProjectTransition {
             guard let project = projectSession.activeProject else { return }
             guard destination != project.packageURL else {
-                projectSession.errorMessage = "Choose a different location for the duplicate project."
+                presentProjectProblem(FailureText(doing: "duplicate the project",
+                                                  reason: "Choose a different place for the copy."))
                 return
             }
             updateSavedDecision()
@@ -767,7 +775,7 @@ extension Workspace {
             do {
                 try persistProjectSidecarsNow()
             } catch {
-                presentProjectError(error)
+                presentProjectError(error, doing: "duplicate the project", unaffected: "This project is unchanged.")
                 return
             }
             saveProjectThumbnail()
@@ -780,9 +788,10 @@ extension Workspace {
                     newName: newName.isEmpty ? nil : newName,
                     overwrite: FileManager.default.fileExists(atPath: destination.path))
                 await opened.libraryStore.checkpointAndClose()
+                succeeded(doing: "duplicate the project")
                 status = "Duplicated project to ‘\(opened.manifest.name)’."
             } catch {
-                presentProjectError(error)
+                presentProjectError(error, doing: "duplicate the project", unaffected: "This project is unchanged.")
             }
         }
     }
@@ -861,7 +870,7 @@ extension Workspace {
             do {
                 try persistProjectSidecarsNow()
             } catch {
-                presentProjectError(error)
+                presentProjectError(error, doing: "copy the media into the project", unaffected: "The original files are unchanged.")
                 return
             }
             do {
@@ -872,10 +881,11 @@ extension Workspace {
                     includeStyles: true)
                 let reopened = try await ProjectPackageStore.open(at: project.packageURL)
                 await mountOpenedProject(reopened, isScratch: false, lock: projectSession.lockHandle)
+                succeeded(doing: "copy the media into the project")
                 let fileWord = result.copiedMediaCount == 1 ? "file" : "files"
                 status = "Copied \(result.copiedMediaCount) media \(fileWord) into the project."
             } catch {
-                presentProjectError(error)
+                presentProjectError(error, doing: "copy the media into the project", unaffected: "The original files are unchanged.")
             }
         }
     }
@@ -886,7 +896,8 @@ extension Workspace {
         let destination = standardizedProjectURL(destinationURL)
         guard let project = projectSession.activeProject else { return false }
         guard destination != project.packageURL else {
-            projectSession.errorMessage = "Choose a different location to save this project."
+            presentProjectProblem(FailureText(doing: "save the project", unaffected: "Your changes are still open in Lutty.",
+                                              reason: "Choose a different place for it."))
             return false
         }
         var succeeded = false
@@ -902,7 +913,7 @@ extension Workspace {
             do {
                 try persistProjectSidecarsNow()
             } catch {
-                presentProjectError(error)
+                presentProjectError(error, doing: "save the project", unaffected: "Your changes are still open in Lutty.")
                 return
             }
             saveProjectThumbnail()
@@ -938,6 +949,7 @@ extension Workspace {
                 projectSession.showSaved()
                 status = "Saved ‘\(opened.manifest.name)’."
                 succeeded = true
+                self.succeeded(doing: "save the project")
                 // A promoted tutorial scratch project is the person's saved project now, never discarded on exit.
                 if wasScratch, tutorials.isUsingTutorialScratchProject {
                     tutorials.markTutorialScratchProjectActive(false)
@@ -946,7 +958,7 @@ extension Workspace {
             } catch {
                 projectSession.lockHandle = try? ProjectPackageStore.acquireLock(
                     for: sourceURL, exclusive: true)
-                presentProjectError(error)
+                presentProjectError(error, doing: "save the project", unaffected: "Your changes are still open in Lutty.")
             }
         }
         return succeeded
@@ -1072,7 +1084,7 @@ extension Workspace {
             do {
                 try ProjectPackageStore.saveManifest(manifest, in: updated.packageURL)
             } catch {
-                presentProjectError(error)
+                presentProjectError(error, doing: "change the project type")
                 return
             }
             scheduleProjectSidecarSave()
@@ -1104,7 +1116,7 @@ extension Workspace {
         do {
             try ProjectPackageStore.saveManifest(project.manifest, in: project.packageURL)
         } catch {
-            presentProjectError(error)
+            presentProjectError(error, doing: "save which tabs are shown")
             return
         }
         scheduleProjectSidecarSave()
@@ -1128,8 +1140,8 @@ extension Workspace {
                 return
             }
             if FileManager.default.fileExists(atPath: destination.path) {
-                projectSession.errorMessage = "A project named ‘\(trimmed)’ already exists in this folder."
-                status = projectSession.errorMessage ?? status
+                presentProjectProblem(FailureText(doing: "rename the project",
+                                                  reason: "A project named ‘\(trimmed)’ already exists in this folder."))
                 return
             }
             let originalID = project.id
@@ -1163,7 +1175,7 @@ extension Workspace {
         do {
             try ProjectPackageStore.saveManifest(project.manifest, in: project.packageURL)
         } catch {
-            presentProjectError(error)
+            presentProjectError(error, doing: "rename the project")
             return
         }
         if !project.isScratch {
@@ -1218,7 +1230,7 @@ extension Workspace {
                 status = "Opened \(selectedURLs.count) \(fileWord) in a new unsaved \(kind.displayName) project. Save Project to keep it."
             }
         } catch {
-            presentProjectError(error)
+            presentProjectError(error, doing: "create the project", unaffected: "This project is unchanged.")
         }
     }
 
@@ -1256,7 +1268,7 @@ extension Workspace {
             await opened.libraryStore.checkpointAndClose()
             await openProject(at: opened.packageURL)
         } catch {
-            presentProjectError(error)
+            presentProjectError(error, doing: "create the project", unaffected: "This project is unchanged.")
         }
     }
 
@@ -1279,7 +1291,7 @@ extension Workspace {
                 status = "Created an unsaved Talk & Composite project from \(take.title)."
             }
         } catch {
-            presentProjectError(error)
+            presentProjectError(error, doing: "open the take in Composite", unaffected: "The take is unchanged.")
         }
     }
 
@@ -1310,12 +1322,27 @@ extension Workspace {
         }
         guard projectSession.activeProject != nil else { return true }
         let disposal = projectDisposal(after: choice)
-        if disposal != .removeUntouched {
-            _ = await flushProject()
-        }
+        let saved = disposal == .removeUntouched ? true : await flushProject()
+        // A project on its way to the Trash closes even when a last write failed.
+        if !saved, disposal.keepsFiles, !confirmLosingUnsavedChanges(to: project.displayName) { return false }
         await teardownProjectWorkspace(disposal: disposal)
+        if !saved { succeeded(doing: "save the project") }
         if standaloneClose { tutorials.perform(.closeProject) }
         return true
+    }
+
+    /// Asks before closing or quitting loses changes that couldn't be saved. Returns `true` to go ahead without them.
+    /// Return and Escape both keep the project open.
+    func confirmLosingUnsavedChanges(to projectName: String, quitting: Bool = false) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "Lutty couldn’t save your last changes to ‘\(projectName)’."
+        alert.informativeText = "Keep the project open, check that its disk is connected and has space, then save again. "
+            + "If you \(quitting ? "quit" : "close it") now, those changes are lost."
+        alert.addButton(withTitle: "Keep Open").keyEquivalent = "\r"
+        let lose = alert.addButton(withTitle: quitting ? "Quit Without Saving" : "Close Without Saving")
+        lose.hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     /// What closing the open project does to its files, given the person's answer to the save question.
@@ -1420,7 +1447,7 @@ extension Workspace {
             status = "Deleted ‘\(name)’."
             return true
         } catch {
-            presentProjectError(error)
+            presentProjectError(error, doing: "move the project to the Trash")
             return false
         }
     }
@@ -1431,7 +1458,7 @@ extension Workspace {
             projectSession.recoveryBannerDismissed = false
             status = "Put ‘\(project.name)’ back."
         } catch {
-            presentProjectError(error)
+            presentProjectError(error, doing: "put the project back", unaffected: "It is still in the Trash.")
         }
         Task { @MainActor [weak self] in await self?.refreshProjectHubState() }
     }
@@ -1606,8 +1633,14 @@ extension Workspace {
             self.syncProjectExportConfigurationFromWorkspace()
             do {
                 try self.persistProjectSidecarsNow()
+                self.succeeded(doing: "save the project")
             } catch {
-                self.projectSession.errorMessage = error.localizedDescription
+                // `saveProject` would ask where to keep a project that was never saved, so this repeats the autosave.
+                let tryAgain = LuttyRemedy("Try Again", detail: "Saves the project again.") { [weak self] in
+                    self?.scheduleProjectSidecarSave(marksChange: false)
+                }
+                self.presentProjectError(error, doing: "save the project",
+                                         unaffected: "Your changes are still open in Lutty.", next: tryAgain)
             }
             if self.projectSidecarSaveTask != nil, !Task.isCancelled {
                 self.projectSidecarSaveTask = nil
@@ -1862,7 +1895,7 @@ extension Workspace {
     func trashScratchProject(_ summary: ScratchProjectSummary) async {
         guard !projectSession.isTransitioning else { return }
         if projectSession.activeProject?.packageURL == summary.packageURL {
-            projectSession.errorMessage = "Close this project before moving it to the Trash."
+            presentProjectProblem(FailureText(doing: "move the project to the Trash", reason: "Close it first."))
             return
         }
         let store = LibraryStore(
@@ -1885,7 +1918,7 @@ extension Workspace {
                     + "Choose Save Project… to keep it."
             }
         } catch {
-            presentProjectError(error)
+            presentProjectError(error, doing: "import the project", unaffected: "The original is unchanged.")
         }
     }
 
@@ -1910,14 +1943,22 @@ extension Workspace {
                 try await RecentProjectsStore.shared.clear()
                 await refreshProjectHubState()
             } catch {
-                projectSession.errorMessage = error.localizedDescription
+                presentProjectError(error, doing: "clear the recent projects")
             }
         }
     }
 
-    private func presentProjectError(_ error: Error) {
-        let message = error.localizedDescription
-        projectSession.errorMessage = message
-        status = message
+    private func presentProjectError(_ error: any Error, doing: String, unaffected: String? = nil,
+                                     next: LuttyRemedy? = nil) {
+        guard !FailureText.isCancellation(error) else { return }
+        presentProjectProblem(FailureText(doing: doing, unaffected: unaffected, error: error), next: next)
+    }
+
+    /// Shows a project failure where the person is: in the status bar while a project is open, and on the Project Hub
+    /// or in Project Settings, which hide that bar.
+    private func presentProjectProblem(_ failure: FailureText, next: LuttyRemedy? = nil) {
+        let isOpen = projectSession.activeProject != nil
+        if isOpen { report(failure, next: next) } else { jobs.recordProblem(failure) }
+        if !isOpen || projectSession.showingProjectSettings { projectSession.errorMessage = failure.text }
     }
 }

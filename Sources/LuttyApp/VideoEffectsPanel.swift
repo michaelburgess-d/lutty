@@ -179,6 +179,7 @@ struct VideoEffectsPanel: View {
                     }
                     .buttonStyle(LuttyLinkButtonStyle(quiet: true))
                     .accessibilityLabel("Configure motion and noise in Export, Size, Format & Framing")
+                    .optionTooltip("Configure in Export", detail: "Frame rate and Super Resolution are chosen for each export.")
                     .accessibilityIdentifier("lutty.video.frameProcessing.openExport")
                 }
             }

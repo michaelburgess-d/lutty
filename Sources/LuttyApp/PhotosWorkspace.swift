@@ -75,7 +75,7 @@ final class PhotosWorkspace: ObservableObject {
                     } onCancel: { publish.cancel() }
                     files.append(url)
                 } catch where !Task.isCancelled {
-                    failures.append("Item \(index + 1) · \(error.localizedDescription)")
+                    failures.append("Item \(index + 1) · \(FailureText.plainReason(for: error))")
                 } catch {
                     break
                 }
@@ -165,8 +165,9 @@ final class PhotosWorkspace: ObservableObject {
                 self.saves[exportID] = .saved
                 jobs.finish(job, detail: message)
             } catch {
-                self.saves[exportID] = .failed(error.localizedDescription)
-                jobs.finish(job, state: .failed, detail: error.localizedDescription)
+                let failure = FailureText(doing: "save to Photos", unaffected: "The exported file is unchanged.", error: error)
+                self.saves[exportID] = .failed(failure.text)
+                jobs.fail(job, with: failure)
             }
         }
     }
@@ -193,8 +194,9 @@ final class PhotosWorkspace: ObservableObject {
                 self.saves[groupID] = .saved
                 jobs.finish(job, detail: message)
             } catch {
-                self.saves[groupID] = .failed(error.localizedDescription)
-                jobs.finish(job, state: .failed, detail: error.localizedDescription)
+                let failure = FailureText(doing: "save to Photos", unaffected: "The exported files are unchanged.", error: error)
+                self.saves[groupID] = .failed(failure.text)
+                jobs.fail(job, with: failure)
             }
         }
     }

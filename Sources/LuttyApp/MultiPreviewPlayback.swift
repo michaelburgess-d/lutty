@@ -581,7 +581,7 @@ final class MultiPreviewModel: ObservableObject {
                 self.renderLatest(cell)
             } catch {
                 guard !Task.isCancelled, let cell else { return }
-                cell.failure = error.localizedDescription
+                cell.failure = FailureText.plainReason(for: error)
                 self?.tryCapture()
             }
         }
@@ -685,7 +685,7 @@ final class MultiPreviewModel: ObservableObject {
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), let cell else { return }
                 cell.loadTask = nil
-                cell.failure = error.localizedDescription
+                cell.failure = FailureText.plainReason(for: error)
                 self?.tryCapture()
             }
         }
@@ -1264,7 +1264,12 @@ final class MultiPreviewModel: ObservableObject {
         let asset = item.asset
         let carrier = cell.retimedCarrier
         let source = carrier?.playbackSource ?? AudioEditing.PlaybackSource(asset)
-        let cached = edits.normalizeLoudness ? cell.loudness.flatMap { $0.matches(source, edits: edits) ? $0 : nil } : nil
+        // The clip's own transitions, so this cell sounds as the viewer and the export do. A changed timeline reloads
+        // the cell.
+        let transitions = ResolvedTransitionSpan.resolve(
+            transitions: grade.timeline.transitions, segments: cell.segments, sourceDurationSeconds: cell.sourceDuration)
+        let cached = edits.normalizeLoudness
+            ? cell.loudness.flatMap { $0.matches(source, edits: edits, transitions: transitions) ? $0 : nil } : nil
         // RNNoise and Voice Isolation set the chain's latency, so turning one on builds a new session.
         let current = cell.audioSession
         let existing = current?.update(edits: edits, analysis: cached) == true ? current : nil
@@ -1288,7 +1293,8 @@ final class MultiPreviewModel: ObservableObject {
                     let built = if let carrier {
                         try await carrier.replacingAudio(edits: initial, analysis: cached, startingAt: item.currentTime())
                     } else {
-                        try await AudioEditing.playbackSession(for: source, edits: initial, analysis: cached)
+                        try await AudioEditing.playbackSession(for: source, edits: initial, analysis: cached,
+                                                               transitions: transitions)
                     }
                     guard !Task.isCancelled, cell.player?.currentItem === item, cell.audioEdits == edits else { return }
                     if carrier == nil || built != nil { item.audioMix = built?.mix }
@@ -1301,7 +1307,7 @@ final class MultiPreviewModel: ObservableObject {
                     session = built.session
                 }
                 guard needsAnalysis else { return }
-                let analysis = try await AudioEditing.measureLoudness(for: source, edits: edits)
+                let analysis = try await AudioEditing.measureLoudness(for: source, edits: edits, transitions: transitions)
                 guard !Task.isCancelled, cell.player?.currentItem === item, cell.audioEdits == edits else { return }
                 cell.loudness = analysis
                 session.update(edits: edits, analysis: analysis)

@@ -428,9 +428,9 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
         if sourceCount <= 0 {
             blockedReason = "Add at least one source — Open Sources"
         } else if missingSourceCount == 1 {
-            blockedReason = "Missing source file — Relink"
+            blockedReason = "Missing source file — Open Sources"
         } else if missingSourceCount > 1 {
-            blockedReason = "\(missingSourceCount) missing source files — Relink"
+            blockedReason = "\(missingSourceCount) missing source files — Open Sources"
         } else {
             blockedReason = nil
         }

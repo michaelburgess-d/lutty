@@ -523,7 +523,7 @@ final class StreamWorkspace: ObservableObject {
             pointerGuard.deactivate()
             streamHotKeys.stop()
             appliedCueProfile = nil
-            reportGoOnAirFailure(error.localizedDescription)
+            reportGoOnAirFailure(FailureText.plainReason(for: error))
         }
     }
 
@@ -641,7 +641,7 @@ final class StreamWorkspace: ObservableObject {
             customHeightText = "\(validated.height)"
             requestDisplaySize(validated)
         } catch {
-            customSizeError = error.localizedDescription
+            customSizeError = FailureText.plainReason(for: error)
         }
     }
 
@@ -721,7 +721,7 @@ final class StreamWorkspace: ObservableObject {
             record?.refreshScreenTargets()
             record?.refreshMonitors()
         } catch {
-            goOffAirUnexpectedly(.outputFailed(error.localizedDescription))
+            goOffAirUnexpectedly(.outputFailed(FailureText.plainReason(for: error)))
         }
     }
 

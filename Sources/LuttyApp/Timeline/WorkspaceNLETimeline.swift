@@ -4,6 +4,7 @@ import Foundation
 import LuttyCore
 import SwiftUI
 import LuttyTimeline
+import LuttyUnify
 
 @MainActor
 extension Workspace {
@@ -16,8 +17,33 @@ extension Workspace {
             return existing
         }
         let created = NLETimelineViewState()
+        let stage = TrimStagePreview(workspace: self)
+        created.drag.playhead = { [weak self] in self?.playhead }
+        created.drag.previewTrim = { [weak self] itemID, edge, delta in
+            guard let self, let preview = self.timelineTrimPreview(itemID: itemID, edge: edge, delta: delta) else { return nil }
+            stage.show(preview, frameRate: self.effectiveTimelineFPS)
+            return preview
+        }
+        created.drag.trimEnded = { stage.end(committed: $0) }
+        created.drag.stepsEditing = { [weak self] in self?.sliderEditing($0) }
         Self.nleTimelineStates.setObject(created, forKey: self)
         return created
+    }
+
+    /// What dragging a shot's edge would do, without doing it.
+    private func timelineTrimPreview(itemID: String, edge: NLETrimEdge, delta: Double) -> NLETrimPreview? {
+        guard isVideo, let segmentID = UUID(uuidString: itemID) else { return nil }
+        var timeline = grade.timeline
+        timeline.rippleDelete = rippleDelete
+        return SingleClipTimelineOperations.trimPreview(
+            timeline: timeline, segments: timelineSegments, segmentID: segmentID, edge: edge, deltaSeconds: delta,
+            sourceDuration: sourceDuration, frameRate: effectiveTimelineFPS
+        )
+    }
+
+    /// Joins a held arrow key or a run of steps on a timeline handle into one undo step. A drag is always its own.
+    private func timelineStepKey(_ name: String) -> String? {
+        sliderGesture == nil ? nil : "timeline.step.\(name)"
     }
 
     /// Per-workspace UI state (zoom, magnetic snapping, hover, scroll offset) for `UnifyNLETimelineView`.
@@ -26,8 +52,28 @@ extension Workspace {
             return existing
         }
         let created = NLETimelineViewState()
+        created.drag.playhead = { [weak self] in self?.unify.playbackClock.inspectTime }
+        created.drag.previewTrim = { [weak self] itemID, edge, delta in
+            self?.reelTrimPreview(itemID: itemID, edge: edge, delta: delta)
+        }
         Self.unifyNLEStates.setObject(created, forKey: self)
         return created
+    }
+
+    /// A photo or card on the reel, at the length letting go would give it (`UnifyWorkspace.trimSegmentEdge`).
+    private func reelTrimPreview(itemID: String, edge: NLETrimEdge, delta: Double) -> NLETrimPreview? {
+        guard let index = UnifyNLEAdapter.segmentIndex(fromItemID: itemID),
+              let segment = unify.plan?.segments.first(where: { $0.index == index }) else { return nil }
+        let limits: ClosedRange<Double>
+        switch segment.kind {
+        case .title, .end: limits = UnifyCard.secondsRange
+        case .photo: limits = 0.5...20
+        case .clip: return nil
+        }
+        let length = segment.duration
+        let wanted = ((length + (edge == .leading ? -delta : delta)) * 10).rounded() / 10
+        return NLETrimPreview(itemID: itemID, edge: edge, range: NLETimeRange(start: segment.start, end: segment.end),
+                              newDuration: abs(delta) > 1e-4 ? min(limits.upperBound, max(limits.lowerBound, wanted)) : length)
     }
 
     /// True when NLE timeline view controls (zoom, fit, snap) are active for the current video, Unify, or Composite timeline.
@@ -367,7 +413,7 @@ extension Workspace {
         var transition = grade.timeline.transition(forIncomingSectionID: incomingSectionID)
             ?? TimelineTransition(incomingSectionID: incomingSectionID, kind: .dissolve)
         transition.duration = duration
-        setTimelineTransition(transition)
+        setTimelineTransition(transition, control: sliderGesture == nil ? nil : "length")
     }
 
     private func handleNLESelectItem(id: String?) {
@@ -547,7 +593,8 @@ extension Workspace {
         }
         let before = grade.timeline
         trimSingleClipTimelineEdge(itemID: shot.id.uuidString, edge: edge,
-                                   delta: Double(frames) / max(1, effectiveTimelineFPS))
+                                   delta: Double(frames) / max(1, effectiveTimelineFPS),
+                                   mergeKey: "timeline.trim.\(shot.id.uuidString).\(edge.rawValue)")
         if grade.timeline == before {
             status = "Nothing trimmed. This edge can't move any further."
         }
@@ -592,7 +639,8 @@ extension Workspace {
     }
 
     /// Trims a shot's head/tail, rolls an interior cut, or resizes a freeze frame (`UX-080`).
-    func trimSingleClipTimelineEdge(itemID: String, edge: NLETrimEdge, delta: Double) {
+    /// Trims with the same `mergeKey` in quick succession are one undo step.
+    func trimSingleClipTimelineEdge(itemID: String, edge: NLETrimEdge, delta: Double, mergeKey: String? = nil) {
         guard let url = selection, isVideo, sourceDuration > 0,
               let segmentID = UUID(uuidString: itemID),
               delta.isFinite, abs(delta) > 1e-4 else { return }
@@ -621,7 +669,8 @@ extension Workspace {
             let map = TimelineRetimingMap(from: oldTimeline, to: next.timeline, sourceDuration: sourceDurationTime)
             next.textOverlays = map.remap(next.textOverlays)
         }
-        edit(result.actionName, scope: .timeline, grade: next)
+        edit(result.actionName, scope: .timeline, grade: next,
+             mergeKey: mergeKey ?? timelineStepKey("trim.\(itemID).\(edge.rawValue)"))
         if let segment = segments.first(where: { $0.id == segmentID }), segment.isFreeze {
             let updatedHold = next.timeline.segments(sourceDuration: sourceDurationTime)
                 .first(where: { $0.id == segmentID })
@@ -631,8 +680,13 @@ extension Workspace {
             }
         }
         selectedTimelineSegment = segmentID
-        let resume = min(max(0, result.editedPlayheadTime),
+        var resume = min(max(0, result.editedPlayheadTime),
                          max(0, next.timeline.duration(sourceDuration: sourceDuration)))
+        if edge == .trailing, let shot = next.timeline.segments(sourceDuration: sourceDuration)
+            .first(where: { $0.id == segmentID && $0.kind == .clip }) {
+            // The cut itself is the next shot's first frame. Stay on the last frame of the shot that was trimmed.
+            resume = max(shot.start, shot.end - 0.5 / max(1, effectiveTimelineFPS))
+        }
         reloadTimeline(url, at: resume)
         lastCommandNotice = result.confirmation
         status = result.confirmation
@@ -750,7 +804,7 @@ extension Workspace {
         next.textOverlays[idx].start = start
         next.textOverlays[idx].end = end
         selectedTextOverlay = uuid
-        edit("Retimed Title", scope: .text, grade: next)
+        edit("Retimed Title", scope: .text, grade: next, mergeKey: timelineStepKey("title.\(uuid.uuidString).\(edge.rawValue)"))
         let title = overlayDisplayName(overlay)
         let notice = "Retimed '\(title)' to \(MomentsLaneFormat.timecode(start))–\(MomentsLaneFormat.timecode(end)) — ⌘Z restores it."
         lastCommandNotice = notice
@@ -795,7 +849,7 @@ extension Workspace {
         span.startTime = start
         span.endTime = end
         selectedVideoFXID = uuid
-        updateVideoFXSpan(span, label: "Retime \(span.kind.displayName)")
+        updateVideoFXSpan(span, label: "Retime \(span.kind.displayName)", control: timelineStepKey(edge.rawValue))
         let notice = "Retimed '\(span.kind.displayName)' to \(MomentsLaneFormat.timecode(start))–\(MomentsLaneFormat.timecode(end)) — ⌘Z restores it."
         lastCommandNotice = notice
         status = notice
@@ -817,7 +871,7 @@ extension Workspace {
             let updatedTrack = Self.movingKeyframes(in: span.intensityTrack, near: oldTime, to: clampedNew, tolerance: Self.timelineKeyframeTolerance)
             guard updatedTrack != span.intensityTrack else { return }
             span.intensityTrack = updatedTrack
-            updateVideoFXSpan(span, label: "Retime \(span.kind.displayName) Keyframe")
+            updateVideoFXSpan(span, label: "Retime \(span.kind.displayName) Keyframe", control: timelineStepKey("keyframe"))
             selectedVideoFXID = spanID
             selectedTimelineKeyframeID = "vfxkf:\(spanID.uuidString):\(Int((clampedNew * 1000).rounded()))"
             scrub(to: clampedNew, precise: true)
@@ -832,7 +886,7 @@ extension Workspace {
             updated.rotationDegrees = Self.movingKeyframes(in: updated.rotationDegrees, near: oldTime, to: clampedNew, tolerance: Self.timelineKeyframeTolerance)
             updated.opacity = Self.movingKeyframes(in: updated.opacity, near: oldTime, to: clampedNew, tolerance: Self.timelineKeyframeTolerance)
             guard updated != grade.clipMotion else { return }
-            setClipMotion(updated, label: "Retime Motion Keyframe")
+            setClipMotion(updated, label: "Retime Motion Keyframe", mergeKey: timelineStepKey("motionKeyframe"))
             if let index = updated.allKeyframeTimes.firstIndex(where: { abs($0 - clampedNew) < 1e-3 }) {
                 selectedVideoFXID = nil
                 selectedTimelineKeyframeID = "mkf:\(index):\(Int((clampedNew * 1000).rounded()))"

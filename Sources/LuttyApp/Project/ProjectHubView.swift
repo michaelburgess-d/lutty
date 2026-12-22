@@ -374,7 +374,7 @@ private struct ProjectHubBannersSection: View {
                     LuttyBanner(
                         severity: .error,
                         message: errorMessage,
-                        dismissAction: { workspace.projectSession.errorMessage = nil }
+                        dismissal: .dismiss { workspace.projectSession.errorMessage = nil }
                     )
                     .accessibilityIdentifier("lutty.project.hub.errorBanner")
                 }
@@ -405,7 +405,7 @@ private struct ProjectHubBannersSection: View {
                         action: {
                             Task { await workspace.importLegacyCompositeProject(composite) }
                         },
-                        dismissAction: {
+                        dismissal: .dismiss {
                             settings.dismissTip("hub.legacyComposite.\(composite.id)")
                         }
                     )

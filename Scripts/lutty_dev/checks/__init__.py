@@ -22,6 +22,7 @@ from . import (
     code_hygiene,
     glossary,
     icon_only,
+    raw_errors,
     section_inventory,
     theme_literals,
 )
@@ -42,6 +43,7 @@ CHECK_NAMES: tuple[str, ...] = (
     "glossary",
     "section_inventory",
     "code_hygiene",
+    "raw_errors",
 )
 
 CHECK_ALIASES: dict[str, str] = {
@@ -62,6 +64,9 @@ CHECK_ALIASES: dict[str, str] = {
     "hygiene": "code_hygiene",
     "code-hygiene": "code_hygiene",
     "code_hygiene": "code_hygiene",
+    "errors": "raw_errors",
+    "raw-errors": "raw_errors",
+    "raw_errors": "raw_errors",
 }
 
 
@@ -213,11 +218,12 @@ def run_checks(
     for name in selected:
         t0 = time.perf_counter()
 
-        if name in ("accessibility", "icon_only", "theme_literals"):
+        if name in ("accessibility", "icon_only", "theme_literals", "raw_errors"):
             mod = {
                 "accessibility": accessibility,
                 "icon_only": icon_only,
                 "theme_literals": theme_literals,
+                "raw_errors": raw_errors,
             }[name]
             res = mod.check(root, cache=cache, changed_paths=changed_paths)
             elapsed = time.perf_counter() - t0
@@ -393,6 +399,8 @@ def run_checks(
                 fails = section_inventory.self_test(root, cache=st_cache, quiet=json_output)
             elif st_name == "code_hygiene":
                 fails = code_hygiene.self_test(quiet=json_output)
+            elif st_name == "raw_errors":
+                fails = raw_errors.self_test(quiet=json_output)
             elif st_name == "changelog":
                 fails = changelog.self_test(repo_root=root, quiet=json_output)
             else:

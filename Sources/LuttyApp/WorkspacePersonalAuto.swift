@@ -415,7 +415,8 @@ extension Workspace {
             )
         case .failure(let error):
             personalAutoPreference = nil
-            personalAutoNotice = "Remembered tweaks could not be read, so they were not used: " + error.localizedDescription
+            personalAutoNotice = FailureText(
+                doing: "read your remembered tweaks", unaffected: "Auto Adjust was used without them.", error: error).text
         }
     }
 
@@ -441,7 +442,7 @@ extension Workspace {
         do {
             offset = try AutoBias.difference(from: baseline.picture, to: adjusted)
         } catch {
-            personalAutoNotice = error.localizedDescription
+            personalAutoNotice = FailureText.plainReason(for: error)
             return
         }
         guard !offset.isEmpty else {
@@ -495,12 +496,13 @@ extension Workspace {
                     try AutoBiasStore.shared.set(entries)
                     return nil
                 } catch {
-                    return error.localizedDescription
+                    return FailureText(doing: "save your remembered tweaks", unaffected: "This file’s edit is unchanged.",
+                                       error: error).text
                 }
             }.value
             guard let self else { return }
             if let failure {
-                self.personalAutoNotice = "Remembered tweaks could not be saved. " + failure
+                self.personalAutoNotice = failure
                 self.refreshPersonalAutoPreference()
                 return
             }

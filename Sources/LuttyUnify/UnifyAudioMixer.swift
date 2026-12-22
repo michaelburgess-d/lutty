@@ -14,7 +14,7 @@ final class UnifyAudioMixer {
     let totalFrames: Int
     private(set) var position = 0
     private let plan: UnifyPlan
-    private let clips: [ClipVoice]
+    private var clips: [ClipVoice]
     private var started = UnifyTimelineBoundary()
     private var ended = UnifyTimelineBoundary()
     private var duckStarted = UnifyTimelineBoundary()
@@ -35,11 +35,13 @@ final class UnifyAudioMixer {
     /// A clip segment that contributes sound, with its combined edits and loudness gain.
     private struct ClipVoice {
         let segment: UnifyPlan.Segment
-        let clip: UnifyClip
+        /// nil while a live mix hasn't opened the clip yet, and for a clip without sound.
+        var clip: UnifyClip?
         let edits: AudioEdits
-        let gain: Double
+        var gain: Double
         let fadeIn: Double
         let fadeOut: Double
+        var isOpen = true
     }
 
     init(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions,
@@ -61,11 +63,9 @@ final class UnifyAudioMixer {
             guard !clip.audio.isEmpty else { continue }
             let normalizes = segment.audio?.normalizeLoudness ?? options.audio.normalize
             let gain = normalizes ? try Self.loudnessGain(clip: clip, segment: segment, edits: edits) : 1
-            let next = plan.segments.indices.contains(segment.index + 1) ? plan.segments[segment.index + 1] : nil
-            let fadeIn = segment.overlapIn > 0 ? segment.overlapIn : max(0.03, segment.fadeIn)
-            let fadeOut = (next?.overlapIn ?? 0) > 0 ? next?.overlapIn ?? 0 : max(0.03, segment.fadeOut)
+            let fades = Self.fades(of: segment, in: plan)
             voices.append(ClipVoice(segment: segment, clip: clip, edits: edits, gain: gain,
-                                    fadeIn: min(fadeIn, segment.duration / 2), fadeOut: min(fadeOut, segment.duration / 2)))
+                                    fadeIn: fades.fadeIn, fadeOut: fades.fadeOut))
             await progress?(Double(count + 1) / Double(playing.count + 1))
         }
         clips = voices
@@ -76,6 +76,67 @@ final class UnifyAudioMixer {
         musicFadeIn = min(plan.duration / 2, max(0.3, plan.segments.first?.fadeIn ?? 0))
         musicFadeOut = min(plan.duration / 2, options.audio.fadeOutSeconds)
         ducks = options.audio.duck
+    }
+
+    /// A mix that starts partway, for live playback. Clips open as `unopenedVoices(before:)` reaches them, so sound can
+    /// start before the whole reel has been measured. From `prerollFrames` after it starts, the result matches the
+    /// export's mix to within what the limiter and filters remember of the sound before that.
+    init(live sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, from seconds: Double,
+         isolation: isolated (any Actor)? = #isolation) async throws {
+        self.plan = plan
+        guard let totalFrames = Int(exactly: (plan.duration * Self.rate).rounded()) else {
+            throw LuttyError.message("The reel plan has invalid audio timing. Plan the reel again.")
+        }
+        self.totalFrames = totalFrames
+        clips = plan.segments.compactMap { segment in
+            guard segment.playsAudio, let item = segment.item, sources.indices.contains(item) else { return nil }
+            let fades = Self.fades(of: segment, in: plan)
+            return ClipVoice(segment: segment, clip: nil,
+                             edits: Self.combined(sources[item].grade.audio, segment.audio ?? AudioEdits()), gain: 1,
+                             fadeIn: fades.fadeIn, fadeOut: fades.fadeOut, isOpen: false)
+        }
+        if let url = options.audio.soundtrack {
+            music = try await LoopingStream(url, isolation: isolation)
+        }
+        musicVolume = options.audio.soundtrackVolume
+        musicFadeIn = min(plan.duration / 2, max(0.3, plan.segments.first?.fadeIn ?? 0))
+        musicFadeOut = min(plan.duration / 2, options.audio.fadeOutSeconds)
+        ducks = options.audio.duck
+        // Start on one of the export's own chunks, so ducking is decided at the same moments.
+        let wanted = min(max(0, Int(seconds * Self.rate)), max(0, totalFrames - 1))
+        position = max(0, wanted / Self.chunkFrames * Self.chunkFrames - Self.prerollFrames)
+        mixed = position
+        if position > 0 {
+            settleDuck()
+            try music?.skip(to: position)
+        }
+    }
+
+    /// About a second, in whole chunks, for the limiter and filters to settle.
+    static let prerollFrames = 12 * chunkFrames
+
+    /// The clips a live mix must open before it reaches `frame`, in playing order.
+    func unopenedVoices(before frame: Int) -> [UnifyPlan.Segment] {
+        let start = Double(mixed) / Self.rate
+        // The limiter reads ahead of the frame it returns.
+        let end = Double(frame + bus.delayLength) / Self.rate
+        return clips.compactMap { !$0.isOpen && $0.segment.end > start && $0.segment.start < end ? $0.segment : nil }
+    }
+
+    /// Give a live mix a clip, or nil when the clip turns out to have no sound.
+    func openVoice(_ segment: UnifyPlan.Segment, clip: UnifyClip?, gain: Double) {
+        guard let index = clips.firstIndex(where: { $0.segment.index == segment.index }) else { return }
+        clips[index].clip = clip
+        clips[index].gain = gain
+        clips[index].isOpen = true
+    }
+
+    /// The export's fades at a shot's joins.
+    private static func fades(of segment: UnifyPlan.Segment, in plan: UnifyPlan) -> (fadeIn: Double, fadeOut: Double) {
+        let next = plan.segments.indices.contains(segment.index + 1) ? plan.segments[segment.index + 1] : nil
+        let fadeIn = segment.overlapIn > 0 ? segment.overlapIn : max(0.03, segment.fadeIn)
+        let fadeOut = (next?.overlapIn ?? 0) > 0 ? next?.overlapIn ?? 0 : max(0.03, segment.fadeOut)
+        return (min(fadeIn, segment.duration / 2), min(fadeOut, segment.duration / 2))
     }
 
     /// The base grade's edits with the vibe's EQ and noise reduction layered on top. The vibe's EQ
@@ -151,7 +212,7 @@ final class UnifyAudioMixer {
             return nil
         }
         let count = min(Self.chunkFrames, totalFrames - position)
-        if mixed == 0 { _ = limit(try mix(bus.delayLength)) }
+        if mixed == position { _ = limit(try mix(bus.delayLength)) }
         let output = limit(try mix(count))
         position += count
         return output
@@ -180,13 +241,17 @@ final class UnifyAudioMixer {
                 if segment.end <= start { active[segment.index] = nil }
                 continue
             }
+            guard let clip = voice.clip else { continue }
+            let entry = Int(((segment.start - start) * Self.rate).rounded(.up))
+            let first = max(0, entry)
+            let last = min(count, Int(((segment.end - start) * Self.rate).rounded()))
             if active[segment.index] == nil {
-                active[segment.index] = try ClipStream(clip: voice.clip, segment: segment, edits: voice.edits,
+                // Only a live mix that starts partway through a shot has frames to skip.
+                guard let remaining = Self.remainder(of: segment, skipping: max(0, -entry)) else { continue }
+                active[segment.index] = try ClipStream(clip: clip, segment: remaining, edits: voice.edits,
                                                        normalizedGain: voice.gain, limits: true)
             }
             guard let stream = active[segment.index] else { continue }
-            let first = max(0, Int(((segment.start - start) * Self.rate).rounded(.up)))
-            let last = min(count, Int(((segment.end - start) * Self.rate).rounded()))
             guard last > first else { continue }
             let block = try stream.read(last - first)
             for frame in first..<last {
@@ -204,7 +269,7 @@ final class UnifyAudioMixer {
             let release = exp(-1 / (0.6 * Self.rate))
             for frame in 0..<count {
                 let time = Double(mixed + frame) / Self.rate
-                if frame % 480 == 0 {
+                if frame % Self.duckStep == 0 {
                     duckTarget = ducks && shouldDuck(at: time) ? Self.duckGain : 1
                 }
                 let coefficient = duckTarget < duck ? attack : release
@@ -218,6 +283,42 @@ final class UnifyAudioMixer {
             }
         }
         return mix
+    }
+
+    /// Frames between decisions to duck the music.
+    private static let duckStep = 480
+
+    /// Bring the ducking of a mix that starts partway to where the export's would be. It follows the export's
+    /// chunks, the first of which is the limiter's look-ahead.
+    private func settleDuck() {
+        guard ducks else { return }
+        let attack = exp(-1 / (0.12 * Self.rate))
+        let release = exp(-1 / (0.6 * Self.rate))
+        var start = 0
+        var count = min(bus.delayLength, mixed)
+        while start < mixed {
+            var frame = 0
+            while frame < count {
+                let length = min(Self.duckStep, count - frame)
+                duckTarget = shouldDuck(at: Double(start + frame) / Self.rate) ? Self.duckGain : 1
+                duck = duckTarget + (duck - duckTarget) * pow(duckTarget < duck ? attack : release, Double(length))
+                frame += length
+            }
+            start += count
+            count = min(Self.chunkFrames, mixed - start)
+        }
+    }
+
+    /// What is left of a shot after its first `frames`, or nil when nothing is.
+    private static func remainder(of segment: UnifyPlan.Segment, skipping frames: Int) -> UnifyPlan.Segment? {
+        guard frames > 0 else { return segment }
+        let seconds = Double(frames) / rate
+        let length = (segment.sourceDuration ?? segment.duration) - seconds
+        guard length * rate >= 1 else { return nil }
+        var remaining = segment
+        remaining.sourceStart = (segment.sourceStart ?? 0) + seconds
+        remaining.sourceDuration = length
+        return remaining
     }
 
     private func shouldDuck(at time: Double) -> Bool {
@@ -458,6 +559,24 @@ private final class LoopingStream {
         let remaining = length - frame
         if remaining < seamFrames { gain = min(gain, sin(.pi / 2 * Double(max(0, remaining)) / seam)) }
         return gain
+    }
+
+    /// Continue from output frame `frame`, before anything has been read.
+    func skip(to frame: Int) throws {
+        while frame >= passEnd {
+            pass += 1
+            passStart = passEnd
+            passEnd = max(passStart + 1, loop.startFrame(ofPass: pass + 1, rate: Self.outputRate))
+        }
+        produced = frame
+        let start = CMTime(value: CMTimeValue(frame - passStart), timescale: Self.outputRate)
+        let left = loop.range.end - start
+        guard left > .zero else {
+            finished = true
+            return
+        }
+        reader = try UnifyPCMStream(asset: asset, tracks: tracks, rate: UnifyAudioMixer.rate, channels: 2,
+                                    timeRange: CMTimeRange(start: start, duration: left))
     }
 
     private func restart() throws {

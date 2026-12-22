@@ -298,7 +298,8 @@ private struct RecordSetupStage: View {
                 .foregroundStyle(LuttyTheme.primary)
             if let notice = record.liveState.mutedRecordingNotice {
                 LuttyBanner(severity: .warning, message: notice, systemImage: "mic.slash.fill",
-                            actionTitle: "Unmute", action: { record.setMicrophoneMuted(false) })
+                            actionTitle: "Unmute", action: { record.setMicrophoneMuted(false) },
+                            dismissal: .whileTrue("Clears when the microphone is on."))
                     .frame(maxWidth: 380)
             }
             Button("Cancel", action: record.cancelCountdown)

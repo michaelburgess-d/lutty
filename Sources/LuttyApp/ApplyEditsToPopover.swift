@@ -290,10 +290,7 @@ struct ApplyEditsToPopover: View {
             }
 
             if let errorMessage = form.errorMessage {
-                Label(errorMessage, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.error)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyBanner(severity: .error, message: errorMessage, dismissal: .dismiss { form.errorMessage = nil })
             }
 
             LuttyDivider()
@@ -355,9 +352,10 @@ struct ApplyEditsToPopover: View {
                 case .picked: "Apply Edits to Picked"
                 case .folder: "Apply Edits to Folder"
                 }
+                workspace.succeeded(doing: "apply the edits")
                 await workspace.applyCopiedEdits(recipe, groups: groups, to: targets, label: label)
             } catch {
-                workspace.reportWorkflowStatus(error.localizedDescription)
+                workspace.report(error, doing: "apply the edits", unaffected: "No file was changed.")
             }
         }
     }
@@ -372,7 +370,7 @@ struct ApplyEditsToPopover: View {
             form.savingRecipe = false
             onDismiss()
         } catch {
-            form.errorMessage = error.localizedDescription
+            form.errorMessage = FailureText(doing: "save the recipe", error: error).text
         }
     }
 }

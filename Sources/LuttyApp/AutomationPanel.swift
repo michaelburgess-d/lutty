@@ -147,6 +147,7 @@ struct WorkflowsPrimaryActionHeader: View {
                 showsTitle: true
             )
             .disabled(disabled)
+            .optionTooltip("Run Scope", detail: "The files this workflow runs on.")
             .accessibilityIdentifier("lutty.workflows.runScope")
 
             if automation.runScope.runsOnFiles {
@@ -509,6 +510,7 @@ struct AutomationPanel: View {
                     .frame(maxWidth: .infinity)
                     .disabled(!automation.canEdit)
                     .accessibilityLabel("Workflow name")
+                    .optionTooltip("Workflow Name", detail: "Click to rename this workflow.")
                 if automation.unsaved {
                     LuttyPill("Unsaved", tint: LuttyTheme.secondary)
                 }
@@ -910,7 +912,7 @@ struct AutomationPanel: View {
                                     .padding(.leading, 20)
                                 }
                                 if let error = item.error {
-                                    Text(error)
+                                    Text(FailureText.plain(error))
                                         .foregroundStyle(LuttyTheme.secondary)
                                         .textSelection(.enabled)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -1235,7 +1237,7 @@ struct AutomationRunReport: View {
                                     .accessibilityLabel(item.error != nil ? "Failed" : (item.filteredOut ? "Filtered out" : "Done"))
                                 Text(item.id.lastPathComponent).lineLimit(1).truncationMode(.middle)
                                 if let error = item.error {
-                                    Text(error).foregroundStyle(LuttyTheme.secondary).fixedSize(horizontal: false, vertical: true)
+                                    Text(FailureText.plain(error)).foregroundStyle(LuttyTheme.secondary).fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                             if let routeSummary = item.routeSummary, !routeSummary.isEmpty {

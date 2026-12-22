@@ -86,4 +86,20 @@ struct SpokenInterfaceTests {
         for index in 1...5 { queue.add("Step \(index)") }
         #expect(queue.take()?.text == "Export failed. Step 4. Step 5.")
     }
+
+    @Test func aBannerAndTheStatusBarSayingOneFailureAreHeardOnce() {
+        var queue = AnnouncementQueue()
+        queue.add("Couldn’t save the project. The disk is full.")
+        queue.add("Problem: Couldn’t save the project. The disk is full.", urgent: true)
+        let spoken = queue.take()
+        #expect(spoken?.text == "Problem: Couldn’t save the project. The disk is full.")
+        #expect(spoken?.urgent == true)
+    }
+
+    @Test func onlyTheNewestOfAGroupIsSpoken() {
+        var queue = AnnouncementQueue()
+        for index in 1...3 { queue.add("Row \(index)", group: "rows") }
+        queue.add("Saved")
+        #expect(queue.take()?.text == "Row 3. Saved.")
+    }
 }

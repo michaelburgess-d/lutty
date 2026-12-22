@@ -40,13 +40,45 @@ func exportsKeepEarlyAudioWithAndWithoutNormalize(normalize: Bool) async throws 
         incomingSectionID: incoming.sectionID, duration: 0, audioCrossfadeDuration: 0.02, audioSplitOffset: -0.2)]
     grade.audio.normalizeLoudness = normalize
 
-    let output = directory.appending(path: "split.mov")
+    let output = directory.appending(path: "export.mov")
     try await export(source, grade: grade, to: output, preset: "high-def-video", settings: [:])
     let decoded = try await decodeAudio(output)
     let window = (22_080..<25_920).map { decoded.samples[$0 * decoded.channels] }
     let crossings = zip(window, window.dropFirst()).count { ($0 < 0) != ($1 < 0) }
     let frequency = Double(crossings) / 2 / 0.08
     #expect(abs(frequency - 880) < 30, "heard \(frequency) Hz just before the cut")
+}
+
+/// The preview once measured loudness as if every cut were plain, and so played at another level than the export.
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)))
+func loudnessCountsTheSoundTransitionsBringIn() async throws {
+    let directory = try scratchDirectory("LuttyTransitionLoudness")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    // Only the part cut out is loud. The second shot's sound starts 0.2 s early, inside it.
+    let source = try await makeAudioClip(in: directory, name: "loudness", seconds: 2) { frame, _ in
+        tone(frame, amplitude: (28_800..<48_000).contains(frame) ? 0.6 : 0.05)
+    }
+    var timeline = TimelineEdits()
+    let removed = timeline.split(at: 0.6, sourceDuration: 2)
+    _ = timeline.split(at: 1.0, sourceDuration: 2)
+    try #require(timeline.delete(segmentID: try #require(removed), sourceDuration: 2))
+    let incoming = try #require(timeline.segments(sourceDuration: 2).last)
+    timeline.transitions = [TimelineTransition(
+        incomingSectionID: incoming.sectionID, duration: 0, audioCrossfadeDuration: 0.02, audioSplitOffset: -0.2)]
+    let transitions = timeline.resolvedTransitions(sourceDuration: 2)
+    try #require(transitions.count == 1)
+    var edits = AudioEdits()
+    edits.normalizeLoudness = true
+
+    let asset = try await timeline.asset(from: source)
+    let plain = try #require(try await AudioEditing.measureLoudness(for: asset, edits: edits))
+    let heard = try #require(try await AudioEditing.measureLoudness(for: asset, edits: edits, transitions: transitions))
+    let heardGain = try #require(heard.gainDB)
+    let plainGain = try #require(plain.gainDB)
+    #expect(heardGain < plainGain - 1)
+    #expect(heard.matches(asset, edits: edits, transitions: transitions))
+    #expect(!heard.matches(asset, edits: edits))
+    #expect(!plain.matches(asset, edits: edits, transitions: transitions))
 }
 
 // MARK: - Crossfade crest and neutral transcodes

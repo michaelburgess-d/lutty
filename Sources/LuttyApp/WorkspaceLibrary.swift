@@ -53,8 +53,8 @@ extension Workspace {
         } catch {
             saveEnabled = false
             libraryMarksLoaded = true
-            libraryRecoveryMessage = "Could not read the Lutty library. Library changes last only for this session. "
-                + error.localizedDescription
+            libraryRecoveryMessage = FailureText(
+                doing: "read the Lutty library", unaffected: "Library changes last only for this session.", error: error).text
             return false
         }
 
@@ -384,9 +384,10 @@ extension Workspace {
                     store: self.activeLibraryStore
                 )
             } catch {
-                self.status = "Could not check missing media: \(error.localizedDescription)"
+                self.report(error, doing: "check for missing media", unaffected: "The library is unchanged.")
                 return
             }
+            self.succeeded(doing: "check for missing media")
             let outcome = self.applyMissingReconciliation(plan)
             self.sampleMissingFiles = outcome.unresolved.filter {
                 MissingMediaResolver.sampleSubpath(from: $0.path) != nil
@@ -1049,6 +1050,9 @@ extension Workspace {
         return true
     }
 
+    /// Names the automatic save of edits in its failure, and clears that failure when it works again.
+    static let savingChanges = "save your changes"
+
     private func writeLibraryRevision() async -> Bool {
         let revision = libraryRevision
         let batch = pendingLibraryMutations
@@ -1056,7 +1060,7 @@ extension Workspace {
         guard !batch.isEmpty else {
             if revision > savedLibraryRevision {
                 savedLibraryRevision = revision
-                libraryWriteError = nil
+                succeeded(doing: Self.savingChanges)
             }
             return true
         }
@@ -1066,7 +1070,7 @@ extension Workspace {
             inFlightLibraryMutations = nil
             if revision > savedLibraryRevision {
                 savedLibraryRevision = revision
-                libraryWriteError = nil
+                succeeded(doing: Self.savingChanges)
             }
             return true
         } catch {
@@ -1075,7 +1079,10 @@ extension Workspace {
             pendingLibraryMutations = restored
             inFlightLibraryMutations = nil
             if !Task.isCancelled, (flushingLibrary || revision == libraryRevision), revision > savedLibraryRevision {
-                libraryWriteError = "Changes are still open in Lutty. " + error.localizedDescription
+                let tryAgain = LuttyRemedy("Try Again", detail: "Saves your changes again.") { [weak self] in
+                    self?.scheduleLibraryWrite()
+                }
+                report(error, doing: Self.savingChanges, unaffected: "They are still open in Lutty.", next: tryAgain)
             }
             return false
         }
@@ -1137,10 +1144,11 @@ extension Workspace {
             case .success(let plan):
                 let search = MissingFolderSearch(folder: folder, plan: plan)
                 missingFolderSearch = search
+                succeeded(doing: "search that folder")
                 luttyAnnounce(search.summary(missing: missingFiles))
             case .failure(let error):
                 missingFolderSearch = nil
-                status = error.localizedDescription
+                report(error, doing: "search that folder", unaffected: "No file was relinked.")
             }
         }
     }
@@ -1200,7 +1208,7 @@ extension Workspace {
             initialSourceSlice = try await activeLibraryStore.loadFiles([missingKey])
             initialTargetPresence = try await activeLibraryStore.hasRecords(for: targetKey)
         } catch {
-            status = error.localizedDescription
+            report(error, doing: "relink the file", unaffected: "Its saved edits are unchanged.")
             return false
         }
         guard saveEnabled, stillMissing() else { return false }
@@ -1227,7 +1235,7 @@ extension Workspace {
             freshSourceSlice = try await activeLibraryStore.loadFiles([missingKey])
             freshTargetPresence = try await activeLibraryStore.hasRecords(for: targetKey)
         } catch {
-            status = error.localizedDescription
+            report(error, doing: "relink the file", unaffected: "Its saved edits are unchanged.")
             return false
         }
         guard saveEnabled, stillMissing() else { return false }
@@ -1249,6 +1257,7 @@ extension Workspace {
         applyRelink(canonicalMissing, to: canonicalReplacement, bookmark: bookmark)
         missingFiles.removeAll { $0 == missing || $0.standardizedFileURL == canonicalMissing }
         sampleMissingFiles.removeAll { $0 == missing || $0.standardizedFileURL == canonicalMissing }
+        succeeded(doing: "relink the file")
         return true
     }
 

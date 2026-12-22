@@ -29,7 +29,7 @@ public extension Unify {
                 throw error
             } catch {
                 try Task.checkCancellation()
-                throw LuttyError.message("Could not read \(source.url.lastPathComponent). \(error.localizedDescription)")
+                throw LuttyError.message("Could not use \(source.url.lastPathComponent) in the reel. \(FailureText.loggedReason(for: error, doing: "use a file in a reel"))")
             }
             try Task.checkCancellation()
             await progress?(Double(index + 1) / Double(max(1, sources.count)))
@@ -85,7 +85,7 @@ public extension Unify {
                 try Task.checkCancellation()
                 itemIssues.append(UnifyPlan.ItemIssue(
                     file: source.url.lastPathComponent,
-                    readError: error.localizedDescription
+                    readError: FailureText.loggedReason(for: error, doing: "use a file in a reel")
                 ))
             }
             try Task.checkCancellation()
@@ -94,7 +94,7 @@ public extension Unify {
         try Task.checkCancellation()
         guard !items.isEmpty else {
             if let first = itemIssues.first {
-                throw LuttyError.message("Could not read \(first.file). \(first.readError)")
+                throw LuttyError.message("Could not use \(first.file) in the reel. \(first.readError)")
             }
             throw LuttyError.message("Add at least one photo or video to make a reel.")
         }

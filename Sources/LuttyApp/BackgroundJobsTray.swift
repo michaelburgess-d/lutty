@@ -531,7 +531,8 @@ private struct PausedGroupBanner: View {
                 message: titleText,
                 systemImage: "pause.circle.fill",
                 actionTitle: "Run All Now",
-                action: runAllNow
+                action: runAllNow,
+                dismissal: .whileTrue("Clears when the jobs start.")
             )
             .accessibilityIdentifier("lutty.jobs.run-all.\(reason.cliSlug)")
 
@@ -549,6 +550,7 @@ private struct JobRow: View {
     @ObservedObject var jobs: BackgroundJobs
     let onShow: () -> Void
     let onDismissPopover: () -> Void
+    @StateObject private var showsTechnical = BoolBox(false)
 
     private var attachment: ActivityAttachment? { entry.attachment }
     private var actions: ActivityRowActions? { jobs.actions(for: entry.id) }
@@ -622,7 +624,7 @@ private struct JobRow: View {
     }
 
     private var isRowClickable: Bool {
-        (entry.state == .completed || entry.state == .failed) && !isReadyDownload
+        (entry.state == .completed || entry.state == .failed) && !isReadyDownload && !entry.isProblem
     }
 
     private var primaryResumeTitle: String {
@@ -705,9 +707,42 @@ private struct JobRow: View {
             if showsBottomActionBar {
                 bottomActionBar
             }
+
+            if let technical = entry.technicalDetail {
+                technicalDetails(technical)
+            }
         }
         .padding(LuttyTheme.rowSpacing)
         .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+    }
+
+    /// The system's own words, kept out of the message and shown only when asked for.
+    @ViewBuilder
+    private func technicalDetails(_ text: String) -> some View {
+        HStack(spacing: LuttyTheme.rowSpacing) {
+            Button(showsTechnical.value ? "Hide Details" : "Details") { showsTechnical.value.toggle() }
+                .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                .optionTooltip(showsTechnical.value ? "Hide Details" : "Details",
+                               detail: "The technical reason for this failure, useful when asking for help.")
+                .accessibilityLabel("\(showsTechnical.value ? "Hide" : "Show") technical details, \(entry.title)")
+            if showsTechnical.value {
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString("\(entry.title)\n\(entry.statusSummaryLine)\n\(text)", forType: .string)
+                }
+                .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                .optionTooltip("Copy", detail: "Copies the message and its technical details.")
+                .accessibilityLabel("Copy technical details, \(entry.title)")
+            }
+            Spacer(minLength: 0)
+        }
+        if showsTechnical.value {
+            Text(text)
+                .font(LuttyTheme.captionFont.monospaced())
+                .foregroundStyle(LuttyTheme.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var rowInfoContent: some View {
@@ -794,7 +829,11 @@ private struct JobRow: View {
                     jobs.pause(entry.id)
                 }
             }
-            showButton
+            if entry.isProblem {
+                dismissButton
+            } else {
+                showButton
+            }
             if jobs.canCancel(entry) {
                 cancelButton
             }
@@ -1045,9 +1084,8 @@ private struct JobRow: View {
     }
 
     private var dismissButton: some View {
-        LuttyIconButton(
-            title: "Dismiss",
-            systemImage: "xmark",
+        LuttyCloseButton(
+            label: "Dismiss",
             detail: "Dismiss \(entry.title) from Activity."
         ) {
             jobs.dismiss(entry.id)

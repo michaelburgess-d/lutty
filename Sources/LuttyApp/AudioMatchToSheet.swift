@@ -18,7 +18,8 @@ struct AudioMatchToSheet: View {
                     if let message = bannerMessage {
                         AudioMatchBanner(message: message,
                                          canRemeasure: !controller.profiling
-                                            && (controller.isStale || !controller.failedClips.isEmpty)) {
+                                            && (controller.isStale || !controller.failedClips.isEmpty),
+                                         dismissal: bannerDismissal) {
                             controller.remeasure(workspace: workspace)
                         }
                     }
@@ -60,8 +61,8 @@ struct AudioMatchToSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            LuttyIconButton(title: "Close", systemImage: "xmark", detail: "Close without changing the clip.",
-                            action: controller.dismiss)
+            LuttyCloseButton(label: "Close", detail: "Close without changing the clip.",
+                             action: controller.dismiss)
         }
     }
 
@@ -95,10 +96,15 @@ struct AudioMatchToSheet: View {
         }
     }
 
+    private var bannerDismissal: LuttyBannerDismissal {
+        controller.errorMessage == nil ? .whileTrue("Clears when the clips are measured again.")
+            : .dismiss { controller.dismissError() }
+    }
+
     private var bannerMessage: String? {
         if let message = controller.errorMessage { return message }
         if controller.isStale { return "The clips changed after they were measured. Re-measure to update the preview." }
-        return controller.previewOutcome?.failure?.localizedDescription
+        return controller.previewOutcome?.failure.map { FailureText.plainReason(for: $0) }
     }
 
     // MARK: Comparison
@@ -155,7 +161,7 @@ struct AudioMatchToSheet: View {
             Text(title)
                 .font(LuttyTheme.bodyFont.weight(.medium))
                 .lineLimit(1).truncationMode(.middle)
-                .help(title)
+                .optionTooltip("File Name", detail: title)
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
                 ForEach(values.indices, id: \.self) { index in
                     GridRow {

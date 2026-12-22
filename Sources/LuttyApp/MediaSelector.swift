@@ -399,6 +399,11 @@ struct MediaSelector: View {
                         }
                     }
                     .padding(.trailing, 6)
+                    // The lazy grid reports its full width only after its first layout. A scroll made before then
+                    // stops short and leaves the last files half out of view.
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { _ in
+                        if role == .choose, let selection = workspace.selection { proxy.scrollTo(selection, anchor: .center) }
+                    }
                     // An overlay scroller draws over the content, so the content reserves its band. A legacy
                     // scroller lays itself out below the content instead.
                     .padding(.bottom, scroller.style == .overlay ? clearance : 0)

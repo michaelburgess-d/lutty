@@ -258,6 +258,8 @@ private struct MediaRowTile: View {
                 + "\nClick to preview. Command-click selects or deselects it; shift-click adds a range.",
             value: spoken(selected: selected, current: current, edited: edited, mark: mark)
         ))
+        // Nothing else loads these: the Media tab may never have been open.
+        .task(id: posters.revision) { await workspace.loadMediaThumbnail(url) }
     }
 
     private func spoken(selected: Bool, current: Bool, edited: Bool, mark: MediaMark) -> String {

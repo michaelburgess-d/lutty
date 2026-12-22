@@ -32,6 +32,7 @@ enum CanvasModeKind: String, CaseIterable, Sendable {
     case depthMaskPick
     case crop
     case retouch
+    case typing
     case textEdit
     case pickFocus
     case layoutStudio
@@ -42,14 +43,15 @@ enum CanvasModeKind: String, CaseIterable, Sendable {
     var precedence: Int {
         switch self {
         case .crop: 0
-        case .textEdit: 1
-        case .retouch: 2
-        case .brush: 3
-        case .maskSelect: 4
-        case .depthMaskPick: 5
-        case .pickFocus: 6
-        case .layoutStudio: 7
-        case .compositeReturn: 8
+        case .typing: 1
+        case .textEdit: 2
+        case .retouch: 3
+        case .brush: 4
+        case .maskSelect: 5
+        case .depthMaskPick: 6
+        case .pickFocus: 7
+        case .layoutStudio: 8
+        case .compositeReturn: 9
         }
     }
 }
@@ -133,6 +135,21 @@ struct CanvasModeBarModel {
     /// Changes only when the pill appears, disappears or swaps mode, so tool-state edits do not retrigger the
     /// appear animation. (Not named `id`: the model is rebuilt per render and has no identity of its own.)
     var animationKey: String { kind?.rawValue ?? "passive" }
+
+    /// Shown while a title's words are typed on the picture.
+    @MainActor
+    static func typing(style: Action? = nil) -> CanvasModeBarModel {
+        CanvasModeBarModel(
+            kind: .typing,
+            title: "Typing",
+            systemImage: "character.cursor.ibeam",
+            secondaryAction: style,
+            doneAction: .init("Done", systemImage: "checkmark", hint: "Finish typing and keep the words.") {
+                TextCanvasTyping.shared.finish()
+            },
+            keyHint: "Esc"
+        )
+    }
 
     static func passive(_ label: String, systemImage: String? = nil) -> CanvasModeBarModel {
         CanvasModeBarModel(kind: nil, title: label, systemImage: systemImage)
@@ -485,6 +502,7 @@ extension Workspace {
     var canvasModeBarModel: CanvasModeBarModel? {
         CanvasModeCoordinator.resolve(among: [
             cropModeBarModel,
+            typingModeBarModel,
             textEditModeBarModel,
             retouchModeBarModel,
             brushModeBarModel,
@@ -517,6 +535,21 @@ extension Workspace {
                               isProminent: cropDraftChanged, handler: finishCrop),
             keyHint: "⏎ · Esc"
         )
+    }
+
+    /// Typing a title's words on the picture. Every change is already in the edit, so there is only Done.
+    private var typingModeBarModel: CanvasModeBarModel? {
+        guard TextCanvasTyping.shared.isActive, selection != nil else { return nil }
+        return .typing(style: page == .text ? nil : .init(
+            "Style in Text…",
+            systemImage: Page.text.icon,
+            hint: "Open the Text tab to adjust font, colour, backing, and animation.",
+            isProminent: false
+        ) {
+            TextCanvasTyping.shared.finish()
+            self.page = .text
+            LuttySectionRegistry.open("text.layers")
+        })
     }
 
     /// Direct on-canvas text drag/resize mode activated on non-Text stage tabs (`Plan 112`, `UXP-4`).

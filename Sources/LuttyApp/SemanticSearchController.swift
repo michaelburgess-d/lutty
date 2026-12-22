@@ -319,6 +319,7 @@ final class SemanticSearchController: ObservableObject {
                     ? (summary.indexed + summary.skipped)
                     : libraryItems.count
                 self.indexState = .ready
+                self.workspace?.succeeded(doing: "search your media")
                 self.workspace?.invalidateMediaLists()
                 self.workspace?.objectWillChange.send()
             } catch is CancellationError {
@@ -329,7 +330,9 @@ final class SemanticSearchController: ObservableObject {
                 self.textMatches = []
                 self.rebuildTextMatchLookup()
                 self.isSearchingText = false
-                self.indexState = .failed(error.localizedDescription)
+                let failure = FailureText(doing: "search your media", error: error)
+                self.indexState = .failed(failure.text)
+                self.workspace?.report(failure)
                 self.workspace?.invalidateMediaLists()
                 self.workspace?.objectWillChange.send()
             }

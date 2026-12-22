@@ -689,7 +689,7 @@ struct ProjectModelAndExportTests {
             sceneCount: 2, sourceCount: 3, durationSeconds: 60, resolutionLabel: "1920×1080",
             fpsLabel: "30 fps", codecLabel: "H.264", containerExtension: ".mov",
             dynamicRangeLabel: "SDR", missingSourceCount: 1)
-        #expect(missingOne.blockedReason == "Missing source file — Relink")
+        #expect(missingOne.blockedReason == "Missing source file — Open Sources")
         #expect(missingOne.exampleFilename == "Q4 Demo.mov")
 
         let missingMany = ProjectExportPlan.resolveComposite(
@@ -697,7 +697,7 @@ struct ProjectModelAndExportTests {
             sceneCount: 2, sourceCount: 4, durationSeconds: 60, resolutionLabel: "1920×1080",
             fpsLabel: "30 fps", codecLabel: "H.264", containerExtension: "mp4",
             dynamicRangeLabel: "SDR", missingSourceCount: 2)
-        #expect(missingMany.blockedReason == "2 missing source files — Relink")
+        #expect(missingMany.blockedReason == "2 missing source files — Open Sources")
     }
 
     @Test func streamPlanPresentsOnAirInsteadOfFileExport() {

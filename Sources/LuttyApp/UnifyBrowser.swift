@@ -45,7 +45,7 @@ struct UnifyBrowser: View {
                 // Unify's transport and NLE timeline live in the shared tray below (matching normal preview
                 // and Composite), giving the stage preview the full column height.
                 VStack(spacing: 0) {
-                    UnifyPreview(unify: unify, isExportPreview: isExportPreview)
+                    UnifyPreview(workspace: workspace, unify: unify, isExportPreview: isExportPreview)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     UnifyStatusStrip(workspace: workspace, unify: unify)
                 }
@@ -574,6 +574,7 @@ private struct UnifyTutorialSamples: View {
 }
 
 private struct UnifyPreview: View {
+    let workspace: Workspace
     @ObservedObject var unify: UnifyWorkspace
     var isExportPreview: Bool = false
 
@@ -593,8 +594,12 @@ private struct UnifyPreview: View {
                         .scaledToFit()
                         .accessibilityElement()
                         .accessibilityLabel("Previewing \(hovered.title) template")
-                } else if unify.showsDraft, unify.draftIsCurrent {
+                } else if unify.showsMovie {
                     UnifyDraftPlayer(player: unify.player)
+                        .accessibilityElement()
+                        .accessibilityLabel("Reel preview")
+                } else if unify.showsLive, let live = unify.liveIfLoaded {
+                    UnifyLiveStage(layer: live.layer)
                         .accessibilityElement()
                         .accessibilityLabel("Reel preview")
                 } else if let still = unify.still, !unify.selection.isEmpty {
@@ -616,13 +621,38 @@ private struct UnifyPreview: View {
                     placeholder
                 }
             }
-            .overlay(alignment: .topLeading) {
-                if !isExportPreview {
-                    stageAnnouncementPill
-                        .padding(10)
+            .overlay {
+                if isExportPreview, !unify.selection.isEmpty {
+                    ExportSafeZoneOverlay(workspace: workspace, canvas: unify.options.canvas.size)
                 }
             }
+            .overlay(alignment: .topLeading) {
+                playbackPill
+                    .padding(10)
+            }
             .clipped()
+        }
+    }
+
+    /// What playback is doing, on both pages. The Reel page also has something to say about a still frame.
+    @ViewBuilder
+    private var playbackPill: some View {
+        if hoveredOtherTemplate == nil, unify.liveIsPreparing || unify.playsWhenPlanned {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Getting ready to play")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(.white.opacity(0.92))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.black.opacity(0.68), in: Capsule())
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .combine)
+        } else if hoveredOtherTemplate == nil, unify.showsLive, unify.liveSkipsFrames {
+            stagePill("Skipping frames to keep up. The export has them all", systemImage: "hare", accent: false)
+        } else if !isExportPreview {
+            stageAnnouncementPill
         }
     }
 
@@ -638,6 +668,8 @@ private struct UnifyPreview: View {
                 .allowsHitTesting(false)
                 .accessibilityLabel("Updating the reel")
         } else if !unify.showsDraft,
+                  !unify.showsLive,
+                  !unify.playing,
                   !unify.draftIsCurrent,
                   !unify.isStale,
                   unify.stillError == nil,
@@ -703,6 +735,46 @@ private struct UnifyDraftPlayer: NSViewRepresentable {
     }
 }
 
+/// Hosts the layer live playback draws on. The Reel and Export pages each have a stage, so the layer moves to
+/// whichever appeared last.
+private struct UnifyLiveStage: NSViewRepresentable {
+    let layer: CALayer
+
+    final class Host: NSView {
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.sublayers?.forEach { $0.frame = bounds }
+            CATransaction.commit()
+        }
+    }
+
+    func makeNSView(context: Context) -> Host {
+        let view = Host()
+        view.wantsLayer = true
+        attach(to: view)
+        return view
+    }
+
+    func updateNSView(_ view: Host, context: Context) {
+        // Only a stage that has none takes the layer, so one on its way out doesn't take it back.
+        if view.layer?.sublayers?.isEmpty ?? true, layer.superlayer == nil { attach(to: view) }
+    }
+
+    static func dismantleNSView(_ view: Host, coordinator: ()) {
+        view.layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
+    }
+
+    private func attach(to view: Host) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.frame = view.bounds
+        view.layer?.addSublayer(layer)
+        CATransaction.commit()
+    }
+}
+
 /// What is wrong with the reel and how to put it right, under the preview. It is the only place that says so: the
 /// stage and the Export button point here.
 @MainActor
@@ -722,7 +794,13 @@ private struct UnifyStatusStrip: View {
 
     private var previewError: String? {
         if case let .failed(message) = unify.draft { return message }
-        return nil
+        return unify.playbackError
+    }
+
+    /// The full-quality preview failed, rather than live playback.
+    private var previewFailed: Bool {
+        if case .failed = unify.draft { return true }
+        return false
     }
 
     private var frameError: String? {
@@ -746,7 +824,8 @@ private struct UnifyStatusStrip: View {
                         title: unify.isStale ? "The reel couldn’t be updated" : "The reel couldn’t be made",
                         message: planningError,
                         actionTitle: "Try Again",
-                        action: { unify.retry() }
+                        action: { unify.retry() },
+                        dismissal: .whileTrue("Clears when the reel can be made.")
                     )
                     if unify.soundtrackIssue != nil {
                         Button("Remove the Soundtrack") { unify.options.audio.soundtrack = nil }
@@ -758,15 +837,23 @@ private struct UnifyStatusStrip: View {
                 if let previewError {
                     LuttyBanner(
                         severity: .warning,
-                        title: "The preview couldn’t be made",
+                        title: previewFailed ? "The full-quality preview couldn’t be made" : "The reel stopped playing",
                         message: previewError,
                         actionTitle: "Try Again",
-                        action: { unify.togglePlayback() }
+                        action: { if previewFailed { unify.renderFullQualityPreview() } else { unify.togglePlayback() } },
+                        dismissal: .whileTrue("Clears when the preview plays.")
                     )
                 }
 
                 if let frameError {
-                    LuttyBanner(severity: .warning, message: frameError, actionTitle: "Try Again", action: { unify.retry() })
+                    LuttyBanner(
+                        severity: .warning,
+                        title: "This frame couldn’t be shown",
+                        message: frameError,
+                        actionTitle: "Try Again",
+                        action: { unify.retry() },
+                        dismissal: .whileTrue("Clears when the frame can be drawn.")
+                    )
                 }
 
                 if let mismatch = unify.activeOrientationMismatch {
@@ -833,8 +920,8 @@ private struct UnifyStatusStrip: View {
 
     private func failedFilesRow(_ urls: [URL]) -> some View {
         let title = urls.count == 1
-            ? "Can’t read \(workspace.mediaTitle(urls[0])). It may have moved or be offline."
-            : "Can’t read \(urls.count) files in the reel. They may have moved or be offline."
+            ? unify.issues[urls[0]] ?? "Can’t use \(workspace.mediaTitle(urls[0])) in the reel."
+            : "Can’t use \(urls.count) files in the reel. Point here to see why."
         let detail = urls.map { "\(workspace.mediaTitle($0)): \(unify.issues[$0] ?? "")" }.joined(separator: "\n")
         return HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -844,9 +931,9 @@ private struct UnifyStatusStrip: View {
             Text(title)
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.primary)
-                .lineLimit(2)
+                .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
-                .luttyBannerTooltip("Files Lutty Can’t Read", detail: detail)
+                .luttyBannerTooltip("Files the Reel Can’t Use", detail: detail)
             Spacer(minLength: 4)
             Button("Try Again") {
                 unify.retry()

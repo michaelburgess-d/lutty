@@ -197,7 +197,8 @@ struct StabilisationControls: View {
             if settings.enabled, let solution = workspace.activeStabilisationSolution {
                 if solution.clampedFrameCount > 0 {
                     // No banner button: the remedy is the Max Crop-In slider directly above, named in the text.
-                    LuttyErrorBanner(driftWarningText(for: solution, maxZoom: settings.maxZoom))
+                    LuttyBanner(severity: .warning, message: driftWarningText(for: solution, maxZoom: settings.maxZoom),
+                                dismissal: .whileTrue("Clears when Max Crop-In is high enough."))
                 }
                 Text(framingReadout(for: solution, settings: settings))
                     .font(LuttyTheme.secondaryFont.monospacedDigit())

@@ -95,6 +95,8 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
     /// recording, a tool or a problem.
     var notice: String? = nil
     var onNoticeDetails: (() -> Void)? = nil
+    /// A failure, while the Inspector is hidden. It comes before everything else in the middle.
+    var problem: FailureLine? = nil
     @ViewBuilder var jobsItem: (PreviewTrayWidthTier) -> JobsContent
     @ViewBuilder var historyItem: () -> HistoryContent
 
@@ -124,6 +126,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
         onRecoveryAction: (() -> Void)? = nil,
         notice: String? = nil,
         onNoticeDetails: (() -> Void)? = nil,
+        problem: FailureLine? = nil,
         @ViewBuilder jobsItem: @escaping (PreviewTrayWidthTier) -> JobsContent,
         @ViewBuilder historyItem: @escaping () -> HistoryContent
     ) {
@@ -143,6 +146,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
         self.onRecoveryAction = onRecoveryAction
         self.notice = notice
         self.onNoticeDetails = onNoticeDetails
+        self.problem = problem
         self.jobsItem = jobsItem
         self.historyItem = historyItem
     }
@@ -306,7 +310,10 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
             }
             .fixedSize(horizontal: true, vertical: false)
 
-            if let notice, !model.inspectorShown, foldedInfo?.leavesRoomForNotice ?? true {
+            if let problem, !model.inspectorShown {
+                LuttyMiddleDot(font: LuttyTheme.secondaryFont)
+                FailureNoticeRow(line: problem)
+            } else if let notice, !model.inspectorShown, foldedInfo?.leavesRoomForNotice ?? true {
                 LuttyMiddleDot(font: LuttyTheme.secondaryFont)
                 InfoNoticeRow(text: notice, onDetails: onNoticeDetails)
             } else if showFolded, let folded = foldedInfo {
@@ -337,6 +344,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
                     .foregroundStyle(LuttyTheme.primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .optionTooltip("Open File", detail: folded.text)
                 if folded.isEdited {
                     Circle()
                         .fill(LuttyTheme.accent)
@@ -427,7 +435,6 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
                 .accessibilityIdentifier("lutty.status.recovery")
             }
         }
-        .help(folded.text)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(folded.text)
         .accessibilityIdentifier("lutty.status.folded-info")

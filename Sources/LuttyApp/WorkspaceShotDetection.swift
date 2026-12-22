@@ -215,15 +215,10 @@ extension Workspace {
         let result: ShotDetection.Result
         switch outcome {
         case .failure(let error):
-            if error is CancellationError {
-                job?.finish(state: .cancelled)
-                return
-            }
-            let message = "Shot detection couldn’t finish: \(error.localizedDescription)"
-            job?.finish(state: .failed, detail: error.localizedDescription)
-            reportShots(message)
+            report(error, doing: "detect the shots", unaffected: "The timeline is unchanged.", delayed: job)
             return
         case .success(let value):
+            succeeded(doing: "detect the shots")
             result = value
         }
         guard selection == source else {
@@ -283,9 +278,7 @@ extension Workspace {
                 guard shotRequest == request else { return }
                 shotTask = nil
                 shots.phase = .idle
-                if !(error is CancellationError) {
-                    status = "Could not add the suggested cuts: \(error.localizedDescription) Try again."
-                }
+                report(error, doing: "add the suggested cuts", unaffected: "The timeline is unchanged.")
                 return
             }
             guard shotRequest == request, !Task.isCancelled else { return }
@@ -316,6 +309,7 @@ extension Workspace {
             if let snapped { cacheSnappedShotSegments(snapped, for: selected, timeline: next.timeline) }
             edit(added == 1 ? "Accept Shot Split" : "Accept \(added) Shot Splits", scope: .timeline, grade: next)
             shots.selected = nil
+            succeeded(doing: "add the suggested cuts")
             // Splits keep the edited clock. A retimed carrier is rebuilt once for its new section boundaries.
             if cuts.hasRetimeEdits { reloadTimeline(selected, at: resume) }
             let skipped = splits.count - added
@@ -327,7 +321,7 @@ extension Workspace {
 
     private func reportShots(_ message: String) {
         status = message
-        AccessibilityNotification.Announcement(message).post()
+        luttyAnnounce(message)
     }
 
     static func cutCount(_ count: Int) -> String {

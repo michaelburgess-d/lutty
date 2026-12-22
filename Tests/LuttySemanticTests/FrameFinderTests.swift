@@ -245,9 +245,74 @@ struct FrameFinderTests {
             #expect(await steps.seen == ["1/2", "2/2"])
             #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("unsafe.png").path))
             #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).count == 3)
-            await #expect(throws: (any Error).self) {
-                _ = try await FrameFinder.export(source: file, grade: nil, plan: replay, directory: output)
+            #expect(written.setNumber == nil)
+
+            // A second set goes beside the first, with its own sheet and manifest.
+            let first = try FileManager.default.contentsOfDirectory(at: output, includingPropertiesForKeys: nil)
+            let bytesBefore = try first.map { try Data(contentsOf: $0) }
+            let second = try await FrameFinder.export(source: file, grade: nil, plan: written, directory: output,
+                                                      sheet: output.appendingPathComponent("sheet.jpg"), numbersSheet: true)
+            #expect(second.setNumber == 2)
+            #expect(second.picks.map(\.filename) == written.picks.map { $0.filename.replacing(".png", with: "-2.png") })
+            for name in second.picks.map(\.filename) + ["frames-2.json", "sheet-2.jpg"] {
+                #expect(FileManager.default.fileExists(atPath: output.appendingPathComponent(name).path))
             }
+            #expect(try first.map { try Data(contentsOf: $0) } == bytesBefore)
+            let third = try await FrameFinder.export(source: file, grade: nil, plan: second, directory: output, dryRun: true)
+            #expect(third.setNumber == 3 && third.picks.allSatisfy { $0.filename.hasSuffix("-3.png") })
+
+            // A sheet named by the caller is never renamed or replaced.
+            await #expect(throws: (any Error).self) {
+                _ = try await FrameFinder.export(source: file, grade: nil, plan: replay, directory: output, sheet: sheet)
+            }
+        }
+    }
+
+    @Test func aSheetAloneIsNumberedAndAgreedReplacementsKeepTheirNames() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "frame-replace") { dir in
+            let file = dir.appendingPathComponent("short.mp4")
+            try await writeTestVideo(to: file, frameCount: 6, colorForFrame: { (UInt8($0 * 40), 40, 80) })
+            let plan = try await FrameFinder.plan(source: file, grade: nil, targets: [FrameTarget(time: 0.1)],
+                                                  options: FrameOptions(count: 1))
+            let sheet = dir.appendingPathComponent("sheet.jpg")
+            let first = try await FrameFinder.export(source: file, grade: nil, plan: plan, directory: nil,
+                                                     sheet: sheet, numbersSheet: true)
+            #expect(first.setNumber == nil)
+            let firstBytes = try Data(contentsOf: sheet)
+            let second = try await FrameFinder.export(source: file, grade: nil, plan: plan, directory: nil,
+                                                      sheet: sheet, numbersSheet: true)
+            #expect(second.setNumber == 2)
+            #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("sheet-2.jpg").path))
+            #expect(try Data(contentsOf: sheet) == firstBytes)
+
+            // Agreeing to replace the sheet keeps its name.
+            try Data("old".utf8).write(to: sheet)
+            let replaced = try await FrameFinder.export(source: file, grade: nil, plan: plan, directory: nil,
+                                                        sheet: sheet, numbersSheet: true, replacing: sheet)
+            #expect(replaced.setNumber == nil)
+            #expect(try Data(contentsOf: sheet).count > 3)
+            #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("sheet-3.jpg").path))
+
+            let saved = dir.appendingPathComponent("plan.json")
+            try Data("old".utf8).write(to: saved)
+            await #expect(throws: (any Error).self) {
+                _ = try await FrameFinder.export(source: file, grade: nil, plan: plan, directory: nil, savePlan: saved)
+            }
+            #expect(try Data(contentsOf: saved) == Data("old".utf8))
+            _ = try await FrameFinder.export(source: file, grade: nil, plan: plan, directory: nil, savePlan: saved,
+                                             replacing: saved)
+            let replay = try JSONDecoder().decode(FramePlan.self, from: Data(contentsOf: saved))
+            #expect(replay.picks.count == plan.picks.count)
+
+            // Only a file can be replaced, and nothing is left behind.
+            let folder = dir.appendingPathComponent("folder.json")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            await #expect(throws: (any Error).self) {
+                _ = try await FrameFinder.export(source: file, grade: nil, plan: plan, directory: nil, savePlan: folder,
+                                                 replacing: folder)
+            }
+            #expect(try Set(FileManager.default.contentsOfDirectory(atPath: dir.path))
+                == ["short.mp4", "sheet.jpg", "sheet-2.jpg", "plan.json", "folder.json"])
         }
     }
 

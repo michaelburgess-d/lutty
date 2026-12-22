@@ -14,6 +14,7 @@ struct CompositeStage: View {
     @ObservedObject var composite: CompositeWorkspace
     var isExportPreview: Bool = false
 
+    @ObservedObject private var typing = TextCanvasTyping.shared
     @StateObject private var dropState = DropState()
     @StateObject private var toolbarWidthBox = ValueBox<CGFloat>(720)
 
@@ -89,6 +90,7 @@ struct CompositeStage: View {
         let logicalW = CGFloat(max(2, composite.project.output.width))
         let logicalH = CGFloat(max(2, composite.project.output.height))
         let hasContent = composite.hasContent
+        let titleTyping = isExportPreview ? nil : composite.titleTyping
 
         return VStack(spacing: 0) {
             if isExportPreview {
@@ -113,17 +115,30 @@ struct CompositeStage: View {
                         RecordLayoutEditorCanvas(
                             studio: studio,
                             canvasSize: fittedSize,
-                            interactive: !isExportPreview,
-                            allowKeyboardCapture: !isExportPreview,
+                            interactive: !isExportPreview && titleTyping == nil,
+                            allowKeyboardCapture: !isExportPreview && titleTyping == nil,
                             suppressTabKey: composite.isPlaying,
                             onInspectPart: { partID in
                                 composite.selectedStudioPartID = partID
                                 LuttySectionRegistry.open("record.composite.layoutParts")
                                 workspace.showLayoutRegion(.inspector)
+                            },
+                            onTypeOnCard: { slotID, point in
+                                composite.typeOnTitleCard(slotID: slotID, at: CGPoint(
+                                    x: point.x * logicalW / fittedSize.width,
+                                    y: (fittedSize.height - point.y) * logicalH / fittedSize.height
+                                ))
                             }
                         )
                         .frame(width: fittedSize.width, height: fittedSize.height)
                         .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+
+                        if let titleTyping {
+                            CompositeTitleTypingView(composite: composite, typing: titleTyping)
+                                .id(titleTyping.id)
+                                .frame(width: fittedSize.width, height: fittedSize.height)
+                                .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+                        }
                     }
                 }
 
@@ -138,6 +153,18 @@ struct CompositeStage: View {
                         .frame(width: fittedSize.width, height: fittedSize.height)
                         .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
                     }
+                }
+
+                if !isExportPreview {
+                    VStack {
+                        CanvasModeBar(model: typing.isActive ? .typing() : nil)
+                        Spacer()
+                    }
+                    .padding(.top, 10)
+                }
+
+                if isExportPreview && hasContent {
+                    ExportSafeZoneOverlay(workspace: workspace, canvas: CGSize(width: logicalW, height: logicalH))
                 }
 
                 if !hasContent && !composite.isEditingRegions {
@@ -155,7 +182,8 @@ struct CompositeStage: View {
                 if !composite.isEditingRegions, let error = composite.planError ?? composite.playback.loadError {
                     VStack {
                         Spacer()
-                        LuttyBanner(severity: .warning, message: error)
+                        LuttyBanner(severity: .warning, message: error,
+                                    dismissal: .whileTrue("Clears when the project can be shown."))
                             .frame(maxWidth: 460)
                             .padding(10)
                     }
@@ -396,6 +424,17 @@ private struct CompositeFocusRegionOverlay: View {
                     guard drag.activeHandle != nil else { return }
                     drag.activeHandle = nil
                     drag.startRect = nil
+                },
+                sizeText: composite.focusRegionEnlargementReadout,
+                onNudge: { handle, right, down in
+                    composite.focusRegionDraft = clampRect(CompositeLayoutGeometry.resize(
+                        frame: composite.focusRegionDraft,
+                        handle: handle,
+                        deltaX: Double(right) * 0.005,
+                        deltaY: Double(down) * 0.005,
+                        canvasSize: slotRect.size,
+                        lockAspect: true
+                    ))
                 }
             )
 

@@ -190,10 +190,9 @@ struct ShotMatchStatusNotes: View {
             .accessibilityElement(children: .contain)
         } else if !cardVisible, let error = state.singleErrorMessage {
             VStack(alignment: .leading, spacing: 6) {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.warning)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyBanner(severity: .warning, message: error, dismissal: .dismiss {
+                    workspace.shotMatchState.singleErrorMessage = nil
+                })
                 LuttyIconButton(title: "Pick Another Reference…", systemImage: "photo.on.rectangle",
                                 detail: "Choose a different reference frame.", showsTitle: true) {
                     workspace.openMatchPicker()
@@ -444,10 +443,10 @@ struct MatchLayerCard: View {
                     LuttyBanner(
                         severity: .warning,
                         message: error,
-                        actionTitle: "Pick Another Reference…",
-                        action: { workspace.openMatchPicker() }
+                        actionTitle: workspace.canEditActiveShotMatch ? "Pick Another Reference…" : nil,
+                        action: { workspace.openMatchPicker() },
+                        dismissal: .dismiss { workspace.shotMatchState.singleErrorMessage = nil }
                     )
-                    .disabled(!workspace.canEditActiveShotMatch || workspace.shotMatchState.isRunning)
                 }
                 referenceRow(layer)
                 Group {
@@ -761,9 +760,9 @@ struct MatchBatchControls: View {
             }
         }
         if let error = state.batchErrorMessage, !state.isRunning {
-            Label(error, systemImage: "exclamationmark.triangle")
-                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.warning)
-                .fixedSize(horizontal: false, vertical: true)
+            LuttyBanner(severity: .warning, message: error, dismissal: .dismiss {
+                workspace.shotMatchState.batchErrorMessage = nil
+            })
         } else if let summary = state.batchLastSummary, !state.isRunning {
             Text(summary).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)

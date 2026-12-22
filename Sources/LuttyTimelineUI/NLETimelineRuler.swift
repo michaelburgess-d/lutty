@@ -131,10 +131,23 @@ package struct NLETimelineRuler: View {
                 onScrub(scrubState.lastTime, .ended)
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Timeline ruler")
-        .accessibilityValue(NLETimelineView.formatTimecode(playheadTime))
+        .luttyDragHandle(
+            name: "Timeline ruler",
+            value: NLETimelineView.formatTimecode(playheadTime),
+            focusable: canScrub,
+            directions: [],
+            onAdjust: canScrub ? { (steps: Int) in movePlayhead(by: Double(steps)) } : nil,
+            onMove: { right, down in
+                movePlayhead(by: Double(right - down) / max(1, frameRate))
+            }
+        )
         .help("Click or drag along the ruler to scrub.")
+    }
+
+    /// Arrow keys move by a frame. VoiceOver moves by a second, or a long clip would take thousands of steps.
+    private func movePlayhead(by seconds: Double) {
+        guard canScrub, duration > 0 else { return }
+        onScrub(min(duration, max(0, playheadTime + seconds)), .ended)
     }
 
     private var scrubGesture: some Gesture {
@@ -153,7 +166,7 @@ package struct NLETimelineRuler: View {
                     time: rawTime,
                     targets: snapTargets,
                     pixelsPerSecond: pixelsPerSecond,
-                    enabled: snappingEnabled,
+                    enabled: nleSnaps(snappingEnabled),
                     excludingKinds: [.playhead]
                 )
                 state.activeSnapGuide = snap
@@ -177,7 +190,7 @@ package struct NLETimelineRuler: View {
                     time: rawTime,
                     targets: snapTargets,
                     pixelsPerSecond: pixelsPerSecond,
-                    enabled: snappingEnabled,
+                    enabled: nleSnaps(snappingEnabled),
                     excludingKinds: [.playhead]
                 )
                 let resolvedTime = snap?.snappedTime ?? rawTime

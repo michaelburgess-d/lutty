@@ -258,12 +258,17 @@ struct CompositeTimeline: View {
     @MainActor private final class SourceWaveformDragState: ObservableObject {
         @Published var draggingSourceID: String?
         @Published var startOffsetSeconds: Double = 0
+        /// This drag, as `NLELiveDrag` knows it. After Escape it is no longer live.
+        var token: Int?
+        var startLocation: CGPoint?
     }
 
     private static let leadingColumnWidth: CGFloat = 58
     private static let rulerHeight: CGFloat = 20
     private static let scenesRowHeight: CGFloat = 34
     private static let sourcesAreaHeight: CGFloat = 60
+    /// Tall enough to grab; two recordings fit without scrolling.
+    private static let sourceRowHeight: CGFloat = 24
 
     var body: some View {
         Group {
@@ -284,7 +289,10 @@ struct CompositeTimeline: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.composite.timeline")
         .onAppear { composite.showsTimelineTools = true }
-        .onDisappear { composite.showsTimelineTools = false }
+        .onDisappear {
+            composite.showsTimelineTools = false
+            nleState.drag.cancel()
+        }
     }
 
     private var lanes: some View {
@@ -702,94 +710,124 @@ struct CompositeTimeline: View {
 
         let waveformSamples = composite.sourceWaveforms[source.id] ?? []
 
+        let bar = ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                .fill(isSelected ? LuttyTheme.accent.opacity(0.32) : LuttyTheme.raised)
+            if !waveformSamples.isEmpty {
+                Canvas { context, size in
+                    let midY = size.height * 0.5
+                    let step = size.width / CGFloat(max(1, waveformSamples.count))
+                    let barW = max(1, step - 0.5)
+                    var path = Path()
+                    for (index, amp) in waveformSamples.enumerated() {
+                        let bh = max(1.5, CGFloat(min(1, max(0, amp))) * (size.height * 0.8))
+                        let rect = CGRect(x: CGFloat(index) * step, y: midY - bh * 0.5, width: barW, height: bh)
+                        path.addRect(rect)
+                    }
+                    context.fill(path, with: .color((isSelected ? LuttyTheme.accent : LuttyTheme.secondary).opacity(0.35)))
+                }
+                .allowsHitTesting(false)
+            }
+            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                .strokeBorder(isSelected ? LuttyTheme.accent : LuttyTheme.divider, lineWidth: 1)
+            HStack(spacing: 4) {
+                Image(systemName: CompositeWorkspace.roleSymbol(source.role))
+                    .font(LuttyTheme.microFont)
+                    .foregroundStyle(isSelected ? LuttyTheme.accent : LuttyTheme.secondary)
+                Text(CompositeWorkspace.displayLabel(for: source))
+                    .font(LuttyTheme.microFont.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? LuttyTheme.primary : LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if isPrimaryVoice {
+                    Image(systemName: "waveform")
+                        .font(LuttyTheme.microFont)
+                        .foregroundStyle(LuttyTheme.accent)
+                        .accessibilityLabel("Main voice")
+                }
+                if abs(source.offsetSeconds) > 0.0005 {
+                    Text(CompositeWorkspace.offsetText(source.offsetSeconds))
+                        .font(LuttyTheme.microFont.monospacedDigit())
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+        .frame(width: barW, height: Self.sourceRowHeight - 1)
+        .contentShape(Rectangle())
+
         return ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                 .fill(LuttyTheme.canvas.opacity(0.65))
 
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                    .fill(isSelected ? LuttyTheme.accent.opacity(0.32) : LuttyTheme.raised)
-
-                if !waveformSamples.isEmpty {
-                    Canvas { context, size in
-                        let midY = size.height * 0.5
-                        let step = size.width / CGFloat(max(1, waveformSamples.count))
-                        let barW = max(1, step - 0.5)
-                        var path = Path()
-                        for (index, amp) in waveformSamples.enumerated() {
-                            let bh = max(1.5, CGFloat(min(1, max(0, amp))) * (size.height * 0.8))
-                            let rect = CGRect(x: CGFloat(index) * step, y: midY - bh * 0.5, width: barW, height: bh)
-                            path.addRect(rect)
-                        }
-                        context.fill(path, with: .color((isSelected ? LuttyTheme.accent : LuttyTheme.secondary).opacity(0.35)))
-                    }
-                    .allowsHitTesting(false)
-                }
-
-                RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                    .strokeBorder(isSelected ? LuttyTheme.accent : LuttyTheme.divider, lineWidth: 1)
-
-                HStack(spacing: 4) {
-                    Image(systemName: CompositeWorkspace.roleSymbol(source.role))
-                        .font(LuttyTheme.microFont)
-                        .foregroundStyle(isSelected ? LuttyTheme.accent : LuttyTheme.secondary)
-                    Text(CompositeWorkspace.displayLabel(for: source))
-                        .font(LuttyTheme.microFont.weight(isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? LuttyTheme.primary : LuttyTheme.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if isPrimaryVoice {
-                        Image(systemName: "waveform")
-                            .font(LuttyTheme.microFont)
-                            .foregroundStyle(LuttyTheme.accent)
-                            .accessibilityLabel("Main voice")
-                    }
-                    if abs(source.offsetSeconds) > 0.0005 {
-                        Text(CompositeWorkspace.offsetText(source.offsetSeconds))
-                            .font(LuttyTheme.microFont.monospacedDigit())
-                            .foregroundStyle(LuttyTheme.secondary)
-                    }
-                }
-                .padding(.horizontal, 4)
-            }
-            .frame(width: barW, height: 17)
-            .offset(x: barX)
-            .contentShape(Rectangle())
-            .optionTooltip(CompositeWorkspace.displayLabel(for: source),
-                           detail: source.region == nil ? "Drag sideways to line it up with the others."
-                               : "Part of one recording, so it always stays in time.")
-            .gesture(
-                DragGesture(minimumDistance: 3)
-                    .onChanged { value in
-                        guard pixelsPerSecond > 0, source.region == nil else { return }
-                        if waveformDrag.draggingSourceID != source.id {
-                            composite.selectedSourceID = source.id
-                            waveformDrag.draggingSourceID = source.id
-                            waveformDrag.startOffsetSeconds = source.offsetSeconds
-                        }
-                        let deltaSec = Double(value.translation.width) / pixelsPerSecond
-                        composite.previewSourceOffset(
-                            id: source.id,
-                            offsetSeconds: waveformDrag.startOffsetSeconds + deltaSec
-                        )
-                    }
-                    .onEnded { _ in
-                        guard waveformDrag.draggingSourceID == source.id else { return }
-                        waveformDrag.draggingSourceID = nil
-                        composite.commitPreviewedSourceOffset(id: source.id)
-                    }
-            )
+            offsetHandle(for: source, frameRate: composite.project.output.frameRate.value) { bar }
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { composite.selectedSourceID = source.id }
+                .offset(x: barX)
+                .optionTooltip(CompositeWorkspace.displayLabel(for: source),
+                               detail: source.region == nil ? "Drag sideways to line it up with the others."
+                                   : "Part of one recording, so it always stays in time.")
+                .gesture(offsetDrag(for: source, pixelsPerSecond: pixelsPerSecond))
         }
-        .frame(width: contentWidth, height: 18)
+        .frame(width: contentWidth, height: Self.sourceRowHeight)
         .contentShape(Rectangle())
         .onTapGesture {
             composite.selectedSourceID = source.id
         }
-        .accessibilityLabel(CompositeWorkspace.displayLabel(for: source))
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction {
-            composite.selectedSourceID = source.id
+    }
+
+    /// The bar moves its recording in time with arrow keys and VoiceOver steps of one frame. A region of a shared
+    /// recording always stays in time, so it only has a name.
+    @ViewBuilder
+    private func offsetHandle(for source: CompositeSource, frameRate: Double,
+                              @ViewBuilder bar: () -> some View) -> some View {
+        let name = CompositeWorkspace.displayLabel(for: source)
+        if source.region == nil {
+            bar().luttyDragHandle(
+                name: "\(name), start",
+                value: String(format: "%+.2f seconds", source.offsetSeconds),
+                step: 1 / max(1, frameRate),
+                onEditingChanged: { editing in
+                    if editing {
+                        composite.selectedSourceID = source.id
+                    } else {
+                        composite.commitPreviewedSourceOffset(id: source.id)
+                    }
+                },
+                onStep: { delta in
+                    let current = composite.project.source(forID: source.id)?.offsetSeconds ?? source.offsetSeconds
+                    composite.previewSourceOffset(id: source.id, offsetSeconds: current + delta)
+                }
+            )
+        } else {
+            bar().accessibilityElement(children: .ignore).accessibilityLabel(name)
         }
+    }
+
+    private func offsetDrag(for source: CompositeSource, pixelsPerSecond: Double) -> some Gesture {
+        DragGesture(minimumDistance: 3)
+            .onChanged { value in
+                guard pixelsPerSecond > 0, source.region == nil else { return }
+                if waveformDrag.draggingSourceID != source.id || waveformDrag.startLocation != value.startLocation {
+                    waveformDrag.startLocation = value.startLocation
+                    composite.selectedSourceID = source.id
+                    waveformDrag.draggingSourceID = source.id
+                    waveformDrag.startOffsetSeconds = source.offsetSeconds
+                    waveformDrag.token = nleState.drag.begin { composite.cancelPreviewedSourceOffset() }
+                }
+                guard nleState.drag.isLive(waveformDrag.token) else { return }
+                composite.previewSourceOffset(
+                    id: source.id,
+                    offsetSeconds: waveformDrag.startOffsetSeconds + Double(value.translation.width) / pixelsPerSecond
+                )
+            }
+            .onEnded { _ in
+                guard waveformDrag.draggingSourceID == source.id else { return }
+                waveformDrag.draggingSourceID = nil
+                guard nleState.drag.isLive(waveformDrag.token) else { return }
+                nleState.drag.finish()
+                composite.commitPreviewedSourceOffset(id: source.id)
+            }
     }
 
     private struct StretchMarker {

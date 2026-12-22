@@ -69,7 +69,7 @@ struct TimelineEditor: View {
                         }
                         .accessibilityLabel(sectionLabel(segment))
                         .accessibilityAddTraits(selected ? .isSelected : [])
-                        .help(sectionLabel(segment))
+                        .optionTooltip(sectionLabel(segment), detail: "Click to select. Drag an edge to trim. Right-click for shot actions.")
                     }
                     if workspace.duration > 0 {
                         if let coverage = workspace.smartMaskTimelineCoverage {
@@ -200,7 +200,7 @@ struct TimelineEditorLeadingControls: View {
                 LuttyRailCell(
                     title: "Split at Playhead",
                     detail: canSplit
-                        ? "Add a cut at the current playhead frame."
+                        ? "Cuts at the playhead. Hold the key to cut where you click."
                         : "Move the playhead inside the clip to add a cut.",
                     shortcut: .split,
                     action: workspace.splitTimeline

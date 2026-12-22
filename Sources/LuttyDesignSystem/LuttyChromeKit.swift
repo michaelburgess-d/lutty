@@ -731,14 +731,14 @@ package struct LuttyNamePromptSheet: View {
                 do {
                     try onSubmit(model.text)
                 } catch {
-                    model.errorMessage = error.localizedDescription
+                    model.errorMessage = FailureText.plainReason(for: error)
                 }
             }
         ) {
             VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
                 TextField(placeholder, text: $model.text)
                 if let errorMessage = model.errorMessage {
-                    LuttyBanner(severity: .warning, message: errorMessage)
+                    LuttyBanner(severity: .warning, message: errorMessage, dismissal: .dismiss { model.errorMessage = nil })
                 }
             }
         }

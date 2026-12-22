@@ -352,11 +352,11 @@ extension Workspace {
                     )
                 } catch {
                     if Task.isCancelled { return }
-                    let message = error.localizedDescription
+                    let failure = FailureText(doing: "try out the workflow", unaffected: "No file was changed.", error: error)
                     await MainActor.run { [weak self] in
                         guard let self, self.workflowDryRunToken == token else { return }
-                        self.automation.setDryRunError(message)
-                        self.status = message
+                        self.automation.setDryRunError(failure.text)
+                        self.report(failure)
                     }
                     return
                 }
@@ -369,6 +369,7 @@ extension Workspace {
                     guard let self, self.workflowDryRunToken == token else { return }
                     if isFinal {
                         self.automation.finishDryRun(workflowID: workflowID, report: snapshot)
+                        self.succeeded(doing: "try out the workflow")
                     } else {
                         self.automation.updateDryRunProgress(workflowID: workflowID, report: snapshot)
                     }
@@ -601,7 +602,7 @@ extension Workspace {
                         source: source,
                         image: poster,
                         statusLabel: "Unavailable",
-                        detail: error.localizedDescription
+                        detail: FailureText.plainReason(for: error)
                     )
                 }
             }
@@ -632,7 +633,7 @@ extension Workspace {
             return ("Export: \(target.presetID)", nil)
         }
         if let skipped = nodeTrace.skippedReason {
-            return ("Skipped", skipped)
+            return ("Skipped", FailureText.plain(skipped))
         }
         if let port = nodeTrace.chosenPort {
             switch port {

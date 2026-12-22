@@ -289,6 +289,7 @@ struct MediaPanel: View {
                             level: .group) {
                 Toggle("Include Subfolders", isOn: $workspace.includeSubfolders)
                     .onChange(of: workspace.includeSubfolders) { workspace.rescanFolder() }
+                    .optionTooltip("Include Subfolders", detail: "Also shows the files in folders inside the one you open.")
                 if !isStreamProject {
                     FolderEnhanceToggle(workspace: workspace)
                         .paletteTarget(.folderEnhance)
@@ -303,6 +304,8 @@ struct MediaPanel: View {
         LuttyDisclosure("Search & Filter", id: "media.filter", detail: filterDetail,
                         revealed: tutorials.expected == .findSimilar || tutorials.expected == .clearSimilar) {
             LuttySearchField("Search filenames or places", text: $workspace.mediaSearch, focusBinding: $searchFocused)
+                .optionTooltip("Search Media",
+                               detail: "Show only files whose names or saved place names contain this text. Every tab uses the same filter.")
                 .onAppear {
                     // A search-focus request that opened this section is consumed once the field is mounted.
                     guard workspace.searchFocusRequest?.target == .mediaInspector else { return }
@@ -419,6 +422,7 @@ struct MediaPanel: View {
                         choices: [.init(nil, "All")] + MediaMark.allCases.map { .init($0, $0.title) },
                         isActive: workspace.workflow.mediaMarkFilter != nil
                     )
+                    .optionTooltip("Mark", detail: "Show only files you gave this mark.")
                 }
                 MediaFilterControls(workspace: workspace)
                     .paletteTarget(.mediaFilter)

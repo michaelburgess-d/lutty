@@ -202,6 +202,8 @@ struct ExportLastDeliveryMenu: View {
 @MainActor
 struct ExportSafeZoneGuideControls: View {
     @ObservedObject var workspace: Workspace
+    /// The preset the preview's guide follows. Nil for the Photo and Video export's own.
+    var exportPreset: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
@@ -216,7 +218,7 @@ struct ExportSafeZoneGuideControls: View {
             )
             // Only the Reel guide draws the grid crop, so the choice appears with it.
             if workspace.layout.safeZoneGuide
-                .resolved(forExportPreset: workspace.activeExportBaseTarget.rawValue) == .instagramReel {
+                .resolved(forExportPreset: exportPreset ?? workspace.activeExportBaseTarget.rawValue) == .instagramReel {
                 Toggle("Show 3:4 Grid Crop on Reel", isOn: workspace.showReelGridCropBinding())
                     .optionTooltip(
                         "Show 3:4 Grid Crop on Reel",

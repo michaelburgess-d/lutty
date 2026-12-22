@@ -122,6 +122,7 @@ struct InfoNoticeRow: View {
                 .foregroundStyle(LuttyTheme.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .optionTooltip("Last Result", detail: text)
                 .accessibilityIdentifier("lutty.status.notice")
             if let onDetails {
                 Button("Details", action: onDetails)
@@ -160,6 +161,8 @@ struct InfoTray: View {
     var onTapProgress: (() -> Void)? = nil
     var onRecoveryAction: (() -> Void)? = nil
     var onNoticeDetails: (() -> Void)? = nil
+    /// A failure takes the place of every other slot until it is dealt with.
+    var problem: FailureLine? = nil
     var onTapVersion: (() -> Void)? = nil
     var onTapTip: ((InfoTip) -> Void)? = nil
     var onDismissTip: (() -> Void)? = nil
@@ -182,6 +185,7 @@ struct InfoTray: View {
             )
             hub.recordingMode = model.effectiveRecordingMode
             hub.progress = model.progress
+            hub.notice = model.notice
             hub.versionLabel = model.versionLabel ?? AppVersion.current.displayLabel
             hub.versionTooltip = model.versionTooltip ?? AppVersion.current.detailTooltip
             return hub
@@ -217,7 +221,8 @@ struct InfoTray: View {
 
     /// Recording, problems, progress and results come first.
     private var leavesRoomForHints: Bool {
-        switch primaryStatusSlot {
+        guard problem == nil else { return false }
+        return switch primaryStatusSlot {
         case .mode, .recovery, .progress, .notice, .tip: false
         case .applied, .identity, .scope, .version, nil: true
         }
@@ -238,7 +243,7 @@ struct InfoTray: View {
             ViewThatFits(in: .horizontal) {
                 // 1. Identity (with detail when no competing status slot) + single status slot.
                 trayRow(
-                    compactIdentity: primaryStatusSlot != nil && primaryStatusSlot != .version,
+                    compactIdentity: problem != nil || (primaryStatusSlot != nil && primaryStatusSlot != .version),
                     truncateIdentity: false,
                     compactTip: false,
                     fixedWidth: true
@@ -279,7 +284,6 @@ struct InfoTray: View {
         .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
         .padding(.horizontal, LuttyTheme.controlSpacing)
         .padding(.vertical, 5)
-        .help(effectiveModel.fullTooltip)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Workspace Info")
         .accessibilityIdentifier("lutty.status.info-area")
@@ -303,7 +307,14 @@ struct InfoTray: View {
                     fixedWidth: fixedWidth
                 )
             }
-            if let status {
+            if let problem {
+                if showIdentity {
+                    LuttyMiddleDot(font: LuttyTheme.secondaryFont)
+                }
+                FailureNoticeRow(line: problem, fixedWidth: fixedWidth)
+                    .layoutPriority(1)
+                    .accessibilitySortPriority(InfoSlotKind.mode.accessibilitySortPriority + 1)
+            } else if let status {
                 if status == .version {
                     Spacer(minLength: LuttyTheme.rowSpacing)
                     versionSlot(fixedWidth: fixedWidth)

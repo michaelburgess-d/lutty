@@ -234,7 +234,7 @@ struct MenuBarPopoverView: View {
                     ) {
                         companion.importAndEnhanceClipboardImage()
                     }
-                    .help("Add the picture you copied and enhance it.")
+                    .optionTooltip("Paste", detail: "Add the picture you copied and enhance it.")
                 }
 
                 PopoverCompactPillButton(
@@ -244,7 +244,7 @@ struct MenuBarPopoverView: View {
                 ) {
                     companion.browseAndImportMedia()
                 }
-                .help("Choose photos or videos to add.")
+                .optionTooltip("Browse…", detail: "Choose photos or videos to add.")
             }
         }
         .padding(.horizontal, 10)
@@ -423,7 +423,7 @@ struct MenuBarPopoverView: View {
             }
             .buttonStyle(.plain)
             .luttyPressFocus(cornerRadius: 14)
-            .help("Export with your last settings, then choose where to share it.")
+            .optionTooltip("Share", detail: "Export with your last settings, then choose where to share it.")
             .luttyDisabled(reason: companion.isExportingForShare
                 ? "Lutty is exporting. The share menu opens when it finishes."
                 : (canShare ? nil : "Add a photo or video, or open a project, to share."))
@@ -476,7 +476,8 @@ struct MenuBarPopoverView: View {
                     message: "Allow screen recording to capture your screen.",
                     systemImage: "exclamationmark.shield",
                     actionTitle: "Allow…",
-                    action: { companion.requestScreenRecordingPermission() })
+                    action: { companion.requestScreenRecordingPermission() },
+                    dismissal: .whileTrue("Clears when screen recording is allowed."))
             }
 
             // Row 1: what starts and stops something live.
@@ -733,7 +734,7 @@ struct MenuBarPopoverView: View {
                         .frame(minHeight: 24)
                         .contentShape(Rectangle())
                         .luttyPressFocus(cornerRadius: LuttyTheme.badgeCornerRadius)
-                        .help("Start every paused job now.")
+                        .optionTooltip("Run Paused Jobs", detail: "Start every paused job now.")
                     }
                 }
 
@@ -887,7 +888,7 @@ struct MenuBarPopoverView: View {
                             .buttonStyle(.plain)
                             .luttyPressFocus(cornerRadius: 14)
                             .accessibilityLabel("New \(kind.displayName) project")
-                            .help("Start a new \(kind.displayName) project.")
+                            .optionTooltip("New \(kind.displayName) Project", detail: "Opens Lutty with a new project.")
                         }
                     }
                 }
@@ -905,11 +906,11 @@ struct MenuBarPopoverView: View {
                         PopoverCompactPillButton(title: "Edit This Take", systemImage: nil, tint: LuttyTheme.railAccent(for: .record)) {
                             companion.openLastSessionInCompositeAndClosePopover()
                         }
-                        .help("Open it in a Talk & Composite project, with its layout and cues.")
+                        .optionTooltip("Edit This Take", detail: "Open it in a Talk & Composite project, with its layout and cues.")
                         PopoverCompactPillButton(title: "Review", systemImage: nil, tint: nil) {
                             companion.openLastSessionInReviewAndClosePopover()
                         }
-                        .help("Watch it and check its files.")
+                        .optionTooltip("Review", detail: "Watch it and check its files.")
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
@@ -955,7 +956,7 @@ struct MenuBarPopoverView: View {
                             }
                             .buttonStyle(.plain)
                             .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius)
-                            .help("Open this project from \(entry.packagePath).")
+                            .optionTooltip("Open Project", detail: entry.packagePath)
                             .luttyDisabled(reason: available ? nil : (resolved.isUnmountedVolume
                                 ? "Connect the disk this project is on, then try again."
                                 : "This project was moved or deleted. Open it from Lutty’s Project Hub."))
@@ -990,7 +991,7 @@ struct MenuBarPopoverView: View {
             )
             .contentShape(Rectangle())
             .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius)
-            .help("Bring Lutty’s window to the front.")
+            .optionTooltip("Open Lutty", detail: "Bring Lutty’s window to the front.")
 
             Button("Settings…") {
                 companion.openMenuBarSettingsAndClosePopover()
@@ -1006,7 +1007,7 @@ struct MenuBarPopoverView: View {
             )
             .contentShape(Rectangle())
             .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius)
-            .help("Choose what the menu bar item does and shows.")
+            .optionTooltip("Settings", detail: "Choose what the menu bar item does and shows.")
         }
     }
 }
@@ -1108,7 +1109,7 @@ private struct LiveKeyButton: View {
         .onHover { hover.isHovered = $0 }
         .accessibilityLabel(accessibilityTitle ?? label)
         .accessibilityAddTraits(isActive ? .isSelected : [])
-        .help(disabledReason == nil ? help : "")
+        .optionTooltip(accessibilityTitle ?? label, detail: help)
         .luttyDisabled(reason: disabledReason)
     }
 
@@ -1189,7 +1190,7 @@ private struct LayoutSchematicDeckKey: View {
         .onHover { hover.isHovered = $0 }
         .accessibilityLabel(layout.name)
         .accessibilityAddTraits(isActive ? .isSelected : [])
-        .help("Switch to \(layout.name), layout \(layout.number).")
+        .optionTooltip(layout.name, detail: "Switch to layout \(layout.number).")
     }
 }
 
@@ -1306,7 +1307,7 @@ private struct PopoverHeaderIconButton: View {
         .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius)
         .onHover { hover.isHovered = $0 }
         .accessibilityLabel(title)
-        .help(help)
+        .optionTooltip(title, detail: help)
     }
 }
 
@@ -1330,7 +1331,7 @@ private struct PopoverRowIconButton: View {
         .buttonStyle(.plain)
         .luttyPressFocus(cornerRadius: LuttyTheme.badgeCornerRadius)
         .accessibilityLabel(title)
-        .help(help)
+        .optionTooltip(title, detail: help)
     }
 }
 
@@ -1402,7 +1403,7 @@ private struct PopoverActionChipButton: View {
         .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius)
         .onHover { hover.isHovered = $0 }
         .accessibilityLabel(label ?? title ?? "")
-        .help(disabledReason == nil ? help : "")
+        .optionTooltip(label ?? title ?? "", detail: help)
         .luttyDisabled(reason: disabledReason)
     }
 }

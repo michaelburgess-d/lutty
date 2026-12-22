@@ -680,7 +680,8 @@ public final class CompositionAudioMixer: CompositionAudioProvider, @unchecked S
                 let plan = try RetimedAudioPlan(
                     segments: timeMap.segments,
                     trackRange: trackRange,
-                    sampleRate: sampleRate
+                    sampleRate: sampleRate,
+                    transitions: timeMap.transitions
                 )
                 guard plan.runs.contains(where: { $0.sourceFrames != nil }) else {
                     continue

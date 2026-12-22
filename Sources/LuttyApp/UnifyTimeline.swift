@@ -7,7 +7,7 @@ import LuttyUnify
 // MARK: - UnifyTransportBar
 
 /// The reel's transport row, matching the clip's: Play and the time, then the scrubber, or the timeline's tools while
-/// the lanes show, then speed, loop and the still or moving preview.
+/// the lanes show, then speed, loop and which preview plays.
 @MainActor
 struct UnifyTransportBar: View {
     @ObservedObject var workspace: Workspace
@@ -72,63 +72,123 @@ struct UnifyTransportBar: View {
             .accessibilityValue(unify.loopEnabled ? "On" : "Off")
             .luttyDisabled(reason: hasPlan ? nil : "Add something to the reel first.", title: "Loop")
 
-            if unify.draftIsCurrent {
-                LuttyChip(
-                    unify.showsDraft ? "Moving" : "Still",
-                    icon: unify.showsDraft ? "film" : "photo",
-                    detail: unify.showsDraft
-                        ? "Showing the preview that plays. Click for a sharper still frame."
-                        : "Showing one still frame. Click for the preview that plays.",
-                    isSelected: unify.showsDraft
-                ) {
-                    unify.showsDraft.toggle()
-                }
-            }
+            previewKind(hasPlan: hasPlan)
         }
         .luttyToolLabels(labels)
     }
 
-    /// Play, once there is something to play. Until then the button says it renders a preview first, and gives way to
-    /// progress and Cancel while it does.
+    /// Which preview Play shows: the live one, which has an explanation of how it differs from the export, or the
+    /// full-quality one while it matches the reel.
     @ViewBuilder
-    private var playControl: some View {
-        if unify.isRenderingRequestedDraft {
+    private func previewKind(hasPlan: Bool) -> some View {
+        if unify.isRenderingDraft {
             UnifyDraftRenderProgressPill(clock: unify.playbackClock, onCancel: unify.cancelDraft)
-                .tutorialTarget(.reelDraft)
         } else if unify.draftIsCurrent {
-            let playing = unify.showsDraft && unify.playing
-            TrayIconButton(
-                title: playing ? "Pause" : "Play",
-                systemImage: playing ? "pause.fill" : "play.fill",
-                detail: playing
-                    ? "Stops here. Play carries on from the same place."
-                    : "Plays the half-size preview. Your export is full size.",
-                shortcut: .playPause,
-                size: LuttyTheme.playButtonSize,
-                action: unify.togglePlayback
-            )
-            .disabled(!unify.canTogglePlayback)
-            .tutorialTarget(.reelDraft)
+            LuttyChip(
+                unify.showsDraft ? "Full quality" : "Still",
+                icon: unify.showsDraft ? "film" : "photo",
+                detail: unify.showsDraft
+                    ? "This is what the export will look like. Click for one still frame. Changing the reel goes back to live playback."
+                    : "Showing one still frame. Click for the full-quality preview.",
+                isSelected: unify.showsDraft
+            ) {
+                unify.showsDraft.toggle()
+            }
         } else {
-            LuttyToolButton(
-                "Render Preview",
-                title: "Render Preview and Play",
-                systemImage: "play.fill",
-                detail: "Makes a half-size preview of the reel, then plays it. Changing the reel makes a new one.",
-                shortcut: .playPause,
-                unavailable: playUnavailable,
-                action: unify.togglePlayback
-            )
-            .accessibilityIdentifier("lutty.unify.renderPreview")
-            .tutorialTarget(.reelDraft)
+            UnifyLivePreviewButton(unify: unify, isEnabled: hasPlan)
         }
+    }
+
+    private var playControl: some View {
+        let playing = unify.playing || unify.playsWhenPlanned
+        return TrayIconButton(
+            title: playing ? "Pause" : "Play",
+            systemImage: playing ? "pause.fill" : "play.fill",
+            detail: playing
+                ? "Stops here. Play carries on from the same place."
+                : unify.draftIsCurrent
+                    ? "Plays the full-quality preview."
+                    : "Plays the reel from your shots at half size. Your export is full size.",
+            shortcut: .playPause,
+            size: LuttyTheme.playButtonSize,
+            action: unify.togglePlayback
+        )
+        .luttyDisabled(reason: playUnavailable, title: "Play")
+        .accessibilityIdentifier("lutty.unify.play")
+        .tutorialTarget(.reelDraft)
     }
 
     private var playUnavailable: String? {
         if unify.canTogglePlayback { return nil }
-        if unify.isUpdating { return "Lutty is still working out the reel." }
         if unify.statusError != nil { return "Fix the problem under the preview first." }
         return "Add something to the reel first."
+    }
+}
+
+/// Says that playback is live, how it can differ from the export, and offers the preview that doesn't.
+@MainActor
+private struct UnifyLivePreviewButton: View {
+    @ObservedObject var unify: UnifyWorkspace
+    let isEnabled: Bool
+
+    @StateObject private var popover = PopoverBox()
+
+    @MainActor
+    private final class PopoverBox: ObservableObject {
+        @Published var isShown = false
+    }
+
+    /// Every way live playback can differ from the exported movie. Keep this complete: anything not listed here must
+    /// match.
+    private static let differences: [(icon: String, text: String)] = [
+        ("arrow.down.right.and.arrow.up.left", "The picture is half the export’s size, so it looks softer."),
+        ("hare", "If this Mac can’t draw every frame in time, some are left out. The sound isn’t. Lutty tells you while it happens."),
+        ("square.stack.3d.down.right", "It isn’t compressed. An export can lose a little fine detail and grain."),
+        ("speaker.wave.2", "When you start partway through, noise reduction and the volume limiter take a moment to settle."),
+        ("backward", "It only plays forwards. Going backwards steps through still frames."),
+    ]
+
+    var body: some View {
+        LuttyChip(
+            "Live",
+            icon: "play.rectangle",
+            detail: "Plays straight from your shots. Click to see how that can differ from the export, or to make a full-quality preview.",
+            isSelected: popover.isShown
+        ) {
+            popover.isShown.toggle()
+        }
+        .luttyDisabled(reason: isEnabled ? nil : "Add something to the reel first.", title: "Live Preview")
+        .accessibilityIdentifier("lutty.unify.livePreview")
+        .popover(isPresented: $popover.isShown, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Live preview")
+                    .font(LuttyTheme.bodyFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+                Text("Cuts, styles, trims, transitions, music and levels are made the same way as your export. These things can differ:")
+                    .foregroundStyle(LuttyTheme.secondary)
+                ForEach(Self.differences, id: \.text) { difference in
+                    Label {
+                        Text(difference.text).foregroundStyle(LuttyTheme.primary)
+                    } icon: {
+                        Image(systemName: difference.icon).foregroundStyle(LuttyTheme.secondary)
+                    }
+                }
+                LuttyDivider()
+                Text("A full-quality preview is made exactly like the export. It takes about as long, and changing the reel discards it.")
+                    .foregroundStyle(LuttyTheme.secondary)
+                Button("Make Full-Quality Preview") {
+                    popover.isShown = false
+                    unify.renderFullQualityPreview()
+                }
+                .buttonStyle(LuttyButtonStyle())
+                .disabled(!unify.canRender)
+                .accessibilityIdentifier("lutty.unify.fullQualityPreview")
+            }
+            .font(LuttyTheme.secondaryFont)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: 320, alignment: .leading)
+            .padding(14)
+        }
     }
 }
 
@@ -237,7 +297,7 @@ private struct UnifyTimelineSettingsMenu: View {
         LuttyIconMenu(
             title: "Timeline Settings",
             systemImage: "gearshape",
-            detail: "Shot order, snapping, fitting the timeline and when previews are made."
+            detail: "Shot order, snapping, fitting the timeline and getting ready to play."
         ) {
             Picker("Order", selection: $unify.options.order) {
                 Text("As Selected").tag(UnifyOptions.Order.given)
@@ -258,7 +318,7 @@ private struct UnifyTimelineSettingsMenu: View {
 
             Divider()
 
-            Toggle("Prepare Reel Previews While Idle", isOn: Binding(
+            Toggle("Get Reels Ready to Play While Idle", isOn: Binding(
                 get: { settings.reelPreviewsWhileIdle },
                 set: {
                     settings.reelPreviewsWhileIdle = $0
@@ -711,7 +771,7 @@ struct UnifyNLETimelineView: View {
         }
         .onChange(of: unify.selection) { _, _ in
             nleState.activeSnapGuide = nil
-            nleState.activeTrimTooltip = nil
+            nleState.drag.cancel()
             nleState.selectedTransitionID = nil
             nleState.highlightedItemID = nil
         }
@@ -839,6 +899,8 @@ struct UnifyNLETimelineView: View {
                             compact: false,
                             snapTargets: ctx.snapTargets,
                             snappingEnabled: nleState.snappingEnabled && ctx.snapshot.capabilities.canSnap,
+                            // Photos and cards keep their lengths in tenths of a second.
+                            nudgeSeconds: 0.1,
                             state: nleState,
                             filmstripLoader: filmstripLoader,
                             interaction: ctx.interaction,

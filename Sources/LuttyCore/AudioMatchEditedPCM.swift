@@ -10,7 +10,7 @@ import Foundation
 ///   PCM route). Authoritative primary-track selection belongs outside this adapter with the Unify owner.
 ///   Companion tracks are never summed and a different track is never silently substituted.
 /// - Measurements run on the **pre-user-DSP** edited PCM stream (native preview rate, channels and
-///   BS.1770-4 layout weights, preserving timeline boundary fades/crossfades only) so user gain, EQ,
+///   BS.1770-4 layout weights, with the timeline's boundary fades and transitions only) so user gain, EQ,
 ///   denoise, voice isolation, limiter, or a prior Match Audio adjustment cannot bias a future match.
 ///
 /// ### Picture and timing contract
@@ -23,7 +23,8 @@ import Foundation
 ///   and open no source branch.
 /// - Track start offsets (`track.timeRange.start > .zero`) and trailing gaps contribute exact silence
 ///   within the measured edited range.
-/// - Transitions (Plan 32) and variable-rate speed ramps (Plan 42 Stage 4) are outside this slice.
+/// - Transitions count as the export plays them: overlapped sound, crossfades, and sound that starts before or runs
+///   past its picture. Pass the ones resolved against the same segments.
 ///
 /// ### Memory scaling
 /// - Decoding and profiling run in bounded `4,096`-frame streaming chunks inside `autoreleasepool`
@@ -56,11 +57,12 @@ public enum AudioMatchEditedPCM {
     /// unretimed edited `AVComposition` (such as `TimelineEdits.asset(from:)`).
     ///
     /// Uses the track's native pre-user-DSP preview format (`AudioDeliveryFormat.preview(of:)`),
-    /// applying only composition boundary fades/crossfades (`AudioEditing.boundaryPlan(for:)` and
+    /// applying only boundary fades, crossfades and `transitions` (`AudioEditing.boundaryPlan(for:transitions:)` and
     /// `AudioEditing.boundaryMix(for:plan:)`). Never sums companion tracks or substitutes another track.
     public static func measure(
         asset: AVAsset,
         track: AVAssetTrack,
+        transitions: [ResolvedTransitionSpan] = [],
         editedRange: CMTimeRange? = nil
     ) async throws -> AudioMatchProfile {
         try Task.checkCancellation()
@@ -84,7 +86,7 @@ public enum AudioMatchEditedPCM {
         }
 
         try Task.checkCancellation()
-        let boundaries = try await AudioEditing.boundaryPlan(for: track)
+        let boundaries = try await AudioEditing.boundaryPlan(for: track, transitions: transitions)
         let weights = AudioMatchProfile.channelWeights(
             forLayoutData: delivery.sourceLayout,
             channelCount: delivery.sourceChannels
@@ -116,7 +118,7 @@ public enum AudioMatchEditedPCM {
     /// and constant-rate retime via `RetimedAudioPlan`).
     ///
     /// Uses the track's native pre-user-DSP preview format (`AudioDeliveryFormat.preview(of:)`) with
-    /// `RetimedAudioPlan`'s 8 ms equal-power boundary fades (original start plays straight in) and no
+    /// `RetimedAudioPlan`'s 8 ms equal-power boundary fades (original start plays straight in), `transitions`, and no
     /// user DSP or limiter. Never sums companion tracks or substitutes another track.
     ///
     /// - Note: Sub-ranges starting strictly inside a non-unit retimed run (`rate != 1`) use
@@ -127,6 +129,7 @@ public enum AudioMatchEditedPCM {
         asset: AVAsset,
         track: AVAssetTrack,
         segments: [TimelineSegment],
+        transitions: [ResolvedTransitionSpan] = [],
         editedRange: CMTimeRange? = nil
     ) async throws -> AudioMatchProfile {
         try Task.checkCancellation()
@@ -143,7 +146,8 @@ public enum AudioMatchEditedPCM {
             track: track,
             segments: segments,
             trackRange: trackRange,
-            sampleRate: delivery.sampleRate
+            sampleRate: delivery.sampleRate,
+            transitions: transitions
         )
         return try await measure(retimed: input, delivery: delivery, editedRange: editedRange)
     }
@@ -387,6 +391,20 @@ public enum AudioMatchEditedPCM {
         )
     }
 
+    /// The edited frames with sound, in order. Sound that transitions carry across a cut plays on from one shot into
+    /// the next, so it is read in one go.
+    private static func heardFrames(of plan: RetimedAudioPlan) -> [Range<Int64>] {
+        let audible = plan.audible.map(\.edited)
+        guard plan.voices != nil else { return audible }
+        return audible.reduce(into: []) { spans, next in
+            if let last = spans.last, last.upperBound == next.lowerBound {
+                spans[spans.count - 1] = last.lowerBound..<next.upperBound
+            } else {
+                spans.append(next)
+            }
+        }
+    }
+
     private static func streamRetimed(
         plan: RetimedAudioPlan,
         delivery: AudioDeliveryFormat,
@@ -405,27 +423,21 @@ public enum AudioMatchEditedPCM {
         var cursor = frameRange.lowerBound
         let channels = delivery.sourceChannels
 
-        for run in plan.runs {
+        for heard in heardFrames(of: plan) {
             try Task.checkCancellation()
-            if run.editedFrames.upperBound <= cursor { continue }
-            if run.editedFrames.lowerBound >= frameRange.upperBound { break }
-            if run.editedFrames.lowerBound > cursor {
-                let leadingSilence = Int(min(run.editedFrames.lowerBound, frameRange.upperBound) - cursor)
+            if heard.upperBound <= cursor { continue }
+            if heard.lowerBound >= frameRange.upperBound { break }
+            // Gaps, freeze holds, and uncovered track leads/tails carry silence with no source branch.
+            if heard.lowerBound > cursor {
+                let leadingSilence = Int(min(heard.lowerBound, frameRange.upperBound) - cursor)
                 try accumulator.appendSilence(frames: leadingSilence)
                 cursor += Int64(leadingSilence)
                 if cursor >= frameRange.upperBound { break }
             }
 
-            let targetStart = max(cursor, run.editedFrames.lowerBound)
-            let targetEnd = min(frameRange.upperBound, run.editedFrames.upperBound)
+            let targetStart = max(cursor, heard.lowerBound)
+            let targetEnd = min(frameRange.upperBound, heard.upperBound)
             guard targetStart < targetEnd else { continue }
-
-            // Gaps, freeze holds, and uncovered track leads/tails carry silence with no source branch.
-            if run.sourceFrames == nil {
-                try accumulator.appendSilence(frames: Int(targetEnd - targetStart))
-                cursor = targetEnd
-                continue
-            }
 
             let reader = try feed.start(at: targetStart)
             defer {

@@ -212,7 +212,8 @@ struct ModelsSettingsView: View {
                 LuttyBanner(
                     severity: .info,
                     message: "Offline — connect to download models. Installed and built-in models work as usual.",
-                    systemImage: "wifi.slash"
+                    systemImage: "wifi.slash",
+                    dismissal: .whileTrue("Clears when this Mac is online.")
                 )
             }
             HStack(spacing: LuttyTheme.rowSpacing) {
@@ -325,7 +326,8 @@ struct ModelsSettingsView: View {
                 let displayValue = envOverrideRaw.flatMap { $0.isEmpty ? nil : $0 } ?? envOverride.rawValue
                 LuttyBanner(
                     severity: .warning,
-                    message: "Overridden by environment variable LUTTY_ML_COMPUTE_UNITS=\(displayValue)."
+                    message: "Overridden by environment variable LUTTY_ML_COMPUTE_UNITS=\(displayValue).",
+                    dismissal: .whileTrue("Clears when the variable is removed.")
                 )
                 .accessibilityIdentifier("lutty.settings.models.computeUnitsEnvOverride")
             }
@@ -508,11 +510,12 @@ private struct ModelSettingsRow: View {
                         LuttyBanner(
                             severity: .warning,
                             message: ModelStoreController.message(for: updateFailure, model: model),
-                            dismissAction: { controller.dismissFailure(model.id) }
+                            dismissal: .dismiss { controller.dismissFailure(model.id) }
                         )
                     }
                     if let error = controller.rows[model.id]?.removeError {
-                        LuttyBanner(severity: .warning, message: error)
+                        LuttyBanner(severity: .warning, message: error,
+                                    dismissal: .dismiss { controller.dismissRemoveError(model.id) })
                     }
                     actions(state)
                 }

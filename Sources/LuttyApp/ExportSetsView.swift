@@ -37,7 +37,8 @@ struct ExportSetsControls: View {
         VStack(alignment: .leading, spacing: 8) {
             LuttyRowNote("Exports each file once for every preset in the set that fits it.")
             if let loadError = ExportSetStore.shared.loadError {
-                LuttyBanner(severity: .warning, message: loadError)
+                LuttyBanner(severity: .warning, message: FailureText.plain(loadError),
+                            dismissal: .whileTrue("Clears when the saved sets can be read."))
             }
             if let deleted = presentation.lastDeletedSet,
                !workspace.exportSets.contains(where: { $0.id == deleted.id }) {
@@ -57,7 +58,7 @@ struct ExportSetsControls: View {
                             _ = try workspace.saveExportSet(id: deleted.id, name: deleted.name, members: deleted.members)
                             presentation.lastDeletedSet = nil
                         } catch {
-                            workspace.status = error.localizedDescription
+                            workspace.report(error, doing: "restore the export set")
                         }
                     }
                 }
@@ -65,6 +66,7 @@ struct ExportSetsControls: View {
             if !workspace.exportSets.isEmpty {
                 LuttyPicker("Set", selection: selectionBinding,
                             choices: visibleSets.map { .init($0.id as UUID?, $0.name) })
+                    .optionTooltip("Export Set", detail: "A group of presets that export together.")
                 Toggle("All sets", isOn: $presentation.showAllSets)
                     .font(LuttyTheme.secondaryFont)
                     .optionTooltip(
@@ -100,9 +102,11 @@ struct ExportSetsControls: View {
                     }
                 }
                 if let unavailable {
-                    LuttyBanner(severity: .warning, message: unavailable)
+                    LuttyBanner(severity: .warning, message: unavailable,
+                                dismissal: .whileTrue("Clears when the set can be exported."))
                 } else if let skip = workspace.exportSetSkipSummary(set, in: scoped) {
-                    LuttyBanner(severity: .warning, message: skip)
+                    LuttyBanner(severity: .warning, message: skip,
+                                dismissal: .whileTrue("Clears when the set fits every file."))
                 }
             } else {
                 LuttyIconButton(
@@ -273,7 +277,7 @@ private struct ExportSetEditorSheet: View {
                     onSaved()
                     dismiss()
                 } catch {
-                    editor.errorMessage = error.localizedDescription
+                    editor.errorMessage = FailureText(doing: "save the export set", error: error).text
                 }
             }
         ) {
@@ -401,7 +405,7 @@ private struct ExportSetEditorSheet: View {
                                     onDeleted(existing)
                                     dismiss()
                                 } catch {
-                                    editor.errorMessage = error.localizedDescription
+                                    editor.errorMessage = FailureText(doing: "delete the export set", error: error).text
                                 }
                             }
                             Button("Cancel", role: .cancel) {}
@@ -412,7 +416,8 @@ private struct ExportSetEditorSheet: View {
                 }
 
                 if let errorMessage = editor.errorMessage {
-                    LuttyBanner(severity: .warning, message: errorMessage)
+                    LuttyBanner(severity: .warning, message: errorMessage,
+                                dismissal: .dismiss { editor.errorMessage = nil })
                 }
             }
         }

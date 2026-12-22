@@ -72,8 +72,7 @@ struct ShotPictureScopeHeader: View {
         action()
         guard let shot = workspace.activeShotPictureShot else { return }
         let state = workspace.activeShotHasPictureOverride ? "has overrides" : "no overrides"
-        AccessibilityNotification.Announcement("Shot \(shot.index) of \(workspace.shotPictureShots.count), \(state)")
-            .post()
+        luttyAnnounce("Shot \(shot.index) of \(workspace.shotPictureShots.count), \(state)", group: "shot")
     }
 
     // MARK: Status

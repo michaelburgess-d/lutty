@@ -2,7 +2,7 @@ import Foundation
 import LuttyCore
 
 /// Coordinates focusing the Level 1 inline text editor in `TextPanel` when a new text layer is added
-/// or when the user double-clicks preview text while the inspector is visible (`UX-078`).
+/// (`UX-078`), and typing a title on the picture when a command asks for it.
 @MainActor
 final class TextInlineEditFocusBus: ObservableObject {
     static let shared = TextInlineEditFocusBus()
@@ -21,12 +21,15 @@ final class TextInlineEditFocusBus: ObservableObject {
         request = Request(serial: serial, overlayID: overlayID, selectAll: selectAll)
     }
 
-    /// The new title whose words open beside it on the picture, until the viewer takes it.
-    private(set) var canvasRequest: UUID?
+    /// The title to type on the picture, until the viewer takes it.
+    private(set) var canvasRequest: (overlayID: UUID, selectAll: Bool)?
 
-    func openOnCanvas(_ overlayID: UUID) { canvasRequest = overlayID }
+    func typeOnCanvas(_ overlayID: UUID, selectAll: Bool) {
+        request = nil
+        canvasRequest = (overlayID, selectAll)
+    }
 
-    func takeCanvasRequest() -> UUID? {
+    func takeCanvasRequest() -> (overlayID: UUID, selectAll: Bool)? {
         defer { canvasRequest = nil }
         return canvasRequest
     }

@@ -705,7 +705,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.tab, "unify"), "Open Reel", "Click Compose in the rail, or Reel in a reel project, to build one reel from several files."),
         .init(.init(.reelAdd, "3"), on: "unify", samples: ["Sony-RX100V-Flower", "Lavender-Rec709", "Pacific-Arena-Cove-Stereo"], "Add three samples", "In the tray, click the highlighted Sony RX100 V · RAW, Lavender · Rec.709 and Pacific Ocean · Stereo. Each click adds the shot to the end of the reel; clicking it again removes it."),
         .init(.init(.reelStyle, "memories"), on: "unify", "Choose Memories", "Under Template, click Memories for warm tones, soft vignettes and slow dissolves."),
-        .init(.init(.reelDraft), on: "unify", "Play the draft", "When the reel is ready, click Play to render a half-size preview and watch your reel."),
+        .init(.init(.reelDraft), on: "unify", "Play the reel", "Click Play to watch your reel. It plays straight from your shots, with the template’s cuts and styles."),
         .init(.init(.reelExport), on: "unify", "Export the reel", "Watch the preview, then click Export Reel at the top of the inspector and choose where to save. The tutorial finishes when the MP4 is ready.")
     ]
 

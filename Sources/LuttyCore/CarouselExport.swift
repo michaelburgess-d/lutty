@@ -398,7 +398,7 @@ public struct CarouselBatchPlan: Equatable, Sendable {
                 }
                 eligible.append((source: source, preset: preset, settings: settings, ext: ext))
             } catch {
-                skipped.append(SkippedItem(source: source, reason: error.localizedDescription))
+                skipped.append(SkippedItem(source: source, reason: FailureText.plainReason(for: error)))
             }
         }
 
@@ -426,7 +426,7 @@ public struct CarouselBatchPlan: Equatable, Sendable {
         var warnings: [String] = []
         var preflight: [PreflightNotice] = []
         if slides.count == 1 {
-            let message = "Carousels need at least 2 items."
+            let message = "A carousel needs at least two files."
             warnings.append(message)
             preflight.append(PreflightNotice(code: "carousel-too-few", severity: .warning, message: message))
         } else if slides.count > maximumSlideCount {

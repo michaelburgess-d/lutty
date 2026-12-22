@@ -1,6 +1,6 @@
 import Foundation
 
-/// The shape a new reel starts with, and when Lutty may render its preview before anyone presses Play.
+/// The shape a new reel starts with, and when Lutty may get it ready before anyone presses Play.
 extension UnifyPlan {
     /// The canvas most of `items` were shot for: 9:16 when more than half are upright, 16:9 when more than half are
     /// wide. Nil when neither is true, so the reel keeps the shape it has.
@@ -20,9 +20,9 @@ extension UnifyCanvas {
     public static let newProjectChoices: [Self] = [.portrait1080, .square1080, .landscape1080]
 }
 
-/// Whether a reel preview may be rendered while nobody has asked for it.
+/// Whether a reel may be got ready to play while nobody has asked for it.
 public struct UnifyIdlePreview: Equatable, Sendable {
-    /// The "Prepare Reel previews while idle" setting.
+    /// The "Get Reels ready to play while idle" setting.
     public var isOn: Bool
     public var reelIsVisible: Bool
     public var lowPowerMode: Bool

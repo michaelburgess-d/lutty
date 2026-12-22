@@ -276,7 +276,7 @@ public enum ExportPresetCatalog {
         // MARK: General
         ExportPresetDefinition(
             id: originalID,
-            title: "Original Size",
+            title: "Original",
             tileTitle: "Original",
             summary: "Same shape and size · JPEG / MP4",
             detail: "Keeps the picture’s own shape and full size: JPEG for photos, MP4 for video.",

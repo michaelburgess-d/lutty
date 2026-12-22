@@ -115,7 +115,7 @@ struct TextPanel: View {
                 if !safeZoneOverlaps.isEmpty {
                     safeZoneOverlapCallout(overlaps: safeZoneOverlaps)
                 }
-                LuttyRowNote("Drag text in the preview to move it; drag a corner to resize. Double-click to adjust; right-click for more.",
+                LuttyRowNote("Drag text in the preview to move it; drag a corner to resize. Double-click to type; right-click for more.",
                              font: LuttyTheme.captionFont)
             }
         }
@@ -206,6 +206,17 @@ struct TextPanel: View {
                     }
                 }
                 .fixedSize()
+
+                LuttyIconButton(
+                    title: "Type on Picture",
+                    systemImage: "character.cursor.ibeam",
+                    detail: "Type these words where the picture shows them. Press Escape to finish.",
+                    showsTitle: true
+                ) {
+                    workspace.typeOnPicture(overlay.id)
+                }
+                .disabled(workspace.multiPreviewEffective)
+                .accessibilityIdentifier("lutty.text.typeOnPicture")
 
                 LuttyIconButton(
                     title: workspace.isEditingTextOnCanvas ? "Done on Canvas" : "Move on Canvas",
@@ -615,7 +626,8 @@ struct TextPanel: View {
             actionTitle: isGuideOn ? "Hide Safe-Zone Guide" : "Show Safe-Zone Guide",
             action: {
                 workspace.setSafeZoneGuide(isGuideOn ? .off : .followExportPreset)
-            }
+            },
+            dismissal: .whileTrue("Clears when no text is under the app’s buttons.")
         )
         .accessibilityIdentifier("lutty.text.safeZoneOverlapCallout")
     }

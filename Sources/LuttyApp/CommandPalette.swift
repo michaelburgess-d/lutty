@@ -270,21 +270,20 @@ final class CommandPaletteModel: ObservableObject {
         selectedID = entry.id
         let availability = entry.disabledReason.map { "Unavailable: \($0)" } ?? entry.suggestedAction
         let value = entry.valueText.map { ", \($0)" } ?? ""
-        AccessibilityNotification.Announcement(
-            "\(CommandPaletteOverlay.kindTitle(entry)), \(entry.title)\(value). \(availability)"
-        ).post()
+        luttyAnnounce("\(CommandPaletteOverlay.kindTitle(entry)), \(entry.title)\(value). \(availability)",
+                      group: "palette.selection")
     }
 
     func beginRecording(_ action: ShortcutAction, title: String) {
         recording = ShortcutRecording(title: title, action: action)
         LuttySettings.shared.isRecordingShortcut = true
         notice = nil
-        AccessibilityNotification.Announcement("Press the new keys for \(title). Escape keeps the old ones.").post()
+        luttyAnnounce("Press the new keys for \(title). Escape keeps the old ones.")
     }
 
     func noteOverlap(_ chord: ShortcutChord, message: String) {
         recording?.overlap = (chord, message)
-        AccessibilityNotification.Announcement("\(message) Return replaces, Escape keeps the old keys.").post()
+        luttyAnnounce("\(message) Return replaces, Escape keeps the old keys.")
     }
 
     func endRecording() {
@@ -307,7 +306,7 @@ final class CommandPaletteModel: ObservableObject {
 
     func show(_ message: String) {
         notice = message
-        AccessibilityNotification.Announcement(message).post()
+        luttyAnnounce(message)
     }
 
     func requestFocus() { focusRequest += 1 }
@@ -523,7 +522,7 @@ extension Workspace {
             palette.refreshRows()
             palette.show("\(descriptor.title): \(settings.formattedValue(for: descriptor))")
         } catch {
-            palette.show(error.localizedDescription)
+            palette.show(FailureText.plainReason(for: error))
             NSSound.beep()
         }
         palette.requestFocus()
@@ -821,7 +820,7 @@ extension Workspace {
         let notice = "Viewer Zoom (\(readout)) — in the Preview controls below"
         lastCommandNotice = notice
         status = notice
-        AccessibilityNotification.Announcement("Viewer Zoom, \(readout), in the Preview controls below the viewer.").post()
+        luttyAnnounce("Viewer Zoom, \(readout), in the Preview controls below the viewer.")
     }
 
     /// Opens `target`, shows the inspector the destination lives in, and starts the jump. Every palette control and

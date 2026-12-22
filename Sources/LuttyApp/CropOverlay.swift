@@ -267,7 +267,7 @@ struct CropOverlay: View {
         }
         workspace.cropRegion.noteEdit(blocked: result == start, holding: false)
         if result == start {
-            AccessibilityNotification.Announcement("The crop cannot go further.").post()
+            luttyAnnounce("The crop cannot go further.")
         }
     }
 

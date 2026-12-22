@@ -161,7 +161,7 @@ def _run_static_checks_gate(repo_root: Path, *, strict: bool = False) -> int:
 
         return run_checks(
             repo_root,
-            only=["accessibility", "icon_only", "theme_literals", "section_inventory", "code_hygiene"],
+            only=["accessibility", "icon_only", "theme_literals", "section_inventory", "code_hygiene", "raw_errors"],
             strict=strict,
             summary=True,
         )

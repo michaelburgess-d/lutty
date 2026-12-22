@@ -288,7 +288,6 @@ private struct ProfileGridTile: View {
                     .allowsHitTesting(false)
             }
         }
-        .help(url.lastPathComponent + (hasReelCover ? " · Reel Cover set" : ""))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(url.lastPathComponent)
         .accessibilityValue(isVideo ? (hasReelCover ? "Video, Reel Cover set" : "Video") : "Photo")
@@ -310,7 +309,7 @@ private struct ProfileGridCellImage: View {
         } else if let failure = cell.failure {
             Image(systemName: "exclamationmark.triangle")
                 .foregroundStyle(LuttyTheme.secondary)
-                .help(failure)
+                .optionTooltip("Couldn’t Show This File", detail: failure)
         } else {
             ProgressView().controlSize(.small)
         }

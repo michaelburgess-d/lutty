@@ -9,6 +9,7 @@ package struct TargetSizeControls: View {
 
     package var body: some View {
         Toggle("Fit to Target Size", isOn: $budget.enabled)
+            .optionTooltip("Fit to Target Size", detail: "Lowers the quality only as far as needed to stay under a file size you choose.")
         if budget.enabled {
             LuttyFormRow("Target Size", field: true) {
                 // The field and its unit fill the same column as the pickers around it.
@@ -58,6 +59,7 @@ package struct TargetSizeControls: View {
         if isVideo {
             LuttyPicker("Audio", selection: $budget.audio,
                         choices: DeliveryBudget.Audio.allCases.map { .init($0, $0.title) })
+            .optionTooltip("Audio", detail: "How the sound is saved, or None for a silent video.")
             .onChange(of: budget.audio) { _, mode in
                 if let rate = budget.audioKbps, !mode.bitrates.contains(rate) {
                     budget.audioKbps = nil
@@ -66,6 +68,7 @@ package struct TargetSizeControls: View {
             if budget.audio != .none {
                 LuttyPicker("Audio bitrate", selection: $budget.audioKbps,
                             choices: [.init(nil, "Automatic")] + budget.audio.bitrates.map { .init($0, "\($0) kbps") })
+                .optionTooltip("Audio Bitrate", detail: "Higher sounds better and leaves less of the size for the picture.")
             }
         }
     }

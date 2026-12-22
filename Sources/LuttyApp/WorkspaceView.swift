@@ -80,8 +80,7 @@ struct WorkspaceView: View {
         let railSide: NavigationRail.Side = isLeft ? .left : .right
         let railTopInset: CGFloat = (isLeft && !workspace.nativeFullscreen && chromeBleed.contains(.top) && navigation.usesFullSizeContentView)
             ? Self.leftBiasTrafficLightInset : 0
-        let recovery = [workspace.libraryRecoveryMessage, workspace.workflow.recoveryMessage,
-                        workspace.libraryWriteError].compactMap { $0 }
+        let recovery = [workspace.libraryRecoveryMessage, workspace.workflow.recoveryMessage].compactMap { $0 }
         let statusTray = workspace.statusTrayModel(regions: regions, recovery: recovery)
         GeometryReader { geometry in
             let inspectorWidth = regions.effectiveInspectorWidth(in: geometry.size.width)
@@ -105,6 +104,11 @@ struct WorkspaceView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) {
                     ExportSuccessBanner()
+                }
+                .overlay(alignment: .bottom) {
+                    if !regions.showsRail {
+                        FullScreenFailureNotice(notices: workspace.notices)
+                    }
                 }
                 .background {
                     if let profile = LuttyProfiler.active, let trace = workspace.profileTabRequest {
@@ -260,6 +264,7 @@ struct WorkspaceView: View {
     ) -> some View {
         PreviewTrayHost(
             workspace: workspace,
+            notices: workspace.notices,
             jobs: workspace.jobs,
             regions: regions,
             model: statusTray.preview,
@@ -294,7 +299,7 @@ struct WorkspaceView: View {
     }
 
     private func handleRecoveryTap() {
-        if workspace.libraryRecoveryMessage != nil || workspace.libraryWriteError != nil {
+        if workspace.libraryRecoveryMessage != nil {
             workspace.openInspectorSection(workspace.missingFiles.isEmpty ? "media.library" : "media.missing")
         } else if workspace.workflow.recoveryMessage != nil {
             workspace.openInspectorSection("workflows.library")
@@ -685,6 +690,7 @@ private struct WorkspaceLifecycleModifier: ViewModifier {
 @MainActor
 private struct PreviewTrayHost: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject var notices: WorkspaceNotices
     @ObservedObject var jobs: BackgroundJobs
     let regions: LuttyCore.PreviewLayout.Regions
     let model: PreviewTrayModel
@@ -697,10 +703,11 @@ private struct PreviewTrayHost: View {
 
     var body: some View {
         let hasActiveJobs = jobs.activeCount > 0 || jobs.pausedCount > 0 || jobs.failedCount > 0 || jobs.readyDownloadCount > 0
-        let notice = EnhancePresentation.confirmation(in: workspace.lastCommandNotice)
+        let enhanceNotice = EnhancePresentation.confirmation(in: workspace.lastCommandNotice)
+        let notice = enhanceNotice ?? notices.result
         var model = self.model
-        // The info area shows it beside this tray, with room for the Details button.
-        if notice != nil, model.inspectorShown { model.middle.readout = nil }
+        // The info area shows it beside this tray, so the same words aren't shown twice.
+        if let notice, model.inspectorShown, notice == workspace.lastCommandNotice { model.middle.readout = nil }
         return PreviewTray(
             model: model,
             foldedInfo: foldedInfo,
@@ -721,7 +728,8 @@ private struct PreviewTrayHost: View {
             onTapRecording: onTapRecording,
             onRecoveryAction: onRecoveryAction,
             notice: notice,
-            onNoticeDetails: workspace.showEnhanceDetails,
+            onNoticeDetails: enhanceNotice == nil ? nil : workspace.showEnhanceDetails,
+            problem: FailureLine(workspace),
             jobsItem: { tier in
                 JobsStatusItem(
                     jobs: jobs,
@@ -765,6 +773,7 @@ private struct InfoTrayHost: View {
     @ObservedObject private var depthSession: DepthSession
     @ObservedObject private var automation: AutomationWorkspace
     @ObservedObject private var tutorials: GuidedTutorials
+    @ObservedObject private var notices: WorkspaceNotices
     @ObservedObject private var settings = LuttySettings.shared
     let regions: LuttyCore.PreviewLayout.Regions
     let recovery: [String]
@@ -786,6 +795,7 @@ private struct InfoTrayHost: View {
         _depthSession = ObservedObject(wrappedValue: workspace.depthSession)
         _automation = ObservedObject(wrappedValue: workspace.automation)
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+        _notices = ObservedObject(wrappedValue: workspace.notices)
         self.regions = regions
         self.recovery = recovery
         self.hideHubVersion = hideHubVersion
@@ -823,7 +833,8 @@ private struct InfoTrayHost: View {
         if isProjectHub && hideHubVersion {
             info.versionLabel = ""
         }
-        info.notice = isProjectHub ? nil : EnhancePresentation.confirmation(in: workspace.lastCommandNotice)
+        let enhanceNotice = isProjectHub ? nil : EnhancePresentation.confirmation(in: workspace.lastCommandNotice)
+        info.notice = enhanceNotice ?? notices.result
         return InfoTray(
             model: info,
             isProjectHub: isProjectHub,
@@ -837,7 +848,8 @@ private struct InfoTrayHost: View {
                 workspace.jobs.requestShowActivity()
             },
             onRecoveryAction: onRecoveryAction,
-            onNoticeDetails: workspace.showEnhanceDetails,
+            onNoticeDetails: enhanceNotice == nil ? nil : workspace.showEnhanceDetails,
+            problem: FailureLine(workspace),
             onTapVersion: {
                 workspace.openInspectorSection("updates.whatsNew")
             },

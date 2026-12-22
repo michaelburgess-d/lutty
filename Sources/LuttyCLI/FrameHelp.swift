@@ -152,11 +152,14 @@ enum FrameCommands {
           are truncated. Keep sidecars and selected fonts available for --plan replay.
           --include-text stores matched dialogue in JSON separately from image credits.
           --dry-run writes no outputs. Existing files are never replaced.
+          If DIR already holds a set, every name in the new one ends with a number:
+          frames-2.json, contact-sheet-2.jpg. setNumber gives that number.
+          A --sheet, --sheet-only or --save-plan file that exists is an error.
           stdout is one JSON object with version, ok and result or error.
           find returns matches, count and warnings. extract returns count, picks,
           targets, warnings and output paths. Picks contain requested, time, source,
           rational value/timescale, groups (zero-based target indices), score and reasons.
-          DIR/frames.json is replayable. Inspect warnings for clips and shortfalls.
+          The manifest (DIR/frames.json) is replayable. Inspect warnings for clips and shortfalls.
           Exit 0 success (including no find hits), 2 E_USAGE for arguments, 1 for
           operational errors. E_EXISTS needs fresh paths. Replan after source or edit changes.
         """

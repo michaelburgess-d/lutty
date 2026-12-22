@@ -2340,12 +2340,11 @@ extension Workspace {
                     run?.delayedJob?.finish(state: .cancelled)
                     return
                 }
-                let reason = error.localizedDescription
-                run?.delayedJob?.finish(state: .failed, detail: reason)
-                self.status = reason
-                self.announceSmartMaskStatus(reason)
+                self.report(error, doing: "track the brush", unaffected: "The brush still works where it is.",
+                            delayed: run?.delayedJob)
 
             case .success(let brushTrack):
+                self.succeeded(doing: "track the brush")
                 run?.delayedJob?.finish(state: .completed, detail: "Tracked \(brushTrack.keyframes.count) frames")
                 guard let live = self.displayedStyleLayer(withID: layerID),
                       live.mask.usesBrush,
@@ -2662,15 +2661,14 @@ extension Workspace {
                     run?.delayedJob?.finish(state: .cancelled)
                     return
                 }
-                let reason = error.localizedDescription
-                run?.delayedJob?.finish(state: .failed, detail: reason)
-                self.status = reason
+                let failure = FailureText(doing: "track the mask", unaffected: "The mask is unchanged.", error: error)
+                self.report(failure, delayed: run?.delayedJob)
                 if let live = self.displayedStyleLayer(withID: layerID) {
-                    self.smartMaskSession.status[layerID] = .failed(reason: reason, tag: .init(layer: live), config: expectedConfig)
+                    self.smartMaskSession.status[layerID] = .failed(reason: failure.text, tag: .init(layer: live), config: expectedConfig)
                 }
-                self.announceSmartMaskStatus(reason)
 
             case .success(let result):
+                self.succeeded(doing: "track the mask")
                 run?.delayedJob?.finish(state: .completed, detail: "Tracked \(result.framesTracked) frames")
                 guard let live = self.displayedStyleLayer(withID: layerID),
                       live.mask == .smart,
@@ -2877,10 +2875,9 @@ extension Workspace {
         do {
             try track.validate()
         } catch {
-            let reason = error.localizedDescription
-            smartMaskSession.status[layerID] = .failed(reason: reason, tag: .init(layer: current), config: nil)
-            status = reason
-            announceSmartMaskStatus(reason)
+            let failure = FailureText(doing: "correct the mask", unaffected: "The mask is unchanged.", error: error)
+            smartMaskSession.status[layerID] = .failed(reason: failure.text, tag: .init(layer: current), config: nil)
+            report(failure)
             return
         }
 
@@ -3106,15 +3103,14 @@ extension Workspace {
                     run?.delayedJob?.finish(state: .cancelled)
                     return
                 }
-                let reason = error.localizedDescription
-                run?.delayedJob?.finish(state: .failed, detail: reason)
-                self.status = reason
+                let failure = FailureText(doing: "track the mask", unaffected: "The mask is unchanged.", error: error)
+                self.report(failure, delayed: run?.delayedJob)
                 if let live = self.displayedStyleLayer(withID: layerID) {
-                    self.smartMaskSession.status[layerID] = .failed(reason: reason, tag: .init(layer: live), config: expectedConfig)
+                    self.smartMaskSession.status[layerID] = .failed(reason: failure.text, tag: .init(layer: live), config: expectedConfig)
                 }
-                self.announceSmartMaskStatus(reason)
 
             case .success(let result):
+                self.succeeded(doing: "track the mask")
                 run?.delayedJob?.finish(state: .completed, detail: "Tracked \(result.framesTracked) frames")
                 guard let live = self.displayedStyleLayer(withID: layerID),
                       live.mask == .smart,
@@ -3304,7 +3300,7 @@ extension Workspace {
         case .failure(let error):
             guard !(error is CancellationError) else { return }
             smartMaskSession.lastResolvedTaskKey = nil
-            let reason = error.localizedDescription
+            let reason = FailureText(doing: "update the mask", error: error).text
             let activeSet = Set(SmartMatteSet.activeIdentities(in: grade.styleLayers))
             for layer in grade.styleLayers where layer.enabled && layer.mask == .smart {
                 guard let config = layer.smartMask, config.kind.isSupported,
@@ -3650,12 +3646,12 @@ extension Workspace {
             switch outcome {
             case .failure(let error):
                 if error is CancellationError { return }
-                let reason = error.localizedDescription
-                self.smartMaskSession.objectDetectionError = reason
-                self.status = reason
-                self.announceSmartMaskStatus(reason)
+                let failure = FailureText(doing: "find objects in this frame", error: error)
+                self.smartMaskSession.objectDetectionError = failure.text
+                self.report(failure)
 
             case .success(let objects):
+                self.succeeded(doing: "find objects in this frame")
                 let effectiveTime = video ? (requestedTime ?? objects.first?.sourceTime) : nil
                 self.smartMaskSession.detectedObjects = objects
                 self.smartMaskSession.objectDetectionSource = SmartMaskSession.ObjectDetectionKey(
@@ -3837,12 +3833,12 @@ extension Workspace {
                     self.smartMaskSession.status[anchorID] = nil
                     return
                 }
-                let reason = error.localizedDescription
-                self.smartMaskSession.status[anchorID] = .failed(reason: reason, tag: tag, config: config)
-                self.status = reason
-                self.announceSmartMaskStatus(reason)
+                let failure = FailureText(doing: "make the mask", unaffected: "No layer was added.", error: error)
+                self.smartMaskSession.status[anchorID] = .failed(reason: failure.text, tag: tag, config: config)
+                self.report(failure)
 
             case .success(let matte):
+                self.succeeded(doing: "make the mask")
                 // Attach runtime matte before committing so the new layer renders immediately with no empty frame.
                 self.grade.smartMattes.insert(matte, for: config.identity)
                 var settings = self.grade
@@ -4020,10 +4016,9 @@ extension Workspace {
         do {
             try track.validate()
         } catch {
-            let reason = error.localizedDescription
-            smartMaskSession.status[layerID] = .failed(reason: reason, tag: .init(layer: current), config: nil)
-            status = reason
-            announceSmartMaskStatus(reason)
+            let failure = FailureText(doing: "correct the mask", unaffected: "The mask is unchanged.", error: error)
+            smartMaskSession.status[layerID] = .failed(reason: failure.text, tag: .init(layer: current), config: nil)
+            report(failure)
             return
         }
 
@@ -4695,10 +4690,9 @@ extension Workspace {
                     self.smartMaskSession.status[layerID] = nil
                     return
                 }
-                let reason = error.localizedDescription
-                self.smartMaskSession.status[layerID] = .failed(reason: reason, tag: tag, config: config)
-                self.status = reason
-                self.announceSmartMaskStatus(reason)
+                let failure = FailureText(doing: "make the mask", unaffected: "The layer is unchanged.", error: error)
+                self.smartMaskSession.status[layerID] = .failed(reason: failure.text, tag: tag, config: config)
+                self.report(failure)
                 // Selection holds the reason and Try Again.
                 if self.stylesDrilledMaskID == layerID { LuttySectionRegistry.open("styles.mask") }
 
@@ -4711,6 +4705,7 @@ extension Workspace {
                     return
                 }
                 // Runtime matte attaches before commit so the layer renders immediately without an empty frame.
+                self.succeeded(doing: "make the mask")
                 self.grade.smartMattes.insert(matte, for: config.identity)
                 if self.grade.depthMap == nil, let map = matte.depthMap {
                     self.grade.depthMap = map
@@ -4787,6 +4782,6 @@ extension Workspace {
         }
         smartMaskSession.lastAnnouncementTime = now
         smartMaskSession.lastAnnouncementText = trimmed
-        AccessibilityNotification.Announcement(trimmed).post()
+        luttyAnnounce(trimmed)
     }
 }

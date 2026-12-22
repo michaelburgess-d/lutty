@@ -349,7 +349,8 @@ struct PicturePanel: View {
                     LuttyBanner(
                         severity: .info,
                         message: reason,
-                        systemImage: "viewfinder"
+                        systemImage: "viewfinder",
+                        dismissal: .whileTrue("Clears when you apply or undo the suggestion.")
                     )
                     // Apply Crop, just above, keeps the suggestion.
                     Button("Undo") {
@@ -360,7 +361,8 @@ struct PicturePanel: View {
                     .optionTooltip("Undo Auto Frame", detail: "Restore the framing from before this Auto Frame suggestion.")
                 }
             } else {
-                LuttyBanner(severity: .info, message: reason)
+                LuttyBanner(severity: .info, message: reason,
+                            dismissal: .dismiss { workspace.cropRegion.autoFrameReason = nil })
             }
         }
     }
@@ -379,7 +381,8 @@ struct PicturePanel: View {
                     .foregroundStyle(LuttyTheme.primary)
                     .accessibilityLabel("Keeping \(kept.width) by \(kept.height) pixels of \(sourceW) by \(sourceH)")
                 if let warning = workspace.activeCropUpscaleWarning {
-                    LuttyBanner(severity: .warning, message: warning)
+                    LuttyBanner(severity: .warning, message: warning,
+                                dismissal: .whileTrue("Clears when the crop is large enough."))
                 }
             }
         }

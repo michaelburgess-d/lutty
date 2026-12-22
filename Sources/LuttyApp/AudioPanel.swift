@@ -39,6 +39,7 @@ struct AudioPanel: View {
             let noiseReduction: Double
             let voiceMode: AudioEdits.VoiceMode
             let silenced: Bool
+            let transitions: [ResolvedTransitionSpan]
 
             func hash(into hasher: inout Hasher) {
                 hasher.combine(selection)
@@ -65,6 +66,7 @@ struct AudioPanel: View {
                 hasher.combine(noiseReduction)
                 hasher.combine(voiceMode)
                 hasher.combine(silenced)
+                hasher.combine(transitions)
             }
         }
 
@@ -98,7 +100,7 @@ struct AudioPanel: View {
             }
             let source = workspace.retimedCarrier?.playbackSource ?? AudioEditing.PlaybackSource(item.asset)
             let edits = workspace.grade.audio.resolvingLoudnessTarget(key.target)
-            if let existing = workspace.loudnessAnalysis, existing.matches(source, edits: edits) {
+            if let existing = workspace.loudnessAnalysis, existing.matches(source, edits: edits, transitions: key.transitions) {
                 cache[key] = existing
                 analysis = existing
                 analysisKey = key
@@ -114,7 +116,8 @@ struct AudioPanel: View {
             do {
                 try await Task.sleep(for: .milliseconds(120))
                 guard !Task.isCancelled, currentID == activeRequestID, workspace.player.currentItem === item else { return }
-                let measured = try await AudioEditing.measureLoudness(for: source, edits: edits)
+                let measured = try await AudioEditing.measureLoudness(for: source, edits: edits,
+                                                                      transitions: key.transitions)
                 guard !Task.isCancelled, currentID == activeRequestID, workspace.player.currentItem === item, let measured else { return }
                 if cache.count >= 24 { cache.removeAll() }
                 cache[key] = measured
@@ -206,7 +209,7 @@ struct AudioPanel: View {
             .luttyDisabled(reason: reason, title: "Clearer Speech")
             .accessibilityIdentifier("lutty.audio.clearerSpeech")
             if isSet {
-                LuttyRowNote("Set Normalise Loudness, Voice to Isolate, and the Speech Clearer curve.", font: LuttyTheme.captionFont)
+                LuttyRowNote("Set Normalise Loudness, Voice to Isolate, and the Speech equaliser curve.", font: LuttyTheme.captionFont)
             } else if workspace.audioChannelCount == 0 {
                 LuttyRowNote("This clip has no sound.", font: LuttyTheme.captionFont)
             }
@@ -300,7 +303,8 @@ struct AudioPanel: View {
             highPassHz: audio.highPassHz,
             noiseReduction: audio.noiseReduction,
             voiceMode: audio.voiceMode,
-            silenced: audio.muted || audio.removed || (audio.leftMuted && audio.rightMuted)
+            silenced: audio.muted || audio.removed || (audio.leftMuted && audio.rightMuted),
+            transitions: workspace.playbackTransitions
         )
     }
 
@@ -389,7 +393,7 @@ struct AudioPanel: View {
                let item = workspace.player.currentItem {
                 let source = workspace.retimedCarrier?.playbackSource ?? AudioEditing.PlaybackSource(item.asset)
                 let edits = workspace.grade.audio.resolvingLoudnessTarget(key.target)
-                if existing.matches(source, edits: edits) {
+                if existing.matches(source, edits: edits, transitions: key.transitions) {
                     return existing
                 }
             }

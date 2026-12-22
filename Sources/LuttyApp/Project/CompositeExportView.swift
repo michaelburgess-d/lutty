@@ -277,9 +277,10 @@ struct CompositeExportView: View {
             .optionTooltip("Audio Mix", detail: "How sound is saved, and how much music drops while someone speaks. Change the mix under Audio in Composite.")
 
         // The guides mark Instagram’s buttons on an upright picture, so other shapes have no use for them.
-        if composite.project.output.width * 16 == composite.project.output.height * 9 {
+        if ExportSafeZoneOverlay.applies(to: CGSize(width: composite.project.output.width,
+                                                    height: composite.project.output.height)) {
             LuttyDivider()
-            ExportSafeZoneGuideControls(workspace: workspace)
+            ExportSafeZoneGuideControls(workspace: workspace, exportPreset: ExportSafeZoneOverlay.preset)
         }
     }
 
@@ -432,13 +433,15 @@ struct CompositeExportView: View {
                 action: {
                     workspace.openCompositeTab()
                     LuttySectionRegistry.open("record.composite.sources")
-                }
+                },
+                dismissal: .whileTrue("Clears when no source file is missing.")
             )
             .accessibilityIdentifier("lutty.export.composite.preflight.missingSources")
         }
 
         if let planError = composite.planError {
-            LuttyBanner(severity: .warning, message: planError)
+            LuttyBanner(severity: .warning, message: planError,
+                        dismissal: .whileTrue("Clears when the project can be exported."))
                 .accessibilityIdentifier("lutty.export.composite.preflight.planError")
         }
 

@@ -5,17 +5,21 @@ struct ShortcutMatch {
     enum Phase { case pressed, released, suppressedRepeat }
     let action: ShortcutAction
     let phase: Phase
+    /// Letting go of the key will arrive as `.released`.
+    var isHeld = false
 }
 
 @MainActor
 final class ShortcutRouter {
-    private var held: (keyCode: UInt16, action: ShortcutAction, window: Int)?
+    /// By key code, since two keys can be down at once.
+    private var held: [UInt16: (action: ShortcutAction, window: Int)] = [:]
+    /// Puts away whatever a held key is showing, when its release will never arrive.
+    var onCancelHeld: () -> Void = {}
 
     func match(_ event: NSEvent, scopes: Set<ShortcutScope>,
                accepting: (ShortcutAction) -> Bool = { _ in true }) -> ShortcutMatch? {
-        if event.type == .keyUp, let held,
-           held.keyCode == event.keyCode, held.window == event.windowNumber {
-            self.held = nil
+        if event.type == .keyUp, let held = held[event.keyCode], held.window == event.windowNumber {
+            self.held[event.keyCode] = nil
             return ShortcutMatch(action: held.action, phase: .released)
         }
         guard event.type == .keyDown, !LuttySettings.shared.isRecordingShortcut,
@@ -45,15 +49,17 @@ final class ShortcutRouter {
             }
             guard let action else { continue }
             if event.isARepeat && !action.repeats { return ShortcutMatch(action: action, phase: .suppressedRepeat) }
-            if action.holds {
-                held = (event.keyCode, action, event.windowNumber)
-            }
-            return ShortcutMatch(action: action, phase: .pressed)
+            let isHeld = action.usesRelease(of: chord)
+            if isHeld { held[event.keyCode] = (action, event.windowNumber) }
+            return ShortcutMatch(action: action, phase: .pressed, isHeld: isHeld)
         }
         return nil
     }
 
-    func cancelHeld() { held = nil }
+    func cancelHeld() {
+        held.removeAll()
+        onCancelHeld()
+    }
 
     /// Whether the focused control uses this key itself, so no shortcut may take it. Controls claim their keys with
     /// `luttyOwnsKeys`. With Full Keyboard Access on, plain Space belongs to whatever has focus, claimed or not.

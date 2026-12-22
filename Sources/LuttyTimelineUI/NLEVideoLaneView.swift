@@ -21,6 +21,12 @@ private final class NLEReorderDragState: ObservableObject {
     }
 }
 
+private struct NLEReorderStep: Identifiable {
+    /// The command's name.
+    let id: String
+    let target: Int
+}
+
 /// Proportional video/segment lane with tiled async filmstrip thumbnails, speed ramp sparklines,
 /// per-shot override pip, optional coverage/suggested-cut slots, hover trim handles,
 /// transition join bowties, and bottom `NLEEffectBadgeStrip`.
@@ -38,6 +44,8 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
     package var fileWideEffects: [NLEEffectBadge] = []
     package var snapTargets: [NLESnapTarget] = []
     package var snappingEnabled: Bool = true
+    /// How far one arrow key press moves a focused trim handle.
+    package var nudgeSeconds: Double = 1.0 / 30.0
     @ObservedObject package var state: NLETimelineViewState
     @ObservedObject package var filmstripLoader: NLEFilmstripLoader
     package let interaction: NLETimelineActionHandler
@@ -70,6 +78,7 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         fileWideEffects: [NLEEffectBadge] = [],
         snapTargets: [NLESnapTarget] = [],
         snappingEnabled: Bool = true,
+        nudgeSeconds: Double = 1.0 / 30.0,
         state: NLETimelineViewState,
         filmstripLoader: NLEFilmstripLoader,
         interaction: NLETimelineActionHandler,
@@ -96,6 +105,7 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         self.fileWideEffects = fileWideEffects
         self.snapTargets = snapTargets
         self.snappingEnabled = snappingEnabled
+        self.nudgeSeconds = nudgeSeconds
         self.state = state
         self.filmstripLoader = filmstripLoader
         self.interaction = interaction
@@ -176,10 +186,11 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 reorderInsertionIndicator(atX: dropX)
             }
 
-            // 6. Live floating trim readout while dragging an edge or rolling a cut (`UX-080`)
-            if let trimTooltip = state.activeTrimTooltip {
-                activeTrimTooltipOverlay(trimTooltip)
-            }
+            // 6. The trim in progress: what goes, where the edge is, and the new length (`UX-080`)
+            NLETrimDragOverlay(
+                drag: state.drag, state: state, pixelsPerSecond: pixelsPerSecond, contentWidth: contentWidth,
+                viewportWidth: viewportWidth, height: height, isShotLane: true
+            )
         }
         .coordinateSpace(name: "nleVideoLane")
         .frame(width: contentWidth, height: height, alignment: .topLeading)
@@ -222,14 +233,18 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         let effectiveBadgeHeight: CGFloat = showBadges ? badgeStripHeight : 0
         let upperBodyHeight = max(8, height - effectiveBadgeHeight)
         let a11yLabel = itemAccessibilityLabel?(item) ?? defaultAccessibilityLabel(for: item)
-        let hasTrimHandles = capabilities.canTrim
-            && item.canTrim
-            && Double(itemWidth) >= NLETimelineGeometry.defaultMinimumTrimItemWidth
-            && item.kind != .gap
+        let leadingCover = joinInset(forEdgeOf: item, isLeading: true)
+        let trailingCover = joinInset(forEdgeOf: item, isLeading: false)
+        // Handles sit just inside what a cut or transition covers, so both ends can be reached at every cut.
+        let handleWidth: CGFloat? = capabilities.canTrim && item.canTrim && item.kind != .gap
+            ? NLETimelineGeometry.trimHandleWidth(
+                itemWidth: Double(itemWidth), leadingCover: Double(leadingCover), trailingCover: Double(trailingCover)
+            ).map { CGFloat($0) }
+            : nil
         let canReorder = capabilities.canReorder && !item.isLocked && items.count > 1
         let isDraggingThis = reorderState.draggingItemID == item.id
-        let leadingInset = max(hasTrimHandles ? CGFloat(8) : CGFloat(0), joinInset(forEdgeOf: item, isLeading: true))
-        let trailingInset = max(hasTrimHandles ? CGFloat(8) : CGFloat(0), joinInset(forEdgeOf: item, isLeading: false))
+        let leadingInset = leadingCover + (handleWidth ?? 0)
+        let trailingInset = trailingCover + (handleWidth ?? 0)
         let gestureWidth = max(0, itemWidth - leadingInset - trailingInset)
         let isHoverHighlighted = state.highlightedItemID == item.id
 
@@ -243,7 +258,9 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 windowEndX: windowEndX,
                 emphasise: emphasise,
                 isHoverHighlighted: isHoverHighlighted,
-                displayedBadgesCount: itemBadges.count
+                displayedBadgesCount: itemBadges.count,
+                // The selected shot's grips always show, so its words start after them.
+                gripInsets: item.isSelected && handleWidth != nil ? (leadingCover + 8, trailingCover + 8) : (0, 0)
             )
             .opacity(isDraggingThis ? 0.60 : 1.0)
             .allowsHitTesting(false)
@@ -263,13 +280,12 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 .offset(x: leadingInset)
             }
 
-            // Trim handles with snapping and live readout tooltip (`UX-080`)
-            if hasTrimHandles {
-                videoItemTrimHandles(
-                    item: item,
-                    itemWidth: itemWidth,
-                    upperBodyHeight: upperBodyHeight
-                )
+            // Trim handles (`UX-080`), always visible on the selected shot
+            if let handleWidth {
+                trimHandle(item: item, edge: .leading, width: handleWidth, height: upperBodyHeight)
+                    .offset(x: leadingCover)
+                trimHandle(item: item, edge: .trailing, width: handleWidth, height: upperBodyHeight)
+                    .offset(x: itemWidth - trailingCover - handleWidth)
             }
 
             // Bottom per-shot effect badge strip — layered strictly ABOVE body gestures!
@@ -286,45 +302,25 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         .offset(x: rect.minX)
     }
 
-    @ViewBuilder
-    private func videoItemTrimHandles(
-        item: NLEVideoItem,
-        itemWidth: CGFloat,
-        upperBodyHeight: CGFloat
-    ) -> some View {
+    private func trimHandle(item: NLEVideoItem, edge: NLETrimEdge, width: CGFloat, height: CGFloat) -> some View {
         NLETrimHandleView(
             itemID: item.id,
             itemTitle: item.title,
             itemRange: item.timeRange,
             isFreeze: item.kind == .freeze,
-            edge: .leading,
-            duration: duration,
-            height: upperBodyHeight,
+            isSelected: item.isSelected,
+            edge: edge,
+            width: width,
+            height: height,
             pixelsPerSecond: pixelsPerSecond,
+            nudge: nudgeSeconds,
             snapTargets: snapTargets,
             snappingEnabled: snappingEnabled,
             state: state,
             onCommitDelta: { delta in
-                interaction.trimEdge(id: item.id, edge: .leading, delta: delta)
+                interaction.trimEdge(id: item.id, edge: edge, delta: delta)
             }
         )
-        NLETrimHandleView(
-            itemID: item.id,
-            itemTitle: item.title,
-            itemRange: item.timeRange,
-            isFreeze: item.kind == .freeze,
-            edge: .trailing,
-            duration: duration,
-            height: upperBodyHeight,
-            pixelsPerSecond: pixelsPerSecond,
-            snapTargets: snapTargets,
-            snappingEnabled: snappingEnabled,
-            state: state,
-            onCommitDelta: { delta in
-                interaction.trimEdge(id: item.id, edge: .trailing, delta: delta)
-            }
-        )
-        .offset(x: max(0, itemWidth - 8))
     }
 
     private func videoItemBadgeStrip(
@@ -389,6 +385,7 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 isHighlighted: state.highlightedTransitionID == join.id,
                 showsAddTransition: touchesSelectedShot,
                 shotTitles: shotTitles(around: join),
+                drag: state.drag,
                 onSelect: {
                     state.selectedTransitionID = join.id
                     interaction.selectTransition(id: join.id)
@@ -404,22 +401,6 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 } : nil
             )
         }
-    }
-
-    private func activeTrimTooltipOverlay(_ trimTooltip: String) -> some View {
-        Text(trimTooltip)
-            .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
-            .foregroundStyle(LuttyTheme.primary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(LuttyTheme.raised.opacity(0.95), in: Capsule())
-            .overlay {
-                Capsule().strokeBorder(LuttyTheme.accent.opacity(0.75), lineWidth: 1)
-            }
-            .frame(width: contentWidth, alignment: .top)
-            .padding(.top, 2)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
     }
 
     private func joinInset(forEdgeOf item: NLEVideoItem, isLeading: Bool) -> CGFloat {
@@ -494,12 +475,16 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 )
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(accessibilityLabel)
-                .accessibilityHint("Drag horizontally to reorder.")
+                .accessibilityActions {
+                    ForEach(reorderSteps(from: itemIndex)) { step in
+                        Button(step.id) { interaction.reorderItem(from: itemIndex, to: step.target) }
+                    }
+                }
                 .accessibilityAddTraits(item.isSelected ? [.isButton, .isSelected] : [.isButton])
                 .accessibilityAction {
                     interaction.selectItem(id: item.id)
                 }
-                .help(accessibilityLabel)
+                .optionTooltip(accessibilityLabel, detail: "Drag to change the order. Right-click for more.")
         } else {
             let hasContextMenu = itemNativeMenu != nil
             let singleHandler: (EditorClicks.Click) -> Void = { click in
@@ -551,7 +536,8 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 .accessibilityAction {
                     interaction.selectItem(id: item.id)
                 }
-                .help(accessibilityLabel)
+                .optionTooltip(accessibilityLabel,
+                               detail: hasContextMenu ? "Click to select. Right-click for shot actions." : "Click to select.")
         }
     }
 
@@ -567,7 +553,7 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
             time: time,
             targets: snapTargets,
             pixelsPerSecond: pixelsPerSecond,
-            enabled: snappingEnabled,
+            enabled: nleSnaps(snappingEnabled),
             excludingKinds: [.playhead]
         )
         state.activeSnapGuide = phase == .ended ? nil : snap
@@ -603,6 +589,16 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                     interaction.reorderItem(from: fromIndex, to: toIndex)
                 }
             }
+    }
+
+    /// Where Move Shot Earlier and Move Shot Later put a shot: past its nearest neighbour that can move.
+    private func reorderSteps(from index: Int) -> [NLEReorderStep] {
+        let earlier = items.indices.last { $0 < index && !items[$0].isLocked }
+        let later = items.indices.first { $0 > index && !items[$0].isLocked }
+        return [
+            earlier.map { NLEReorderStep(id: "Move Shot Earlier", target: $0) },
+            later.map { NLEReorderStep(id: "Move Shot Later", target: $0) },
+        ].compactMap { $0 }
     }
 
     private func reorderDropTarget(
@@ -666,7 +662,8 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         windowEndX: CGFloat,
         emphasise: Bool,
         isHoverHighlighted: Bool,
-        displayedBadgesCount: Int
+        displayedBadgesCount: Int,
+        gripInsets: (leading: CGFloat, trailing: CGFloat)
     ) -> some View {
         let gapInset: CGFloat = width > 3 ? 1 : 0
         let drawWidth = max(1, width - gapInset)
@@ -708,8 +705,8 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                     item: item,
                     drawWidth: drawWidth,
                     upperHeight: upperHeight,
-                    leadingInset: transitionInset(forEdgeOf: item, isLeading: true),
-                    trailingInset: transitionInset(forEdgeOf: item, isLeading: false)
+                    leadingInset: max(transitionInset(forEdgeOf: item, isLeading: true), gripInsets.leading),
+                    trailingInset: max(transitionInset(forEdgeOf: item, isLeading: false), gripInsets.trailing)
                 )
             }
 
@@ -1201,121 +1198,5 @@ private struct NLEFileWideEffectHeadStrip: View {
             map[badge.id] = idx + 1
         }
         return map
-    }
-}
-
-// MARK: - NLETrimHandleView
-
-/// Hover-highlighted leading or trailing trim handle for editable NLE clips/segments (`UX-080`).
-/// Supports magnetic snapping and live floating trim readout tooltips.
-private struct NLETrimHandleView: View {
-    let itemID: String
-    let itemTitle: String
-    let itemRange: NLETimeRange
-    let isFreeze: Bool
-    let edge: NLETrimEdge
-    let duration: Double
-    let height: CGFloat
-    let pixelsPerSecond: Double
-    let snapTargets: [NLESnapTarget]
-    let snappingEnabled: Bool
-    @ObservedObject var state: NLETimelineViewState
-    let onCommitDelta: (Double) -> Void
-
-    @StateObject private var handleState = HandleState()
-
-    @MainActor
-    private final class HandleState: ObservableObject {
-        @Published var isHovered = false
-        @Published var isDragging = false
-        private var cursorPushed = false
-
-        func setCursorPushed(_ pushed: Bool) {
-            if pushed && !cursorPushed {
-                NSCursor.resizeLeftRight.push()
-                cursorPushed = true
-            } else if !pushed && cursorPushed {
-                NSCursor.pop()
-                cursorPushed = false
-            }
-        }
-    }
-
-    var body: some View {
-        Color.clear
-            .frame(width: 8, height: height)
-            .contentShape(Rectangle())
-            .overlay {
-                Capsule()
-                    .fill(LuttyTheme.primary.opacity(handleState.isDragging ? 1.0 : handleState.isHovered ? 0.85 : 0.0))
-                    .frame(width: 2.5, height: max(8, height - 8))
-            }
-            .onHover { inside in
-                handleState.isHovered = inside
-                handleState.setCursorPushed(inside)
-            }
-            .onDisappear {
-                handleState.isHovered = false
-                handleState.setCursorPushed(false)
-                if handleState.isDragging {
-                    handleState.isDragging = false
-                    state.activeSnapGuide = nil
-                    state.activeTrimTooltip = nil
-                }
-            }
-            .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { value in
-                        handleState.isDragging = true
-                        guard pixelsPerSecond > 0 else { return }
-                        let rawDelta = Double(value.translation.width) / pixelsPerSecond
-                        let snappedDelta = resolvedDelta(rawDelta: rawDelta, updateGuide: true)
-                        let newLength = max(0.1, itemRange.duration + (edge == .leading ? -snappedDelta : snappedDelta))
-                        let newEdgeTime = max(0, (edge == .leading ? itemRange.start : itemRange.end) + snappedDelta)
-                        state.activeTrimTooltip = SingleClipShotNaming.trimTooltip(
-                            title: itemTitle,
-                            edgeTime: newEdgeTime,
-                            deltaSeconds: snappedDelta,
-                            newDuration: newLength,
-                            isFreeze: isFreeze
-                        )
-                    }
-                    .onEnded { value in
-                        handleState.isDragging = false
-                        state.activeSnapGuide = nil
-                        state.activeTrimTooltip = nil
-                        guard pixelsPerSecond > 0 else { return }
-                        let rawDelta = Double(value.translation.width) / pixelsPerSecond
-                        let delta = resolvedDelta(rawDelta: rawDelta, updateGuide: false)
-                        if delta.isFinite, abs(delta) > 1e-4 {
-                            onCommitDelta(delta)
-                        }
-                    }
-            )
-            .accessibilityLabel(edge == .leading ? "Trim start of \(itemTitle)" : "Trim end of \(itemTitle)")
-            .help(edge == .leading ? "Drag to trim \(itemTitle) start." : "Drag to trim \(itemTitle) end.")
-    }
-
-    private func resolvedDelta(rawDelta: Double, updateGuide: Bool) -> Double {
-        let baseEdge = edge == .leading ? itemRange.start : itemRange.end
-        if edge == .leading && baseEdge <= 1e-4 && rawDelta < 0 {
-            // Allow dragging left past 0.0 s to untrim a ripple-trimmed clip head.
-            if updateGuide {
-                state.activeSnapGuide = nil
-            }
-            return rawDelta
-        }
-        let proposed = min(max(0, baseEdge + rawDelta), max(duration, baseEdge + rawDelta))
-        let snap = NLETimelineGeometry.snap(
-            time: proposed,
-            targets: snapTargets,
-            pixelsPerSecond: pixelsPerSecond,
-            enabled: snappingEnabled,
-            excludingKinds: []
-        )
-        if updateGuide {
-            state.activeSnapGuide = snap
-        }
-        return (snap?.snappedTime ?? proposed) - baseEdge
     }
 }

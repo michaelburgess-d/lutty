@@ -524,7 +524,8 @@ struct MomentsLaneTrack: View {
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named(MomentsLaneLayout.space))
                 .onChanged { value in drag(edge, entry: entry, x: value.location.x, scale: scale) }
                 .onEnded { _ in commitDraft(for: entry) })
-            .help(edge == .start ? "Drag to move the start of \(entry.label)." : "Drag to move the end of \(entry.label).")
+            .optionTooltip(edge == .start ? "Start of \(entry.label)" : "End of \(entry.label)",
+                           detail: edge == .start ? "Drag to change where it starts." : "Drag to change where it ends.")
             .accessibilityHidden(true)
             .offset(x: x - MomentsLaneLayout.handleWidth / 2)
     }
@@ -577,7 +578,7 @@ struct MomentsLaneTrack: View {
                     .accessibilityHidden(true)
             }
             .contextMenu { menuItems(for: entry) }
-            .help(entry.summary)
+            .optionTooltip(entry.summary, detail: "Click to go to it. Right-click to keep, cut to or remove it.")
         if primary {
             base
                 .focusable()

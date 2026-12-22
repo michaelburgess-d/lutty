@@ -277,7 +277,7 @@ extension Workspace {
                         ))
                     }
                 } catch {
-                    skipped.append("\(source.lastPathComponent) · \(presetTitle) · \(error.localizedDescription)")
+                    skipped.append("\(source.lastPathComponent) · \(presetTitle) · \(FailureText.plainReason(for: error))")
                 }
             }
         }

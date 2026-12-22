@@ -97,7 +97,6 @@ extension Workspace {
     }
 
     /// Add Title, from its key, the timeline or a menu: an opening title at the playhead, ready to type over.
-    /// The words open in the Text inspector when it is showing, or beside the title on the picture.
     func addTitle() {
         guard selection != nil else { return }
         if cropEditing || retouchEditing || brushEditing, let reason = activeCanvasModeLockReason {
@@ -106,10 +105,16 @@ extension Workspace {
         }
         if multiPreviewEffective, page != .text { page = .text }
         addTextOverlay(.openingTitle)
-        guard let id = selectedTextOverlay, !multiPreviewEffective,
-              !(page == .text && columnRegions.showsInspector) else { return }
-        TextInlineEditFocusBus.shared.openOnCanvas(id)
-        requestViewerRedraw()
+        if let id = selectedTextOverlay, !multiPreviewEffective { typeOnPicture(id) }
+    }
+
+    /// Edit Words: types a title's words where the picture shows them. Words that still come from a preset are
+    /// selected, ready to type over.
+    func typeOnPicture(_ id: UUID) {
+        guard let overlay = grade.textOverlays.first(where: { $0.id == id }) else { return }
+        TextInlineEditFocusBus.shared.typeOnCanvas(id, selectAll: overlay.isPlaceholderText)
+        // Publishes, so the viewer takes the request even when this title was already selected.
+        selectedTextOverlay = id
     }
 
     /// Commits one named edit. Give a slider's edits a `mergeKey`: those with the same key become one undo step and
@@ -659,10 +664,11 @@ extension Workspace {
                 }
             }
             applyGradeChanges(changes, grades: grades, label: "Apply " + recipe.name, scope: .batch)
+            succeeded(doing: "apply the recipe")
             status = "Applied \(recipe.name) to \(grades.count) files."
             if tutorials.includesTutorialSamples(targets) { tutorials.perform(.apply) }
         } catch {
-            status = error.localizedDescription
+            report(error, doing: "apply the recipe", unaffected: "No file was changed.")
         }
     }
 
@@ -897,7 +903,7 @@ extension Workspace {
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
-                    assessments.append(.init(id: url, error: error.localizedDescription))
+                    assessments.append(.init(id: url, error: FailureText.plainReason(for: error)))
                 }
                 let done = offset + 1
                 if done == originals.count || done % interval == 0 {
@@ -1037,7 +1043,12 @@ extension Workspace {
                 }
                 if skippedMoments > 0 { message += " Skipped \(skippedMoments) moment operations." }
                 self.automation.endRun(items, message: message)
-                monitor.finish(job, state: failed ? .failed : .completed, detail: message)
+                if failed {
+                    self.report(FailureText(doing: "run the workflow", reason: message), job: job)
+                } else {
+                    monitor.finish(job, detail: message)
+                    self.succeeded(doing: "run the workflow")
+                }
                 // Workflows' Apply ▸ Selection finishes the Workflows tutorial; Batch's Apply with a workflow is
                 // the Batch tutorial's Apply step. Each is a no-op unless it is the step the tutorial expects.
                 if purpose == .apply, !failed, self.tutorials.includesTutorialSamples(urls) {
@@ -1048,8 +1059,9 @@ extension Workspace {
                 self.automation.endRun([], message: "Workflow cancelled.")
                 monitor.finish(job, state: .cancelled)
             } catch {
-                self.automation.endRun([], message: error.localizedDescription)
-                monitor.finish(job, state: .failed, detail: error.localizedDescription)
+                let failure = FailureText(doing: "run the workflow", unaffected: "No file was changed.", error: error)
+                self.automation.endRun([], message: failure.text)
+                self.report(failure, job: job)
             }
         }
     }

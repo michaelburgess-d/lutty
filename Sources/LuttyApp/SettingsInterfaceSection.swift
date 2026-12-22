@@ -356,7 +356,8 @@ struct SettingsInterfaceSection: View {
                 overlayRow(overlay)
             }
             LuttyToggleRow(title: "Show 3:4 grid crop on Reel guide",
-                           isOn: layout.binding({ $0.showReelGridCrop }, { $0.setShowReelGridCrop($1) }))
+                           isOn: layout.binding({ $0.showReelGridCrop }, { $0.setShowReelGridCrop($1) }),
+                           detail: "The Reel safe-zone guide also marks the part your profile grid shows.")
             Button("Reset UI", action: workspace.resetUI)
                 .buttonStyle(LuttyButtonStyle())
                 .optionTooltip("Reset UI", detail: workspace.resetUIDetail, action: .resetUI)

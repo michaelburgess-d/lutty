@@ -722,7 +722,7 @@ extension Workspace {
         do {
             try committed.validate()
         } catch {
-            reportRetouch(error.localizedDescription)
+            report(error, doing: "add the retouch", unaffected: "Nothing was changed.")
             return
         }
         var next = grade
@@ -1376,6 +1376,7 @@ extension Workspace {
             guard self.retouchEditing, self.selection == asset else { return }
             switch outcome {
             case .success(let found):
+                self.succeeded(doing: "look for dust")
                 session.dustCandidates = found
                 session.revision &+= 1
                 if found.isEmpty {
@@ -1384,7 +1385,7 @@ extension Workspace {
                     self.reportRetouch("Found \(found.count) dust \(found.count == 1 ? "candidate" : "candidates"). Click a marker or Accept All to heal.")
                 }
             case .failure(let error):
-                if !(error is CancellationError) { self.reportRetouch(error.localizedDescription) }
+                self.report(error, doing: "look for dust", unaffected: "Nothing was changed.")
             }
         }
     }
@@ -1669,7 +1670,7 @@ extension Workspace {
             for image in images { try previewEngine.validateRetouchDonor(spot, in: image) }
             return nil
         } catch {
-            return error.localizedDescription
+            return FailureText.plainReason(for: error)
         }
     }
 
@@ -1710,9 +1711,11 @@ extension Workspace {
                 return
             }
             switch outcome {
-            case .success(let offsets): finish(offsets)
+            case .success(let offsets):
+                self.succeeded(doing: "find a place to copy from")
+                finish(offsets)
             case .failure(let error):
-                if !(error is CancellationError) { self.reportRetouch(error.localizedDescription) }
+                self.report(error, doing: "find a place to copy from", unaffected: "Nothing was changed.")
             }
             if !session.queuedSpots.isEmpty {
                 let next = session.queuedSpots.removeFirst()
@@ -1723,7 +1726,7 @@ extension Workspace {
 
     func reportRetouch(_ message: String) {
         status = message
-        AccessibilityNotification.Announcement(message).post()
+        luttyAnnounce(message)
     }
 
     // MARK: Pointer

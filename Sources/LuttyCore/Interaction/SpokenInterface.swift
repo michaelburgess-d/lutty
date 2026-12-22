@@ -47,6 +47,7 @@ package struct AnnouncementQueue: Equatable, Sendable {
     package struct Announcement: Equatable, Sendable {
         package let text: String
         package let urgent: Bool
+        var group: String? = nil
     }
 
     /// More than this at once would talk over the person, so only the newest are kept.
@@ -56,20 +57,32 @@ package struct AnnouncementQueue: Equatable, Sendable {
 
     package init() {}
 
-    /// Adds a message. Returns false when there is nothing to say or it is already waiting.
+    /// Adds a message. Returns false when there is nothing to say or it is already waiting. A message in a `group`
+    /// replaces the one of that group still waiting, so stepping quickly through a list speaks only where it ended.
     @discardableResult
-    package mutating func add(_ message: String, urgent: Bool = false) -> Bool {
+    package mutating func add(_ message: String, urgent: Bool = false, group: String? = nil) -> Bool {
         let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return false }
-        if let index = waiting.firstIndex(where: { $0.text == message }) {
-            if urgent { waiting[index] = Announcement(text: message, urgent: true) }
+        if let group { waiting.removeAll { $0.group == group } }
+        // "Problem: X" from a banner and "X" from the status bar are one thing, so only the longer is kept.
+        if let index = waiting.firstIndex(where: { Self.saysTheSame($0.text, message) }) {
+            let isLonger = message.count > waiting[index].text.count
+            waiting[index] = Announcement(text: isLonger ? message : waiting[index].text,
+                                          urgent: urgent || waiting[index].urgent, group: group ?? waiting[index].group)
             return false
         }
-        waiting.append(Announcement(text: message, urgent: urgent))
+        waiting.append(Announcement(text: message, urgent: urgent, group: group))
         if waiting.count > Self.limit {
             waiting.remove(at: waiting.firstIndex { !$0.urgent } ?? 0)
         }
         return true
+    }
+
+    /// Equal, or a whole message inside a longer one. Short words are left alone: "Photo" isn't "Photos imported".
+    private static func saysTheSame(_ one: String, _ other: String) -> Bool {
+        if one == other { return true }
+        let (short, long) = one.count < other.count ? (one, other) : (other, one)
+        return short.count >= 12 && long.hasSuffix(short)
     }
 
     /// Everything waiting as one announcement, failures first, and empties the queue.

@@ -118,11 +118,11 @@ package struct LargeIconButton<Icon: View>: View {
                 if let badge, !badge.isEmpty {
                     Text(badge)
                         .font(LuttyTheme.microFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.accent)
+                        .foregroundStyle(LuttyTheme.secondary)
                         .lineLimit(1)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
-                        .background(Capsule().fill(LuttyTheme.accent.opacity(0.14)))
+                        .background(Capsule().fill(LuttyTheme.primary.opacity(0.08)))
                 }
             }
             .padding(.horizontal, horizontalPadding)

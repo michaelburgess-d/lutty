@@ -158,7 +158,7 @@ struct FrameFinderInspector: View {
                 message: error,
                 actionTitle: controller.sheetOnly ? nil : "Choose Another Folder…",
                 action: controller.sheetOnly ? nil : { controller.chooseDestinationDirectoryPanel() },
-                dismissAction: { controller.clearExportError() }
+                dismissal: .dismiss { controller.clearExportError() }
             )
         } else if let completion = controller.lastExportCompletion {
             LuttyBanner(
@@ -167,7 +167,7 @@ struct FrameFinderInspector: View {
                 systemImage: "checkmark.circle",
                 actionTitle: "Show in Finder",
                 action: { controller.revealLastExportInFinder() },
-                dismissAction: { controller.clearLastExportCompletion() }
+                dismissal: .dismiss { controller.clearLastExportCompletion() }
             )
         }
     }
@@ -209,16 +209,16 @@ struct FrameFinderInspector: View {
     @ViewBuilder
     private var statusBanners: some View {
         if let notice = controller.noticeMessage {
-            LuttyBanner(message: notice, dismissAction: { controller.noticeMessage = nil })
+            LuttyBanner(message: notice, dismissal: .dismiss { controller.noticeMessage = nil })
         }
         if let error = controller.planError {
-            LuttyBanner(severity: .error, message: error, dismissAction: controller.clearPlanError)
+            LuttyBanner(severity: .error, message: error, dismissal: .dismiss { controller.clearPlanError() })
         }
         if !controller.planWarningsDismissed {
             let problems = controller.planProblems
             if !problems.isEmpty {
                 LuttyBanner(severity: .warning, message: problems.joined(separator: " "),
-                            dismissAction: { controller.planWarningsDismissed = true })
+                            dismissal: .dismiss { controller.planWarningsDismissed = true })
             }
         }
     }
@@ -297,7 +297,7 @@ struct FrameFinderInspector: View {
                 LuttyBanner(
                     severity: .warning,
                     message: controller.loadedSubtitles.warnings.prefix(3).joined(separator: " "),
-                    dismissAction: { controller.subtitleWarningsDismissed = true }
+                    dismissal: .dismiss { controller.subtitleWarningsDismissed = true }
                 )
             }
 

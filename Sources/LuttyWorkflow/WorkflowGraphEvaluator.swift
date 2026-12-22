@@ -1270,7 +1270,7 @@ public enum WorkflowGraphEvaluator {
                                     sourceDuration: approxDuration
                                 )
                             } catch {
-                                momentSkippedReason = error.localizedDescription
+                                momentSkippedReason = FailureText.loggedReason(for: error, doing: "check a workflow step’s moments")
                             }
                         } else {
                             momentSkippedReason = "Source duration unavailable during dry run; moment range update skipped."
@@ -1283,7 +1283,7 @@ public enum WorkflowGraphEvaluator {
                                 sourceDuration: nil
                             )
                         } catch {
-                            momentSkippedReason = error.localizedDescription
+                            momentSkippedReason = FailureText.loggedReason(for: error, doing: "check a workflow step’s moments")
                         }
                     }
                 }
@@ -1314,7 +1314,7 @@ public enum WorkflowGraphEvaluator {
                         nodeKind: node.kind.tagName,
                         title: node.displayTitle,
                         chosenPort: nil,
-                        skippedReason: error.localizedDescription
+                        skippedReason: FailureText.loggedReason(for: error, doing: "check a workflow step")
                     ),
                     chosenPort: nil,
                     filteredOut: false,

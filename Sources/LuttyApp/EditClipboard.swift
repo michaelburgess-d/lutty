@@ -242,9 +242,10 @@ extension Workspace {
                 if source == tutorials.run?.source { tutorials.perform(.copyEdits) }
                 var message = "Copied the edits of \(title)."
                 if !omitted.isEmpty { message += " \(EditClipboard.names(omitted)) could not be copied." }
+                succeeded(doing: "copy the edits")
                 reportWorkflowStatus(message)
             } catch {
-                reportWorkflowStatus(error.localizedDescription)
+                report(error, doing: "copy the edits")
             }
         }
     }
@@ -252,7 +253,7 @@ extension Workspace {
     func pasteEdits(to explicitTargets: Set<URL>? = nil) {
         switch clipboard.load() {
         case .failure(let error):
-            reportWorkflowStatus(error.localizedDescription)
+            report(error, doing: "paste the edits", unaffected: "No file was changed.")
         case .success(let copy):
             let groups = PortableEditRecipe.defaultCopyGroups.intersection(copy.recipe.groups)
             let targets = pasteRecipients(explicitTargets)
@@ -263,7 +264,7 @@ extension Workspace {
     func pasteEditsSpecial(to explicitTargets: Set<URL>? = nil) {
         switch clipboard.load() {
         case .failure(let error):
-            reportWorkflowStatus(error.localizedDescription)
+            report(error, doing: "paste the edits", unaffected: "No file was changed.")
         case .success(let copy):
             let targets = pasteRecipients(explicitTargets)
             guard !targets.isEmpty else {
@@ -311,7 +312,7 @@ extension Workspace {
                 let groups = PortableEditRecipe.defaultCopyGroups.intersection(recipe.groups)
                 await applyCopiedEdits(recipe, groups: groups, to: targets, label: label, previous: title)
             } catch {
-                reportWorkflowStatus(error.localizedDescription)
+                report(error, doing: "paste the edits", unaffected: "No file was changed.")
             }
         }
     }
@@ -391,11 +392,12 @@ extension Workspace {
             message += skippedAudio
             if unchanged > 0 { message += " \(unchanged) already matched." }
             if applied.contains(.auto) { message += " Normalise Source analyses each file itself." }
+            succeeded(doing: "paste the edits")
             reportWorkflowStatus(message)
         } catch is CancellationError {
             reportWorkflowStatus("Paste cancelled.")
         } catch {
-            reportWorkflowStatus(error.localizedDescription)
+            report(error, doing: "paste the edits", unaffected: "No file was changed.")
         }
     }
 }

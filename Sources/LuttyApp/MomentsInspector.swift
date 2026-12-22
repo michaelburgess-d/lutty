@@ -257,9 +257,8 @@ private struct MomentInspectorRow: View {
                 )
             }
 
-            LuttyIconButton(
-                title: "Dismiss Moment",
-                systemImage: "xmark",
+            LuttyCloseButton(
+                label: "Dismiss Moment",
                 detail: "Hide this moment so future analysis does not suggest it again.",
                 action: onDismiss
             )

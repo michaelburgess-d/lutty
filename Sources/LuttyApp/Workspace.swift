@@ -92,6 +92,8 @@ struct SearchFocusRequest: Equatable {
 @MainActor
 final class Workspace: ObservableObject {
     let jobs = BackgroundJobs()
+    /// Failures and results for the status bar. Report failures through `report(_:doing:)` (WorkspaceNotices.swift).
+    let notices = WorkspaceNotices()
     /// Per-project session state (Plan 101.2): the active `.luttyproj`, its project-scoped library store
     /// and lock, Project Hub lists, and transient save/error banners. Isolated as an `@Observable` store so
     /// project bookkeeping never re-renders unrelated workspace views.
@@ -161,6 +163,13 @@ final class Workspace: ObservableObject {
             self?.automation.captureUnify(before: before, after: after, title: label, mergeKey: coalesces ? label : nil)
         }
         model.onStateChanged = { [weak self] in self?.scheduleProjectSidecarSave() }
+        model.onFailure = { [weak self] in self?.report($0, isRecorded: true) }
+        model.onSuccess = { [weak self] in self?.succeeded(doing: $0) }
+        model.showsExportResult = { [weak self] in
+            guard let self else { return false }
+            return self.columnRegions.showsInspector
+                && (self.isReelExportActive || (self.page == .unify && self.composeSection == .unify))
+        }
         model.idlePreviewConditions = { [weak self] in
             guard let self, !self.isCaptureSession else { return (false, false) }
             return (LuttySettings.shared.reelPreviewsWhileIdle, self.hasPendingExports)
@@ -1623,7 +1632,11 @@ final class Workspace: ObservableObject {
                                 superResolutionAssetStatus: superResolutionAssetStatus)
     }
 
-    @Published var status = "Open a folder or drop files to start."
+    /// The last message from a command. The status bar shows it when it reads as a result (`StatusLine`).
+    /// Failures go through `report(_:doing:)` instead.
+    @Published var status = StatusLine.idle {
+        didSet { showStatusResult(status) }
+    }
     /// Transient last-command notice shown in `PreviewTray` (`"Layout reset"`, `"Undid: …"`, `"Redid: …"`,
     /// `"Reverted edits on … — Undo restores"`), automatically cleared whenever a new edit commits (`UX-021`, `UX-131`).
     @Published var lastCommandNotice: String? = nil
@@ -2504,7 +2517,6 @@ final class Workspace: ObservableObject {
     var libraryRevision = 0
     var savedLibraryRevision = 0
     @Published var libraryRecoveryMessage: String?
-    @Published var libraryWriteError: String?
     var saveEnabled = false
     var switchingMedia = false
     var loadTask: Task<Void, Never>? {
@@ -2668,6 +2680,8 @@ final class Workspace: ObservableObject {
                     if self?.lastCommandNotice != nil { self?.lastCommandNotice = nil }
                 }
             }
+        automation.onFailure = { [weak self] in self?.report($0) }
+        automation.onSuccess = { [weak self] in self?.succeeded(doing: $0) }
         automation.onInvalidateDryRun = { [weak self] in
             guard let self else { return }
             self.workflowDryRunTask?.cancel()
@@ -3075,8 +3089,13 @@ final class Workspace: ObservableObject {
         styleThumbnailGeneration += 1
         let generation = styleThumbnailGeneration
         Task { [styleThumbnails] in await styleThumbnails.reset(to: generation) }
-        do { _ = try PreviewCache.configured().clear(); status = "Preview cache cleared." }
-        catch { status = error.localizedDescription }
+        do {
+            _ = try PreviewCache.configured().clear()
+            succeeded(doing: "clear the preview cache")
+            status = "Preview cache cleared."
+        } catch {
+            report(error, doing: "clear the preview cache")
+        }
     }
 
     /// Removes reusable analysis records on a background task.
@@ -3097,11 +3116,12 @@ final class Workspace: ObservableObject {
             case nil:
                 self.status = "The analysis cache is disabled."
             case .success(let removed):
+                self.succeeded(doing: "empty the analysis cache")
                 self.status = removed == 0
                     ? "Analysis cache is already empty."
                     : "Analysis cache emptied (\(removed) \(removed == 1 ? "entry" : "entries") removed)."
             case .failure(let error):
-                self.status = "Couldn’t empty the analysis cache: \(error.localizedDescription)"
+                self.report(error, doing: "empty the analysis cache")
             }
         }
     }
@@ -3329,8 +3349,9 @@ final class Workspace: ObservableObject {
             }
             loadedAutoKey = key
             grade.autoAdjustment = adjustment
+            succeeded(doing: "work out Auto Adjust")
         } catch where !Task.isCancelled {
-            status = error.localizedDescription
+            report(error, doing: "work out Auto Adjust", unaffected: "Your edits are unchanged.")
         } catch {}
     }
 }

@@ -565,10 +565,7 @@ package final class RecordScreenPreview: ObservableObject {
                 break
             }
         }
-        if let localized = error as? LocalizedError, let text = localized.errorDescription, !text.isEmpty {
-            return text
-        }
-        return error.localizedDescription
+        return FailureText.plainReason(for: error)
     }
 
     package init() {}

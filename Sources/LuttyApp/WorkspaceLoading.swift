@@ -424,6 +424,7 @@ extension Workspace {
                     provisionalPosters.removeAll()
                     resetTextTokenMetadata()
                 }, completion: { [self] in
+                    succeeded(doing: "open the folder")
                     folderScan = nil
                     requestedFolder = nil
                     // UX-095 / O-16: apply capture-date folder defaults (Captured / Day vs Name / None)
@@ -462,7 +463,7 @@ extension Workspace {
                 guard let self, self.folderScanRequest == revision else { return }
                 self.folderScan = nil
                 self.requestedFolder = nil
-                self.status = error.localizedDescription
+                self.report(error, doing: "open the folder", unaffected: "The library still shows what it did before.")
                 self.updateFolderWatcher()
                 completion?()
             }
@@ -701,7 +702,7 @@ extension Workspace {
     func add(_ urls: [URL], replaceMedia: Bool = false, styleOnly: Bool = false, preservingOrder: Bool = false,
              prepareMedia: (() -> Void)? = nil, completion: (() -> Void)? = nil) {
         var additions: [URL] = []
-        var messages: [String] = []
+        var messages: [FailureText] = []
         for url in urls {
             do {
                 if try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
@@ -714,7 +715,7 @@ extension Workspace {
                 if styleOnly, Cube.supportedExtensions.contains(url.pathExtension.lowercased()) {
                     additions.append(url)
                 } else {
-                    messages.append(error.localizedDescription)
+                    messages.append(FailureText(doing: "add \(url.lastPathComponent)", error: error))
                 }
             }
         }
@@ -723,7 +724,7 @@ extension Workspace {
     }
 
     private func addFiles(_ additions: [URL], replaceMedia: Bool = false, styleOnly: Bool = false,
-                          preservingOrder: Bool = false, messages: [String] = [], mediaDates: [URL: Date]? = nil,
+                          preservingOrder: Bool = false, messages: [FailureText] = [], mediaDates: [URL: Date]? = nil,
                           isCurrent: (() -> Bool)? = nil, prepareMedia: (() -> Void)? = nil,
                           completion: (() -> Void)? = nil) {
         let canonical = additions.map(\.standardizedFileURL)
@@ -795,7 +796,7 @@ extension Workspace {
     }
     private typealias StyleImportOutcome = (URL, UnifyFileFingerprint?, Result<Cube, any Error>)
 
-    private func finishAdd(_ ordered: [URL], styles: [URL], parsed: [StyleImportOutcome], messages: [String],
+    private func finishAdd(_ ordered: [URL], styles: [URL], parsed: [StyleImportOutcome], messages: [FailureText],
                            replaceMedia: Bool, styleOnly: Bool, dates: [URL: Date]?) {
         var messages = messages
         for (url, revision, result) in parsed {
@@ -809,8 +810,8 @@ extension Workspace {
                 if let notice = cube.importNotice { styleNotice = notice }
                 importedLooks.insert(url)
             case .failure(let error):
-                unsupportedStyles[url] = error.localizedDescription
-                messages.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                unsupportedStyles[url] = FailureText.plainReason(for: error)
+                messages.append(FailureText(doing: "add \(url.lastPathComponent)", error: error))
             }
         }
         grade.layerStyles = importedLayerStyles
@@ -870,7 +871,8 @@ extension Workspace {
             scheduleFolderAnalyze(urls: imported)
         }
         if let message = messages.first {
-            status = message
+            report(messages.count == 1 ? message
+                : FailureText(doing: "add \(messages.count) files", reason: message.text, details: message.details))
         } else if let warning = missingStyleWarning(for: grade) {
             status = warning
         } else {
@@ -975,7 +977,7 @@ extension Workspace {
 
     private func finishStyleReload(_ results: [StyleReloadOutcome]) {
         var reloaded: [String] = []
-        var failures: [String] = []
+        var failures: [FailureText] = []
         var replaced = Set<UUID>()
         for item in results {
             // Recording a failed revision too keeps a broken file from being parsed again until it changes.
@@ -988,10 +990,11 @@ extension Workspace {
                 looks[index] = fresh
                 replaced.insert(fresh.id)
                 reloaded.append(item.url.lastPathComponent)
+                succeeded(doing: "reload \(item.url.lastPathComponent)")
                 if let notice = fresh.importNotice { styleNotice = notice }
             case .failure(let error):
-                failures.append("\(item.url.lastPathComponent) changed but cannot be read: \(error.localizedDescription) "
-                                + "Lutty keeps using the version it loaded.")
+                failures.append(FailureText(doing: "reload \(item.url.lastPathComponent)",
+                                            unaffected: "Lutty keeps using the version it loaded.", error: error))
             }
         }
         if !replaced.isEmpty {
@@ -1010,8 +1013,8 @@ extension Workspace {
             if unifyLoaded, page == .unify { unify.gradesChanged() }
             refreshActiveShotMatchStale()
         }
-        if let failure = failures.first {
-            status = failure
+        if !failures.isEmpty {
+            failures.forEach { report($0) }
         } else if let name = reloaded.first {
             status = reloaded.count == 1 ? "Reloaded \(name) from disk." : "Reloaded \(reloaded.count) style files from disk."
         }
@@ -1149,9 +1152,10 @@ extension Workspace {
                 syncViewerZoomIfNeeded()
                 requestViewerRedraw()
                 outcome = "ready"
+                succeeded(doing: "open this file")
             } catch where !Task.isCancelled {
                 previewLoadFailed = true
-                status = error.localizedDescription
+                report(error, doing: "open this file", unaffected: "Its edits are kept.", blocksViewing: true)
                 outcome = "failed"
             } catch {}
         }
@@ -1294,6 +1298,7 @@ extension Workspace {
                 player.replaceCurrentItem(with: item)
                 requestViewerRedraw()
                 outcome = "ready"
+                succeeded(doing: "open this file")
                 if preparingMatroska {
                     status = prepared.warnings.isEmpty
                         ? missingStyleWarning(for: grade) ?? url.lastPathComponent
@@ -1327,16 +1332,15 @@ extension Workspace {
                 }
             } catch {
                 let cancelled = Task.isCancelled || error is CancellationError
-                if let background {
-                    jobs.finish(background, state: cancelled ? .cancelled : .failed,
-                                detail: cancelled ? nil : error.localizedDescription)
-                }
-                if !cancelled {
+                if cancelled {
+                    if let background { jobs.finish(background, state: .cancelled) }
+                } else {
                     outcome = "failed"
                     matroskaOpenFailed = preparingMatroska
                     previewLoadFailed = true
                     invalidateSnappedShotSegments()
-                    status = error.localizedDescription
+                    report(error, doing: "open this file", unaffected: "Its edits are kept.", job: background,
+                           blocksViewing: true)
                 }
             }
         }

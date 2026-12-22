@@ -56,7 +56,8 @@ struct SettingsImportPreviewSheet: View {
                         LuttyBanner(
                             severity: .warning,
                             title: "\(preview.unknownKeys.count) unknown key\(preview.unknownKeys.count == 1 ? "" : "s") will be ignored",
-                            message: preview.unknownKeys.joined(separator: ", ")
+                            message: preview.unknownKeys.joined(separator: ", "),
+                            dismissal: .whileTrue("Shown for this backup.")
                         )
                     }
                 }

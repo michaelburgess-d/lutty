@@ -313,15 +313,18 @@ struct CullInspectorControls: View {
             .disabled(!marksLoaded || exposureCount == 0)
         } label: {
             HStack(spacing: 6) {
+                // The menu exposes each part of its label, so the symbols would be a second control.
                 Image(systemName: "xmark")
                     .font(LuttyTheme.captionFont.weight(.medium))
                     .foregroundStyle(LuttyTheme.secondary)
+                    .accessibilityHidden(true)
                 Text(buttonTitle)
                     .font(LuttyTheme.secondaryFont)
                     .lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(LuttyTheme.microFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.secondary)
+                    .accessibilityHidden(true)
             }
             .foregroundStyle(LuttyTheme.primary)
             .padding(.horizontal, 9)

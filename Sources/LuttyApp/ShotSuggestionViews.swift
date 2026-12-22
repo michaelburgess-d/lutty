@@ -47,7 +47,7 @@ struct ShotSuggestionTicks: View {
             .offset(x: scale * suggestion.editedTime - Self.hitRadius)
             .accessibilityLabel(Self.label(suggestion))
             .accessibilityAddTraits(isSelected ? .isSelected : [])
-            .help(Self.label(suggestion))
+            .optionTooltip(Self.label(suggestion), detail: "Click to review it. Return accepts the cut and Delete dismisses it.")
         }
         .luttyOwnsKeys([.returnKey, .delete], focused: focusedSuggestion != nil)
     }

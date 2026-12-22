@@ -251,7 +251,7 @@ struct TutorialPanel: View {
                     }
                 }
             },
-            dismissAction: {
+            dismissal: .dismiss {
                 settings.clearResumeTutorial()
             }
         )
@@ -270,7 +270,7 @@ struct TutorialPanel: View {
                 OptionTooltips.dismissAll()
                 Task { await workspace.returnToProjectBeforeTutorial() }
             },
-            dismissAction: {
+            dismissal: .dismiss {
                 tutorials.clearPreviousProjectBeforeTutorial()
             }
         )
@@ -322,6 +322,7 @@ struct TutorialPanel: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(summaryText)
                 .accessibilityValue(panelState.quickStartExpanded ? "Expanded" : "Collapsed")
+                .optionTooltip("Quick Start", detail: "A few first steps, ticked off as you do them. Click to show or hide them.")
 
                 if panelState.quickStartExpanded {
                     VStack(alignment: .leading, spacing: 4) {
@@ -454,6 +455,7 @@ struct TutorialPanel: View {
             text: $workspace.helpSearchQuery,
             accessibilityIdentifier: "lutty.help.searchField"
         )
+        .optionTooltip("Search Help", detail: "Finds tutorials, help topics and settings.")
         .onChange(of: workspace.helpSearchQuery) { _, next in
             if next.isEmpty { workspace.expandedHelpTopicID = nil }
         }
@@ -468,6 +470,7 @@ struct TutorialPanel: View {
                         workspace.helpSearchQuery = term
                     }
                     .buttonStyle(LuttyLinkButtonStyle())
+                    .optionTooltip(term, detail: "Search Help for “\(term)”.")
                 }
             }
         } else {
@@ -982,10 +985,7 @@ struct TutorialCoach: View {
             }
 
             if let error = run.exportError {
-                Text(error)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.warning)
-                    .lineLimit(3)
+                LuttyBanner(severity: .error, message: error, dismissal: .whileTrue("Clears when you export again."))
             }
 
             if !targetVisible && !run.isWaiting && !run.pendingReelChoice && !isRecordingDetour {

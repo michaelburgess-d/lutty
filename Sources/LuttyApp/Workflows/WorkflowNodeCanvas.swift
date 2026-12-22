@@ -368,7 +368,7 @@ struct WorkflowNodeCanvas: View {
         LuttyBanner(
             severity: .warning,
             message: error,
-            dismissAction: { automation.clearGraphError() }
+            dismissal: .dismiss { automation.clearGraphError() }
         )
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
