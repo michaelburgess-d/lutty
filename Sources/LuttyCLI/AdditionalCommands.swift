@@ -101,7 +101,7 @@ enum AdditionalCommands {
 
     private static func mediaMissingRelink(_ command: Invocation, state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
         let rawOld = command.arguments[0]
-        let normalizedOld = WorkspaceState.path(rawOld)
+        let normalizedOld = WorkspaceState.mediaPath(rawOld)
         let referenced = allReferencedPaths(in: state)
         let old: String
         if referenced.contains(normalizedOld) || state.history?.references(normalizedOld) == true {
@@ -159,7 +159,7 @@ enum AdditionalCommands {
         if all {
             targets = missing
         } else {
-            let normalized = WorkspaceState.path(rawPath!)
+            let normalized = WorkspaceState.mediaPath(rawPath!)
             if missing.contains(normalized) {
                 targets = [normalized]
             } else if missing.contains(rawPath!) {

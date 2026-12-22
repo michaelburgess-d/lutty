@@ -117,10 +117,11 @@ struct SonyCameraMotionTests {
         let motion = try Self.motion(6) { SonyFixture.motionFrame($0, focal: Self.focal, gyro: { [3 * sin(9 * $0), 4 * cos(7 * $0), 5 * sin(8 * $0)] }) }
         let flat = try #require(try Self.track(motion).camera), turned = try Self.track(motion, orientation: orientation)
         let camera = try #require(turned.camera)
-        #expect(turned.sourceDimensions == VideoFrameGeometry(naturalSize: Self.size, orientation: orientation).bounds.size)
+        let geometry = VideoFrameGeometry(naturalSize: Self.size, orientation: orientation)
+        #expect(turned.sourceDimensions == geometry.bounds.size)
         for point in [CGPoint(x: 100, y: 200), CGPoint(x: 1700, y: 900), CGPoint(x: 960, y: 40)] {
-            let expected = Self.apply(flat[1].homography(to: flat[4]), point).applying(orientation)
-            #expect(Self.distance(Self.apply(camera[1].homography(to: camera[4]), point.applying(orientation)), expected) < 1e-6)
+            let expected = Self.apply(flat[1].homography(to: flat[4]), point).applying(geometry.orientation)
+            #expect(Self.distance(Self.apply(camera[1].homography(to: camera[4]), point.applying(geometry.orientation)), expected) < 1e-6)
         }
     }
 

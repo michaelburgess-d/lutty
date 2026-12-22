@@ -136,12 +136,13 @@ public enum ContentComplexity {
         }
     }
 
-    private static func measure(_ asset: AVAsset, efficientCodec: Bool, output: URL) async throws -> Double? {
+    static func measure(_ asset: AVAsset, efficientCodec: Bool, output: URL) async throws -> Double? {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
         let (natural, transform, nominal, timeRange) = try await track.load(.naturalSize, .preferredTransform,
                                                                             .nominalFrameRate, .timeRange)
         let oriented = CGRect(origin: .zero, size: natural).applying(transform).standardized
         guard oriented.width > 0, oriented.height > 0, timeRange.duration.seconds > 0 else { return nil }
+        let orientation = VideoFrameGeometry(naturalSize: natural, orientation: transform).orientation
         let scale = min(1, probeLongEdge / max(oriented.width, oriented.height))
         let width = max(16, Int(oriented.width * scale) / 2 * 2)
         let height = max(16, Int(oriented.height * scale) / 2 * 2)
@@ -194,7 +195,7 @@ public enum ContentComplexity {
                 guard let sample = trackOutput.copyNextSampleBuffer() else { break }
                 guard let pixels = sample.imageBuffer else { continue }
                 read += 1
-                let image = CIImage(cvPixelBuffer: pixels).transformed(by: transform)
+                let image = CIImage(cvPixelBuffer: pixels).transformed(by: orientation)
                 let extent = image.extent
                 let placed = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
                     .clampedToExtent()

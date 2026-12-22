@@ -42,7 +42,7 @@ public enum MomentAnalyzer {
     public static let visualFeatureID = "moments.signals.visual"
     public static let visualModelID = "vision-motion-saliency-v1"
     public static let visualModelVersion = "1"
-    public static let visualSchemaVersion = 1
+    public static let visualSchemaVersion = 2
 
     private static let binDuration: Double = 0.5
     private static let audioSampleRate: Double = 16_000

@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 from .fixtures import tiny_png, write_jpeg_with_camera, write_jpeg_with_gps, write_png
-from .harness import CHART, PHOTO, ROOT, SAMPLES, WARM, digest, scenario
+from .harness import CHART, PHOTO, ROOT, SAMPLES, WARM, cli_path, digest, scenario
 
 
 @scenario(name="media", tier="full", needs_samples=True, needs_ffmpeg=False, tags=("media",))
@@ -479,11 +479,12 @@ def media_missing(cli, root):
 
     # Remove `a` and relink -> pending redo must survive and migrate to `replacement`.
     a.unlink()
-    relinked = cli.call("media", "missing", "relink", a, replacement)
-    assert relinked["old"] == str(a.resolve()) and relinked["new"] == str(replacement.resolve())
+    # A temporary folder has a /private spelling too, and a missing file must match under either.
+    relinked = cli.call("media", "missing", "relink", a.resolve(), replacement)
+    assert relinked["old"] == cli_path(a) and relinked["new"] == cli_path(replacement)
     pending_history = cli.call("history", "list")
     assert len(pending_history["redo"]) == 1, pending_history
-    assert pending_history["redo"][0]["files"] == [str(replacement.resolve())], pending_history
+    assert pending_history["redo"][0]["files"] == [cli_path(replacement)], pending_history
     cli.call("history", "redo")
     grade = cli.call("grade", "show", "--file", replacement)
     assert grade["look"] == "warm", grade
@@ -516,27 +517,27 @@ def media_missing(cli, root):
 
     # Dismiss edited missing item `b`: must strip stale history references so `history undo` succeeds
     # without E_HISTORY, and relinking another missing item (`d`) to `b`'s path succeeds cleanly.
-    dismissed_one = cli.call("media", "missing", "dismiss", b)
-    assert dismissed_one["dismissed"] == [str(b.resolve())]
-    assert set(dismissed_one["remaining"]) == {str(c.resolve()), str(d.resolve())}
+    dismissed_one = cli.call("media", "missing", "dismiss", b.resolve())
+    assert dismissed_one["dismissed"] == [cli_path(b)]
+    assert set(dismissed_one["remaining"]) == {cli_path(c), cli_path(d)}
     assert cli.call("media", "missing", "list")["count"] == 2
 
     undone = cli.call("history", "undo")
     assert undone["action"] == "undo", undone
-    assert undone["edits"][0]["files"] == [str(replacement.resolve())], undone
+    assert undone["edits"][0]["files"] == [cli_path(replacement)], undone
     cli.call("history", "redo")
     assert cli.call("grade", "show", "--file", replacement)["look"] == "warm"
 
     write_jpeg_with_camera(b, make="Sony", model="ILCE-7M4")
     relinked_to_dismissed = cli.call("media", "missing", "relink", d, b)
-    assert relinked_to_dismissed["new"] == str(b.resolve())
+    assert relinked_to_dismissed["new"] == cli_path(b)
     assert cli.call("media", "missing", "list")["count"] == 1
 
     # One folder relinks what it finds. A dry run reports the same and changes nothing.
     moved = root / "moved" / "day-1"
     moved.mkdir(parents=True)
     write_jpeg_with_camera(moved / "SHOT-C.jpg", make="Sony", model="ILCE-7M4")
-    expected_match = [{"old": str(c.resolve()), "new": str((moved / "SHOT-C.jpg").resolve())}]
+    expected_match = [{"old": cli_path(c), "new": cli_path(moved / "SHOT-C.jpg")}]
     planned = cli.call("media", "missing", "relink-folder", root / "moved", "--dry-run")
     assert planned["dryRun"] is True and planned["relinked"] == expected_match, planned
     assert cli.call("media", "missing", "list")["count"] == 1
@@ -549,13 +550,13 @@ def media_missing(cli, root):
 
     # Dismiss all remaining missing items (`c`).
     dismissed_all = cli.call("media", "missing", "dismiss", "--all")
-    assert dismissed_all["dismissed"] == [str(c.resolve())]
+    assert dismissed_all["dismissed"] == [cli_path(c)]
     assert dismissed_all["remaining"] == []
     assert cli.call("media", "missing", "list")["count"] == 0
 
     # Relink a missing path that exists only in decisions/marks (not in `state.files`):
     # replacement must be added to `state.files` so `grade show --file <replacement>` succeeds.
-    orphan_path = str((media_dir / "orphan-only.jpg").resolve())
+    orphan_path = cli_path(media_dir / "orphan-only.jpg")
     ws_data = json.loads(cli.workspace.read_text())
     ws_data["state"].setdefault("decisions", {})[orphan_path] = {
         "input": "display", "look": "vibrant", "strength": 1, "crop": "original", "auto": "default"
@@ -564,7 +565,7 @@ def media_missing(cli, root):
     cli.workspace.write_text(json.dumps(ws_data))
 
     orphan_relink = cli.call("media", "missing", "relink", orphan_path, orphan_replacement)
-    assert orphan_relink["old"] == orphan_path and orphan_relink["new"] == str(orphan_replacement.resolve())
+    assert orphan_relink["old"] == orphan_path and orphan_relink["new"] == cli_path(orphan_replacement)
     orphan_grade = cli.call("grade", "show", "--file", orphan_replacement)
     assert orphan_grade["look"] == "vibrant", orphan_grade
 
@@ -610,7 +611,7 @@ def media_missing(cli, root):
 
     # `ui action history` on Unify switches document to `"reel"`.
     unify_history = cli.call("ui", "action", "sequence", "--value", json.dumps([
-        {"action": "unify", "value": {"add": [str(replacement.resolve())]}},
+        {"action": "unify", "value": {"add": [cli_path(replacement)]}},
         {"action": "history", "value": "on"},
     ]))["state"]
     assert unify_history["page"] == "unify"
@@ -620,7 +621,7 @@ def media_missing(cli, root):
 
     # `ui action jobs` counts active, paused, and failed jobs and emits structured job rows (UX-285).
     ws_data = json.loads(cli.workspace.read_text())
-    sample_file = str(replacement.resolve())
+    sample_file = cli_path(replacement)
     ws_data["state"]["jobs"] = [
         {"id": "j1", "file": sample_file, "output": str(root / "out1.jpg"), "status": "waiting"},
         {"id": "j2", "file": sample_file, "output": str(root / "out2.jpg"), "status": "rendering"},

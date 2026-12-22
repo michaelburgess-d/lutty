@@ -14,7 +14,7 @@ public actor SmartMaskResolver {
     @TaskLocal public static var override: SmartMaskResolver?
 
     static let analysisLongEdge = 1024
-    private static let schemaVersion = 1
+    private static let schemaVersion = 2
     private static let payloadVersion = 1
 
     private let provider: any SmartMatteProvider

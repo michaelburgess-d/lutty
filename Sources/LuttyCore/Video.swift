@@ -51,6 +51,8 @@ public extension GradeEngine {
         VideoDecode.effectiveTransfer(pixels, input: input)?.isHDR == true
     }
 
+    /// `orientation` is a Core Image transform, such as `VideoFrameGeometry.orientation`, and never a
+    /// track's raw `preferredTransform`.
     package func videoFrame(_ pixels: CVPixelBuffer, orientation: CGAffineTransform, input: InputProfile) -> CIImage {
         var image: CIImage
         if let transfer = VideoDecode.effectiveTransfer(pixels, input: input) {

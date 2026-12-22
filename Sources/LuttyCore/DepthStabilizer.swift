@@ -47,7 +47,7 @@ public struct DepthTrackResult: Sendable {
 /// 3. Edge-preserving temporal EMA (`alpha = 0.45 + 0.55 * motionWeight * colorDiffWeight`)
 ///    using flow-warped luminance difference, streamed frame-by-frame in O(1) RAM.
 public enum DepthStabilizer {
-    public static let algorithmVersion = 1
+    public static let algorithmVersion = 2
     public static let baseAlpha: Float = 0.45
     public static let huberDelta: Float = 0.05
     public static let flowConsistencyLimitPx: Float = 2.5
@@ -625,8 +625,7 @@ public enum DepthStabilizer {
                 jobTrack.load(.preferredTransform),
                 jobTrack.load(.nominalFrameRate)
             )
-            let orientedBounds = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform).integral
-            let geometry = VideoFrameGeometry(orientation: preferredTransform, bounds: orientedBounds)
+            let geometry = VideoFrameGeometry(naturalSize: naturalSize, orientation: preferredTransform)
             let pixelSettings = try await GradeEngine.videoPixelSettings(for: jobTrack)
             let fps = (nominalRate.isFinite && nominalRate > 1) ? Double(nominalRate) : 30.0
             let nominalFrameDuration = 1.0 / fps

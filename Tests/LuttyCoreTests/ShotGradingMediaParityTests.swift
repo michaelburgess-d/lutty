@@ -178,7 +178,10 @@ struct ShotGradingMediaParityTests {
         // Shot 2 at 1x (4 source -> 4 edited frames), Shot 3 at 2x (4 source -> 2 edited frames).
         let halfRate = try #require(RationalRate(numerator: 1, denominator: 2))
         let doubleRate = try #require(RationalRate(numerator: 2, denominator: 1))
-        let setSpeed1 = grade.timeline.setSpeed(segmentID: shot1ID, rate: halfRate, sourceDuration: sourceDuration)
+        // Shot 1 holds each source frame. The default method makes up the frames between them, which carry no
+        // barcode of their own.
+        let setSpeed1 = grade.timeline.setSpeed(segmentID: shot1ID, rate: halfRate, slowMotionMethod: .nearest,
+                                                sourceDuration: sourceDuration)
         #expect(setSpeed1)
         let setSpeed3 = grade.timeline.setSpeed(segmentID: shot3ID, rate: doubleRate, sourceDuration: sourceDuration)
         #expect(setSpeed3)

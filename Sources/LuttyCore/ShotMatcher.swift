@@ -105,7 +105,7 @@ public struct ShotMatcher: Sendable {
     public static let cacheModelID = "oklab-mkl-vision"
     public static let cacheModelVersion = "1"
     public static let cacheSchemaVersion = 2
-    public static let statsRevision = 4
+    public static let statsRevision = 5
     public static let maxProxyLongEdge: CGFloat = 384
     static let maxStoredSamples = 4_096
     static let minVideoPerFrameSamples = 2_048

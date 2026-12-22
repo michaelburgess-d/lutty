@@ -1682,6 +1682,8 @@ final class AudioPlayerTap: @unchecked Sendable {
     private let waitsForRenderer: Bool
     /// Overrides the wait per slice, in seconds, for tests that drive the tap without a deadline.
     var rendererWaitLimit: Double?
+    /// How long a reader's first slice waits without new rendered frames before it goes on without them, in seconds.
+    var rendererStallLimit = 10.0
     private var appliedVersion: UInt64 = 0
     private var processor: AudioProcessor?
     /// Valid only between a successful prepare and the next unprepare.
@@ -1874,7 +1876,7 @@ final class AudioPlayerTap: @unchecked Sendable {
                     preview.start(feed: feed, chain: PreviewChain(renderer: chain, parameters: parameterLock,
                                                                   applied: snapshot.version),
                                   initialFrame: max(0, initialFrame))
-                    if waitsForRenderer { preview.waitUntilReady(frames: preview.lead, timeout: 2) }
+                    if waitsForRenderer { preview.waitUntilReady(frames: preview.lead, stallLimit: rendererStallLimit) }
                     renderer = preview
                     latency = chain.latencyFrames
                     engines = AudioCleanupEngines(neuralDenoise: chain.usesNeuralDenoise,
@@ -2003,21 +2005,25 @@ final class AudioPlayerTap: @unchecked Sendable {
         // A reader bypasses a tap whose callback takes longer than its slice lasts.
         let deadline = waitsForRenderer
             ? CACurrentMediaTime() + (rendererWaitLimit ?? 0.8 * Double(source.frames) / format.rate) : nil
-        renderer.fill(format.sliceStorage, frames: source.frames, start: start,
-                      newStream: source.flags & kMTAudioProcessingTapFlag_StartOfStream != 0,
-                      scratch: renderScratch, sourceWasLast: &sourceWasLast, deadline: deadline,
-                      treatSource: { offset, count in
-                          if !silencesFallback {
-                              treatSource(format: format, offset: offset, count: count, start: start + Int64(offset))
-                          }
-                      },
-                      meter: { reading in
-                          guard meterOutput else { return }
-                          var reading = reading
-                          let now = CACurrentMediaTime()
-                          reading.timestamp = now
-                          publish(reading, now: now)
-                      })
+        let missing = renderer.fill(format.sliceStorage, frames: source.frames, start: start,
+                                    newStream: source.flags & kMTAudioProcessingTapFlag_StartOfStream != 0,
+                                    scratch: renderScratch, sourceWasLast: &sourceWasLast, deadline: deadline,
+                                    treatSource: { offset, count in
+                                        if !silencesFallback {
+                                            treatSource(format: format, offset: offset, count: count, start: start + Int64(offset))
+                                        }
+                                    },
+                                    meter: { reading in
+                                        guard meterOutput else { return }
+                                        var reading = reading
+                                        let now = CACurrentMediaTime()
+                                        reading.timestamp = now
+                                        publish(reading, now: now)
+                                    })
+        // A player is expected to fall back to its source for a moment. A reader's output is meant to be exact.
+        if waitsForRenderer, missing > 0 {
+            _ = issueLock.withLockIfAvailable { $0 = $0 ?? "Some audio was read before its adjustments were ready." }
+        }
     }
 
     /// Without a source the chain processes the slice in place; its output trails by its latency.

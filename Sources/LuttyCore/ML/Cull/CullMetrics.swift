@@ -92,7 +92,7 @@ public struct CullFace: Codable, Equatable, Sendable {
 
 /// Cached, per-asset quality and feature-print analysis produced by `CullAnalyzer`.
 public struct CullAnalysis: Codable, Equatable, Sendable {
-    public static let currentVersion = 3
+    public static let currentVersion = 4
 
     public let version: Int
     /// Neural aesthetics score in `[-1, 1]` on macOS 15+, or `nil` on macOS 14 / fallback.

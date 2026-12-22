@@ -6,6 +6,7 @@ import ImageIO
 import os
 import Testing
 import UniformTypeIdentifiers
+import LuttyTestSupport
 @testable import LuttyCore
 @testable import LuttyUnify
 
@@ -249,6 +250,43 @@ private func draft(_ style: UnifyStyle) -> UnifyOptions {
         // Both sides show the turned picture: the bands run left to right, never top to bottom.
         #expect(abs(left - right) > 0.3, "at \(time): left \(left) right \(right)")
         #expect(abs(top - bottom) < 0.05, "at \(time): top \(top) bottom \(bottom)")
+    }
+}
+
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyShowsQuarterTurnedClipsUpright() async throws {
+    let directory = try scratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    // The encoded picture is red, green over blue, yellow. `corners` is what a viewer should see, top row first.
+    let turns: [(label: String, transform: CGAffineTransform, corners: [[Bool]])] = [
+        ("90", CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 36, ty: 0),
+         [[false, false, true], [true, false, false], [true, true, false], [false, true, false]]),
+        ("270", CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 64),
+         [[false, true, false], [true, true, false], [true, false, false], [false, false, true]]),
+    ]
+    let engine = GradeEngine()
+    for turn in turns {
+        let url = directory.appending(path: "turn-\(turn.label).mov")
+        try await writeTestVideo(to: url, frameCount: 15, transform: turn.transform, colorForPixel: { _, x, y in
+            switch (x < 32, y < 18) {
+            case (true, true): (230, 26, 26)
+            case (false, true): (26, 204, 26)
+            case (true, false): (26, 26, 230)
+            case (false, false): (204, 204, 26)
+            }
+        })
+        let sources = [UnifySource(url: url, grade: Grade())]
+        var options = draft(.slideshow)
+        options.framing = .fit
+        options.styling = .keepEdits
+        options.transition = .cut
+        let plan = try Unify.plan(items: try await Unify.analyze(sources), options: options)
+        let frame = try await Unify.frame(sources: sources, plan: plan, options: options, at: 0.1, engine: engine)
+        // The portrait picture fills the middle of the square canvas.
+        let samples = [(0.35, 0.75), (0.65, 0.75), (0.35, 0.25), (0.65, 0.25)].map { x, y in
+            pixel(frame, x: x, y: y, engine: engine)
+        }
+        // The opening fade is half done here, so a lit channel reads about 0.4 and a dark one 0.05.
+        #expect(samples.map { $0.map { $0 > 0.25 } } == turn.corners, "\(turn.label): \(samples)")
     }
 }
 

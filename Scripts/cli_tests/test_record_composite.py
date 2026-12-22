@@ -18,7 +18,7 @@ from .fixtures import (
     write_solid_rgba_png,
     write_tone_wav,
 )
-from .harness import CLI, ROOT, probe, scenario
+from .harness import CLI, ROOT, cli_path, probe, scenario
 
 
 @scenario(name="record_cli", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("record",))
@@ -631,12 +631,12 @@ def record_tray_integration(cli, root):
     proj_path = root / "tray-selection.composite.json"
     cli.call("media", "select", screen_clip, bg_png)
     stored = json.loads(cli.workspace.read_text())
-    stored["state"]["selected"].append(str(voice_wav.resolve()))
+    stored["state"]["selected"].append(cli_path(voice_wav))
     cli.workspace.write_text(json.dumps(stored))
 
     file_add_1 = cli.call("composite", "sources", "add-selection", proj_path, "--fit-layout")
     assert file_add_1["historyRecorded"] is True, file_add_1
-    assert file_add_1["projectPath"] == str(proj_path.resolve()), file_add_1
+    assert file_add_1["projectPath"] == cli_path(proj_path), file_add_1
     assert [s["role"] for s in file_add_1["addedSources"]] == ["screen", "background", "voice"], file_add_1["addedSources"]
     assert file_add_1["layoutID"] == "screen", file_add_1
     assert proj_path.is_file()
@@ -668,38 +668,38 @@ def record_tray_integration(cli, root):
     # 8. record attach: background, content (content1 then content2), overlay, fallback to current, clear, undo/redo
     att_bg = cli.call("record", "attach", "--slot", "background", "--file", bg_png)
     assert att_bg["slot"] == "background" and att_bg["historyRecorded"] is True, att_bg
-    assert att_bg["attachments"]["background"] == str(bg_png.resolve()), att_bg
+    assert att_bg["attachments"]["background"] == cli_path(bg_png), att_bg
 
     # Fallback to selected current media when --file omitted, plus secondary->content alias (Plan 64, UX-112)
     cli.call("media", "select", screen_clip)
     att_c1 = cli.call("record", "attach", "--slot", "secondary")
     assert att_c1["slot"] == "content", att_c1
-    assert att_c1["file"] == str(screen_clip.resolve()) and att_c1["historyRecorded"] is True, att_c1
-    assert att_c1["attachments"]["content1"] == str(screen_clip.resolve()), att_c1
+    assert att_c1["file"] == cli_path(screen_clip) and att_c1["historyRecorded"] is True, att_c1
+    assert att_c1["attachments"]["content1"] == cli_path(screen_clip), att_c1
     assert att_c1["attachments"]["content2"] is None, att_c1
 
     # Second --slot content fills content2
     att_c2 = cli.call("record", "attach", "--slot", "content", "--file", cam_clip)
     assert att_c2["historyRecorded"] is True, att_c2
-    assert att_c2["attachments"]["content1"] == str(screen_clip.resolve()), att_c2
-    assert att_c2["attachments"]["content2"] == str(cam_clip.resolve()), att_c2
+    assert att_c2["attachments"]["content1"] == cli_path(screen_clip), att_c2
+    assert att_c2["attachments"]["content2"] == cli_path(cam_clip), att_c2
 
     # Overlay attach & idempotent duplicate
     att_ov = cli.call("record", "attach", "--slot", "overlay", "--file", overlay_png)
-    assert att_ov["historyRecorded"] is True and att_ov["attachments"]["overlays"] == [str(overlay_png.resolve())], att_ov
+    assert att_ov["historyRecorded"] is True and att_ov["attachments"]["overlays"] == [cli_path(overlay_png)], att_ov
     att_ov_dup = cli.call("record", "attach", "--slot", "overlay", "--file", overlay_png)
     assert att_ov_dup["historyRecorded"] is False, att_ov_dup
 
     # Clear single slot (--slot background --clear) and verify undo/redo
     clr_bg = cli.call("record", "attach", "--slot", "background", "--clear")
     assert clr_bg["historyRecorded"] is True and clr_bg["attachments"]["background"] is None, clr_bg
-    assert clr_bg["attachments"]["content1"] == str(screen_clip.resolve()), clr_bg
-    assert clr_bg["attachments"]["content2"] == str(cam_clip.resolve()), clr_bg
-    assert clr_bg["attachments"]["overlays"] == [str(overlay_png.resolve())], clr_bg
+    assert clr_bg["attachments"]["content1"] == cli_path(screen_clip), clr_bg
+    assert clr_bg["attachments"]["content2"] == cli_path(cam_clip), clr_bg
+    assert clr_bg["attachments"]["overlays"] == [cli_path(overlay_png)], clr_bg
 
     cli.call("history", "undo")
     ws_bg_restored = cli.call("workspace", "status")["recordAttachments"]
-    assert ws_bg_restored["background"] == str(bg_png.resolve()), ws_bg_restored
+    assert ws_bg_restored["background"] == cli_path(bg_png), ws_bg_restored
 
     cli.call("history", "redo")
     ws_bg_cleared = cli.call("workspace", "status")["recordAttachments"]
@@ -712,9 +712,9 @@ def record_tray_integration(cli, root):
 
     cli.call("history", "undo")
     ws_all_restored = cli.call("workspace", "status")["recordAttachments"]
-    assert ws_all_restored["content1"] == str(screen_clip.resolve()), ws_all_restored
-    assert ws_all_restored["content2"] == str(cam_clip.resolve()), ws_all_restored
-    assert ws_all_restored["overlays"] == [str(overlay_png.resolve())], ws_all_restored
+    assert ws_all_restored["content1"] == cli_path(screen_clip), ws_all_restored
+    assert ws_all_restored["content2"] == cli_path(cam_clip), ws_all_restored
+    assert ws_all_restored["overlays"] == [cli_path(overlay_png)], ws_all_restored
 
     cli.call("history", "redo")
     assert cli.call("workspace", "status").get("recordAttachments") is None
@@ -731,19 +731,19 @@ def record_tray_integration(cli, root):
     write_solid_png(overlay_2, 64, 36, (40, 180, 90))
     cli.call("record", "attach", "--slot", "background", "--file", bg_png)
     att_exp_1 = cli.call("record", "attach", "--slot", "content1", "--file", screen_clip)
-    assert att_exp_1["attachments"]["content1"] == str(screen_clip.resolve()), att_exp_1
+    assert att_exp_1["attachments"]["content1"] == cli_path(screen_clip), att_exp_1
     att_exp_2 = cli.call("record", "attach", "--slot", "content2", "--file", cam_clip)
-    assert att_exp_2["attachments"]["content2"] == str(cam_clip.resolve()), att_exp_2
+    assert att_exp_2["attachments"]["content2"] == cli_path(cam_clip), att_exp_2
     cli.call("record", "attach", "--slot", "overlay", "--file", overlay_png)
     cli.call("record", "attach", "--slot", "overlay", "--file", overlay_2)
 
     clr_content = cli.call("record", "attach", "--slot", "content", "--clear")
     assert clr_content["attachments"]["content1"] is None and clr_content["attachments"]["content2"] is None, clr_content
-    assert clr_content["attachments"]["background"] == str(bg_png.resolve()), clr_content
+    assert clr_content["attachments"]["background"] == cli_path(bg_png), clr_content
     assert len(clr_content["attachments"]["overlays"]) == 2, clr_content
 
     clr_one_ov = cli.call("record", "attach", "--slot", "overlay", "--clear", "--file", overlay_png)
-    assert clr_one_ov["attachments"]["overlays"] == [str(overlay_2.resolve())], clr_one_ov
+    assert clr_one_ov["attachments"]["overlays"] == [cli_path(overlay_2)], clr_one_ov
 
     # Neither --file nor state.current set -> E_MEDIA
     stored = json.loads(cli.workspace.read_text())
@@ -794,7 +794,7 @@ def record_tray_integration(cli, root):
 
     # Corrupt the saved mark out-of-band so the earlier entry in `--to mark_seq` fails validation with E_HISTORY
     fresh_json = json.loads(fresh_ws.read_text())
-    fresh_json["state"]["marks"][str(screen_clip.resolve())] = "reject"
+    fresh_json["state"]["marks"][cli_path(screen_clip)] = "reject"
     fresh_ws.write_text(json.dumps(fresh_json))
 
     fresh_cli.call("history", "undo", "--to", str(mark_seq), expected=("E_HISTORY", 1))
@@ -1181,11 +1181,11 @@ def composite_cli(cli, root):
     slides_clip = root / "slides.mp4"
     bg_png = root / "background.png"
     voice_wav = root / "voice.wav"
-    make_video(cam_clip, "0xCC3333", duration=0.8, with_audio=True)
-    make_video(screen_clip, "0x3366CC", duration=0.8, with_audio=False)
-    make_video(slides_clip, "0x33AA66", duration=0.8, with_audio=False)
+    make_video(cam_clip, "0xCC3333", duration=1.6, with_audio=True)
+    make_video(screen_clip, "0x3366CC", duration=1.6, with_audio=False)
+    make_video(slides_clip, "0x33AA66", duration=1.6, with_audio=False)
     write_solid_png(bg_png, 64, 36, (24, 28, 36))
-    write_tone_wav(voice_wav, duration=0.8, freq=440.0)
+    write_tone_wav(voice_wav, duration=1.6, freq=440.0)
 
     # 1. composite layouts returns all 9 built-in layouts
     layouts_res = cli.call("composite", "layouts", without_workspace=True)
@@ -1242,7 +1242,7 @@ def composite_cli(cli, root):
     cut_res = cli.call(
         "composite", "scene", proj_path,
         "--action", "cut",
-        "--time", "0.4",
+        "--time", "1.2",
         "--layout", "side-by-side",
         "--transition", "crossfade",
         "--transition-seconds", "0.1",
@@ -1254,7 +1254,7 @@ def composite_cli(cli, root):
     focus_res = cli.call(
         "composite", "scene", proj_path,
         "--action", "focus",
-        "--time", "0.4",
+        "--time", "1.2",
         without_workspace=True,
     )
     assert focus_res["project"]["scenes"][1]["focusSourceID"] == "slides", focus_res["project"]["scenes"]
@@ -1317,8 +1317,22 @@ def composite_cli(cli, root):
     )
     edited_scene = next(s for s in edited_card["project"]["scenes"] if s["id"] == card_id)
     assert edited_scene["durationSeconds"] == 0.6, edited_scene
+    assert [s["startSeconds"] for s in edited_card["project"]["scenes"]] == [0, 0.6, 1.2], edited_card["project"]["scenes"]
     assert edited_scene["titleCard"]["background"] != card_res["project"]["scenes"][0]["titleCard"]["background"], edited_scene
     assert edited_scene["titleCard"]["title"] == "Intro Card", edited_scene
+
+    # A length that can't be applied in full is refused, and the project stays as it was.
+    before_refusals = proj_path.read_bytes()
+    for reason, *refused in (
+        ("at most 0.7 seconds", "--action", "update", "--id", card_id, "--duration", "0.9", "--ripple"),
+        ("at least 0.5 seconds", "--action", "update", "--id", card_id, "--duration", "0.2", "--ripple"),
+        ("at most 0.6 seconds", "--action", "update", "--id", card_id, "--duration", "0.9"),
+        ("at most 0.4 seconds", "--action", "add", "--time", "0.8", "--duration", "0.9"),
+        ("at most 0.4 seconds", "--action", "cut", "--time", "0.8", "--duration", "0.9"),
+        ("Use --duration with", "--action", "focus", "--time", "0.8", "--duration", "0.2"),
+    ):
+        message = cli.call("composite", "scene", proj_path, *refused, expected=("E_USAGE", 2), without_workspace=True)
+        assert reason in message and proj_path.read_bytes() == before_refusals, (refused, message)
 
     # Remove extra source cleanly after testing focus
     removed_src = cli.call(
@@ -1469,7 +1483,7 @@ def composite_cli(cli, root):
         "clock": {
             "kind": "host-monotonic",
             "originNanoseconds": 1000000000,
-            "endNanoseconds": 1800000000,
+            "endNanoseconds": 2600000000,
         },
         "streams": {
             "camera": {
@@ -1481,9 +1495,9 @@ def composite_cli(cli, root):
                 "isFragmented": True,
                 "timing": {
                     "firstSampleNanoseconds": 1050000000,
-                    "lastSampleNanoseconds": 1800000000,
+                    "lastSampleNanoseconds": 2600000000,
                     "startOffsetNanoseconds": 50000000,
-                    "durationNanoseconds": 750000000,
+                    "durationNanoseconds": 1550000000,
                     "isVariableFrameRate": False,
                 },
                 "video": {"codec": "h264", "width": 64, "height": 36, "nominalFrameRate": 24},
@@ -1498,9 +1512,9 @@ def composite_cli(cli, root):
                 "isFragmented": True,
                 "timing": {
                     "firstSampleNanoseconds": 1000000000,
-                    "lastSampleNanoseconds": 1800000000,
+                    "lastSampleNanoseconds": 2600000000,
                     "startOffsetNanoseconds": 0,
-                    "durationNanoseconds": 800000000,
+                    "durationNanoseconds": 1600000000,
                     "isVariableFrameRate": True,
                 },
                 "video": {"codec": "h264", "width": 64, "height": 36, "nominalFrameRate": 24},
@@ -1514,9 +1528,9 @@ def composite_cli(cli, root):
                 "isFragmented": False,
                 "timing": {
                     "firstSampleNanoseconds": 1020000000,
-                    "lastSampleNanoseconds": 1800000000,
+                    "lastSampleNanoseconds": 2600000000,
                     "startOffsetNanoseconds": 20000000,
-                    "durationNanoseconds": 780000000,
+                    "durationNanoseconds": 1580000000,
                     "isVariableFrameRate": False,
                 },
                 "audio": {"content": "microphone", "codec": "pcm", "sampleRate": 48000, "channels": 1},

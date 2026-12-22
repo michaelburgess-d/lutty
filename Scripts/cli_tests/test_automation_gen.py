@@ -9,7 +9,7 @@ import subprocess
 from uuid import uuid4
 
 from .fixtures import write_solid_png
-from .harness import CHART, SAMPLES, digest, scenario
+from .harness import CHART, SAMPLES, cli_path, digest, scenario
 
 
 @scenario(name="automation_moments", tier="full", needs_samples=True, needs_ffmpeg=False, tags=("automation", "moments"))
@@ -370,7 +370,7 @@ def automation_workflow_graph(cli, root):
     set_cond = cli.call("automation", "graph", "set", branched_file, updated_cond_file,
                         "--node-id", branch_id, "--condition", json.dumps(landscape_cond), "--tidy",
                         without_workspace=True)
-    assert set_cond["output"] == str(updated_cond_file.resolve()) and updated_cond_file.is_file(), set_cond
+    assert set_cond["output"] == cli_path(updated_cond_file) and updated_cond_file.is_file(), set_cond
     cli.call("automation", "validate", updated_cond_file, without_workspace=True)
     updated_inspected = cli.call("automation", "graph", "inspect", updated_cond_file, without_workspace=True)
     branch_after = next(n for n in updated_inspected["graph"]["nodes"] if n["id"] == branch_id)
@@ -430,12 +430,12 @@ def automation_workflow_graph(cli, root):
     assert dry_manifest["totalItems"] == 2 and dry_manifest["portCounts"][branch_id] == {"true": 1, "false": 1}, dry_manifest
     assert dry_selected["totalItems"] == 2 and dry_selected["completedItems"] == 1 and dry_selected["filteredOutItems"] == 1, dry_selected
     assert dry_selected["portCounts"][branch_id] == {"true": 1}, dry_selected["portCounts"]
-    assert dry_selected["portItems"][branch_id]["true"] == [str(portrait.resolve())], dry_selected["portItems"]
+    assert dry_selected["portItems"][branch_id]["true"] == [cli_path(portrait)], dry_selected["portItems"]
 
     assert dry_all["totalItems"] == 3 and dry_all["completedItems"] == 2 and dry_all["filteredOutItems"] == 1 and dry_all["failedItems"] == 0, dry_all
     assert dry_all["portCounts"][branch_id] == {"true": 1, "false": 1}, dry_all["portCounts"]
-    assert dry_all["portItems"][branch_id]["true"] == [str(portrait.resolve())], dry_all["portItems"]
-    assert dry_all["portItems"][branch_id]["false"] == [str(landscape.resolve())], dry_all["portItems"]
+    assert dry_all["portItems"][branch_id]["true"] == [cli_path(portrait)], dry_all["portItems"]
+    assert dry_all["portItems"][branch_id]["false"] == [cli_path(landscape)], dry_all["portItems"]
     assert len(dry_all["itemTraces"]) == 3, dry_all["itemTraces"]
 
     # 8. automation preview & automation apply + history undo.
@@ -443,28 +443,28 @@ def automation_workflow_graph(cli, root):
     preview = cli.call("automation", "preview", branched_file, "--scope", "all")
     assert digest(cli.workspace) == before_preview
     preview_by_file = {item["file"]: item for item in preview["items"]}
-    assert preview_by_file[str(portrait.resolve())]["decision"]["picture"]["exposure"] == 0.6, preview_by_file
-    assert preview_by_file[str(landscape.resolve())]["decision"]["picture"]["contrast"] == 0.35, preview_by_file
-    assert preview_by_file[str(rejected.resolve())].get("filteredOut") is True, preview_by_file
-    assert "picture" not in preview_by_file[str(rejected.resolve())]["decision"], preview_by_file
+    assert preview_by_file[cli_path(portrait)]["decision"]["picture"]["exposure"] == 0.6, preview_by_file
+    assert preview_by_file[cli_path(landscape)]["decision"]["picture"]["contrast"] == 0.35, preview_by_file
+    assert preview_by_file[cli_path(rejected)].get("filteredOut") is True, preview_by_file
+    assert "picture" not in preview_by_file[cli_path(rejected)]["decision"], preview_by_file
     assert all("trace" in item for item in preview["items"]), preview["items"]
 
     applied = cli.call("automation", "apply", branched_file, "--scope", "all")
     assert applied["skipped"] == 1, applied
     applied_by_file = {item["file"]: item for item in applied["items"]}
-    assert applied_by_file[str(rejected.resolve())].get("filteredOut") is True, applied_by_file
+    assert applied_by_file[cli_path(rejected)].get("filteredOut") is True, applied_by_file
     status_after_apply = cli.call("workspace", "status")
-    assert status_after_apply["decisions"][str(portrait.resolve())]["picture"]["exposure"] == 0.6, status_after_apply["decisions"]
-    assert status_after_apply["decisions"][str(landscape.resolve())]["picture"]["contrast"] == 0.35, status_after_apply["decisions"]
-    assert str(rejected.resolve()) not in status_after_apply["decisions"], status_after_apply["decisions"]
+    assert status_after_apply["decisions"][cli_path(portrait)]["picture"]["exposure"] == 0.6, status_after_apply["decisions"]
+    assert status_after_apply["decisions"][cli_path(landscape)]["picture"]["contrast"] == 0.35, status_after_apply["decisions"]
+    assert cli_path(rejected) not in status_after_apply["decisions"], status_after_apply["decisions"]
 
     history = cli.call("history", "list")
     assert any(entry["command"] == "automation apply" for entry in history["undo"]), history
     cli.call("history", "undo")
     status_after_undo = cli.call("workspace", "status")
-    assert str(portrait.resolve()) not in status_after_undo["decisions"], status_after_undo["decisions"]
-    assert str(landscape.resolve()) not in status_after_undo["decisions"], status_after_undo["decisions"]
-    assert str(rejected.resolve()) not in status_after_undo["decisions"], status_after_undo["decisions"]
+    assert cli_path(portrait) not in status_after_undo["decisions"], status_after_undo["decisions"]
+    assert cli_path(landscape) not in status_after_undo["decisions"], status_after_undo["decisions"]
+    assert cli_path(rejected) not in status_after_undo["decisions"], status_after_undo["decisions"]
 
     # 9. automation run (--dry-run and real execution) routes per-branch .exportPreset targets & skips filtered reject.
     out_dir = root / "branch-exports"
@@ -475,16 +475,16 @@ def automation_workflow_graph(cli, root):
     assert run_dry["graphSummary"]["visitedItems"] == 3, run_dry["graphSummary"]
     assert run_dry["graphSummary"]["routedItems"] == 2, run_dry["graphSummary"]
     assert run_dry["graphSummary"]["filteredOutItems"] == 1, run_dry["graphSummary"]
-    assert run_dry["graphSummary"]["workflowFiltered"] == [str(rejected.resolve())], run_dry["graphSummary"]
-    assert str(rejected.resolve()) in run_dry["skipped"], run_dry["skipped"]
+    assert run_dry["graphSummary"]["workflowFiltered"] == [cli_path(rejected)], run_dry["graphSummary"]
+    assert cli_path(rejected) in run_dry["skipped"], run_dry["skipped"]
     dry_jobs_by_file = {job["file"]: job for job in run_dry["jobs"]}
-    assert set(dry_jobs_by_file.keys()) == {str(portrait.resolve()), str(landscape.resolve())}, dry_jobs_by_file
-    assert dry_jobs_by_file[str(portrait.resolve())]["recipe"]["preset"] == "instagram-feed", dry_jobs_by_file
-    assert dry_jobs_by_file[str(landscape.resolve())]["recipe"]["preset"] == "instagram-story", dry_jobs_by_file
+    assert set(dry_jobs_by_file.keys()) == {cli_path(portrait), cli_path(landscape)}, dry_jobs_by_file
+    assert dry_jobs_by_file[cli_path(portrait)]["recipe"]["preset"] == "instagram-feed", dry_jobs_by_file
+    assert dry_jobs_by_file[cli_path(landscape)]["recipe"]["preset"] == "instagram-story", dry_jobs_by_file
 
     run_real = cli.call("automation", "run", branched_file, out_dir, "--scope", "all")
     assert run_real["failures"] == 0, run_real
-    assert run_real["graphSummary"]["workflowFiltered"] == [str(rejected.resolve())], run_real["graphSummary"]
+    assert run_real["graphSummary"]["workflowFiltered"] == [cli_path(rejected)], run_real["graphSummary"]
     assert len(run_real["outputs"]) == 2, run_real
     exported_names = sorted(Path(p).name for p in run_real["outputs"])
     assert exported_names == ["a-portrait__instagram-feed.jpg", "b-landscape__instagram-story.jpg"], exported_names
@@ -497,21 +497,21 @@ def automation_workflow_graph(cli, root):
     batch_dry = cli.call("export", "batch", batch_dir, "--scope", "all", "--workflow-file", branched_file, "--dry-run")
     assert batch_dry["graphSummary"]["visitedItems"] == 3, batch_dry["graphSummary"]
     assert batch_dry["graphSummary"]["filteredOutItems"] == 1, batch_dry["graphSummary"]
-    assert batch_dry["graphSummary"]["workflowFiltered"] == [str(rejected.resolve())], batch_dry["graphSummary"]
+    assert batch_dry["graphSummary"]["workflowFiltered"] == [cli_path(rejected)], batch_dry["graphSummary"]
     batch_jobs = {job["file"]: job for job in batch_dry["jobs"]}
-    assert set(batch_jobs.keys()) == {str(portrait.resolve()), str(landscape.resolve())}, batch_jobs
-    assert batch_jobs[str(portrait.resolve())]["recipe"]["decision"]["picture"]["exposure"] == 0.6, batch_jobs
-    assert batch_jobs[str(landscape.resolve())]["recipe"]["decision"]["picture"]["contrast"] == 0.35, batch_jobs
+    assert set(batch_jobs.keys()) == {cli_path(portrait), cli_path(landscape)}, batch_jobs
+    assert batch_jobs[cli_path(portrait)]["recipe"]["decision"]["picture"]["exposure"] == 0.6, batch_jobs
+    assert batch_jobs[cli_path(landscape)]["recipe"]["decision"]["picture"]["contrast"] == 0.35, batch_jobs
 
     carousel_dir = root / "carousel-branched"
     carousel_dry = cli.call("export", "carousel", carousel_dir, "--scope", "all", "--workflow-file", branched_file, "--dry-run")
     assert carousel_dry["graphSummary"]["visitedItems"] == 3, carousel_dry["graphSummary"]
     assert carousel_dry["graphSummary"]["filteredOutItems"] == 1, carousel_dry["graphSummary"]
-    assert carousel_dry["graphSummary"]["workflowFiltered"] == [str(rejected.resolve())], carousel_dry["graphSummary"]
+    assert carousel_dry["graphSummary"]["workflowFiltered"] == [cli_path(rejected)], carousel_dry["graphSummary"]
     carousel_jobs = {job["file"]: job for job in carousel_dry["jobs"]}
-    assert set(carousel_jobs.keys()) == {str(portrait.resolve()), str(landscape.resolve())}, carousel_jobs
-    assert carousel_jobs[str(portrait.resolve())]["recipe"]["decision"]["picture"]["exposure"] == 0.6, carousel_jobs
-    assert carousel_jobs[str(landscape.resolve())]["recipe"]["decision"]["picture"]["contrast"] == 0.35, carousel_jobs
+    assert set(carousel_jobs.keys()) == {cli_path(portrait), cli_path(landscape)}, carousel_jobs
+    assert carousel_jobs[cli_path(portrait)]["recipe"]["decision"]["picture"]["exposure"] == 0.6, carousel_jobs
+    assert carousel_jobs[cli_path(landscape)]["recipe"]["decision"]["picture"]["contrast"] == 0.35, carousel_jobs
 
     cli.call("unify", "plan", "--scope", "all", "--workflow", branched_file, expected=("E_AUTOMATION", 1))
 
@@ -589,7 +589,7 @@ def automation_workflow_graph(cli, root):
     mixed_manifest.write_text(f"{portrait}\n{missing_path}\n{landscape}\n")
     dry_mixed = cli.call("automation", "dry-run", branched_file, "--files-from", mixed_manifest)
     assert dry_mixed["totalItems"] == 3 and dry_mixed["completedItems"] == 2 and dry_mixed["failedItems"] == 1, dry_mixed
-    missing_trace = next(t for t in dry_mixed["itemTraces"] if t["file"] == str(missing_path.resolve()))
+    missing_trace = next(t for t in dry_mixed["itemTraces"] if t["file"] == cli_path(missing_path))
     assert missing_trace["error"] and missing_trace["visitedNodeIDs"] == [], missing_trace
 
     # 13. automation run: --preset prototype override, invalid presetID isolation, media-scope mismatch warning, --saved --library.
@@ -627,8 +627,8 @@ def automation_workflow_graph(cli, root):
         },
     }))
     bad_dry = cli.call("automation", "run", bad_preset_file, root / "bad-preset-out", "--files-from", manifest_path, "--dry-run")
-    assert len(bad_dry["jobs"]) == 1 and bad_dry["jobs"][0]["file"] == str(portrait.resolve()), bad_dry
-    assert any(entry["file"] == str(landscape.resolve()) for entry in bad_dry["workflowSkipped"]), bad_dry["workflowSkipped"]
+    assert len(bad_dry["jobs"]) == 1 and bad_dry["jobs"][0]["file"] == cli_path(portrait), bad_dry
+    assert any(entry["file"] == cli_path(landscape) for entry in bad_dry["workflowSkipped"]), bad_dry["workflowSkipped"]
 
     vid_in, vid_exp = uid(), uid()
     video_only_export_file = root / "video-only-export.json"
@@ -693,7 +693,7 @@ def automation_workflow_graph(cli, root):
         "missingTargetPolicy": "fail",
         "entries": [{
             "target": {
-                "sourcePath": str(am_clip.resolve()),
+                "sourcePath": cli_path(am_clip),
                 "relativePath": am_clip.name,
                 "fileName": am_clip.name,
             },
@@ -739,7 +739,7 @@ def automation_workflow_graph(cli, root):
     assert dry_with_am["nodeCounts"].get(lin_am_node) == 1, dry_with_am
     applied_with_am = cli.call("automation", "apply", lin_with_am, "--file", am_clip)
     assert applied_with_am.get("audioMatch") is not None, applied_with_am
-    assert str(am_clip.resolve()) in applied_with_am["audioMatch"]["changedTargets"], applied_with_am
+    assert cli_path(am_clip) in applied_with_am["audioMatch"]["changedTargets"], applied_with_am
     assert cli.call("audio", "show", "--file", am_clip)["gainDB"] == 3.5
     cli.call("history", "undo")
     assert cli.call("audio", "show", "--file", am_clip).get("gainDB", 0.0) == 0.0

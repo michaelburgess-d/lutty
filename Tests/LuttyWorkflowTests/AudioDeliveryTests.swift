@@ -375,6 +375,53 @@ private func reference(_ source: FakeTapSource, from start: Int, edits: AudioEdi
     #expect(client.previewStats?.missingFrames == 2_048)
 }
 
+/// A busy Mac can take longer to render a clip than the clip lasts. A reader must still get every processed frame.
+@Test(.fastTest, .timeLimit(.minutes(1))) func readerTapWaitsForASlowRendererAndReportsAStalledOne() {
+    final class Slow: AudioPreviewFeed {
+        let feed: AudioPreviewFeed
+        init(_ feed: AudioPreviewFeed) { self.feed = feed }
+        func start(at frame: Int64) throws -> AudioPreviewFeedReader { Reader(try feed.start(at: frame)) }
+
+        final class Reader: AudioPreviewFeedReader {
+            let reader: AudioPreviewFeedReader
+            init(_ reader: AudioPreviewFeedReader) { self.reader = reader }
+            func next(_ body: (UnsafeBufferPointer<Float>, Int64) throws -> Void) throws -> Bool {
+                usleep(50_000)
+                return try reader.next(body)
+            }
+            func cancel() { reader.cancel() }
+        }
+    }
+    final class Stalled: AudioPreviewFeed, AudioPreviewFeedReader {
+        func start(at frame: Int64) throws -> AudioPreviewFeedReader { self }
+        func next(_ body: (UnsafeBufferPointer<Float>, Int64) throws -> Void) throws -> Bool { usleep(5_000); return true }
+        func cancel() {}
+    }
+    func client(_ feed: AudioPreviewFeed, stallLimit: Double) -> AudioPlayerTap {
+        let client = AudioPlayerTap.makeClient(edits: gainEdits(-6), gain: 1, boundaries: .empty, channelLabels: nil,
+                                               channels: 2, meterOutput: false, stages: nil,
+                                               previewSource: AudioPreviewSource(layout: nil, layoutChannels: nil) { _, _ in feed },
+                                               waitsForRenderer: true)
+        client.rendererStallLimit = stallLimit
+        client.prepare(maxFrames: 512, format: planarStereo)
+        return client
+    }
+
+    // 32 buffers, 50 ms each: well past the limit in total, never past it between buffers.
+    let source = FakeTapSource(frames: 32_000)
+    let slow = client(Slow(source.feed), stallLimit: 1)
+    defer { slow.unprepare() }
+    _ = play(slow, source, slices: 62)
+    #expect(slow.previewStats?.missingFrames == 0)
+    #expect(slow.issue == nil)
+
+    let stalled = client(Stalled(), stallLimit: 0.05)
+    defer { stalled.unprepare() }
+    _ = play(stalled, FakeTapSource(frames: 4_000), slices: 4)
+    #expect(stalled.previewStats?.missingFrames == 2_048)
+    #expect(stalled.issue != nil)
+}
+
 private func gainEdits(_ decibels: Double) -> AudioEdits {
     var edits = AudioEdits()
     edits.gainDB = decibels

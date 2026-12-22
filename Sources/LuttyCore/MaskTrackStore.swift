@@ -316,6 +316,8 @@ public final class MaskTrackHandle: @unchecked Sendable, Equatable {
 
     /// VFR-safe lookup tolerance from the local bracketing interval inside one `shotIndex`
     /// (a clip ramping 60 fps → 15 fps must not inherit the opening frames' tight spacing).
+    /// Records in different coverage ranges have a Lost span or cut between them, and the length of
+    /// that gap says nothing about frame spacing.
     private func localTolerance(atSeconds seconds: Double) -> Double {
         let fallback = max(1e-3, 1.5 * nominalFrameDuration)
         guard records.count >= 2 else { return fallback }
@@ -329,17 +331,26 @@ public final class MaskTrackHandle: @unchecked Sendable, Equatable {
                 hi = mid
             }
         }
+        /// Spacing up to the record at `index`, or `nil` when the two records are in different ranges.
+        func spacing(upTo index: Int) -> Double? {
+            let start = records[index - 1].seconds
+            let end = records[index].seconds
+            guard coverageRanges.isEmpty || coverageRanges.contains(where: {
+                $0.contains(start, tolerance: 1e-6) && $0.contains(end, tolerance: 1e-6)
+            }) else { return nil }
+            return end - start
+        }
         // Prefer the interval that brackets `seconds`; otherwise the nearest same-shot gap.
         var localDt: Double?
         if lo > 0, lo < records.count,
            records[lo].shotIndex == records[lo - 1].shotIndex {
-            localDt = records[lo].seconds - records[lo - 1].seconds
+            localDt = spacing(upTo: lo)
         } else if lo >= 2, lo - 1 < records.count,
                   records[lo - 1].shotIndex == records[lo - 2].shotIndex {
-            localDt = records[lo - 1].seconds - records[lo - 2].seconds
+            localDt = spacing(upTo: lo - 1)
         } else if lo + 1 < records.count,
                   records[lo + 1].shotIndex == records[lo].shotIndex {
-            localDt = records[lo + 1].seconds - records[lo].seconds
+            localDt = spacing(upTo: lo + 1)
         }
         guard let localDt, localDt.isFinite, localDt > 1e-5, localDt < 2.0 else { return fallback }
         return max(1e-3, 1.5 * localDt)

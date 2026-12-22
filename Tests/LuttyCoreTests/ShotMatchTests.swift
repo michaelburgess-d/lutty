@@ -1669,7 +1669,7 @@ struct ShotMatchTests {
         }
 
         // 2. (13.2) 2D stratified grid sampling eliminates 16-column aliasing on 256x256 and bumps statsRevision to 4.
-        #expect(ShotMatcher.statsRevision == 4)
+        #expect(ShotMatcher.statsRevision == 5)
         let mask256 = [Bool](repeating: true, count: 256 * 256)
         let indices = ShotMatcher.stratifiedSampleIndices(width: 256, height: 256, validMask: mask256, budget: 4096)
         #expect(indices.count >= 4096)

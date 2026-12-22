@@ -10,17 +10,19 @@ import Foundation
 /// both use this, so a clip with an encoded size, clean aperture or pixel aspect that differs from
 /// its natural size shows the same picture in the viewer as in the exported file.
 public struct VideoFrameGeometry: Sendable, Equatable {
+    /// The track's orientation for a Core Image picture, whose y axis runs up. It isn't the track's
+    /// `preferredTransform`, so never copy it onto a composition or output track.
     public let orientation: CGAffineTransform
     /// The natural size after orientation, with integral bounds. Export writes frames at this size.
     public let bounds: CGRect
 
+    /// `orientation` is the track's `preferredTransform` as AVFoundation reports it, with y running down.
+    /// This is the only place that converts it for Core Image: flip the picture, turn it, then flip it back.
     public init(naturalSize: CGSize, orientation: CGAffineTransform) {
-        self.init(orientation: orientation,
-                  bounds: CGRect(origin: .zero, size: naturalSize).applying(orientation).integral)
-    }
-
-    public init(orientation: CGAffineTransform, bounds: CGRect) {
-        self.orientation = orientation
+        let bounds = CGRect(origin: .zero, size: naturalSize).applying(orientation).integral
+        self.orientation = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: naturalSize.height)
+            .concatenating(orientation)
+            .concatenating(CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: bounds.minY + bounds.maxY))
         self.bounds = bounds
     }
 

@@ -846,7 +846,7 @@ struct BatchCullingTests {
         #expect(abs(v14NoFaces - expectedV14NoFaces) < 1e-5)
 
         // Schema version bump to v2
-        #expect(CullAnalysis.currentVersion == 3)
+        #expect(CullAnalysis.currentVersion == 4)
     }
 
     @Test func macOS14FallbackDampensSyntheticWhiteTextReceipt() throws {

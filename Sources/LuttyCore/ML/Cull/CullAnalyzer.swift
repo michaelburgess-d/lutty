@@ -782,7 +782,7 @@ public actor CullAnalyzer {
             modelID: "apple-vision-feature-print",
             modelVersion: featurePrintModelVersion,
             parameters: params,
-            schemaVersion: 1
+            schemaVersion: 2
         )
     }
 
