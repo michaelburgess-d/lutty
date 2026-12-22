@@ -22,133 +22,101 @@ struct NLETrimPreviewTests {
         value.map { abs($0 - expected) < tolerance } ?? false
     }
 
-    @Test func trimmingInShadesWhatGoesAndShowsTheNewEndFrame() throws {
-        let timeline = TimelineEdits()
-
-        let head = try preview(timeline, shot: 0, .leading, by: 2)
-        #expect(head.changesItem && head.addedRange == nil && head.includesAudio)
-        #expect(isClose(head.edgeTime, 2) && isClose(head.newDuration, 8))
-        #expect(isClose(head.removedRange?.start, 0) && isClose(head.removedRange?.end, 2))
-        #expect(isClose(head.sourceTime, 2) && isClose(head.shownTime, 2))
-
-        let tail = try preview(timeline, shot: 0, .trailing, by: -3)
-        #expect(isClose(tail.edgeTime, 7) && isClose(tail.newDuration, 7))
-        #expect(isClose(tail.removedRange?.start, 7) && isClose(tail.removedRange?.end, 10))
-        // The last frame shown is the one before the cut, not the first that goes.
-        #expect(try #require(tail.shownTime) < 7)
-        #expect(isClose(tail.shownTime, 7))
+    private struct Shown {
+        var edge: Double?
+        var duration: Double
+        var removed: ClosedRange<Double>?
+        var added: ClosedRange<Double>?
     }
 
-    @Test func puttingFootageBackOutlinesItAndReadsItFromTheSource() throws {
-        let whole = TimelineEdits()
-        let segments = whole.segments(sourceDuration: source)
-        let trimmed = try #require(SingleClipTimelineOperations.trimEdge(
-            in: whole, segmentID: segments[0].id, edge: .leading, deltaSeconds: 2, sourceDuration: source, rippleDelete: true
-        )).timeline
-
-        let back = try preview(trimmed, shot: 0, .leading, by: -1)
-        #expect(back.removedRange == nil)
-        #expect(isClose(back.edgeTime, -1) && isClose(back.newDuration, 9))
-        #expect(back.addedRange == nil, "There is no room to outline footage before the start of the timeline.")
-        #expect(isClose(back.sourceTime, 1))
-        #expect(back.shownTime == nil, "The frame isn't in the edit, so the playhead can't reach it.")
-
-        let short = try #require(SingleClipTimelineOperations.trimEdge(
-            in: whole, segmentID: segments[0].id, edge: .trailing, deltaSeconds: -3, sourceDuration: source, rippleDelete: true
-        )).timeline
-        let longer = try preview(short, shot: 0, .trailing, by: 1)
-        #expect(longer.removedRange == nil && isClose(longer.newDuration, 8))
-        #expect(isClose(longer.addedRange?.start, 7) && isClose(longer.addedRange?.end, 8))
-    }
-
-    @Test func movingACutShadesWhatTheNeighbourLoses() throws {
-        var timeline = TimelineEdits()
-        #expect(timeline.split(at: CMTime(value: 4, timescale: 1), sourceDuration: source) != nil)
-
-        let longer = try preview(timeline, shot: 0, .trailing, by: 1)
-        #expect(isClose(longer.newDuration, 5) && longer.addedRange == nil)
-        #expect(isClose(longer.removedRange?.start, 4) && isClose(longer.removedRange?.end, 5))
-    }
-
-    /// The first shot is 4 s at normal speed. The second plays 6 s of footage at double speed, so it lasts 3 s.
-    private func cutBetweenSpeeds() throws -> TimelineEdits {
-        var timeline = TimelineEdits()
-        let split = timeline.split(at: CMTime(value: 4, timescale: 1), sourceDuration: source)
-        let second = try #require(split)
-        let double = try #require(RationalRate(numerator: 2, denominator: 1))
-        let changed = timeline.setSpeed(segmentID: second, rate: double, sourceDuration: source)
-        #expect(changed)
-        return timeline
-    }
-
-    @Test func movingACutBetweenSpeedsShadesOnlyTheFootageThatGoes() throws {
-        let timeline = try cutBetweenSpeeds()
-
-        // One more second of the first shot takes half a second of the second as it is drawn.
-        let longer = try preview(timeline, shot: 0, .trailing, by: 1)
-        #expect(isClose(longer.edgeTime, 5) && isClose(longer.newDuration, 5))
-        #expect(isClose(longer.removedRange?.start, 4) && isClose(longer.removedRange?.end, 4.5))
-
-        // From the other side of the cut, the same drag is the same edit.
-        let later = try preview(timeline, shot: 1, .leading, by: 1)
-        #expect(isClose(later.edgeTime, 5) && isClose(later.newDuration, 2.5))
-        #expect(isClose(later.removedRange?.start, 4) && isClose(later.removedRange?.end, 4.5))
-
-        let earlier = try preview(timeline, shot: 1, .leading, by: -1)
-        #expect(isClose(earlier.edgeTime, 3) && isClose(earlier.newDuration, 3.5))
-        #expect(isClose(earlier.removedRange?.start, 3) && isClose(earlier.removedRange?.end, 4))
-    }
-
-    @Test func aMovedCutReportsWhereItLanded() throws {
-        let timeline = try cutBetweenSpeeds()
-        let segments = timeline.segments(sourceDuration: source)
-        for (index, edge, delta) in [(0, NLETrimEdge.trailing, 1.0), (0, .trailing, 30), (1, .leading, -1), (1, .leading, 30)] {
-            let trimmed = SingleClipTimelineOperations.trimEdge(
-                in: timeline, segmentID: segments[index].id, edge: edge, deltaSeconds: delta, sourceDuration: source,
-                frameRate: 30, rippleDelete: true
-            )
-            let made = try #require(trimmed)
-            let after = made.timeline.segments(sourceDuration: source)
-            #expect(isClose(made.resumeTime, after[1].start, within: 1e-6), "shot \(index) by \(delta)")
-            #expect(isClose(made.resumeTime, after[0].end, within: 1e-6))
+    private func expect(_ preview: NLETrimPreview, _ name: String, _ expected: Shown,
+                        sourceLocation: SourceLocation = #_sourceLocation) {
+        if let edge = expected.edge { #expect(isClose(preview.edgeTime, edge), "\(name)", sourceLocation: sourceLocation) }
+        #expect(isClose(preview.newDuration, expected.duration), "\(name)", sourceLocation: sourceLocation)
+        for (range, wanted) in [(preview.removedRange, expected.removed), (preview.addedRange, expected.added)] {
+            #expect((range == nil) == (wanted == nil), "\(name)", sourceLocation: sourceLocation)
+            guard let wanted else { continue }
+            #expect(isClose(range?.start, wanted.lowerBound) && isClose(range?.end, wanted.upperBound), "\(name)",
+                    sourceLocation: sourceLocation)
         }
     }
 
-    @Test func aDragPastTheLimitStopsThere() throws {
-        let past = try preview(TimelineEdits(), shot: 0, .trailing, by: 5)
-        #expect(!past.changesItem && past.removedRange == nil && past.addedRange == nil)
-        #expect(isClose(past.edgeTime, 10))
+    @Test func previewShadesWhatGoesAndShowsTheNewEndFrame() throws {
+        let whole = TimelineEdits()
+        let shot = try #require(whole.segments(sourceDuration: source).first).id
+        func trimmed(_ edge: NLETrimEdge, _ delta: Double) throws -> TimelineEdits {
+            try #require(SingleClipTimelineOperations.trimEdge(
+                in: whole, segmentID: shot, edge: edge, deltaSeconds: delta, sourceDuration: source, rippleDelete: true)).timeline
+        }
 
-        var split = TimelineEdits()
-        #expect(split.split(at: CMTime(value: 4, timescale: 1), sourceDuration: source) != nil)
-        let shortest = try preview(split, shot: 0, .trailing, by: -30)
-        #expect(shortest.newDuration > 0 && shortest.edgeTime > 0)
-    }
+        let head = try preview(whole, shot: 0, .leading, by: 2)
+        expect(head, "head in", Shown(edge: 2, duration: 8, removed: 0...2))
+        #expect(head.changesItem && head.includesAudio && isClose(head.sourceTime, 2) && isClose(head.shownTime, 2))
+        let tail = try preview(whole, shot: 0, .trailing, by: -3)
+        expect(tail, "tail in", Shown(edge: 7, duration: 7, removed: 7...10))
+        // The last frame shown is the one before the cut, not the first that goes.
+        let tailFrame = try #require(tail.shownTime)
+        #expect(tailFrame < 7 && isClose(tailFrame, 7))
 
-    @Test func aFreezeKeepsItsFrameAndHasNoSound() throws {
-        var timeline = TimelineEdits()
-        let inserted = timeline.insertFreezeFrame(at: CMTime(value: 5, timescale: 1), duration: CMTime(value: 2, timescale: 1),
-                                                  sourceDuration: source)
-        #expect(inserted != nil)
-        let segments = timeline.segments(sourceDuration: source)
+        // Footage put back before the start has nowhere to be outlined, and the playhead can't reach its frame.
+        let back = try preview(try trimmed(.leading, 2), shot: 0, .leading, by: -1)
+        expect(back, "head out", Shown(edge: -1, duration: 9))
+        #expect(isClose(back.sourceTime, 1) && back.shownTime == nil)
+        expect(try preview(try trimmed(.trailing, -3), shot: 0, .trailing, by: 1), "tail out", Shown(duration: 8, added: 7...8))
+
+        let past = try preview(whole, shot: 0, .trailing, by: 5)
+        expect(past, "past the end", Shown(edge: 10, duration: 10))
+        #expect(!past.changesItem)
+
+        var frozen = TimelineEdits()
+        #expect(frozen.insertFreezeFrame(at: CMTime(value: 5, timescale: 1), duration: CMTime(value: 2, timescale: 1),
+                                         sourceDuration: source) != nil)
+        let segments = frozen.segments(sourceDuration: source)
         let index = try #require(segments.firstIndex { $0.isFreeze })
-        let longer = try preview(timeline, shot: index, .trailing, by: 1)
+        let longer = try preview(frozen, shot: index, .trailing, by: 1)
         #expect(isClose(longer.newDuration, 3) && !longer.includesAudio)
-        #expect(longer.shownTime == segments[index].start)
-        #expect(isClose(longer.sourceTime, 5))
+        #expect(longer.shownTime == segments[index].start && isClose(longer.sourceTime, 5))
     }
 
     @Test func previewMatchesTheTrimItStandsFor() throws {
-        var timeline = TimelineEdits()
-        #expect(timeline.split(at: CMTime(value: 4, timescale: 1), sourceDuration: source) != nil)
-        let segments = timeline.segments(sourceDuration: source)
-        for (index, edge, delta) in [(0, NLETrimEdge.leading, 1.3), (0, .trailing, -0.7), (1, .leading, 0.4), (1, .trailing, -2.2)] {
-            let shown = try preview(timeline, shot: index, edge, by: delta)
-            let made = try #require(SingleClipTimelineOperations.trimEdge(
-                in: timeline, segmentID: segments[index].id, edge: edge, deltaSeconds: delta, sourceDuration: source,
-                frameRate: 30, rippleDelete: timeline.rippleDelete
-            ))
-            #expect(isClose(shown.newDuration, made.newDuration, within: 1e-3), "shot \(index) \(edge.rawValue)")
+        var even = TimelineEdits()
+        #expect(even.split(at: CMTime(value: 4, timescale: 1), sourceDuration: source) != nil)
+        // The second shot plays 6 s of footage at double speed, so it lasts 3 s.
+        var mixed = even
+        let double = try #require(RationalRate(numerator: 2, denominator: 1))
+        let second = try #require(mixed.segments(sourceDuration: source).last).id
+        let sped = mixed.setSpeed(segmentID: second, rate: double, sourceDuration: source)
+        #expect(sped)
+
+        // Moving the cut takes footage from the neighbour, as long as it is drawn there.
+        expect(try preview(even, shot: 0, .trailing, by: 1), "same speed", Shown(edge: 5, duration: 5, removed: 4...5))
+        expect(try preview(mixed, shot: 0, .trailing, by: 1), "into the faster shot", Shown(edge: 5, duration: 5, removed: 4...4.5))
+        expect(try preview(mixed, shot: 1, .leading, by: 1), "the same from its other side",
+               Shown(edge: 5, duration: 2.5, removed: 4...4.5))
+        expect(try preview(mixed, shot: 1, .leading, by: -1), "into the slower shot", Shown(edge: 3, duration: 3.5, removed: 3...4))
+        let shortest = try preview(even, shot: 0, .trailing, by: -30)
+        #expect(shortest.newDuration > 0 && shortest.edgeTime > 0)
+
+        for (name, timeline) in ["even": even, "mixed": mixed] {
+            let shots = timeline.segments(sourceDuration: source)
+            for (index, edge, delta) in [
+                (0, NLETrimEdge.leading, 1.3), (0, .trailing, -0.7), (0, .trailing, 1), (0, .trailing, 30),
+                (1, .leading, 0.4), (1, .leading, -1), (1, .leading, 30), (1, .trailing, -2.2),
+            ] {
+                let label: Comment = "\(name), shot \(index) \(edge.rawValue) by \(delta)"
+                let shown = try preview(timeline, shot: index, edge, by: delta)
+                let made = try #require(SingleClipTimelineOperations.trimEdge(
+                    in: timeline, segmentID: shots[index].id, edge: edge, deltaSeconds: delta, sourceDuration: source,
+                    frameRate: 30, rippleDelete: timeline.rippleDelete
+                ))
+                #expect(isClose(shown.newDuration, made.newDuration, within: 1e-3), label)
+                let after = made.timeline.segments(sourceDuration: source)
+                #expect(isClose(shown.newDuration, after[index].end - after[index].start, within: 1e-3), label)
+                // The playhead resumes at the cut that moved.
+                if (index, edge) == (0, .trailing) || (index, edge) == (1, .leading) {
+                    #expect(isClose(made.resumeTime, after[1].start, within: 1e-6), label)
+                }
+            }
         }
     }
 }

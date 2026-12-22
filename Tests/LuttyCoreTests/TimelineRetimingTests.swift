@@ -49,182 +49,13 @@ struct TimelineRetimingTests {
         value.map { abs($0 - expected) < 1e-3 } ?? false
     }
 
-    @Test func deletingAShotMovesWhatFollowsAndRemovesWhatWasOnIt() throws {
-        let before = try threeShots()
-        var after = before
-        let deleted = after.deleteTimelineSegment(id: try shot(1, in: before), sourceDuration: 6)
-        #expect(deleted)
-
-        #expect(titles(after) == ["A", "C", "Always"])
-        // Nothing moved under the first, so it isn't touched at all.
-        #expect(after.textOverlays[0] == before.textOverlays[0])
-        #expect(near(after.textOverlays[1].start, 2.5) && near(after.textOverlays[1].end, 3.5))
-        #expect(after.textOverlays[2] == before.textOverlays[3])
-
-        try #require(after.videoFX.count == 2)
-        #expect(after.videoFX[0] == before.videoFX[0])
-        #expect(after.videoFX[1].id == before.videoFX[2].id)
-        #expect(near(after.videoFX[1].startTime, 2.5) && near(after.videoFX[1].endTime, 3.5))
-        let times = after.videoFX[1].intensityTrack.keyframes.map { $0.time }
-        let values = after.videoFX[1].intensityTrack.keyframes.map { $0.value }
-        #expect(times.count == 2 && near(times.first, 2.5) && near(times.last, 3.5))
-        #expect(values == [0.2, 0.9])
-    }
-
-    @Test func aTitleAcrossADeletedShotLosesOnlyThatPart() throws {
-        var grade = try threeShots()
-        grade.textOverlays = [title("Across", 1, 5)]
-        let deleted = grade.deleteTimelineSegment(id: try shot(1, in: grade), sourceDuration: 6)
-        #expect(deleted)
-        #expect(near(grade.textOverlays.first?.start, 1) && near(grade.textOverlays.first?.end, 3))
-    }
-
-    @Test func motionLooksTheSameEitherSideOfADeletedKeyframe() throws {
-        var grade = try threeShots()
-        let track = KeyframedTrack(keyframes: [
-            Keyframe(time: 1, value: 1, easing: .linear), Keyframe(time: 3, value: 2, easing: .linear),
-            Keyframe(time: 5, value: 1.4, easing: .linear),
-        ])
-        grade.clipMotion.scale = track
-        let deleted = grade.deleteTimelineSegment(id: try shot(1, in: grade), sourceDuration: 6)
-        #expect(deleted)
-        let moved = grade.clipMotion.scale
-        #expect(near(moved.evaluate(at: 1, defaultValue: 0), 1))
-        // The last of shot A and the first of shot C, as they were at 2 and 4 seconds.
-        #expect(abs(moved.evaluate(at: 1.998, defaultValue: 0) - track.evaluate(at: 1.998, defaultValue: 0)) < 5e-3)
-        #expect(near(moved.evaluate(at: 2, defaultValue: 0), track.evaluate(at: 4, defaultValue: 0)))
-        #expect(near(moved.evaluate(at: 3, defaultValue: 0), 1.4))
-    }
-
-    /// Every sampled frame that is left has the value it had before the edit.
-    private func looksTheSame(_ moved: KeyframedTrack, as track: KeyframedTrack, within tolerance: Double,
-                              _ places: [(new: Double, old: Double)]) -> Bool {
-        places.allSatisfy {
-            abs(moved.evaluate(at: $0.new, defaultValue: 0) - track.evaluate(at: $0.old, defaultValue: 0)) <= tolerance
+    private func expectTimes(_ start: Double?, _ end: Double?, _ expected: (start: Double?, end: Double?), _ item: String,
+                             sourceLocation: SourceLocation = #_sourceLocation) {
+        for (value, wanted, name) in [(start, expected.start, "start"), (end, expected.end, "end")] {
+            let matches = wanted.map { near(value, $0) } ?? (value == nil)
+            #expect(matches, "\(item): \(name) is \(String(describing: value)), not \(String(describing: wanted))",
+                    sourceLocation: sourceLocation)
         }
-    }
-
-    @Test func aMoveAcrossADeletedShotKeepsItsPaceEitherSide() throws {
-        var grade = try threeShots()
-        let track = KeyframedTrack(keyframes: [
-            Keyframe(time: 1, value: 0, easing: .linear), Keyframe(time: 5, value: 1, easing: .linear),
-        ])
-        grade.clipMotion.scale = track
-        let deleted = grade.deleteTimelineSegment(id: try shot(1, in: grade), sourceDuration: 6)
-        #expect(deleted)
-        let moved = grade.clipMotion.scale
-        // Neither keyframe was on the deleted shot, but the join is no longer halfway between them.
-        #expect(near(moved.evaluate(at: 1.9, defaultValue: 0), 0.225))
-        #expect(near(moved.evaluate(at: 2, defaultValue: 0), 0.75))
-        #expect(near(moved.evaluate(at: 2.5, defaultValue: 0), 0.875))
-        // The two that were there, and one each side of the join.
-        #expect(moved.keyframes.count == 4)
-        #expect(Set(moved.keyframes.map { $0.id }).isSuperset(of: track.keyframes.map { $0.id }))
-    }
-
-    @Test(arguments: KeyframeEasing.allCases) func everyCurveKeepsItsShapeAcrossACut(_ easing: KeyframeEasing) throws {
-        var grade = try threeShots()
-        let track = KeyframedTrack(keyframes: [
-            Keyframe(time: 0.5, value: 1, easing: easing), Keyframe(time: 1.2, value: 1.8, easing: easing),
-            Keyframe(time: 5, value: 1.1, easing: easing), Keyframe(time: 5.8, value: 1.5, easing: easing),
-        ])
-        grade.clipMotion.scale = track
-        let deleted = grade.deleteTimelineSegment(id: try shot(1, in: grade), sourceDuration: 6)
-        #expect(deleted)
-        let first = stride(from: 0.05, to: 1.99, by: 0.05).map { (new: $0, old: $0) }
-        let second = stride(from: 2.01, to: 3.99, by: 0.05).map { (new: $0, old: $0 + 2) }
-        #expect(looksTheSame(grade.clipMotion.scale, as: track, within: 0.012, first + second))
-        #expect(grade.clipMotion.scale.keyframes.count < 30)
-    }
-
-    @Test func aFreezeHoldsTheMoveAndThenCarriesOn() throws {
-        var grade = try threeShots()
-        let track = KeyframedTrack(keyframes: [
-            Keyframe(time: 1, value: 0, easing: .linear), Keyframe(time: 5, value: 1, easing: .linear),
-        ])
-        grade.clipMotion.scale = track
-        let hold = grade.insertTimelineFreezeFrame(at: CMTime(value: 3, timescale: 1),
-                                                   duration: CMTime(value: 2, timescale: 1), sourceDuration: source)
-        _ = try #require(hold)
-        #expect(looksTheSame(grade.clipMotion.scale, as: track, within: 1e-3,
-                             [(2, 2), (2.9, 2.9), (3.1, 3), (4, 3), (4.9, 3), (6, 4), (7, 5)]))
-    }
-
-    @Test func aFasterShotLeavesTheMoveAroundItAlone() throws {
-        var grade = try threeShots()
-        let track = KeyframedTrack(keyframes: [
-            Keyframe(time: 1, value: 0, easing: .linear), Keyframe(time: 5, value: 1, easing: .linear),
-        ])
-        grade.clipMotion.scale = track
-        let old = grade.timeline
-        let double = try #require(RationalRate(numerator: 2, denominator: 1))
-        let changed = grade.timeline.setSpeed(segmentID: try shot(1, in: grade), rate: double, sourceDuration: source)
-        #expect(changed)
-        grade.keepTimedItemsInStep(from: old, sourceDuration: source)
-        #expect(looksTheSame(grade.clipMotion.scale, as: track, within: 1e-3, [(1.5, 1.5), (2.5, 3), (3.5, 4.5), (4, 5)]))
-    }
-
-    @Test func aCurveNothingMovedUnderIsNotTouched() throws {
-        var grade = try threeShots()
-        let track = KeyframedTrack(keyframes: [Keyframe(time: 0.5, value: 1), Keyframe(time: 1.5, value: 2)])
-        grade.clipMotion.scale = track
-        let deleted = grade.deleteTimelineSegment(id: try shot(1, in: grade), sourceDuration: 6)
-        #expect(deleted)
-        #expect(grade.clipMotion.scale == track)
-    }
-
-    @Test func aGapKeepsEverythingUntilItIsClosed() throws {
-        let before = try threeShots(ripple: false)
-        var gapped = before
-        let deleted = gapped.deleteTimelineSegment(id: try shot(1, in: before), sourceDuration: 6)
-        #expect(deleted)
-        #expect(gapped.textOverlays == before.textOverlays)
-        #expect(gapped.videoFX == before.videoFX)
-
-        var closed = gapped
-        closed.timeline.rippleDelete = true
-        let gap = gapped.timeline.segments(sourceDuration: source).first { $0.isGap }
-        let removed = closed.deleteTimelineSegment(id: try #require(gap).id, sourceDuration: 6)
-        #expect(removed)
-        #expect(titles(closed) == ["A", "C", "Always"])
-        #expect(near(closed.textOverlays[1].start, 2.5))
-        #expect(closed.videoFX.count == 2)
-    }
-
-    @Test func trimmingAStartMovesTheRestEarlier() throws {
-        var grade = Grade()
-        grade.timeline.rippleDelete = true
-        grade.textOverlays = [title("Gone", 0.2, 0.8), title("Later", 3, 4)]
-        let old = grade.timeline
-        let cut = grade.timeline.split(at: 1, sourceDuration: 6.0)
-        let kept = grade.timeline.dropShotPart(.start, atCut: try #require(cut), sourceDuration: 6)
-        _ = try #require(kept)
-        grade.keepTimedItemsInStep(from: old, sourceDuration: source)
-        #expect(titles(grade) == ["Later"])
-        #expect(near(grade.textOverlays.first?.start, 2) && near(grade.textOverlays.first?.end, 3))
-    }
-
-    @Test func aFasterShotSqueezesWhatIsOnIt() throws {
-        var grade = try threeShots()
-        let old = grade.timeline
-        let double = try #require(RationalRate(numerator: 2, denominator: 1))
-        let changed = grade.timeline.setSpeed(segmentID: try shot(1, in: grade), rate: double, sourceDuration: source)
-        #expect(changed)
-        grade.keepTimedItemsInStep(from: old, sourceDuration: source)
-        #expect(near(grade.textOverlays[1].start, 2.25) && near(grade.textOverlays[1].end, 2.75))
-        #expect(near(grade.videoFX[1].startTime, 2.25) && near(grade.videoFX[1].endTime, 2.75))
-        #expect(near(grade.videoFX[1].intensityTrack.keyframes.last?.time, 2.75))
-        #expect(near(grade.textOverlays[2].start, 3.5) && near(grade.videoFX[2].startTime, 3.5))
-    }
-
-    @Test func aFreezePushesWhatFollowsLater() throws {
-        var grade = try threeShots()
-        let hold = grade.insertTimelineFreezeFrame(at: CMTime(value: 1, timescale: 1),
-                                                   duration: CMTime(value: 2, timescale: 1), sourceDuration: source)
-        _ = try #require(hold)
-        #expect(near(grade.textOverlays[0].start, 0.5) && near(grade.textOverlays[0].end, 3.5))
-        #expect(near(grade.videoFX[1].startTime, 4.5) && near(grade.videoFX[1].endTime, 5.5))
-        #expect(near(grade.videoFX[1].intensityTrack.keyframes.first?.time, 4.5))
     }
 
     private func layer(_ name: String, _ start: Double?, _ end: Double?) -> StyleLayerDecision {
@@ -242,58 +73,225 @@ struct TimelineRetimingTests {
     }
 
     /// Three shots with a style layer, a spot and a patch in each, and one of each with no times.
-    private func gradedShots() throws -> Grade {
-        var grade = try threeShots()
+    private func gradedShots(ripple: Bool = true) throws -> Grade {
+        var grade = try threeShots(ripple: ripple)
         grade.styleLayers = [layer("Always", nil, nil), layer("A", 0.5, 1.5), layer("B", 2.5, 3.5), layer("C", 4.5, 5.5)]
         grade.retouch = [try spot(nil, nil), try spot(0.5, 1.5), try spot(2.5, 3.5), try spot(4.5, nil)]
         grade.retouchOperations = [try patch(nil, nil), try patch(0.5, 1.5), try patch(2.5, 3.5), try patch(4.5, 5.5)]
         return grade
     }
 
-    @Test func styleLayersAndRetouchingFollowTheirFootage() throws {
-        let before = try gradedShots()
+    @Test(arguments: [false, true])
+    func deletingAShotMovesWhatFollowsAndRemovesWhatWasOnIt(leavingAGapFirst: Bool) throws {
+        var before = try gradedShots(ripple: !leavingAGapFirst)
+        before.reelCover = ReelCover(timeSeconds: 5)
         var after = before
-        let deleted = after.deleteTimelineSegment(id: try shot(1, in: before), sourceDuration: 6)
+        let middle = try shot(1, in: before)
+        let deleted = after.deleteTimelineSegment(id: middle, sourceDuration: 6)
         #expect(deleted)
+        if leavingAGapFirst {
+            // Nothing moves until the gap is closed.
+            #expect(after.textOverlays == before.textOverlays && after.videoFX == before.videoFX)
+            #expect(after.styleLayers == before.styleLayers && after.reelCover == before.reelCover)
+            #expect(after.retouch == before.retouch && after.retouchOperations == before.retouchOperations)
+            let gap = after.timeline.segments(sourceDuration: source).first { $0.isGap }
+            after.timeline.rippleDelete = true
+            let closed = after.deleteTimelineSegment(id: try #require(gap).id, sourceDuration: 6)
+            #expect(closed)
+        }
 
-        #expect(after.styleLayers.map { $0.name } == ["Always", "A", "C"])
+        try #require(titles(after) == ["A", "C", "Always"])
+        // Nothing moved under the first, so it isn't touched at all.
+        #expect(after.textOverlays[0] == before.textOverlays[0])
+        expectTimes(after.textOverlays[1].start, after.textOverlays[1].end, (2.5, 3.5), "title C")
+        #expect(after.textOverlays[2] == before.textOverlays[3])
+
+        try #require(after.videoFX.count == 2)
+        #expect(after.videoFX[0] == before.videoFX[0])
+        #expect(after.videoFX[1].id == before.videoFX[2].id)
+        expectTimes(after.videoFX[1].startTime, after.videoFX[1].endTime, (2.5, 3.5), "effect C")
+        let keyframes = after.videoFX[1].intensityTrack.keyframes
+        #expect(keyframes.map { $0.value } == [0.2, 0.9])
+        expectTimes(keyframes.first?.time, keyframes.last?.time, (2.5, 3.5), "effect C keyframes")
+
+        try #require(after.styleLayers.map { $0.name } == ["Always", "A", "C"])
         #expect(Array(after.styleLayers.prefix(2)) == Array(before.styleLayers.prefix(2)))
-        #expect(near(after.styleLayers.last?.startTime, 2.5) && near(after.styleLayers.last?.endTime, 3.5))
+        expectTimes(after.styleLayers[2].startTime, after.styleLayers[2].endTime, (2.5, 3.5), "style layer C")
 
-        #expect(after.retouch.map { $0.id } == [0, 1, 3].map { before.retouch[$0].id })
+        try #require(after.retouch.map { $0.id } == [0, 1, 3].map { before.retouch[$0].id })
         #expect(Array(after.retouch.prefix(2)) == Array(before.retouch.prefix(2)))
-        #expect(near(after.retouch.last?.start, 2.5) && after.retouch.last?.end == nil)
+        expectTimes(after.retouch[2].start, after.retouch[2].end, (2.5, nil), "spot C")
 
-        #expect(after.retouchOperations.map { $0.id } == [0, 1, 3].map { before.retouchOperations[$0].id })
+        try #require(after.retouchOperations.map { $0.id } == [0, 1, 3].map { before.retouchOperations[$0].id })
         #expect(Array(after.retouchOperations.prefix(2)) == Array(before.retouchOperations.prefix(2)))
-        #expect(near(after.retouchOperations.last?.start, 2.5) && near(after.retouchOperations.last?.end, 3.5))
+        expectTimes(after.retouchOperations[2].start, after.retouchOperations[2].end, (2.5, 3.5), "patch C")
+
+        // A cover with no source frame moves with the clip. One with a source frame finds it without help.
+        #expect(near(after.reelCover?.timeSeconds, 3))
+        let sourced = ReelCover(timeSeconds: 5, sourceTimeSeconds: 5)
+        let map = TimelineRetimingMap(from: before.timeline, to: after.timeline, sourceDuration: source)
+        #expect(map.remap(sourced) == sourced)
+        #expect(near(sourced.resolvedTime(in: after.timeline, sourceDuration: 6).editedSeconds, 3))
     }
 
-    @Test func aFasterShotSqueezesItsStyleLayerAndRetouching() throws {
-        var grade = try gradedShots()
-        let old = grade.timeline
-        let double = try #require(RationalRate(numerator: 2, denominator: 1))
-        let changed = grade.timeline.setSpeed(segmentID: try shot(1, in: grade), rate: double, sourceDuration: source)
-        #expect(changed)
-        grade.keepTimedItemsInStep(from: old, sourceDuration: source)
-        #expect(near(grade.styleLayers[2].startTime, 2.25) && near(grade.styleLayers[2].endTime, 2.75))
-        #expect(near(grade.retouch[2].start, 2.25) && near(grade.retouch[2].end, 2.75))
-        #expect(near(grade.retouchOperations[3].start, 3.5) && near(grade.retouchOperations[3].end, 4.5))
+    /// Times where the edited move must look as it did at another time before the edit.
+    private func expectSameLook(_ moved: KeyframedTrack, as track: KeyframedTrack, within tolerance: Double,
+                                _ label: String, from start: Double, to end: Double, oldTime: (Double) -> Double) {
+        for time in stride(from: start, to: end, by: 0.05) {
+            let value = moved.evaluate(at: time, defaultValue: 0)
+            let wanted = track.evaluate(at: oldTime(time), defaultValue: 0)
+            #expect(abs(value - wanted) <= tolerance, "\(label) at \(time) s: \(value), not \(wanted)")
+        }
     }
 
-    @Test func aReelCoverWithNoSourceFrameMovesWithTheClip() throws {
+    @Test(arguments: KeyframeEasing.allCases) func everyCurveKeepsItsShapeAcrossACut(_ easing: KeyframeEasing) throws {
+        func track(_ points: [(Double, Double)]) -> KeyframedTrack {
+            KeyframedTrack(keyframes: points.map { Keyframe(time: $0.0, value: $0.1, easing: easing) })
+        }
+        let tolerance = easing == .linear ? 1e-3 : 0.012
+        let tracks = [
+            "keyframes outside the middle shot": track([(0.5, 1), (1.2, 1.8), (5, 1.1), (5.8, 1.5)]),
+            "a keyframe on the middle shot": track([(1, 1), (3, 2), (5, 1.4)]),
+        ]
+        for (name, track) in tracks {
+            var grade = try threeShots()
+            grade.clipMotion.scale = track
+            let middle = try shot(1, in: grade)
+
+            var deleted = grade
+            let didDelete = deleted.deleteTimelineSegment(id: middle, sourceDuration: 6)
+            #expect(didDelete)
+            var moved = deleted.clipMotion.scale
+            expectSameLook(moved, as: track, within: tolerance, "\(name), deleted", from: 0.05, to: 1.96) { $0 }
+            expectSameLook(moved, as: track, within: tolerance, "\(name), deleted", from: 2.01, to: 3.99) { $0 + 2 }
+            #expect(moved.keyframes.count < 30)
+
+            var frozen = grade
+            let hold = frozen.insertTimelineFreezeFrame(at: CMTime(value: 3, timescale: 1),
+                                                        duration: CMTime(value: 2, timescale: 1), sourceDuration: source)
+            #expect(hold != nil)
+            moved = frozen.clipMotion.scale
+            expectSameLook(moved, as: track, within: tolerance, "\(name), frozen", from: 0.05, to: 2.96) { $0 }
+            expectSameLook(moved, as: track, within: tolerance, "\(name), frozen", from: 3.01, to: 4.96) { _ in 3 }
+            expectSameLook(moved, as: track, within: tolerance, "\(name), frozen", from: 5.01, to: 7.99) { $0 - 2 }
+
+            var faster = grade
+            try doubleTheSpeed(of: middle, in: &faster)
+            moved = faster.clipMotion.scale
+            expectSameLook(moved, as: track, within: tolerance, "\(name), faster", from: 0.05, to: 1.96) { $0 }
+            expectSameLook(moved, as: track, within: tolerance, "\(name), faster", from: 2.01, to: 2.96) { 2 * $0 - 2 }
+            expectSameLook(moved, as: track, within: tolerance, "\(name), faster", from: 3.01, to: 4.99) { $0 + 1 }
+        }
+
+        // A straight move needs only its own keyframes and one each side of the join.
+        if easing == .linear {
+            var grade = try threeShots()
+            let move = track([(1, 0), (5, 1)])
+            grade.clipMotion.scale = move
+            let deleted = grade.deleteTimelineSegment(id: try shot(1, in: grade), sourceDuration: 6)
+            #expect(deleted)
+            #expect(grade.clipMotion.scale.keyframes.count == 4)
+            #expect(Set(grade.clipMotion.scale.keyframes.map { $0.id }).isSuperset(of: move.keyframes.map { $0.id }))
+        }
+
+        // A curve with no moved footage under it isn't rewritten.
         var grade = try threeShots()
-        let chosen = ReelCover(timeSeconds: 5, sourceTimeSeconds: 5)
-        let unsourced = ReelCover(timeSeconds: 5)
-        let old = grade.timeline
-        grade.reelCover = unsourced
+        let early = track([(0.5, 1), (1.5, 2)])
+        grade.clipMotion.scale = early
         let deleted = grade.deleteTimelineSegment(id: try shot(1, in: grade), sourceDuration: 6)
         #expect(deleted)
-        #expect(near(grade.reelCover?.timeSeconds, 3))
-        // A cover with a source frame finds it without help.
-        let map = TimelineRetimingMap(from: old, to: grade.timeline, sourceDuration: source)
-        #expect(map.remap(chosen) == chosen)
-        #expect(near(chosen.resolvedTime(in: grade.timeline, sourceDuration: 6).editedSeconds, 3))
+        #expect(grade.clipMotion.scale == early)
+    }
+
+    private func doubleTheSpeed(of shot: UUID, in grade: inout Grade) throws {
+        let old = grade.timeline
+        let double = try #require(RationalRate(numerator: 2, denominator: 1))
+        let changed = grade.timeline.setSpeed(segmentID: shot, rate: double, sourceDuration: source)
+        try #require(changed)
+        grade.keepTimedItemsInStep(from: old, sourceDuration: source)
+    }
+
+    @Test func aFasterShotSqueezesWhatIsOnIt() throws {
+        let before = try gradedShots()
+        var grade = before
+        try doubleTheSpeed(of: try shot(1, in: grade), in: &grade)
+        expectTimes(grade.textOverlays[1].start, grade.textOverlays[1].end, (2.25, 2.75), "title B")
+        expectTimes(grade.videoFX[1].startTime, grade.videoFX[1].endTime, (2.25, 2.75), "effect B")
+        #expect(near(grade.videoFX[1].intensityTrack.keyframes.last?.time, 2.75))
+        expectTimes(grade.styleLayers[2].startTime, grade.styleLayers[2].endTime, (2.25, 2.75), "style layer B")
+        expectTimes(grade.retouch[2].start, grade.retouch[2].end, (2.25, 2.75), "spot B")
+        expectTimes(grade.textOverlays[2].start, grade.textOverlays[2].end, (3.5, 4.5), "title C")
+        expectTimes(grade.videoFX[2].startTime, grade.videoFX[2].endTime, (3.5, 4.5), "effect C")
+        expectTimes(grade.retouchOperations[3].start, grade.retouchOperations[3].end, (3.5, 4.5), "patch C")
+
+        // One undo puts back the speed and everything that moved with it.
+        let file = URL(fileURLWithPath: "/tmp/retimed.mov")
+        var history = EditHistory()
+        history.record([EditHistoryChange(media: file, before: before, after: grade)], label: "Speed", scope: .timeline)
+        let changed = grade
+        let undone = history.perform(.undo, scope: .timeline, current: { _ in changed }, currentMark: { _ in .unmarked })
+        let restored = try #require(undone?.grades[file])
+        #expect(restored.timeline == before.timeline && restored.textOverlays == before.textOverlays)
+        #expect(restored.videoFX == before.videoFX && restored.styleLayers == before.styleLayers)
+        #expect(restored.retouch == before.retouch && restored.retouchOperations == before.retouchOperations)
+    }
+
+    @Test func titleTimesFollowEachKindOfTimelineEdit() throws {
+        typealias Span = (start: Double?, end: Double?)
+        let half = try #require(RationalRate(numerator: 1, denominator: 2))
+
+        /// Applies `edit` to `timeline` and checks where each title ends up. An expected nil means the title has gone.
+        func check(_ name: String, on timeline: TimelineEdits, _ expected: [(old: Span, new: Span?)],
+                   sourceLocation: SourceLocation = #_sourceLocation,
+                   edit: (inout TimelineEdits) throws -> Bool) throws -> TimelineEdits {
+            var grade = Grade()
+            grade.timeline = timeline
+            grade.textOverlays = expected.indices.map { title("\($0)", expected[$0].old.start, expected[$0].old.end) }
+            let edited = try edit(&grade.timeline)
+            try #require(edited, "\(name) changed nothing", sourceLocation: sourceLocation)
+            grade.keepTimedItemsInStep(from: timeline, sourceDuration: source)
+            for (index, item) in expected.enumerated() {
+                let moved = grade.textOverlays.first { $0.content == "\(index)" }
+                guard let new = item.new else {
+                    #expect(moved == nil, "\(name): title \(index) is still there", sourceLocation: sourceLocation)
+                    continue
+                }
+                let found = try #require(moved, "\(name): title \(index) has gone", sourceLocation: sourceLocation)
+                expectTimes(found.start, found.end, new, "\(name), title \(index)", sourceLocation: sourceLocation)
+            }
+            return grade.timeline
+        }
+        func firstShot(_ timeline: TimelineEdits) throws -> UUID {
+            let shot = try #require(timeline.segments(sourceDuration: source).first)
+            return shot.id
+        }
+
+        _ = try check("half speed", on: TimelineEdits(), [
+            ((2, 3), (4, 6)), ((2, nil), (4, nil)), ((nil, 3), (nil, 6)), ((nil, nil), (nil, nil)),
+        ]) { $0.setSpeed(segmentID: try firstShot($0), rate: half, sourceDuration: source) }
+
+        // A title across the new freeze grows. One that ends where it starts doesn't.
+        let frozen = try check("a freeze at 1 s", on: TimelineEdits(), [
+            ((2, 3), (4, 5)), ((0.5, 2.5), (0.5, 4.5)), ((0, 1), (0, 1)),
+        ]) {
+            $0.insertFreezeFrame(at: CMTime(value: 1, timescale: 1), duration: CMTime(value: 2, timescale: 1),
+                                 sourceDuration: source) != nil
+        }
+        // A title that ends during the freeze keeps its distance from the freeze's start.
+        _ = try check("half speed before that freeze", on: frozen, [((0, 1), (0, 2)), ((1, 2), (2, 3))]) {
+            $0.setSpeed(segmentID: try firstShot($0), rate: half, sourceDuration: source)
+        }
+
+        // The middle shot runs from 2 to 4 s.
+        let shots = try threeShots().timeline
+        _ = try check("the middle shot deleted", on: shots, [
+            ((1.5, 3.5), (1.5, 2)), ((2.5, 5), (2, 3)), ((1, 5), (1, 3)), ((2.5, 3.5), nil),
+        ]) { $0.delete(segmentID: $0.segments(sourceDuration: source)[1].id, sourceDuration: 6) }
+
+        _ = try check("the first second trimmed", on: TimelineEdits(), [((0.2, 0.8), nil), ((3, 4), (2, 3))]) {
+            guard let cut = $0.split(at: 1, sourceDuration: 6.0) else { return false }
+            return $0.dropShotPart(.start, atCut: cut, sourceDuration: 6) != nil
+        }
     }
 }
 
@@ -303,26 +301,7 @@ struct TimelineCutQueueTests {
     private let file = URL(fileURLWithPath: "/tmp/queue.mov")
     private let source = CMTime(value: 6, timescale: 1)
 
-    @Test func cutsAreMadeInOrderAndNoneIsDropped() {
-        var queue = TimelineCutQueue()
-        let timeline = TimelineEdits()
-        let first = queue.add(.init(file: file, time: 1, timeline: timeline))
-        let second = queue.add(.init(file: file, time: 2, timeline: timeline))
-        #expect(first && !second)
-        let made = [queue.next()?.time, queue.next()?.time]
-        #expect(made == [1, 2])
-
-        // One more arrives while the last is being made, then the work ends.
-        let third = queue.add(.init(file: file, time: 3, timeline: timeline))
-        #expect(!third)
-        let last = queue.next()?.time
-        let none = queue.next()
-        #expect(last == 3 && none == nil)
-        let restarts = queue.add(.init(file: file, time: 4, timeline: timeline))
-        #expect(restarts)
-    }
-
-    @Test func aWaitingCutFollowsTheFootageThatWasClicked() throws {
+    @Test func waitingCutsFollowTheirFootageAndAreMadeInOrder() throws {
         var clicked = TimelineEdits()
         clicked.rippleDelete = true
         for time in [2.0, 4.0] {
@@ -340,5 +319,22 @@ struct TimelineCutQueueTests {
         #expect(abs(moved - 3) < 1e-6)
         let gone = TimelineCutQueue.Cut(file: file, time: 3, timeline: clicked)
         #expect(gone.time(on: current, sourceDuration: source) == nil)
+
+        var queue = TimelineCutQueue()
+        let timeline = TimelineEdits()
+        let first = queue.add(.init(file: file, time: 1, timeline: timeline))
+        let second = queue.add(.init(file: file, time: 2, timeline: timeline))
+        #expect(first && !second)
+        let made = [queue.next()?.time, queue.next()?.time]
+        #expect(made == [1, 2])
+
+        // One more arrives while the last is being made, then the work ends.
+        let third = queue.add(.init(file: file, time: 3, timeline: timeline))
+        #expect(!third)
+        let last = queue.next()?.time
+        let none = queue.next()
+        #expect(last == 3 && none == nil)
+        let restarts = queue.add(.init(file: file, time: 4, timeline: timeline))
+        #expect(restarts)
     }
 }

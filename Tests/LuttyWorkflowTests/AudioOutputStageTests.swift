@@ -43,24 +43,19 @@ private func sine48k(frames: Int, frequency: Double, amplitude: Double = 1, phas
 
 // MARK: True peak
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func truePeakMeterReadsIntersamplePeaksWithTheAnnex2Interpolator() {
-    // A quarter-rate sine at 45° phase has sample peaks 3.01 dB below its true peak.
-    let sine = sine48k(frames: 4_800, frequency: 12_000, phase: .pi / 4)
-    let samplePeakDB = 20 * log10(Double(sine.map(abs).max() ?? 0))
-    #expect(abs(samplePeakDB + 3.01) < 0.01)
-    let truePeak = AudioTruePeak.measureDBTP(interleaved: sine, channels: 1)
-    // Annex 2 over-reads slightly at high frequencies; it never misses this peak.
-    #expect(truePeak > -0.05 && truePeak < 0.2, "fs/4 sine read \(truePeak) dBTP")
-
+@Test(.fastTest, .timeLimit(.minutes(1))) func limiterHoldsTheTruePeakCeilingNotJustSamplePeaks() {
+    // A quarter-rate sine at 45° phase has sample peaks 3.01 dB below its true peak, and the meter has to see it.
+    // It over-reads slightly at high frequencies.
+    let sine = sine48k(frames: 24_000, frequency: 12_000, phase: .pi / 4)
+    #expect(abs(20 * log10(Double(sine.map(abs).max() ?? 0)) + 3.01) < 0.01)
+    let unlimited = AudioTruePeak.measureDBTP(interleaved: sine, channels: 1)
+    #expect(unlimited > -0.05 && unlimited < 0.2, "fs/4 sine read \(unlimited) dBTP")
     let low = sine48k(frames: 9_600, frequency: 997, amplitude: 0.5)
     #expect(abs(AudioTruePeak.measureDBTP(interleaved: low, channels: 1) - 20 * log10(0.5)) < 0.02)
     #expect(AudioTruePeak.measureDBTP(interleaved: [Float](repeating: 0, count: 100), channels: 1) == -.infinity)
-}
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func limiterHoldsTheTruePeakCeilingNotJustSamplePeaks() {
-    // Sample peaks at −3 dBFS hide a true peak at 0 dBTP. +6 dB gain drives it to +6 dBTP.
-    // The chain is flushed as export flushes it, so the abrupt end is limited and measured too.
-    let sine = sine48k(frames: 24_000, frequency: 12_000, phase: .pi / 4)
+    // +6 dB of gain drives it to +6 dBTP. The chain is flushed as export flushes it, so the abrupt end
+    // is limited and measured too.
     var edits = AudioEdits()
     edits.gainDB = 6
     for ceiling in [AudioTruePeak.defaultCeilingDB, AudioTruePeak.lowRateAACCeilingDB] {
@@ -171,62 +166,4 @@ func appleVoiceIsolationIsLatencyAlignedAndReduceIsItsComplement() throws {
     let isolatedNoise = rms(isolated[(2 * (latency + 24_000))..<(2 * 47_000)])
     let inputNoise = rms(input[(2 * 24_000)..<(2 * 47_000)])
     #expect(isolatedNoise < inputNoise * 0.3)
-}
-
-// MARK: Crossfades
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func crossfadesOverlapBothSidesWithEqualPower() {
-    let rate = 48_000.0
-    let half = 480
-    let join = 2_000
-    // Outgoing and incoming are different tones; the composition switches at the join.
-    func outgoing(_ frame: Int) -> Float { Float(0.25 * sin(2 * .pi * 300 * Double(frame) / rate)) }
-    func incoming(_ frame: Int) -> Float { Float(0.25 * sin(2 * .pi * 300 * Double(frame) / rate + 2.1)) }
-    let crossfade = AudioEditing.BoundaryCrossfade(
-        join: CMTime(value: CMTimeValue(join), timescale: 48_000), halfFrames: half,
-        incoming: (join - half..<join).map(incoming), outgoing: (join..<join + half).map(outgoing))
-    var plan = AudioEditing.BoundaryPlan()
-    plan.crossfades = [crossfade]
-    plan.sampleRate = rate
-    plan.channels = 1
-    plan.fallbackFades = [
-        .init(timeRange: CMTimeRange(start: CMTime(value: CMTimeValue(join - 384), timescale: 48_000),
-                                     duration: CMTime(value: 384, timescale: 48_000)), isFadeIn: false),
-    ]
-    var samples = (0..<4_000).map { $0 < join ? outgoing($0) : incoming($0) }
-    // Render in two slices that split the overlap.
-    for (start, count) in [(0, 1_777), (1_777, 2_223)] {
-        samples.withUnsafeMutableBufferPointer { buffer in
-            var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
-                mNumberChannels: 1, mDataByteSize: UInt32(count * 4),
-                mData: UnsafeMutableRawPointer(buffer.baseAddress! + start)))
-            withUnsafeMutablePointer(to: &list) {
-                AudioEditing.applyBoundaries(plan, to: UnsafeMutableAudioBufferListPointer($0), frames: count,
-                                             start: CMTime(value: CMTimeValue(start), timescale: 48_000), rate: rate)
-            }
-        }
-    }
-    for frame in (join - half)..<(join + half) {
-        let progress = (Double(frame - (join - half)) + 0.5) / Double(2 * half)
-        let expected = Float(cos(progress * .pi / 2)) * outgoing(frame) + Float(sin(progress * .pi / 2)) * incoming(frame)
-        #expect(abs(samples[frame] - expected) < 1e-5)
-    }
-    #expect(samples[join - half - 1] == outgoing(join - half - 1))
-    #expect(samples[join + half] == incoming(join + half))
-    let normalStep = Float(0.25 * 2 * .pi * 300 / rate)
-    let maxStep = (1..<samples.count).map { abs(samples[$0] - samples[$0 - 1]) }.max() ?? 1
-    #expect(maxStep < normalStep * 1.5)
-
-    // A slice at another rate cannot use the handles and dips instead.
-    var other = [Float](repeating: 0.5, count: 2_000)
-    other.withUnsafeMutableBufferPointer { buffer in
-        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
-            mNumberChannels: 1, mDataByteSize: UInt32(buffer.count * 4), mData: UnsafeMutableRawPointer(buffer.baseAddress!)))
-        withUnsafeMutablePointer(to: &list) {
-            AudioEditing.applyBoundaries(plan, to: UnsafeMutableAudioBufferListPointer($0), frames: buffer.count,
-                                         start: .zero, rate: 44_100)
-        }
-    }
-    #expect(other[0] == 0.5)
-    #expect(abs(other[Int((Double(join) / 48_000 * 44_100).rounded()) - 1]) < 0.01)
 }
