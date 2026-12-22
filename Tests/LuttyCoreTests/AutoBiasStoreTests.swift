@@ -1,9 +1,6 @@
-import CoreGraphics
 import Foundation
-import ImageIO
 import LuttyTestSupport
 import Testing
-import UniformTypeIdentifiers
 @testable import LuttyCore
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
@@ -34,7 +31,7 @@ struct AutoBiasStoreTests {
 
         let stored = destination.directory.appending(path: "offsets.json")
         let prior = try Data(contentsOf: stored)
-        #expect(try object(prior)["version"] as? Int == 1)
+        #expect(try (JSONSerialization.jsonObject(with: prior) as? [String: Any])?["version"] as? Int == 1)
         let duplicate = AutoBiasStore.Entry(key: still, offset: warmth)
         #expect(throws: LuttyError.self) { try destination.set([duplicate, duplicate]) }
         try Data(#"{"version":3,"entries":[]}"#.utf8).write(to: archive)
@@ -45,29 +42,5 @@ struct AutoBiasStoreTests {
         try destination.remove(still)
         try destination.changeStrength(0.1, for: removed)
         #expect(try destination.entries().allSatisfy { $0.key != still })
-    }
-
-    private func object(_ data: Data) throws -> [String: Any] {
-        try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-    }
-
-    private func writeStill(_ file: URL, make: String? = nil, model: String? = nil) throws {
-        let context = try #require(CGContext(
-            data: nil, width: 16, height: 16, bitsPerComponent: 8,
-            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-        ))
-        context.setFillColor(gray: 0.5, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
-        let image = try #require(context.makeImage())
-        var tiff: [CFString: Any] = [:]
-        if let make { tiff[kCGImagePropertyTIFFMake] = make }
-        if let model { tiff[kCGImagePropertyTIFFModel] = model }
-        let properties: [CFString: Any] = tiff.isEmpty ? [:] : [kCGImagePropertyTIFFDictionary: tiff]
-        let destination = try #require(CGImageDestinationCreateWithURL(
-            file as CFURL, UTType.jpeg.identifier as CFString, 1, nil
-        ))
-        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
-        try #require(CGImageDestinationFinalize(destination))
     }
 }

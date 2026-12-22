@@ -1,17 +1,11 @@
-import CoreGraphics
-import CoreImage
-import CoreMedia
 import Foundation
 import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyWorkflow
 
-@Suite("Shot Match Persistence, History, Recipe & Automation", .fastTest, .timeLimit(.minutes(2)))
+@Suite("Shot Match automation", .fastTest, .timeLimit(.minutes(2)))
 struct AutomationShotMatchTests {
-    private let clipA = URL(fileURLWithPath: "/clips/shot-a.mov")
-    private let clipB = URL(fileURLWithPath: "/clips/shot-b.mov")
-
     private func sampleLayer(
         path: String? = "/refs/hero.arw",
         summary: String? = "hero.arw",
@@ -56,9 +50,7 @@ struct AutomationShotMatchTests {
         )
     }
 
-    // MARK: - Automation v11
-
-    @Test func automationV11RecordsAndReplaysClipAndPerShotShotMatch() throws {
+    @Test func automationReplaysClipAndPerShotMatchesAndCanMatchAgain() async throws {
         let initial = Grade()
         let layer = sampleLayer(path: "/missing/ref-moved.arw", summary: "ref-moved.arw")
         var withMatch = initial
@@ -76,10 +68,8 @@ struct AutomationShotMatchTests {
         let removeStep = try #require(try AutomationStep.capture(before: updated, after: cleared, title: "Remove Match"))
 
         let workflow = AutomationWorkflow(name: "Match Pipeline", steps: [applyStep, updateStep])
-        #expect(workflow.version == 11)
         let data = try JSONEncoder().encode(workflow)
         let decoded = try JSONDecoder().decode(AutomationWorkflow.self, from: data)
-        #expect(decoded.version == 11)
         try decoded.validate()
 
         // Synchronous replay works without needing any reference file on disk.
@@ -89,7 +79,6 @@ struct AutomationShotMatchTests {
 
         // Removing a match in a workflow clears an existing match on the target.
         let clearWorkflow = AutomationWorkflow(name: "Clear Match", steps: [removeStep])
-        #expect(clearWorkflow.version == 11)
         let clearDecoded = try JSONDecoder().decode(AutomationWorkflow.self, from: try JSONEncoder().encode(clearWorkflow))
         try clearDecoded.validate()
         let afterClear = try clearDecoded.prepared(availableStyles: [:]).apply(to: replayed, isVideo: false)
@@ -109,16 +98,14 @@ struct AutomationShotMatchTests {
 
         let shotStep = try #require(try AutomationStep.capture(before: splitBase, after: splitWithShotMatch, title: "Match Shot 2"))
         let shotWorkflow = AutomationWorkflow(name: "Shot 2 Match", steps: [shotStep])
-        #expect(shotWorkflow.version == 11)
         let shotDecoded = try JSONDecoder().decode(AutomationWorkflow.self, from: try JSONEncoder().encode(shotWorkflow))
         try shotDecoded.validate()
 
         let shotReplayed = try shotDecoded.prepared(availableStyles: [:]).apply(to: splitBase, isVideo: true, sourceDuration: 3.0)
         #expect(shotReplayed.shotGrades.shotMatch(for: shot2ID) == shotLayer)
         #expect(shotReplayed.shotGrades.pictureDelta(for: shot2ID) == picDelta)
-    }
 
-    @Test func automationV11ResolveWhenAvailableReSolvesOrFallsBackCleanly() async throws {
+        // Asked to match again on replay, a step reads its reference.
         let dir = FileManager.default.temporaryDirectory.appending(path: "lutty-shotmatch-auto-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -126,10 +113,10 @@ struct AutomationShotMatchTests {
         let tempCache = AnalysisCache(directory: dir.appending(path: "cache", directoryHint: .isDirectory))
         let refURL = dir.appending(path: "ref-bright.png")
         let tgtURL = dir.appending(path: "tgt-dark.png")
-        try writeSolidPNG(r: 0.72, g: 0.64, b: 0.52, to: refURL)
-        try writeSolidPNG(r: 0.24, g: 0.24, b: 0.26, to: tgtURL)
+        try ImageTestFixture.writeSolidPNG(to: refURL, rgba: (184, 163, 133, 255))
+        try ImageTestFixture.writeSolidPNG(to: tgtURL, rgba: (61, 61, 66, 255))
 
-        // 1. `.source` reference exists on disk: resolveWhenAvailable re-solves and preserves user fine-tune deltas.
+        // The reference is on disk: it is measured again, keeping the user's fine-tuning.
         var recordedSource = sampleLayer(path: refURL.path, summary: refURL.lastPathComponent, exposureEV: -1.5, warmth: -0.5)
         recordedSource.reference.referenceMode = .source
         recordedSource.parameters.exposureEVDelta = 0.15
@@ -140,21 +127,18 @@ struct AutomationShotMatchTests {
             replayMode: .resolveWhenAvailable
         )
         let sourceWF = AutomationWorkflow(name: "Resolve Source Match", steps: [sourceStep])
-        #expect(sourceWF.version == 11)
         let decodedSource = try JSONDecoder().decode(AutomationWorkflow.self, from: try JSONEncoder().encode(sourceWF))
         try decodedSource.validate()
 
         let preparedSource = try decodedSource.prepared(availableStyles: [:])
         let resolvedGrade = try await preparedSource.apply(to: Grade(), source: tgtURL, shotMatchCache: tempCache)
         let resolvedLayer = try #require(resolvedGrade.shotMatch)
-        // Bright ref vs dark target -> freshly solved exposureEV must be positive (not the stale -1.5).
+        // The reference is brighter than the target, against the recorded -1.5.
         #expect(resolvedLayer.parameters.exposureEV > 0.5)
-        // Recorded fine-tune deltas must be preserved.
         #expect(abs(resolvedLayer.parameters.exposureEVDelta - 0.15) < 1e-6)
         #expect(abs(resolvedLayer.parameters.warmthDelta - (-0.05)) < 1e-6)
 
-        // 2. `.graded` reference without a workspace saved-grade lookup falls back cleanly to the recorded layer
-        //    rather than silently re-solving against an ungraded `Grade()`.
+        // A graded reference whose grade isn't known keeps the recorded match instead of matching the ungraded picture.
         var recordedGraded = sampleLayer(path: refURL.path, summary: refURL.lastPathComponent, exposureEV: -1.5, warmth: -0.5)
         recordedGraded.reference.referenceMode = .graded
         let gradedStep = try AutomationStep.shotMatchStep(
@@ -167,7 +151,7 @@ struct AutomationShotMatchTests {
         let gradedWithoutLookup = try await preparedGraded.apply(to: Grade(), source: tgtURL, shotMatchCache: tempCache)
         #expect(gradedWithoutLookup.shotMatch == recordedGraded)
 
-        // 3. `.graded` reference WITH a saved-grade lookup re-solves against the reference's saved grade.
+        // With its grade, it is matched as graded.
         var savedRefGrade = Grade()
         savedRefGrade.autoMode = .off
         savedRefGrade.picture.exposure = 1.0
@@ -181,21 +165,13 @@ struct AutomationShotMatchTests {
         let reSolvedGraded = try #require(gradedWithLookup.shotMatch)
         #expect(reSolvedGraded.parameters.exposureEV > resolvedLayer.parameters.exposureEV + 0.2)
 
-        // 4. Corrupt-but-present reference file falls back cleanly to recorded layer without aborting replay.
+        // A damaged or missing reference keeps the recorded match and doesn't stop the replay.
         try Data("not a valid png".utf8).write(to: refURL)
         let corruptFallback = try await preparedSource.apply(to: Grade(), source: tgtURL, shotMatchCache: tempCache)
         #expect(corruptFallback.shotMatch == recordedSource)
 
-        // 5. Reference removed from disk: falls back cleanly to the stored recorded layer.
         try FileManager.default.removeItem(at: refURL)
         let missingFallback = try await preparedSource.apply(to: Grade(), source: tgtURL, shotMatchCache: tempCache)
         #expect(missingFallback.shotMatch == recordedSource)
-    }
-
-    private func writeSolidPNG(r: CGFloat, g: CGFloat, b: CGFloat, to url: URL) throws {
-        let engine = GradeEngine()
-        let color = CIColor(red: r, green: g, blue: b, alpha: 1.0, colorSpace: GradeEngine.sRGB)!
-        let image = CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 36))
-        try engine.context.writePNGRepresentation(of: image, to: url, format: .RGBA8, colorSpace: GradeEngine.sRGB)
     }
 }

@@ -5,7 +5,7 @@ import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
-/// The fast analysis kernels against the scalar code they replaced, which is kept here as the reference.
+/// The fast analysis kernels against plain scalar code.
 /// Every comparison is exact, because the results are stored and drive rendering.
 @Suite("Analysis kernels", .fastTest, .timeLimit(.minutes(1)))
 struct AnalysisKernelTests {
@@ -40,27 +40,6 @@ struct AnalysisKernelTests {
     private static let sizes: [(width: Int, height: Int, flowWidth: Int, flowHeight: Int)] = [
         (37, 23, 16, 12), (64, 36, 64, 36), (1, 9, 3, 3), (9, 1, 4, 2),
     ]
-
-    @Test func flowSamplerMatchesSampleDisplacement() {
-        var random = SplitMix(state: 1)
-        for size in Self.sizes {
-            let flow = Self.flow(width: size.flowWidth, height: size.flowHeight, magnitude: 6, using: &random)
-            var points: [(Float, Float)] = [(.nan, 1), (1, .nan), (0, 0)]
-            for _ in 0..<400 {
-                points.append((Float.random(in: -20...80, using: &random), Float.random(in: -20...80, using: &random)))
-            }
-            flow.withSampler(imageWidth: size.width, imageHeight: size.height) { sampler in
-                for (x, y) in points {
-                    let expected = flow.sampleDisplacement(
-                        atPixelX: x, y: y, imageWidth: size.width, imageHeight: size.height
-                    )
-                    let actual = sampler.displacement(atPixelX: x, y: y)
-                    #expect(actual.dx.bitPattern == expected.dx.bitPattern)
-                    #expect(actual.dy.bitPattern == expected.dy.bitPattern)
-                }
-            }
-        }
-    }
 
     // MARK: - Masks
 
@@ -125,7 +104,7 @@ struct AnalysisKernelTests {
         return blended
     }
 
-    @Test func maskKernelsMatchScalarCode() {
+    @Test func maskAndFlowKernelsMatchScalarCode() {
         var random = SplitMix(state: 2)
         for size in Self.sizes {
             let count = size.width * size.height
@@ -157,6 +136,24 @@ struct AnalysisKernelTests {
                     if a || b { union += 1 }
                 }
                 #expect(MaskOpticalFlow.maskIoU(current, previous) == (union > 0 ? Double(intersection) / Double(union) : 1))
+            }
+        }
+
+        // The displacement they read, also at positions outside the image and at ones that are not numbers.
+        for size in Self.sizes {
+            let flow = Self.flow(width: size.flowWidth, height: size.flowHeight, magnitude: 6, using: &random)
+            var points: [(Float, Float)] = [(.nan, 1), (1, .nan), (0, 0)]
+            for _ in 0..<400 {
+                points.append((Float.random(in: -20...80, using: &random), Float.random(in: -20...80, using: &random)))
+            }
+            flow.withSampler(imageWidth: size.width, imageHeight: size.height) { sampler in
+                for (x, y) in points {
+                    let expected = flow.sampleDisplacement(
+                        atPixelX: x, y: y, imageWidth: size.width, imageHeight: size.height
+                    )
+                    let actual = sampler.displacement(atPixelX: x, y: y)
+                    #expect(actual.dx.bitPattern == expected.dx.bitPattern && actual.dy.bitPattern == expected.dy.bitPattern)
+                }
             }
         }
     }
@@ -344,25 +341,7 @@ struct AnalysisKernelTests {
         return data as Data
     }
 
-    @Test func addingStrokesGivesTheSameBytesAsDrawingAll() throws {
-        var random = SplitMix(state: 7)
-        let strokes = Self.strokes(using: &random)
-        let (width, height) = (96, 54)
-        let matte = try #require(SmartMatteResult.makeGray8Image(
-            pixels: (0..<width * height).map { UInt8(truncatingIfNeeded: $0 * 7) }, width: width, height: height
-        ))
-        let layer = UUID()
-        for count in 1...strokes.count {
-            let some = Array(strokes.prefix(count))
-            let key = "incremental-\(layer)"
-            #expect(try Self.bytes(MaskEdgeRefinement.compositeBrushStrokes(some, over: matte, cacheKey: key))
-                == Self.bytes(MaskEdgeRefinement.compositeBrushStrokes(some, over: matte, cacheKey: "\(key)-\(count)")))
-            #expect(try Self.bytes(MaskEdgeRefinement.brushAffineRaster(for: some, layerID: layer, width: width, height: height))
-                == Self.bytes(MaskEdgeRefinement.brushAffineRaster(for: some, layerID: UUID(), width: width, height: height)))
-        }
-    }
-
-    @Test func layerMasksContinueUndoAndRedraw() throws {
+    @Test func masksThatAddOneStrokeAtATimeEqualDrawingThemAll() throws {
         var random = SplitMix(state: 8)
         let strokes = Self.strokes(using: &random)
         let extent = CGRect(x: 0, y: 0, width: 96, height: 54)
@@ -385,6 +364,21 @@ struct AnalysisKernelTests {
             let actual = try render(cache.mask(for: layer, strokes: version, extent: extent))
             let expected = try render(StyleMaskCache().mask(for: UUID(), strokes: version, extent: extent))
             #expect(actual == expected)
+        }
+
+        // The brushes over a Smart mask add each stroke to what they drew before, with the same bytes as drawing all.
+        let (width, height) = (96, 54)
+        let matte = try #require(SmartMatteResult.makeGray8Image(
+            pixels: (0..<width * height).map { UInt8(truncatingIfNeeded: $0 * 7) }, width: width, height: height
+        ))
+        let brushed = UUID()
+        for count in 1...strokes.count {
+            let some = Array(strokes.prefix(count))
+            let key = "incremental-\(brushed)"
+            #expect(try Self.bytes(MaskEdgeRefinement.compositeBrushStrokes(some, over: matte, cacheKey: key))
+                == Self.bytes(MaskEdgeRefinement.compositeBrushStrokes(some, over: matte, cacheKey: "\(key)-\(count)")))
+            #expect(try Self.bytes(MaskEdgeRefinement.brushAffineRaster(for: some, layerID: brushed, width: width, height: height))
+                == Self.bytes(MaskEdgeRefinement.brushAffineRaster(for: some, layerID: UUID(), width: width, height: height)))
         }
     }
 }

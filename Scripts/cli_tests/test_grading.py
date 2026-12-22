@@ -169,10 +169,11 @@ def one_press_enhance(cli, root):
     applied = cli.call("edit", "enhance", "--steps", "tone,clarity", "--file", photo)
     assert not applied["dryRun"] and applied["results"][0]["decision"]["picture"]["definition"] > 0
     assert cli.call("grade", "show")["picture"]["definition"] > 0
-    cli.call("edit", "enhance", "--file", photo, "--off", "tone")
+    # A step switched off for a file is skipped. Where the file already has edits, they are kept and reported instead.
+    cli.call("edit", "enhance", "--file", photo, "--off", "tone,vibrance")
     baseline = digest(cli.workspace)
-    skipped = cli.call("edit", "enhance", "--steps", "tone")["results"][0]
-    assert skipped["steps"][0]["state"] in ("off", "ok")
+    skipped = cli.call("edit", "enhance", "--steps", "tone,vibrance")["results"][0]
+    assert {step["step"]: step["state"] for step in skipped["steps"]} == {"tone": "ok", "vibrance": "off"}, skipped
     assert digest(cli.workspace) == baseline
 
     no_audio = cli.call("edit", "enhance", "--steps", "audio", "--file", silent)["results"][0]
@@ -2023,9 +2024,10 @@ def stabilization(cli, root):
     recipe_json = json.dumps({"stabilisation": {"enabled": True, "mode": "smooth", "strength": 0.5, "maxZoom": 1.25}})
     cli.call("edit", "recipe", recipe_json, "--scope", "all")
     workspace_doc = json.loads(cli.workspace.read_text())
-    photo_decision = workspace_doc.get("decisions", {}).get(str(PHOTO.resolve()), {})
-    assert "stabilisation" not in photo_decision or photo_decision["stabilisation"] is None, (
-        f"PHOTO must not receive stabilisation under edit recipe --scope all: {photo_decision}"
+    decisions = {Path(file).resolve(): decision for file, decision in workspace_doc["state"]["decisions"].items()}
+    assert decisions[CHART.resolve()]["stabilisation"]["enabled"] is True, decisions
+    assert decisions.get(PHOTO.resolve(), {}).get("stabilisation") is None, (
+        f"PHOTO must not receive stabilisation under edit recipe --scope all: {decisions}"
     )
     cli.call("media", "select", CHART)
     recipe_status = cli.call("picture", "stabilize", "--status")

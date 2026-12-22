@@ -8,41 +8,6 @@ import simd
 // A legacy look shown as the bottom Style Layers row: a strength drag keeps the look's slot, so its darktable
 // exposure stays on scene light, and is one Undo entry; other changes promote it. Tiny generated rows only.
 
-private func slotRow(_ codes: [Float]) -> CIImage {
-    let values: [Float] = codes.flatMap { [$0, $0, $0, 1] }
-    return CIImage(bitmapData: values.withUnsafeBufferPointer { Data(buffer: $0) },
-                   bytesPerRow: values.count * 4, size: CGSize(width: codes.count, height: 1),
-                   format: .RGBAf, colorSpace: GradeEngine.rec709)
-}
-
-private func slotRender(_ image: CIImage, engine: GradeEngine) -> [SIMD3<Float>] {
-    let count = Int(image.extent.width)
-    var output = [Float](repeating: 0, count: count * 4)
-    engine.context.render(image, toBitmap: &output, rowBytes: count * 16, bounds: image.extent,
-                          format: .RGBAf, colorSpace: GradeEngine.rec709)
-    return (0..<count).map { SIMD3(output[$0 * 4], output[$0 * 4 + 1], output[$0 * 4 + 2]) }
-}
-
-private func largestDifference(_ a: [SIMD3<Float>], _ b: [SIMD3<Float>]) -> Float {
-    zip(a, b).map { simd_reduce_max(simd_abs($0 - $1)) }.max() ?? .infinity
-}
-
-/// An exposure-only darktable style, +1 stop with no black offset, which Lutty runs on scene light.
-private func plusOneStop() throws -> Cube {
-    var params = Data()
-    for word in [UInt32(0), Float(0).bitPattern, Float(1).bitPattern, Float(50).bitPattern, Float(-4).bitPattern, 0] {
-        withUnsafeBytes(of: word.littleEndian) { params.append(contentsOf: $0) }
-    }
-    let hex = params.map { String(format: "%02x", $0) }.joined()
-    let xml = """
-    <darktable_style version="1.0"><info><name>Plus one</name></info><style>
-    <plugin><num>0</num><module>6</module><operation>exposure</operation><op_params>\(hex)</op_params>
-    <enabled>1</enabled><blendop_params></blendop_params><multi_priority>0</multi_priority></plugin>
-    </style></darktable_style>
-    """
-    return try StylePresets.darktable(Data(xml.utf8), name: "Plus one", library: [])
-}
-
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct StyleSlotEditingTests {
     private let asset = URL(fileURLWithPath: "/clips/log.mov")
@@ -66,7 +31,7 @@ struct StyleSlotEditingTests {
     }
 
     @Test func strengthDragKeepsTheSlotsSceneExposureAsOneUndoEntry() throws {
-        let style = try plusOneStop()
+        let style = try DarktableFixture.plusOneStop()
         #expect(style.sceneExposureGain == 2)
         let original = legacyGrade(style)
         var grade = original
@@ -90,15 +55,15 @@ struct StyleSlotEditingTests {
 
         // The kept slot renders as the old grade at the new strength; the promoted layer is a different picture.
         let engine = GradeEngine()
-        let ramp = slotRow([0.3, 0.41, 0.5, 0.6, 0.7])
+        let ramp = pixelRow([0.3, 0.41, 0.5, 0.6, 0.7].map(grey))
         var expected = original
         expected.strength = 0.5
-        let kept = slotRender(engine.render(ramp, with: grade), engine: engine)
-        #expect(largestDifference(kept, slotRender(engine.render(ramp, with: expected), engine: engine)) < 1e-5)
+        let kept = engine.readRow(engine.render(ramp, with: grade))
+        #expect(largestDifference(kept, engine.readRow(engine.render(ramp, with: expected))) < 1e-5)
         var promoted = original
         promoted.look = nil
         promoted.styleLayers.insert(StyleLayerDecision(name: style.title, styleKey: key, strength: 0.5), at: 0)
-        #expect(largestDifference(kept, slotRender(engine.render(ramp, with: promoted), engine: engine)) > 0.002)
+        #expect(largestDifference(kept, engine.readRow(engine.render(ramp, with: promoted))) > 0.002)
 
         // Undo restores the look at full strength in one step; Redo brings the drag back.
         let undo = try #require(history.perform(.undo, current: { _ in grade }) { _ in .unmarked })
