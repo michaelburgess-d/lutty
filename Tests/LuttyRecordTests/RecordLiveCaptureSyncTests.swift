@@ -2368,7 +2368,7 @@ struct RecordLiveCaptureSyncMediaTests {
         }
 
         // Wait until all 3 streams have checkpointed as .recording, ingested the full ~0.5 s burst,
-        // and flushed non-zero media bytes to disk.
+        // and flushed their first footage to disk.
         let readyForCrash = await LiveSyncTestSupport.waitUntil(timeout: .seconds(5)) {
             let drift = await coordinator.clockDriftSnapshot()
             guard (drift.camera?.sampleCount ?? 0) >= 15,
@@ -2382,10 +2382,12 @@ struct RecordLiveCaptureSyncMediaTests {
                   session.streams.microphone?.status == .recording else {
                 return false
             }
-            let camSize = (try? FileManager.default.attributesOfItem(atPath: takeDir.appendingPathComponent("camera.mov").path)[.size] as? Int64) ?? 0
-            let scrSize = (try? FileManager.default.attributesOfItem(atPath: takeDir.appendingPathComponent("screen.mov").path)[.size] as? Int64) ?? 0
+            // A movie's first bytes are only a header. It can be played once its first `moov` is there.
+            let moviesHaveFootage = ["camera.mov", "screen.mov"].allSatisfy { name in
+                (try? Data(contentsOf: takeDir.appendingPathComponent(name)))?.range(of: Data("moov".utf8)) != nil
+            }
             let wavSize = (try? FileManager.default.attributesOfItem(atPath: takeDir.appendingPathComponent("voice.wav").path)[.size] as? Int64) ?? 0
-            return camSize > 0 && scrSize > 0 && wavSize > 0
+            return moviesHaveFootage && wavSize > 0
         }
         #expect(readyForCrash)
 
