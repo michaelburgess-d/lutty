@@ -87,7 +87,6 @@ FAST_SERIAL_PATTERNS: tuple[str, ...] = (
     "cancellingFFmpeg",
     "openRouter",
     "generationPublication",
-    "generationCleanup",
     "generatedMediaDownloads",
     "productionStillExport",
     "productionPresetEstimates",

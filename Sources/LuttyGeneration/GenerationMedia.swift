@@ -97,7 +97,7 @@ enum GenerationMedia {
 
     private static func imageReference(_ pixels: CIImage, context: CIContext) throws -> String {
         guard let bytes = context.jpegRepresentation(
-            of: pixels, colorSpace: GradeEngine.sRGB,
+            of: pixels.withoutFileDetails, colorSpace: GradeEngine.sRGB,
             options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.88]
         ), bytes.count <= 8 * 1024 * 1024 else { throw GenerationError.invalidMedia }
         return "data:image/jpeg;base64,\(bytes.base64EncodedString())"

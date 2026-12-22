@@ -890,7 +890,7 @@ public struct GradeEngine: Sendable {
 
     public func exportJPEG(_ image: CIImage, with grade: Grade, to url: URL) throws {
         let result = render(image, with: grade)
-        try context.writeJPEGRepresentation(of: result, to: url, colorSpace: Self.sRGB)
+        try context.writeJPEGRepresentation(of: result.withoutFileDetails, to: url, colorSpace: Self.sRGB)
     }
 
     public static func isVideo(_ url: URL) -> Bool {

@@ -718,14 +718,10 @@ func openRouterCleanupSendsOnlyTheChosenFrameAfterApproval(from kind: CleanupSou
     let sent = try #require(CGImageSourceCreateWithData(bytes as CFData, nil))
     #expect(CGImageSourceGetCount(sent) == 1)
     #expect(location(in: sent) == nil)
+    #expect(cameraModel(in: sent) == nil)
     if kind == .sonyRAW {
-        withKnownIssue("A RAW is sent with the metadata of its file, which can include a location") {
-            #expect(cameraModel(in: sent) == nil)
-        }
         let properties = try #require(CGImageSourceCopyPropertiesAtIndex(sent, 0, nil) as? [CFString: Any])
         #expect(properties[kCGImagePropertyPixelWidth] as? Int == 1600)
-    } else {
-        #expect(cameraModel(in: sent) == nil)
     }
 }
 

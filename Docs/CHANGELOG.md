@@ -4,6 +4,8 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## v2.1.1 — 2026-12-22
 
+- **Pictures sent to Cloud AI carry no hidden details** — A RAW photo sent as a reference kept its camera details, and its location if it had one, even with Strip Metadata on. Every picture is now sent without them.
+- **Previews and frames leave out the location** — Pictures written by the command line's `look preview`, `look compare`, `view render`, `export preview`, `frames treat`, `frame` and short `export` commands kept the photo's location, camera and photographer. They no longer do. Normal exports already left the location out.
 - **Covered regions are fully hidden** — Covering a region of a recording in Composite left its four corners showing, in the preview and in the exported movie. The cover now hides the whole region, so export again any movie that relied on it.
 - **Photos Lutty can't open stay new** — When Open in Lutty can't open any of the photos chosen on the Camera page, they now stay marked as new.
 - **Missing folder settings are reported** — Making a new project from chosen files now says when the folder's default settings can't be read, instead of leaving them out.
