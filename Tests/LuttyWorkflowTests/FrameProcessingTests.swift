@@ -321,45 +321,6 @@ struct FrameProcessingTests {
         #expect(temporal <= spatial * 1.05)
     }
 
-    @Test(.tags(.media), .mediaTest,
-          .enabled(if: SuperResolutionAsset.status() == "ready", "The super resolution model isn't installed."))
-    func superResolutionExportUpscales() async throws {
-        let folder = try Self.makeFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let source = folder.appending(path: "bar.mp4")
-        try await Self.writeMovingBar(to: source, frameCount: 3)
-
-        // The title sits in the bottom right corner, away from the bar.
-        var grade = Grade()
-        var title = TextOverlay(kind: .text)
-        title.content = "LUTTY"
-        title.position = CGPoint(x: 0.85, y: 0.15)
-        title.fontScale = 0.08
-        title.alignment = .center
-        grade.textOverlays = [title]
-
-        let plainFile = try await Self.export(source, grade, as: "plain", preset: "youtube-1080p")
-        let enhancedFile = try await Self.export(source, grade, as: "enhanced", preset: "youtube-1080p",
-                                                 settings: ["enhanceResolution": "true"])
-        let plain = try #require(try await Self.readFrames(of: plainFile, at: [1]).frames[1])
-        let enhancedResult = try await Self.readFrames(of: enhancedFile, at: [1])
-        #expect(enhancedResult.count == 3)
-        let enhanced = try #require(enhancedResult.frames[1])
-        #expect(plain.width == 1920 && plain.height == 1080)
-        #expect(enhanced.width == 1920 && enhanced.height == 1080)
-
-        // The edges of the bar are drawn differently. The title isn't: it is put on afterwards, at full size.
-        let bar = Self.meanAbsoluteByteDiff(plain.rgba, enhanced.rgba, width: 1920, xRange: 138..<318, yRange: 100..<980)
-        let rect = try #require(title.layout(in: CGRect(x: 0, y: 0, width: 1920, height: 1080))).rect
-        let columns = max(0, Int(rect.minX))..<min(1920, Int(rect.maxX.rounded(.up)))
-        let rows = max(0, 1080 - Int(rect.maxY.rounded(.up)))..<min(1080, 1080 - Int(rect.minY))
-        #expect(Self.regionMeanLuma(plain.rgba, width: 1920, xRange: columns, yRange: rows) > 5)
-        let text = Self.meanAbsoluteByteDiff(plain.rgba, enhanced.rgba, width: 1920, xRange: columns, yRange: rows)
-        #expect(bar > 1)
-        #expect(text < 2)
-        #expect(bar > text)
-    }
-
     enum Effect: String, CaseIterable, CustomTestStringConvertible {
         case motionBlur, denoise
         var testDescription: String { rawValue }

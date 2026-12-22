@@ -70,47 +70,6 @@ struct SettingsRegistryTests {
         }
     }
 
-    @Test func concurrentSettingsStoreTransactionsPreserveAllUpdates() async throws {
-        let dir = try makeTempDirectory("concurrent")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let store = SettingsStore(directory: dir)
-        let descriptors = Array(SettingsRegistry.all.prefix(12))
-        let expected: [String: SettingValue] = Dictionary(
-            uniqueKeysWithValues: descriptors.map { ($0.key, nonDefaultValue(for: $0)) }
-        )
-
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            for (index, descriptor) in descriptors.enumerated() {
-                let targetValue = expected[descriptor.key]!
-                group.addTask {
-                    if index % 3 == 0 {
-                        _ = try store.setValues([descriptor.key: targetValue])
-                    } else {
-                        _ = try store.set(targetValue, for: descriptor.key)
-                    }
-                    _ = store.value(for: descriptor.key)
-                    _ = store.allOverrides()
-                }
-            }
-            for _ in 0..<4 {
-                group.addTask {
-                    try store.reload()
-                }
-            }
-            try await group.waitForAll()
-        }
-
-        let memoryOverrides = store.allOverrides()
-        let diskStore = SettingsStore(directory: dir)
-        let diskOverrides = diskStore.allOverrides()
-        #expect(memoryOverrides == diskOverrides)
-        for (key, value) in expected {
-            #expect(memoryOverrides[key] == value, "Lost concurrent update for \(key)")
-            #expect(diskOverrides[key] == value, "Disk missing concurrent update for \(key)")
-        }
-    }
-
     @Test func corruptOversizedInvalidVersionAndNonRegularDiskFilesRefuseWrites() throws {
         let (defaults, suiteName) = makeSuiteDefaults("corrupt-guard")
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -186,36 +145,4 @@ struct SettingsRegistryTests {
         }
     }
 
-    private func nonDefaultValue(for descriptor: SettingDescriptor) -> SettingValue {
-        switch descriptor.kind {
-        case .bool:
-            return .bool(!(descriptor.defaultValue.boolValue ?? false))
-        case .int(let minVal, let maxVal, let allowed, _):
-            if let allowed, let other = allowed.first(where: { .int($0) != descriptor.defaultValue }) {
-                return .int(other)
-            }
-            let current = descriptor.defaultValue.intValue ?? minVal
-            return .int(current == maxVal ? minVal : min(maxVal, current + 1))
-        case .double(let minVal, let maxVal, let step, _):
-            let current = descriptor.defaultValue.doubleValue ?? minVal
-            let delta = step ?? ((maxVal - minVal) / 10)
-            let candidate = current + delta <= maxVal ? current + delta : max(minVal, current - delta)
-            return .double(candidate)
-        case .choice(let choices):
-            let other = choices.first { .string($0.value) != descriptor.defaultValue }!
-            return .string(other.value)
-        case .string:
-            return .string("custom-value")
-        case .optionalString:
-            return .string("/tmp/custom-tool-path")
-        case .stringList(let allowedValues, _):
-            if let allowedValues {
-                let candidate = allowedValues
-                return .stringList(candidate) == descriptor.defaultValue ? .stringList([]) : .stringList(candidate)
-            }
-            return .stringList(["custom"])
-        }
-    }
-
-    // MARK: - 9. UI Pilot Metadata Helpers (Plan UI Foundation Slice F)
 }

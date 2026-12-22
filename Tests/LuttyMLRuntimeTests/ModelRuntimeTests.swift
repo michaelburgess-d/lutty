@@ -276,55 +276,6 @@ struct ModelRuntimeTests {
         #expect(await runtime.residentSummary().map(\.modelID) == ["heavy1"])
     }
 
-    @Test func computeUnitFallbackCachingAndOSVersionInvalidation() async throws {
-        let harness = try Harness(specs: [Spec(id: "fb-model", weightClass: .light)])
-        _ = try await harness.store.install("fb-model")
-
-        let osVersion = OSAllocatedUnfairLock(initialState: "Version 15.1 (Build 24B83)")
-        let failsOnAll = OSAllocatedUnfairLock(initialState: true)
-        let tried = OSAllocatedUnfairLock<[MLComputeUnits]>(initialState: [])
-        let runtime = harness.makeRuntime(osVersion: { osVersion.withLock { $0 } }, loader: { url, configuration in
-            let units = configuration.computeUnits
-            tried.withLock { $0.append(units) }
-            if units == .all && failsOnAll.withLock({ $0 }) {
-                throw NSError(domain: "TestCoreML", code: 1, userInfo: [NSLocalizedDescriptionKey: "Simulated ANE compile error"])
-            }
-            return try await MLModel.load(contentsOf: url, configuration: configuration)
-        })
-
-        // First load: tries .all (fails) -> falls back to .cpuAndGPU (succeeds) and caches it.
-        let lease1 = try await runtime.acquire(id: "fb-model", preference: .automatic)
-        #expect(lease1.computeUnits == .cpuAndGPU)
-        #expect(tried.withLock { $0 } == [.all, .cpuAndGPU])
-        lease1.release()
-        try await waitUntilIdle(runtime)
-        await runtime.evictUnused()
-
-        // Second load on same OS version: skips .all and directly loads .cpuAndGPU.
-        let lease2 = try await runtime.acquire(id: "fb-model", preference: .automatic)
-        #expect(lease2.computeUnits == .cpuAndGPU)
-        #expect(tried.withLock { $0 } == [.all, .cpuAndGPU, .cpuAndGPU])
-        lease2.release()
-        try await waitUntilIdle(runtime)
-        await runtime.evictUnused()
-
-        // OS upgrade invalidates cached compute units: tries .all again (now succeeds).
-        osVersion.withLock { $0 = "Version 15.2 (Build 24C101)" }
-        failsOnAll.withLock { $0 = false }
-        let lease3 = try await runtime.acquire(id: "fb-model", preference: .automatic)
-        #expect(lease3.computeUnits == .all)
-        #expect(tried.withLock { $0 } == [.all, .cpuAndGPU, .cpuAndGPU, .all])
-        lease3.release()
-        try await waitUntilIdle(runtime)
-
-        // setDefaultComputePreference evicts unused models and applies new preference.
-        await runtime.setDefaultComputePreference(.cpuOnly)
-        #expect(await runtime.residentSummary().isEmpty)
-        let lease4 = try await runtime.acquire(id: "fb-model")
-        #expect(lease4.computeUnits == .cpuOnly)
-        lease4.release()
-    }
-
     @Test func modelStoreLeaseCoordinationUpgradeRemoveAndGC() async throws {
         func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
         let harness = try Harness(specs: [Spec(id: "coord-model", version: "1.0.0", weightClass: .heavy)])

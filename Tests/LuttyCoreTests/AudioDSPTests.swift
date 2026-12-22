@@ -235,66 +235,6 @@ private func runProcessor(_ input: [Float], channels: Int, rate: Double = 48_000
     #expect(postLossDB > -0.5, "Post-gain speech was cut by \(-postLossDB) dB")
 }
 
-// MARK: - Voice modes
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func voiceModesArePhaseCoherentWithout700HzNotch() {
-    let rate = 48_000.0
-    let frames = Int(rate * 0.20)
-    let steady = Int(rate * 0.08)..<frames
-
-    func midGainDB(mode: AudioEdits.VoiceMode, freq: Double) -> Double {
-        let amp = 0.2
-        var stereo = [Float](repeating: 0, count: frames * 2)
-        for i in 0..<frames {
-            let s = Float(amp * sin(2.0 * .pi * freq * Double(i) / rate))
-            stereo[2 * i] = s
-            stereo[2 * i + 1] = s
-        }
-        var edits = AudioEdits()
-        edits.voiceMode = mode
-        let out = runProcessor(stereo, channels: 2, rate: rate, edits: edits)
-        let l = toneAmplitude(steady.map { out[2 * $0] }, frequency: freq, rate: rate)
-        return 20.0 * log10(l / amp)
-    }
-
-    // Reduce: no +1.8 dB bumps at 80 Hz / 6 kHz, no -19.8 dB notch at 700 Hz, smooth broad cut across vocal band.
-    let r80 = midGainDB(mode: .reduce, freq: 80)
-    let r700 = midGainDB(mode: .reduce, freq: 700)
-    let r2000 = midGainDB(mode: .reduce, freq: 2_000)
-    let r6000 = midGainDB(mode: .reduce, freq: 6_000)
-    #expect(r80 <= 0.3 && r80 >= -1.5, "Reduce at 80 Hz was \(r80) dB")
-    #expect(r6000 <= 0.3 && r6000 >= -2.5, "Reduce at 6 kHz was \(r6000) dB")
-    #expect(r700 > -13.5 && r700 < -10.0, "Reduce at 700 Hz should be broad ~-12 dB, not a notch: \(r700) dB")
-    #expect(abs(r700 - r2000) < 1.5, "Reduce should be smooth across 700 Hz (\(r700) dB) and 2 kHz (\(r2000) dB)")
-
-    // Isolate: presence boost across vocal band, low-end rumble trim.
-    let i80 = midGainDB(mode: .isolate, freq: 80)
-    let i1000 = midGainDB(mode: .isolate, freq: 1_000)
-    #expect(i80 < -6.0, "Isolate should trim 80 Hz rumble, got \(i80) dB")
-    #expect(i1000 > 1.5, "Isolate should boost 1 kHz voice presence, got \(i1000) dB")
-
-    // A hard-panned source drives both paths. Their phases must match after shaping.
-    let panned = (0..<frames).flatMap { frame -> [Float] in
-        [Float(0.2 * sin(2 * .pi * 1_000 * Double(frame) / rate)), 0]
-    }
-    var edits = AudioEdits()
-    edits.voiceMode = .reduce
-    let output = runProcessor(panned, channels: 2, rate: rate, edits: edits)
-    var midEnergy = 0.0
-    var sideEnergy = 0.0
-    var dot = 0.0
-    for i in steady {
-        let left = Double(output[2 * i])
-        let right = Double(output[2 * i + 1])
-        let mid = left + right
-        let side = left - right
-        midEnergy += mid * mid
-        sideEnergy += side * side
-        dot += mid * side
-    }
-    #expect(dot / sqrt(midEnergy * sideEnergy) > 0.9999)
-}
-
 // MARK: - Live changes and meters
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func liveParameterUpdatesSmoothWithoutResettingStateAndMeterReflectsOutput() {

@@ -325,5 +325,4 @@ struct ShotGradingTests {
         #expect(shotGrades[shot3] == nil)
     }
 
-    // MARK: - Helpers
 }

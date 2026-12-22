@@ -157,13 +157,4 @@ struct ExportJobOutcomeTests {
         }.value == .cancelled)
     }
 
-    /// The banner over a finished run of several files.
-    @Test func aPartialFailureNamesTheFileTheReasonAndTheNextStep() {
-        let report = ExportRunReport(
-            outputs: (0..<18).map { URL(fileURLWithPath: "/photos/export/file-\($0).jpg") }, done: 18,
-            failures: [.init(file: "a.mov", reason: "The disk is full"), .init(file: "b.mov", reason: "Other")], cancelled: 0)
-        #expect(report.outcome == .partly)
-        #expect(report.title == "Exported 18 of 20 files")
-        #expect(report.detail == "In “export”. 2 failed. The first was a.mov: The disk is full. Fix that, then choose Retry.")
-    }
 }

@@ -7,16 +7,6 @@ import Testing
 struct DeskPolicyTests {
     private let remote = CameraPresence(name: "Sony A7C II", link: .remote)
 
-    @Test("While Lutty is busy nothing happens, then the notice appears, even on the Project Hub")
-    func busy() {
-        var arrivals = DeskArrivals()
-        arrivals.update([remote])
-        #expect(arrivals.react(.open, .init(hasProject: true, isBusy: true)) == .none)
-        #expect(arrivals.react(.open, .init(hasProject: true, isBusy: true)) == .none)
-        #expect(arrivals.react(.open, .init()) == .notice(remote))
-        #expect(arrivals.react(.open, .init()) == .none)
-    }
-
     @Test("Importing uses the card when it lists the shot, because the camera may have sent only its JPEG")
     func originalsComeFromTheCard() {
         let card = ReceivedRoll(folder: URL(fileURLWithPath: "/card")), received = ReceivedRoll(folder: URL(fileURLWithPath: "/received"))

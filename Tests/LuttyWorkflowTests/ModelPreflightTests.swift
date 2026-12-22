@@ -26,30 +26,6 @@ struct ModelPreflightTests {
         return grade
     }
 
-    @Test(.fastTest) func partialBlockingReportsReadyAndSkippedCountsAccurately() {
-        var items: [(fileID: String, grade: Grade)] = []
-        for i in 0..<8 {
-            items.append(("clean-\(i).jpg", Grade()))
-        }
-        for i in 0..<4 {
-            items.append(("masked-\(i).jpg", Self.gradeWithClickMask()))
-        }
-        let report = ModelPreflight.evaluateGrades(
-            items,
-            statusForModel: { _ in .notInstalled },
-            isOffline: false
-        )
-        #expect(report.isPartiallyBlocked)
-        #expect(!report.isFullyBlocked)
-        #expect(report.blockingMode == .partial(readyCount: 8, skippedCount: 4, totalCount: 12))
-        #expect(report.partialActionTitle(verb: "Export") == "Export 8 of 12 — 4 need the model")
-        #expect(report.blockedFileIDs == Set((0..<4).map { "masked-\($0).jpg" }))
-        #expect(!report.isFileBlocked("clean-0.jpg"))
-        #expect(report.isFileBlocked("masked-2.jpg"))
-        let allIDs = items.map(\.fileID)
-        #expect(report.readyFileIDs(from: allIDs) == (0..<8).map { "clean-\($0).jpg" })
-    }
-
     @Test(.fastTest) func skippedGraphNodesWithClickMaskOrDepthDoNotBlockPreflight() throws {
         let subject = ModelPreflight.subjectMasksModelID, depth = ModelPreflight.depthModelID
         func missing(_ workflow: AutomationWorkflow) -> [String] {

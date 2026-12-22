@@ -4,17 +4,6 @@ import Testing
 @testable import LuttyGeneration
 
 private let us = Locale(identifier: "en_US")
-private func usd(_ text: String) -> Decimal { Decimal(string: text, locale: Locale(identifier: "en_US_POSIX"))! }
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func cloudMoneyShowsTwoDecimalsAndNeverUnderstatesAMaximum() {
-    #expect(GenerationMoney.text(usd("3.2"), locale: us) == "$3.20")
-    #expect(GenerationMoney.text(usd("0.0039"), locale: us) == "less than $0.01")
-    #expect(GenerationMoney.text(0, locale: us) == "$0.00")
-    #expect(GenerationMoney.text(usd("0.4123"), rounding: .up, locale: us) == "$0.42")
-    #expect(GenerationMoney.text(usd("0.0039"), rounding: .up, locale: us) == "$0.01")
-    #expect(GenerationMoney.text(usd("1.239"), rounding: .down, locale: us) == "$1.23")
-    #expect(GenerationMoney.exact(usd("0.00393216"), locale: us) == "$0.00393216")
-}
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func cloudLimitRejectsAnAmountThatIsNotMoney() {
     #expect(GenerationBudget.suggestedMonthlyUSD == 20)

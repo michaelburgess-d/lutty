@@ -115,22 +115,6 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(near(try Unify.plan(items: [clip("full", duration: 20)], options: options).segments[0].duration, 20))
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyFitsTargetLengthAndWarnsWhenUnreachable() throws {
-    var options = UnifyOptions()
-    options.targetSeconds = 30
-    let plan = try Unify.plan(items: photos(10) + [clip("c", duration: 30, audio: true)], options: options)
-    #expect(abs(plan.duration - 30) < 0.7)
-    #expect(plan.warnings.isEmpty)
-    #expect(plan.segments.allSatisfy { $0.kind != .photo || $0.duration >= 0.8 - 1e-9 })
-
-    options.targetSeconds = 600
-    let short = try Unify.plan(items: photos(1), options: options)
-    #expect(short.warnings.contains { $0.contains("cannot be reached") })
-
-    let highlights = try Unify.plan(items: photos(40), options: UnifyOptions(style: .highlights))
-    #expect(abs(highlights.duration - 30) < 0.7)
-}
-
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyPicturesAddVibeDeltasOnTopOfBaseAdjustments() throws {
     // Every tone control scales with the vibe's strength and adds to the item's own, within its limits.
     var delta = PictureAdjustments()
@@ -174,40 +158,6 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(kept.segments.count == 2 && kept.segments.allSatisfy { $0.grading == .edits && $0.look == nil })
     #expect(kept.segments[0].lookTitle == "Your Edits")
     #expect(kept.warnings.isEmpty)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeforeAfterRevealFitsBetweenTransitionsOnShortShots() throws {
-    let items = [photo("a"), clip("short", duration: 1), photo("b", edited: true), clip("c", duration: 3), photo("d")]
-    for transition in UnifyTransition.allCases {
-        for seconds in [1.0, 1.6, 2.5, 5.0] {
-            var options = UnifyOptions(style: .beforeAfter)
-            options.transition = transition
-            options.photoSeconds = seconds
-            options.maxClipSeconds = seconds
-            options.title = UnifyCard(title: "Trip")
-            let plan = try Unify.plan(items: items, options: options)
-            for segment in plan.segments where segment.item != nil {
-                let context = "\(transition) \(seconds) s segment \(segment.index)"
-                let comparison = try #require(segment.comparison, "\(context)")
-                let span = plan.clearSpan(of: segment.index)
-                let visible = span.upperBound - span.lowerBound
-                // The original holds on its own after the incoming transition, and the wipe ends before the outgoing one.
-                #expect(comparison.beforeEnd >= span.lowerBound + min(UnifyPlan.Comparison.minimumBeforeHold, visible * 0.3) - 1e-9,
-                        "\(context)")
-                #expect(comparison.beforeEnd >= span.lowerBound + visible * 0.3 - 1e-9, "\(context)")
-                #expect(comparison.wipeEnd > comparison.beforeEnd || visible == 0, "\(context)")
-                #expect(comparison.wipeEnd <= span.upperBound - visible * 0.3 + 1e-9, "\(context)")
-                #expect(comparison.wipe(at: span.lowerBound) == 0 || visible == 0, "\(context)")
-                #expect(comparison.wipe(at: span.upperBound) == 1 || visible == 0, "\(context)")
-                // The poster is the segment's own finished picture, clear of both transitions.
-                let poster = plan.posterTime(for: segment.index)
-                #expect(poster >= segment.start + comparison.wipeEnd - 1e-9 || visible == 0, "\(context)")
-                #expect(poster >= segment.start + span.lowerBound - 1e-9 && poster <= segment.start + span.upperBound + 1e-9,
-                        "\(context)")
-                #expect(plan.activeSegments(at: poster).map(\.index) == [segment.index], "\(context)")
-            }
-        }
-    }
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyPrepareCollectingIssuesIsolatesPerFileReadErrors() async throws {

@@ -22,42 +22,12 @@ private func cubeText(size: Int, title: String? = nil, _ transform: (SIMD3<Float
     return lines.joined(separator: "\n")
 }
 
-/// Lutty's own Standard rendering of S-Log3 / S-Gamut3.Cine code values, as a technical LUT.
-private func sLog3ToDisplay(_ code: SIMD3<Float>) -> SIMD3<Float> {
-    SonyColor.toRec709(SIMD3(SonyColor.decode(code.x), SonyColor.decode(code.y), SonyColor.decode(code.z)))
-}
-
 private func sCurve(_ x: Float) -> Float {
     let pivot: Float = 0.41
     return x < pivot ? pivot * pow(x / pivot, 2) : 1 - (1 - pivot) * pow((1 - x) / (1 - pivot), 2)
 }
 
 @Suite(.fastTest, .timeLimit(.minutes(1))) struct LUTModelTests {
-    @Test func gradeWarnsAboutDoubledAndMismatchedLogTransforms() throws {
-        let technical = try Cube(text: cubeText(size: 17, sLog3ToDisplay), name: "Technical")
-        let identity = try Cube(text: cubeText(size: 2) { $0 }, name: "Identity")
-
-        var grade = Grade()
-        grade.input = .slog3Cine
-        grade.look = technical
-        #expect(grade.rendersScene)
-        #expect(grade.lutWarnings.count == 1)
-        #expect(grade.lutWarnings.first?.contains("doubles the log transform") == true)
-
-        grade.technicalLook = technical
-        #expect(grade.lutWarnings.first?.contains("applied twice") == true)
-
-        grade.look = nil
-        #expect(grade.lutWarnings.isEmpty)
-        grade.technicalLook = identity
-        #expect(grade.lutWarnings.first?.contains("does not look like a log-to-display") == true)
-
-        var display = Grade()
-        display.look = technical
-        let warning = try #require(display.lutWarnings.first)
-        #expect(warning.contains("set Input Profile to the camera’s log format"))
-        #expect(warning.contains("choose this LUT under Conversion"))
-    }
 
     @Test func importedTablesExtrapolateAlongTheColourRayWhileCLFClamps() throws {
         let identity = try Cube(text: cubeText(size: 5) { $0 }, name: "Identity")

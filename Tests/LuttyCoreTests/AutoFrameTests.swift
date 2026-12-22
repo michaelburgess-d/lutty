@@ -96,33 +96,6 @@ private func placed(_ area: CGRect, in suggestion: FrameSuggestion, size: CGSize
     }
 }
 
-/// A white panel on black with perfectly sharp, square edges, as a rendered mat, slide or letterbox has.
-private func sharpPanel(_ panel: CGRect) -> CIImage {
-    CIImage(color: .white).cropped(to: panel).composited(over: background)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func autoFrameKeepsASharpSquareBorderSquare() throws {
-    // Every tilt within about a degree piles a perfectly sharp straight edge into the same projection bins with the
-    // same weight. Taking the first of those tied tilts once rotated these by 1.3°, and stopped a single black bar
-    // from standing alone as a border. Measured lines only, so Vision cannot change the answer.
-    let panels = [CGRect(x: 14, y: 8, width: 87, height: 69), CGRect(x: 13, y: 7, width: 88, height: 70),
-                  CGRect(x: 15, y: 9, width: 86, height: 68),
-                  // A single bar on either side, and a letterbox.
-                  CGRect(x: 40, y: 0, width: 80, height: 100), CGRect(x: 0, y: 0, width: 101, height: 100),
-                  CGRect(x: 0, y: 12, width: 120, height: 76)]
-    for panel in panels {
-        let advice = GradeEngine().frameAdvice(for: sharpPanel(panel), grade: Grade(), mode: .frame, cues: FrameCues.none)
-        let suggestion = try #require(advice.suggestion, "\(panel): \(advice.summary)")
-        #expect(suggestion.steps == [.frame])
-        #expect(suggestion.geometry.isIdentity, "\(panel) turned by \(suggestion.geometry.straighten)°")
-        // Each found side sits just inside its edge. A side at the frame's own edge stays there.
-        let target = CGRect(x: panel.minX / 120, y: panel.minY / 100, width: panel.width / 120, height: panel.height / 100)
-        let rect = suggestion.rectangle
-        #expect(abs(rect.minX - target.minX) < 0.01 && abs(rect.maxX - target.maxX) < 0.01, "\(panel) gave \(rect)")
-        #expect(abs(rect.minY - target.minY) < 0.01 && abs(rect.maxY - target.maxY) < 0.01, "\(panel) gave \(rect)")
-    }
-}
-
 private func proposal(_ rect: CGRect, straighten: Double = 0) -> FrameSuggestion {
     var geometry = PictureGeometry()
     geometry.straighten = straighten

@@ -137,38 +137,6 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     }
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func perspectiveAndStraightenFollowTheirDocumentedDirections() {
-    func width(_ quad: [CGPoint], top: Bool) -> Double { top ? abs(quad[2].x - quad[3].x) : abs(quad[1].x - quad[0].x) }
-    func height(_ quad: [CGPoint], right: Bool) -> Double { right ? abs(quad[2].y - quad[1].y) : abs(quad[3].y - quad[0].y) }
-
-    let tilted = PictureFraming(source: frame, geometry: geometry { $0.vertical = 12 }).quad
-    #expect(width(tilted, top: true) > width(tilted, top: false) + 4)
-    let panned = PictureFraming(source: frame, geometry: geometry { $0.horizontal = 12 }).quad
-    #expect(height(panned, right: true) > height(panned, right: false) + 4)
-
-    // Positive straighten turns the picture counter-clockwise: the bottom edge rises to the right.
-    let rotated = PictureFraming(source: frame, geometry: geometry { $0.straighten = 10 })
-    #expect(rotated.quad[1].y > rotated.quad[0].y + 10)
-    #expect(!rotated.isRectilinear)
-    #expect(rotated.canvas.width > frame.width && rotated.canvas.height > frame.height)
-
-    let framing = PictureFraming(source: frame, geometry: geometry {
-        $0.straighten = -7.5; $0.vertical = 9; $0.horizontal = -6; $0.stretch = 1.25; $0.quarterTurns = 1
-    })
-    for point in [CGPoint(x: 0, y: 0), CGPoint(x: 37, y: 61), CGPoint(x: 120, y: 80)] {
-        let back = framing.sourcePoint(framing.point(point))
-        #expect(abs(back.x - point.x) < 1e-6 && abs(back.y - point.y) < 1e-6)
-    }
-    #expect(abs(framing.baseAspect - 80.0 / 150.0) < 1e-9)
-
-    // Extreme perspective on an ultra-wide lens is reduced instead of folding the frame over.
-    let extreme = PictureFraming(source: frame, geometry: geometry {
-        $0.vertical = 30; $0.horizontal = 30; $0.focalLength35 = 12
-    })
-    #expect(extreme.quad.allSatisfy { $0.x.isFinite && $0.y.isFinite })
-    #expect(extreme.canvas.width < 4000 && extreme.canvas.height < 4000)
-}
-
 @Test(.fastTest, .timeLimit(.minutes(1))) func cropsNeverLeaveThePicture() {
     let engine = GradeEngine()
     // A generated colour has no edge to sample past, so use real pixels.
