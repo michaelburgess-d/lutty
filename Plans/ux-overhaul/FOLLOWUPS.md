@@ -82,3 +82,11 @@ Work passed to a later wave. Delete a line when it is done.
 - After a crash during a tutorial, its project still appears as unsaved: `Docs/OPEN_ISSUES.md`.
 - Check on screen: hints beside the version label, labels at 368 pt, recording a shortcut in the palette, cancelling and quitting a tutorial, the Batch tutorial from start to finish.
 
+## From 2C's wave 2 report (coordinator)
+
+- Closed: 1A suggested scenes, reel focus ring and the "Analysing…" row; 1C folder clips; 1E E42; 1D snapping, Home and End.
+- **E16, second half, not built:** playing a reel shot by shot. The whole-reel preview stays the default, with progress, Cancel and an idle-preparation setting. Decide after the wave 2 tests: wave 3 or `Docs/OPEN_ISSUES.md`.
+- Doc updates: CLI.md (title card options `--background-bottom-hex`, `--background-image`, `--background-source`, `--ripple`; reworded generation errors), DESIGN (Find Frames layout, Composite sections, Cloud AI setup), CHANGELOG.
+- For `Docs/OPEN_ISSUES.md`: the safe-zone guide isn't drawn on the Reel or Composite export preview though its control is there; Automation doesn't record Composite scene edits; Composite can't relink a missing file although an export message suggests it; exporting frames twice to one folder fails because `frames.json` exists.
+- Check on screen: E49 (open Export on a saved talk; no unsaved dot), the Find Frames button in a narrow window.
+
