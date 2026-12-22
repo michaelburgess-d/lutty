@@ -453,27 +453,30 @@ struct AudioPanel: View {
                 }
             }
 
-            LuttySegments(
-                title: "Voice",
-                selection: $workspace.grade.audio.voiceMode,
-                choices: [LuttyChoice(.off, "Off"), LuttyChoice(.isolate, "Isolate"), LuttyChoice(.reduce, "Reduce")],
-                showsTitle: true,
-                symbol: { mode in
-                    switch mode {
-                    case .off: "circle.slash"
-                    case .isolate: "person.wave.2"
-                    case .reduce: "person.fill.xmark"
+            VStack(alignment: .leading, spacing: 4) {
+                LuttyGroupLabel("Voice")
+                LuttySegments(
+                    title: "Voice",
+                    selection: $workspace.grade.audio.voiceMode,
+                    choices: [LuttyChoice(.off, "Off"), LuttyChoice(.isolate, "Isolate"), LuttyChoice(.reduce, "Reduce")],
+                    showsTitle: true,
+                    symbol: { mode in
+                        switch mode {
+                        case .off: "circle.slash"
+                        case .isolate: "person.wave.2"
+                        case .reduce: "person.fill.xmark"
+                        }
+                    },
+                    detail: { mode in
+                        switch mode {
+                        case .off: "Leaves speech and background untouched.\(voiceEngineNote)"
+                        case .isolate: "Keeps speech and removes steady background noise. Try it for talking in a noisy room.\(voiceEngineNote)"
+                        case .reduce: "Lowers speech and keeps the surroundings.\(voiceEngineNote)"
+                        }
                     }
-                },
-                detail: { mode in
-                    switch mode {
-                    case .off: "Leaves speech and background untouched.\(voiceEngineNote)"
-                    case .isolate: "Keeps speech and removes steady background noise. Try it for talking in a noisy room.\(voiceEngineNote)"
-                    case .reduce: "Lowers speech and keeps the surroundings.\(voiceEngineNote)"
-                    }
-                }
-            )
-            .paletteTarget(.voiceIsolation)
+                )
+                .paletteTarget(.voiceIsolation)
+            }
 
             reduceRumbleControl
 

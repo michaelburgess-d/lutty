@@ -780,7 +780,8 @@ enum ProjectWorkspaceBridge {
                 return try await WorkspaceOperation(
                     command: command,
                     state: state,
-                    manifestFiles: manifest
+                    manifestFiles: manifest,
+                    mediaFingerprints: mediaFingerprints(in: opened)
                 ).run().0
             }
         }
@@ -814,7 +815,8 @@ enum ProjectWorkspaceBridge {
                 command: command,
                 state: state,
                 manifestFiles: manifest,
-                shotMatchWarm: shotMatchWarm
+                shotMatchWarm: shotMatchWarm,
+                mediaFingerprints: mediaFingerprints(in: opened)
             )
             let (output, update) = try await operation.run()
             if var update {
@@ -848,6 +850,16 @@ enum ProjectWorkspaceBridge {
         }
 
         return result
+    }
+
+    /// What the project recorded about its files, by the path the command sees.
+    private static func mediaFingerprints(in opened: OpenedProjectPackage) -> [String: UnifyFileFingerprint] {
+        let recorded = opened.resolvedMedia.compactMap { item in
+            item.updatedRef.fingerprint.map {
+                (LibraryPathKey.normalizedFilePath(item.resolvedURL?.path ?? item.updatedRef.absolutePath), $0)
+            }
+        }
+        return Dictionary(recorded, uniquingKeysWith: { first, _ in first })
     }
 
     private static func isReadOnlyForProject(_ command: Invocation) -> Bool {

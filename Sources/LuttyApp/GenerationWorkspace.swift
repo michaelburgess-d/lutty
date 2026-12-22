@@ -518,13 +518,31 @@ final class GenerationWorkspace: ObservableObject {
         }
     }
 
+    /// Reads the key once before switching to gopass, so a failed or cancelled attempt leaves the setup as it was.
     func connectFromGopass(_ choices: ConnectionChoices = .init()) async -> Bool {
         guard !preparingGopass else { return false }
-        selectCredentialSource(.gopass)
-        if service != nil { installService(nil, hasKey: false) }
-        guard await openGopass(), let service else { return false }
-        return await apply(choices, on: service)
+        preparingGopass = true
+        defer { preparingGopass = false }
+        do {
+            _ = try await GopassCredential.read()
+            let newService = try await Task.detached {
+                try GenerationService(apiKey: nil, loadAPIKey: { try await GopassCredential.read() })
+            }.value
+            try Task.checkCancellation()
+            selectCredentialSource(.gopass)
+            installService(newService, hasKey: true, loadedCredentials: true)
+            guard await apply(choices, on: newService) else { return false }
+            if LuttySettings.shared.cloudAIEnabled {
+                teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
+            }
+            return true
+        } catch {
+            report(error, during: .connectingKey)
+            return false
+        }
     }
+
+    private func reopen() { Task { await open() } }
 
     private func openGopass() async -> Bool {
         guard !preparingGopass else { return false }
@@ -538,7 +556,7 @@ final class GenerationWorkspace: ObservableObject {
             installService(newService, hasKey: false, loadedCredentials: true)
             return await checkGopass(for: newService)
         } catch {
-            if credentialSource == .gopass { report(error, during: .connectingKey) }
+            if credentialSource == .gopass { report(error, during: .connectingKey) { [weak self] in self?.reopen() } }
             return false
         }
     }
@@ -559,7 +577,7 @@ final class GenerationWorkspace: ObservableObject {
             }
             return true
         } catch {
-            if service === generation { report(error, during: .connectingKey) }
+            if service === generation { report(error, during: .connectingKey) { [weak self] in self?.reopen() } }
             return false
         }
     }
@@ -967,6 +985,7 @@ final class GenerationWorkspace: ObservableObject {
     }
 
     func updateBudget(_ budget: GenerationBudget) async -> Bool {
+        if service == nil { await open() }
         guard let service else { return false }
         do {
             try await service.setBudget(budget)

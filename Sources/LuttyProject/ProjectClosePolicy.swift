@@ -26,6 +26,7 @@ public enum ProjectDisposal: Equatable, Sendable {
 /// Decides what closing or quitting does to the open project.
 public enum ProjectClosePolicy {
     /// - Parameters:
+    ///   - isReadOnly: another copy of Lutty has the project, so its files are never touched.
     ///   - isPractice: a tutorial made the project and it holds only Lutty's samples. Nobody is asked about it, and it
     ///     goes to the Trash rather than waiting on the Project Hub as unsaved work.
     ///   - choice: the person's answer, or nil when they were not asked.
@@ -33,12 +34,13 @@ public enum ProjectClosePolicy {
     public static func disposal(
         neverSaved: Bool,
         hasUserChanges: Bool,
+        isReadOnly: Bool = false,
         isCaptureSession: Bool = false,
         isPractice: Bool = false,
         choice: UnsavedProjectChoice? = nil,
         dontSave: DontSaveChoice = .standard
     ) -> ProjectDisposal {
-        guard neverSaved else { return .keep }
+        guard neverSaved, !isReadOnly else { return .keep }
         if isCaptureSession || !hasUserChanges { return .removeUntouched }
         if isPractice, choice == nil { return .moveToTrash }
         guard choice == .dontSave else { return .keep }
@@ -46,6 +48,56 @@ public enum ProjectClosePolicy {
         case .moveToTrash: return .moveToTrash
         case .keepCopy: return .keepToRecover
         }
+    }
+}
+
+extension ProjectClosePolicy {
+    /// Whether ending a tutorial closes the open project. Only its own practice project is closed: the person may
+    /// have opened or created another one meanwhile.
+    public static func tutorialCloses(openProject: UUID?, practiceProject: UUID?) -> Bool {
+        openProject != nil && openProject == practiceProject
+    }
+}
+
+/// Work that is using the open project's files. Copying or moving the project would leave some of it behind.
+public enum ProjectRunningWork: Equatable, Sendable {
+    case recording
+    /// Already stopped; the files are still being written.
+    case finishingRecording
+    case onAir
+    case exporting
+
+    /// Why the project can't be saved elsewhere, renamed, duplicated or filled with its media yet.
+    public var reasonToWait: String {
+        switch self {
+        case .recording: "Stop recording first."
+        case .finishingRecording: "Wait for the recording to finish saving."
+        case .onAir: "Go off air first."
+        case .exporting: "Wait for the export to finish, or cancel it first."
+        }
+    }
+}
+
+/// Asked before closing or quitting loses changes that couldn’t be saved. Without a project the changes are to the
+/// library: styles, recent folders and profile order.
+public struct LostChangesQuestion: Equatable, Sendable {
+    public let title: String
+    public let message: String
+    public let keepTitle: String
+    public let loseTitle: String
+
+    public init(projectName: String?, quitting: Bool) {
+        let ending = "If you \(quitting ? "quit" : "close it") now, those changes are lost."
+        if let projectName {
+            title = "Lutty couldn’t save your last changes to ‘\(projectName)’."
+            message = "Keep the project open, check that its disk is connected and has space, then save again. " + ending
+            keepTitle = "Keep Open"
+        } else {
+            title = "Lutty couldn’t save your last changes to the library."
+            message = "Check that your disk has space, then quit again. " + ending
+            keepTitle = "Don’t Quit"
+        }
+        loseTitle = quitting ? "Quit Without Saving" : "Close Without Saving"
     }
 }
 
@@ -190,10 +242,15 @@ public enum ProjectStartupPolicy {
 extension ProjectKind {
     /// Window subtitle under a project's name. Says "Not saved yet" only once there is something to save, and
     /// leaves out the kind when the name already says it.
-    public func windowSubtitle(projectName: String, neverSaved: Bool, hasUserChanges: Bool) -> String {
+    public func windowSubtitle(
+        projectName: String,
+        neverSaved: Bool,
+        hasUserChanges: Bool,
+        isReadOnly: Bool = false
+    ) -> String {
         [
             projectName == untitledName ? nil : displayName,
-            neverSaved && hasUserChanges ? "Not saved yet" : nil,
+            isReadOnly ? "Read only" : (neverSaved && hasUserChanges ? "Not saved yet" : nil),
         ].compactMap { $0 }.joined(separator: " · ")
     }
 }

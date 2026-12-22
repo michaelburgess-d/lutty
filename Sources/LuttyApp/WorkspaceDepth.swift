@@ -1228,7 +1228,7 @@ extension Workspace {
         guard depth.blur.aperture != shape else { return }
         depth.blur.aperture = shape
         next.picture.depth = Self.storedDepth(depth)
-        edit("Lens Blur", scope: .picture, grade: next)
+        edit("Background Blur", scope: .picture, grade: next)
         viewerRedraw.send()
     }
 
@@ -1238,7 +1238,7 @@ extension Workspace {
         guard depth.blur != LensBlurSettings() else { return }
         depth.blur = LensBlurSettings()
         next.picture.depth = Self.storedDepth(depth)
-        edit("Reset Lens Blur", scope: .picture, grade: next)
+        edit("Reset Background Blur", scope: .picture, grade: next)
         viewerRedraw.send()
     }
 
@@ -1248,7 +1248,7 @@ extension Workspace {
         guard depth.haze != AtmosphericHazeSettings() else { return }
         depth.haze = AtmosphericHazeSettings()
         next.picture.depth = Self.storedDepth(depth)
-        edit("Reset Atmospheric Haze", scope: .picture, grade: next)
+        edit("Reset Haze", scope: .picture, grade: next)
         viewerRedraw.send()
     }
 

@@ -17,37 +17,26 @@ struct TouchUpPanel: View {
     }
 }
 
-/// Calm, explicitly cloud-badged collapsible section from local `Styles › TouchUp` to paid OpenRouter `Cloud Edit` (Plan 116, Plan 131).
+/// The way from TouchUp to paid edits in the Cloud AI tab.
 @MainActor
 private struct TouchUpCloudEditCard: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        LuttyDisclosure("Use AI", id: "picture.useAI", systemImage: "sparkles", detail: "Cloud Edit") {
+        LuttyDisclosure("Cloud AI", id: "picture.useAI", systemImage: "cloud") {
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                HStack(spacing: 6) {
-                    Image(systemName: "cloud")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.railAccent(for: .generation))
-                        .accessibilityHidden(true)
-                    Text("Cloud Edit")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.primary)
-                    Spacer(minLength: 4)
-                    Text("OpenRouter · Paid")
-                        .font(LuttyTheme.microFont.weight(.medium))
-                        .foregroundStyle(LuttyTheme.railAccent(for: .generation))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background {
-                            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                                .fill(LuttyTheme.railAccent(for: .generation).opacity(0.14))
-                        }
-                }
                 Text("Remove or replace things with AI. The current photo or frame is sent to OpenRouter after you approve the cost.")
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                Text("OpenRouter · Paid")
+                    .font(LuttyTheme.microFont.weight(.medium))
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background {
+                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius).fill(LuttyTheme.elevated)
+                    }
                 Button {
                     workspace.openCloudEdit()
                 } label: {
@@ -67,12 +56,12 @@ private struct TouchUpCloudEditCard: View {
                 .optionTooltip(
                     "Open in Cloud AI",
                     detail: workspace.cropEditing
-                        ? "Finish or cancel Crop before opening Cloud Edit."
-                        : "Switch to the Cloud AI tab in Cloud Edit mode with the current photo or frame. Nothing uploads until you approve a cost quote."
+                        ? "Finish or cancel Crop before opening Cloud AI."
+                        : "Switch to the Cloud AI tab with the current photo or frame. Nothing uploads until you approve a cost quote."
                 )
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Cloud Edit, OpenRouter paid")
+            .accessibilityLabel("Cloud AI, OpenRouter, paid")
             .accessibilityIdentifier("lutty.touchup.cloudEditCard")
         }
     }

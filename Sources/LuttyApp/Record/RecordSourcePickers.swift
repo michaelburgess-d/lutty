@@ -84,7 +84,7 @@ struct RecordScreenPicker: View {
             LuttyFormRow("Screen", field: true) { RecordScreenControls(record: record) }
             if record.permission(.screen) != .authorized {
                 LuttyRowNote(
-                    "Choose Screen… shares a display, window or app for this session without persistent access.",
+                    "Choose Screen… shares a display, window or app for this session only, without the Screen Recording permission.",
                     font: LuttyTheme.captionFont
                 )
             }
@@ -121,7 +121,7 @@ private struct RecordScreenControls: View {
             .accessibilityValue(screenTitle)
             .optionTooltip(
                 "Choose Screen…",
-                detail: "Share a display, window or app for this session without persistent Screen Recording access. Lutty’s own windows are always left out."
+                detail: "Share a display, window or app for this session only, without the Screen Recording permission. Lutty’s own windows are always left out."
             )
             .luttyDisabled(reason: locked)
 
@@ -261,8 +261,8 @@ struct RecordAttachmentRow: View {
                     title: isArmed ? "Cancel Pick from Media" : "Pick from Media…",
                     systemImage: "photo.on.rectangle.angled",
                     detail: isArmed
-                        ? "Stop picking from the Media Selector for \(title)."
-                        : "Pick \(title) by clicking any thumbnail in the Media Selector below.",
+                        ? "Stop picking from the Media Tray for \(title)."
+                        : "Pick \(title) by clicking any thumbnail in the Media Tray below.",
                     prominent: isArmed
                 ) {
                     if isArmed {

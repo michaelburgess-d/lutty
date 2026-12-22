@@ -313,14 +313,14 @@ extension StyleStackEditing {
     }
 
     /// Unified in-use pill caption for a Style Library tile (`UX-058`): `"100% · Layer 2"`, `"Hidden · Layer 2"`,
-    /// or `"Brush · Layer 1"`. Returns `nil` when the style is not in `layers`.
+    /// or `"Brush · Layer 1"`. The layer is named only when there are two or more. Returns `nil` when the style is not in `layers`.
     public static func tilePill(
         for key: String,
         layers: [StyleLayerDecision],
         whole: StyleLayerDecision? = nil
     ) -> String? {
         if let wholeLayer = whole ?? layers.first(where: { $0.styleKey == key && $0.mask == .whole }) {
-            let number = topFirstNumber(of: wholeLayer.id, in: layers)
+            let number = layers.count > 1 ? topFirstNumber(of: wholeLayer.id, in: layers) : nil
             let suffix = number.map { " · Layer \($0)" } ?? ""
             if wholeLayer.enabled {
                 return "\(percent(wholeLayer.strength))\(suffix)"
@@ -328,7 +328,7 @@ extension StyleStackEditing {
             return "Hidden\(suffix)"
         }
         if let topBrush = layers.last(where: { $0.styleKey == key && $0.mask.usesBrush }) {
-            let number = topFirstNumber(of: topBrush.id, in: layers)
+            let number = layers.count > 1 ? topFirstNumber(of: topBrush.id, in: layers) : nil
             let suffix = number.map { " · Layer \($0)" } ?? ""
             return topBrush.enabled ? "Brush\(suffix)" : "Brush hidden\(suffix)"
         }

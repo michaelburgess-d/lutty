@@ -153,7 +153,7 @@ struct WorkflowsPrimaryActionHeader: View {
             if automation.runScope.runsOnFiles {
                 LuttyTitleMenu(
                     "Select…",
-                    detail: "Adjust selected files or reveal the media tray.",
+                    detail: "Adjust selected files or reveal the Media Tray.",
                     accessibilityLabel: "Adjust selection"
                 ) {
                     Button("Select Shown (\(counts.shown))", action: workspace.selectShown)

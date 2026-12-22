@@ -762,6 +762,9 @@ class Tour:
     def complex_timeline(self, prefix: str) -> None:
         s = self.s
         ruler = r"\|Timeline ruler\|"
+        self.tab("video")
+        if not s.labels(ruler):  # the status pass may have left it hidden
+            s.press(r"lutty\.status\.timeline", settle=1.0)
         for frac in (0.25, 0.55):
             self.step(f"playhead {frac}", s.click_in(ruler, frac, 0.5))
             self.step("split", s.press(r"\|Split at Playhead\|", settle=0.8))
@@ -769,7 +772,7 @@ class Tour:
         self.step("freeze", s.press(r"\|Insert Freeze Frame\|", settle=0.8))
         for frac in (0.10, 0.70):
             s.click_in(ruler, frac, 0.5)
-            self.step("moment", s.press(r"^AXButton\|\|Add Moment\|lutty\.tray", settle=0.6))
+            self.step("moment", s.press(r"^AXButton\|\|Add Moment\|lutty\.timeline", settle=0.6))
         s.click_in(ruler, 0.45, 0.5)
         shots = s.labels(r"\|(Shot|Section) \d+, [0-9.:]+–")
         if len(shots) > 1:

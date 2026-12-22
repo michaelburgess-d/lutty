@@ -121,7 +121,7 @@ struct EnhanceControl: View {
     }
 
     // O-18 tooltip body (plan 65 UX-002): what it changes, told apart from Auto Adjust, then scope and
-    // reversibility. The Settings path stays one click away in the results popover (`Enhance Settings…`).
+    // reversibility. The popover links to Settings once.
     static let summary = "Fixes light, colour and sound on this file in one step. Auto Adjust, in Styles, sets only "
         + "the light and colour sliders. ⌘Z undoes everything Enhance changed."
 }
@@ -137,18 +137,10 @@ private struct EnhancePopover: View {
     let close: () -> Void
     let onRunFromPopover: () -> Void
     @ObservedObject private var settings = LuttySettings.shared
-    @StateObject private var stepsState = StepsState()
-
-    @MainActor
-    private final class StepsState: ObservableObject {
-        @Published var expanded = false
-    }
 
     var body: some View {
         let chips = model.chips
         let running = model.running
-        let offeredSteps = EnhanceStep.offered(video: model.video)
-        let activeSteps = Set(model.video ? settings.enhanceVideoSteps : settings.enhanceStillSteps)
 
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
@@ -164,84 +156,28 @@ private struct EnhancePopover: View {
             } else if let text = model.popoverNote {
                 note(text)
             }
-            if chips.isEmpty && !model.outcomeLines.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    heading(model.video ? "Planned for this video" : "Planned for this photo")
+            if !model.outcomeLines.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    heading(!chips.isEmpty ? "This file" : model.video ? "For every video" : "For every photo")
                     ForEach(model.outcomeLines) { line in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Image(systemName: line.step.barSymbol)
-                                .font(LuttyTheme.captionFont.weight(.semibold))
-                                .foregroundStyle(line.isEnabled ? LuttyTheme.accent : LuttyTheme.secondary)
-                                .frame(width: 14)
-                                .accessibilityHidden(true)
-                            Text("\(line.title) — \(line.summary)")
-                                .font(LuttyTheme.captionFont)
-                                .foregroundStyle(line.isEnabled ? LuttyTheme.primary : LuttyTheme.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                        EnhanceStepRow(line: line, chip: chips.first { $0.step == line.step },
+                                       hasResults: !chips.isEmpty, video: model.video,
+                                       runsStep: stepBinding(for: line.step),
+                                       toggleResult: { model.actions.toggle(line.step) },
+                                       openOwner: {
+                                           close()
+                                           model.actions.openOwner(line.step)
+                                       })
                     }
+                    note(chips.isEmpty
+                         ? "Enhance runs the ticked steps. Your choice is kept for the next \(model.video ? "video" : "photo")."
+                         : "Untick a correction to take it off this file. Its arrow opens the control that owns it.")
                 }
-            }
-            if !chips.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    heading("This file")
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 4)], alignment: .leading,
-                              spacing: 4) {
-                        ForEach(chips) { chip in
-                            EnhanceChipView(chip: chip,
-                                            toggle: { model.actions.toggle(chip.step) },
-                                            open: {
-                                                close()
-                                                model.actions.openOwner(chip.step)
-                                            })
-                        }
-                    }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Enhance results")
-                    note("Click a result to switch it off or on. Its arrow opens the control that owns it.")
-                }
-            }
-
-            // Inline collapsible Steps… toggles synced live with SettingsStore (Plan 115 §2.4).
-            VStack(alignment: .leading, spacing: 6) {
-                Button {
-                    stepsState.expanded.toggle()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: stepsState.expanded ? "chevron.down" : "chevron.right")
-                            .font(LuttyTheme.microFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .frame(width: 10)
-                            .accessibilityHidden(true)
-                        Text("Steps…")
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.primary)
-                        Spacer(minLength: 4)
-                        Text("\(activeSteps.intersection(offeredSteps).count) of \(offeredSteps.count)")
-                            .font(LuttyTheme.captionFont.monospacedDigit())
-                            .foregroundStyle(LuttyTheme.secondary)
-                    }
-                    .frame(minHeight: 24)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Enhance Steps")
-                .accessibilityValue(stepsState.expanded ? "Expanded" : "Collapsed")
-                .accessibilityIdentifier("lutty.enhance.popover.stepsToggle")
-
-                if stepsState.expanded {
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(offeredSteps, id: \.self) { step in
-                            Toggle(step.displayTitle, isOn: inlineStepBinding(for: step, offered: offeredSteps))
-                                .font(LuttyTheme.secondaryFont)
-                                .optionTooltip(step.displayTitle, detail: EnhanceSettings.detail(step, video: model.video))
-                        }
-                    }
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
-                    .luttyFormControls()
-                }
+                .luttyFormControls()
+                .disabled(running)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Enhance steps")
+                .accessibilityIdentifier("lutty.enhance.popover.steps")
             }
 
             LuttyDivider()
@@ -273,7 +209,8 @@ private struct EnhancePopover: View {
         .frame(width: 344, alignment: .leading)
     }
 
-    private func inlineStepBinding(for step: EnhanceStep, offered: [EnhanceStep]) -> Binding<Bool> {
+    /// Whether Enhance runs `step` on this kind of file, as in Settings.
+    private func stepBinding(for step: EnhanceStep) -> Binding<Bool> {
         Binding(
             get: {
                 let current = model.video ? settings.enhanceVideoSteps : settings.enhanceStillSteps
@@ -282,7 +219,7 @@ private struct EnhancePopover: View {
             set: { on in
                 var chosen = Set(model.video ? settings.enhanceVideoSteps : settings.enhanceStillSteps)
                 if on { chosen.insert(step) } else { chosen.remove(step) }
-                let ordered = offered.filter(chosen.contains)
+                let ordered = EnhanceStep.offered(video: model.video).filter(chosen.contains)
                 if model.video {
                     if settings.enhanceVideoSteps != ordered {
                         settings.enhanceVideoSteps = ordered
@@ -430,97 +367,78 @@ struct EnhanceSettings: View {
     }
 }
 
-/// One step's result: the body switches the step off or on, the arrow opens the control that owns it.
-private struct EnhanceChipView: View {
-    let chip: EnhanceChip
-    let toggle: () -> Void
-    let open: () -> Void
+/// One Enhance step: a checkbox, what the step does or did, and an arrow to the control that owns its result.
+private struct EnhanceStepRow: View {
+    let line: EnhanceOutcomeLine
+    /// This file's result, once Enhance has run.
+    let chip: EnhanceChip?
+    /// Whether this file has any results. The checkboxes then switch this file's corrections, not the steps to run.
+    let hasResults: Bool
+    let video: Bool
+    /// Whether Enhance runs the step. Switched here until the file has results.
+    @Binding var runsStep: Bool
+    let toggleResult: () -> Void
+    let openOwner: () -> Void
 
-    private var title: String {
-        switch chip.state {
-        case .ok: "\(chip.step.displayTitle) OK"
-        case .off, .applied, .edited, .kept: chip.step.displayTitle
-        }
+    /// A correction that is on or was switched off on this file; anything else has nothing to switch here.
+    private var switchesResult: Bool { chip?.state == .applied || chip?.state == .off }
+
+    private var isOn: Binding<Bool> {
+        guard hasResults else { return $runsStep }
+        return Binding(get: { chip.map { $0.state != .off && $0.state != .kept } ?? false },
+                       set: { _ in toggleResult() })
     }
 
-    private var stateText: String {
-        switch chip.state {
-        case .applied: "Applied"
-        case .ok: "Nothing to fix"
-        case .off: "Off"
-        case .edited: "Changed since Enhance"
-        case .kept: "Not applied"
-        }
-    }
+    /// Why a file's row can't be switched. Its caption says the same.
+    private var fixedReason: String? { hasResults && !switchesResult ? caption : nil }
 
-    private var toggleDetail: String {
-        switch chip.state {
-        case .applied:
-            "Click to switch this correction off for this item. Enhance leaves it off until you switch it on."
-        case .off:
-            "Click to switch this correction on again for this item."
-        case .ok: "The item already looked fine, so nothing changed. Click to open \(chip.step.displayOwner)."
-        case .edited: "You changed this setting since Enhance. Click to open \(chip.step.displayOwner)."
-        case .kept: "Your crop draft was kept. Apply or cancel it, then press Enhance again."
+    private var caption: String {
+        let text: String
+        switch chip?.state {
+        case .applied where chip?.summary.isEmpty == false: text = chip?.summary ?? ""
+        case .applied: text = "Applied"
+        case .ok: text = "Nothing to fix"
+        case .off: text = "Off for this file"
+        case .edited: text = "Changed since Enhance"
+        case .kept: text = "Your crop draft was kept. Apply or cancel it, then press Enhance again."
+        case nil where hasResults: text = runsStep ? "Not run on this file yet" : "Not run. Choose it in Settings."
+        case nil: text = line.summary
         }
+        return text.prefix(1).uppercased() + text.dropFirst()
     }
 
     var body: some View {
-        let active = chip.state == .applied || chip.state == .edited
-        HStack(spacing: 0) {
-            Button(action: toggle) {
-                HStack(spacing: 5) {
-                    Image(systemName: chip.step.barSymbol)
-                        .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.secondary)
-                        .accessibilityHidden(true)
-                    Text(title)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if chip.state == .edited {
-                        Image(systemName: "pencil")
-                            .font(LuttyTheme.captionFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .accessibilityHidden(true)
-                    }
+        HStack(alignment: .top, spacing: 6) {
+            Toggle(isOn: isOn) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(line.step.displayTitle)
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.primary)
+                    Text(caption)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .font(LuttyTheme.secondaryFont.weight(active ? .semibold : .regular))
-                .foregroundStyle(active ? LuttyTheme.primary : LuttyTheme.secondary)
-                .padding(.leading, 8)
-                .frame(maxWidth: .infinity, minHeight: 29, alignment: .leading)
-                .contentShape(Rectangle())
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(chip.step.displayTitle), \(title)")
-            .accessibilityValue(stateText)
-            .accessibilityHint(toggleDetail)
-            .accessibilityAddTraits(chip.state == .applied ? .isSelected : [])
-            .optionTooltip("\(chip.step.displayTitle) · \(stateText)", detail: tooltipDetail)
-            Button(action: open) {
-                Image(systemName: "chevron.right")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .frame(width: 24, height: 29)
-                    .contentShape(Rectangle())
+            .accessibilityLabel(line.step.displayTitle)
+            .accessibilityHint(caption)
+            .optionTooltip(line.step.displayTitle, detail: switchesResult
+                ? "Switches this correction off or on for this file. Enhance leaves it off until you switch it on."
+                : EnhanceSettings.detail(line.step, video: video))
+            .luttyDisabled(reason: fixedReason, title: line.step.displayTitle)
+            if chip != nil {
+                Button(action: openOwner) {
+                    Image(systemName: "chevron.right")
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open \(line.step.displayOwner)")
+                .optionTooltip("Open \(line.step.displayOwner)", detail: "Go to the control that owns this setting.")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open \(chip.step.displayOwner)")
-            .optionTooltip("Open \(chip.step.displayOwner)", detail: "Go to the control that owns this setting.")
-        }
-        .background { surface }
-        .opacity(chip.state == .ok || chip.state == .kept ? 0.62 : 1)
-    }
-
-    private var tooltipDetail: String {
-        chip.summary.isEmpty ? toggleDetail : chip.summary + "\n" + toggleDetail
-    }
-
-    /// Applied is filled, Off is an outline, OK and kept are dim.
-    @ViewBuilder private var surface: some View {
-        let shape = RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-        switch chip.state {
-        case .applied, .edited: LuttyTheme.optionSurface(selected: true)
-        case .off: shape.strokeBorder(LuttyTheme.divider)
-        case .ok, .kept: shape.fill(LuttyTheme.raised)
         }
     }
 }

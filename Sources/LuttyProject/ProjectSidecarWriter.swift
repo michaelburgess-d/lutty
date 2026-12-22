@@ -1,23 +1,9 @@
 import Dispatch
 import Foundation
-import LuttyComposite
 
-/// Everything one project save writes, captured as values. A nil sidecar is left as it is on disk.
-public struct ProjectSidecars: Sendable {
-    public var manifest: ProjectManifest
-    public var exportConfiguration: ProjectExportConfiguration
-    public var unify: ProjectUnifyState?
-    public var composite: CompositeProject?
-    public var record: ProjectRecordState?
-    public var batch: ProjectBatchState?
-
-    public init(manifest: ProjectManifest, exportConfiguration: ProjectExportConfiguration) {
-        self.manifest = manifest
-        self.exportConfiguration = exportConfiguration
-    }
-
+private extension ProjectSidecars {
     /// One save with the same result as writing `older` and then this one.
-    fileprivate func replacing(_ older: ProjectSidecars?) -> ProjectSidecars {
+    func replacing(_ older: ProjectSidecars?) -> ProjectSidecars {
         guard let older else { return self }
         var merged = self
         merged.unify = unify ?? older.unify
@@ -25,15 +11,6 @@ public struct ProjectSidecars: Sendable {
         merged.record = record ?? older.record
         merged.batch = batch ?? older.batch
         return merged
-    }
-
-    fileprivate func write(to packageURL: URL) throws {
-        try ProjectPackageStore.saveManifest(manifest, in: packageURL)
-        try ProjectPackageStore.saveExportConfiguration(exportConfiguration, in: packageURL)
-        if let unify { try ProjectPackageStore.saveUnifyState(unify, in: packageURL) }
-        if let composite { try ProjectPackageStore.saveCompositeProject(composite, in: packageURL) }
-        if let record { try ProjectPackageStore.saveRecordState(record, in: packageURL) }
-        if let batch { try ProjectPackageStore.saveBatchState(batch, in: packageURL) }
     }
 }
 
@@ -118,6 +95,11 @@ public final class ProjectSidecarWriter: @unchecked Sendable {
     public func open(_ packageURL: URL) {
         let key = Self.key(for: packageURL)
         lock.withLock { _ = closedPackages.remove(key) }
+    }
+
+    /// Accepts saves for a project that is taking over, or refuses every one of them when it is open read-only.
+    public func open(_ opened: OpenedProjectPackage) {
+        if opened.isReadOnly { close(opened.packageURL) } else { open(opened.packageURL) }
     }
 
     private func writePending(_ key: String, to packageURL: URL) {

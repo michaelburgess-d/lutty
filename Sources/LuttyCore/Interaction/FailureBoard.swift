@@ -53,9 +53,24 @@ package struct FailureBoard: Equatable, Sendable {
         notices.removeAll { $0.failure.doing == doing }
         return notices.count != before
     }
+}
 
-    package mutating func dismiss(_ id: UUID) {
-        notices.removeAll { $0.id == id }
+/// A row in Activity that may have failed.
+package protocol RecordedFailure {
+    /// What failed, in the words given to `FailureText(doing:)`. Nil for a row that names no action.
+    var failedAction: String? { get }
+    /// The row only keeps the reason for a failure. It isn't work that ran.
+    var isProblem: Bool { get }
+    /// The action has worked since, or the person dismissed the failure, so the row no longer asks for attention.
+    var isSettled: Bool { get set }
+}
+
+extension Array where Element: RecordedFailure {
+    /// Call when `doing` works or its failure is dismissed. Rows that only kept its reason go. Work that ran stays in
+    /// the history but stops counting as a problem.
+    package mutating func settleFailure(doing: String) {
+        removeAll { $0.isProblem && $0.failedAction == doing }
+        for index in indices where self[index].failedAction == doing { self[index].isSettled = true }
     }
 }
 

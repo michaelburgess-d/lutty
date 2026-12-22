@@ -24,7 +24,7 @@ struct EnhanceFrontDoorTests {
         #expect(lines.map(\.step) == [.tone, .whiteBalance, .vibrance, .clarity, .level])
         #expect(lines[0].isEnabled)
         #expect(!lines[4].isEnabled)
-        #expect(lines[4].summary.contains("Settings"))
+        #expect(lines[4].summary.contains("horizons"))
 
         let withLevelOn = Enhance.planLines(chosen: [.level, .tone], video: false)
         #expect(withLevelOn.map(\.step) == [.tone, .whiteBalance, .vibrance, .clarity, .level])
@@ -41,7 +41,7 @@ struct EnhanceFrontDoorTests {
         )
         #expect(lines.map(\.step) == [.tone, .level, .audio, .stabilise])
         #expect(lines[0].isEnabled && !lines[1].isEnabled && lines[2].isEnabled && !lines[3].isEnabled)
-        #expect(lines[1].summary.contains("Settings") && lines[3].summary.contains("Settings"))
+        #expect(lines[1].summary.contains("horizons") && lines[3].summary.contains("shake"))
         #expect(lines[2].summary.contains("-14 LUFS"))
 
         let podcastAudio = Enhance.planLines(chosen: [.audio], video: true, loudnessTarget: .podcast)
@@ -53,10 +53,10 @@ struct EnhanceFrontDoorTests {
         #expect(broadcastAudio?.summary.contains("-23 LUFS") == true)
     }
 
-    @Test func offStepsGuideToSettingsAndKnownStatusUsesBritishNormalisationSpelling() {
+    @Test func offStepsSayWhatTheyDoAndKnownStatusUsesBritishNormalisationSpelling() {
         let allOff = Enhance.planLines(chosen: [], video: true, loudnessTarget: .podcast)
         #expect(allOff.map(\.step) == EnhanceStep.allCases)
-        #expect(allOff.allSatisfy { !$0.isEnabled && $0.summary.contains("Settings") })
+        #expect(allOff.allSatisfy { !$0.isEnabled && !$0.summary.isEmpty && !$0.summary.contains("Settings") })
 
         var grade = Grade()
         grade.picture.exposure = 0.5
@@ -72,7 +72,7 @@ struct EnhanceFrontDoorTests {
         #expect(audioLine?.isEnabled == true)
         #expect(audioLine?.summary.localizedCaseInsensitiveContains("normalisation") == true)
         #expect(audioLine?.summary.localizedCaseInsensitiveContains("normalization") == false)
-        #expect(levelLine?.isEnabled == false && levelLine?.summary.contains("Settings") == true)
+        #expect(levelLine?.isEnabled == false && levelLine?.summary.contains("horizons") == true)
 
         // Capitalised US spelling in known outcome is normalised to en-GB.
         let capitalised = Enhance.planLines(
@@ -85,6 +85,6 @@ struct EnhanceFrontDoorTests {
 
         // Known status is ignored when the step is turned off.
         let offAudio = Enhance.planLines(chosen: [], video: true, known: known).first { $0.step == .audio }
-        #expect(offAudio?.isEnabled == false && offAudio?.summary.contains("Settings") == true)
+        #expect(offAudio?.isEnabled == false && offAudio?.summary.contains("normalises loudness") == true)
     }
 }

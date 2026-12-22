@@ -73,6 +73,7 @@ final class AutomationWorkspace: ObservableObject {
         let title: String
         let mergeKey: String?
         let resetCuts: Bool
+        var leavesTimedItems = false
         var autoFrameMode: AutoFrameMode? = nil
         /// Set when the edit was Auto Style Controls, so the step measures each target again.
         var styleAutoMethod: StyleAutoMethod? = nil
@@ -613,6 +614,7 @@ final class AutomationWorkspace: ObservableObject {
     /// inactivity timer runs, so the step is written when the gesture ends (`sliderEditing(false)`).
     func capture(asset: URL, before: Grade, after: Grade, title: String, mergeKey: String?, holdsOpen: Bool = false,
                  resetCuts: Bool = false,
+                 leavesTimedItems: Bool = false,
                  autoFrameMode: AutoFrameMode? = nil,
                  styleAuto: (method: StyleAutoMethod, controls: Set<StyleAutoControl>)? = nil,
                  moments: (before: ClipMoments, after: ClipMoments)? = nil,
@@ -625,7 +627,7 @@ final class AutomationWorkspace: ObservableObject {
         } else {
             flushPending()
             pending = Capture(before: before, after: after, title: title, mergeKey: reruns ? nil : mergeKey,
-                              resetCuts: resetCuts, autoFrameMode: autoFrameMode,
+                              resetCuts: resetCuts, leavesTimedItems: leavesTimedItems, autoFrameMode: autoFrameMode,
                               styleAutoMethod: styleAuto?.method, styleAutoControls: styleAuto?.controls ?? [],
                               moments: moments, enhance: enhance)
         }
@@ -727,9 +729,11 @@ final class AutomationWorkspace: ObservableObject {
                         }
                         return try AutomationStep.capture(before: capture.before, after: capture.after, title: capture.title,
                                                           availableStyles: capture.after.layerStyles, resetCuts: capture.resetCuts,
+                                                          leavesTimedItems: capture.leavesTimedItems,
                                                           moments: capture.moments)
                     }.value
                     guard !Task.isCancelled, self.draftEpoch == epoch else { return }
+                    self.onSuccess?("record this step")
                     if let step {
                         self.recordingCapturedCount += 1
                         if self.draft.hasBranchingGraph {
@@ -777,6 +781,7 @@ final class AutomationWorkspace: ObservableObject {
                 syncLinearGraphIfPresent(before: before, recordingLabel: "Record Step · \(title)")
             }
             unsaved = true
+            onSuccess?("record this step")
             LuttySectionRegistry.open("workflows.workflow")
         } catch {
             showFailure(error, doing: "record this step", unaffected: "Your edit is kept.")

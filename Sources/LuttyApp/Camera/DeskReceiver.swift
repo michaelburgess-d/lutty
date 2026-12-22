@@ -108,6 +108,7 @@ final class DeskReceiver: ObservableObject {
             desk?.workspace.succeeded(doing: Self.receiving(file.lastPathComponent))
             do {
                 if let item = try await roll.add(file), !Task.isCancelled { desk?.insert([item], from: roll) }
+                desk?.workspace.succeeded(doing: "read \(file.lastPathComponent)")
             } catch {
                 guard !FailureText.isCancellation(error) else { return }
                 desk?.say(.camera(error, doing: "read \(file.lastPathComponent)", unaffected: "The file is on this Mac."))

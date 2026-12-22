@@ -554,6 +554,7 @@ public extension Grade {
             return nil
         }
         TimelineEdits.syncShotGrades(&shotGrades, from: previous, to: timeline)
+        keepTimedItemsInStep(from: previous, sourceDuration: sourceDuration)
         return id
     }
 
@@ -567,6 +568,7 @@ public extension Grade {
             return nil
         }
         TimelineEdits.syncShotGrades(&shotGrades, from: previous, to: timeline)
+        keepTimedItemsInStep(from: previous, sourceDuration: sourceDuration)
         return id
     }
 
@@ -576,6 +578,7 @@ public extension Grade {
         let previous = timeline
         guard timeline.delete(segmentID: id, sourceDuration: sourceDuration) else { return false }
         TimelineEdits.syncShotGrades(&shotGrades, from: previous, to: timeline)
+        keepTimedItemsInStep(from: previous, sourceDuration: TimelineEdits.roundedTime(sourceDuration))
         return true
     }
 

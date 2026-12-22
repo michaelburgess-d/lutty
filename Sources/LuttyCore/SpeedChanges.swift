@@ -11,8 +11,17 @@ public enum SegmentAudioSpeedMode: String, Codable, CaseIterable, Hashable, Send
     public var title: String {
         switch self {
         case .keepPitch: "Keep Pitch"
-        case .varispeed: "Varispeed"
-        case .mute: "Mute"
+        case .varispeed: "Change Pitch"
+        case .mute: "Silent"
+        }
+    }
+
+    /// What it does, for a tooltip.
+    public var detail: String {
+        switch self {
+        case .keepPitch: "Keeps voices and instruments at their original pitch when the speed changes."
+        case .varispeed: "Lets the pitch rise and fall with the speed."
+        case .mute: "Silences this shot's audio only."
         }
     }
 
@@ -38,7 +47,7 @@ public enum SlowMotionMethod: String, Codable, CaseIterable, Hashable, Sendable 
         switch self {
         case .automatic: "Automatic"
         case .nearest: "Nearest"
-        case .blend: "Blend"
+        case .blend: "Frame Blending"
         case .opticalFlow: "Optical Flow"
         }
     }
@@ -580,102 +589,4 @@ public enum HighFPSConform {
 
 public extension FrameRate {
     var title: String { HighFPSConform.title(for: self) }
-}
-
-/// Remaps edited-time `TextOverlay` timestamps across timeline speed, freeze, cut, or conform edits.
-public struct TimelineRetimingMap: Sendable {
-    public let oldMap: TimelineTimeMap
-    public let newMap: TimelineTimeMap
-
-    public init(from oldTimeline: TimelineEdits, to newTimeline: TimelineEdits, sourceDuration: CMTime) {
-        self.oldMap = oldTimeline.timeMap(sourceDuration: sourceDuration)
-        self.newMap = newTimeline.timeMap(sourceDuration: sourceDuration)
-    }
-
-    public init(from oldMap: TimelineTimeMap, to newMap: TimelineTimeMap) {
-        self.oldMap = oldMap
-        self.newMap = newMap
-    }
-
-    /// Remaps timed overlays while leaving global untimed overlays (`start == nil && end == nil`) unchanged.
-    public func remap(_ overlays: [TextOverlay]) -> [TextOverlay] {
-        overlays.map(remapOverlay)
-    }
-
-    private func remapOverlay(_ overlay: TextOverlay) -> TextOverlay {
-        guard overlay.start != nil || overlay.end != nil else { return overlay }
-        var updated = overlay
-        let newDuration = max(0, newMap.editedDuration.seconds)
-
-        let remappedStart: Double? = overlay.start.map { remapBoundary($0, preferEnd: false) }
-        var remappedEnd: Double? = overlay.end.map { remapBoundary($0, preferEnd: true) }
-
-        if let s = remappedStart, let e = remappedEnd {
-            if e <= s {
-                // Preserve non-inversion when a cut collapsed an endpoint.
-                let minSpan = min(0.1, max(1e-3, newDuration - s))
-                if s + minSpan <= newDuration {
-                    remappedEnd = s + minSpan
-                } else {
-                    let adjustedStart = max(0, newDuration - minSpan)
-                    updated.start = adjustedStart
-                    updated.end = max(adjustedStart + 1e-3, newDuration)
-                    return updated
-                }
-            }
-        }
-        updated.start = remappedStart
-        updated.end = remappedEnd
-        return updated
-    }
-
-    private func remapBoundary(_ editedSeconds: Double, preferEnd: Bool) -> Double {
-        guard editedSeconds.isFinite, editedSeconds >= 0 else { return 0 }
-        let oldDuration = oldMap.editedDuration
-        let newDuration = newMap.editedDuration
-        guard oldDuration > .zero, newDuration > .zero else { return 0 }
-
-        let oldTime = min(max(.zero, TimelineEdits.roundedTime(editedSeconds)), oldDuration)
-
-        // Direct remap when the boundary sits on a surviving source sample.
-        // `oldMap.remapEditedTime` preserves exact offsets inside existing freezes, keeps overlays
-        // ending at a freeze's start at `freeze.startTime` (half-open `[start, end)`), and shifts
-        // overlays whose endpoints lie after an inserted freeze by `+freezeDuration`.
-        if let sample = oldMap.primarySample(atEditedTime: oldTime),
-           TimelineTimeMath.isTimelineTime(sample.sourceTime) {
-            if let mapped = oldMap.remapEditedTime(oldTime, to: newMap) {
-                return mapped.seconds
-            }
-            // Source time was removed by a cut/delete: clamp to the nearest surviving boundary in source order.
-            return nearestSurvivingEditedTime(forSourceTime: sample.sourceTime, preferEnd: preferEnd).seconds
-        }
-
-        // Old boundary was in a gap or past old end.
-        if oldTime >= oldDuration {
-            return newDuration.seconds
-        }
-        return min(editedSeconds, newDuration.seconds)
-    }
-
-    private func nearestSurvivingEditedTime(forSourceTime sourceTime: CMTime, preferEnd: Bool) -> CMTime {
-        var preceding: CMTime?
-        var following: CMTime?
-        for segment in newMap.segments where segment.kind != .gap {
-            if segment.sourceEndTime <= sourceTime {
-                preceding = segment.endTime
-            } else if segment.sourceStartTime >= sourceTime {
-                following = segment.startTime
-                break
-            } else {
-                // Inside a surviving clip
-                if let mapped = newMap.editedTimes(forSourceTime: sourceTime).first {
-                    return mapped
-                }
-            }
-        }
-        if preferEnd {
-            return preceding ?? following ?? .zero
-        }
-        return following ?? preceding ?? newMap.editedDuration
-    }
 }

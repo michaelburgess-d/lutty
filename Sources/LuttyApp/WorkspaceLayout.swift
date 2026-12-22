@@ -58,8 +58,8 @@ extension Workspace {
     /// What Expand Preview does now, for its tooltip and menu item.
     var expandPreviewDetail: String {
         switch (LuttySettings.shared.choice(ExpandPreviewChoice.self), isPreviewExpanded) {
-        case (.everything, true): "Puts back the Inspector, timeline and media selector that were showing before."
-        case (.everything, false): "Hides the Inspector, timeline and media selector so the picture takes the window."
+        case (.everything, true): "Puts back the Inspector, timeline and Media Tray that were showing before."
+        case (.everything, false): "Hides the Inspector, timeline and Media Tray so the picture takes the window."
         case (.inspector, true): "Puts back the Inspector."
         case (.inspector, false): "Hides the Inspector to give the picture more room. Change what it hides in Settings › Interface."
         }

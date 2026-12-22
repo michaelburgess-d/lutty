@@ -229,6 +229,7 @@ extension Workspace {
 
     func copyEdits(from source: URL? = nil) {
         guard let source = source ?? selection else { return }
+        finishPendingRetouchCommits()
         let decision = resolvedGrade(for: source)
         let video = GradeEngine.isVideo(source)
         let title = mediaTitle(source)
@@ -301,6 +302,7 @@ extension Workspace {
             reportWorkflowStatus("Select another file to paste onto.")
             return
         }
+        finishPendingRetouchCommits()
         let decision = resolvedGrade(for: source)
         let video = GradeEngine.isVideo(source)
         let title = mediaTitle(source)

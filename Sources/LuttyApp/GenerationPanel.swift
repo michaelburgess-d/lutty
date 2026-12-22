@@ -255,9 +255,9 @@ struct GenerationPanel: View {
                 if model.budget.periodUSD == nil {
                     Button("Set Limit…") { presentation.sheet = .suggestedBudget }
                         .buttonStyle(LuttyLinkButtonStyle())
-                        .accessibilityLabel("Set Monthly Limit")
+                        .accessibilityLabel("Set Spending Limit")
                         .accessibilityIdentifier("lutty.generation.setLimit")
-                        .optionTooltip("Set Limit…", detail: "No monthly limit is set. Choose the most Lutty may spend in 30 days.")
+                        .optionTooltip("Set Limit…", detail: "No spending limit is set. Choose the most Lutty may spend in 30 days.")
                 }
                 Button("Settings…") {
                     openCloudAISettings()
@@ -276,7 +276,8 @@ struct GenerationPanel: View {
     }
 
     @ViewBuilder private var statusBanner: some View {
-        if isOutOfCredit {
+        // The credit banner says the same as a notice that asks for credit. Any other notice shows as well.
+        if isOutOfCredit, model.notice?.action != .addCredit {
             LuttyBanner(
                 severity: .warning,
                 message: "Your OpenRouter key has nothing left to spend.",
@@ -285,9 +286,8 @@ struct GenerationPanel: View {
                 dismissal: .whileTrue("Clears when the key has credit.")
             )
             .accessibilityIdentifier("lutty.generation.budgetBanner")
-        } else {
-            GenerationNoticeBanner(model: model, perform: perform)
         }
+        GenerationNoticeBanner(model: model, perform: perform)
     }
 
     // MARK: Composer
@@ -453,7 +453,7 @@ struct GenerationPanel: View {
         LuttyIconButton(
             title: "Choose Media…",
             systemImage: "photo.on.rectangle",
-            detail: "Open the shared media tray in place to pick a photo or video.",
+            detail: "Open the Media Tray in place to pick a photo or video.",
             showsTitle: true
         ) {
             workspace.showLayoutRegion(.selector)
@@ -1095,7 +1095,7 @@ private struct GenerateReferencesBody: View {
                 LuttyIconButton(
                     title: "Choose Media…",
                     systemImage: "photo.on.rectangle",
-                    detail: "Open the shared media tray in place to choose a reference photo.",
+                    detail: "Open the Media Tray in place to choose a reference photo.",
                     showsTitle: true
                 ) {
                     model.selectMode(draft.kind)
@@ -1233,17 +1233,10 @@ private struct GenerateModelGridBody: View {
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 6)], alignment: .leading, spacing: 6) {
-                ForEach(GenerationPriceHint.sorted(shown, by: draft.prices)) { entry in
-                    GenerationModelTile(entry: entry, selected: entry.id == draft.selectedModelID,
-                                        price: draft.prices[entry.id]) {
-                        model.selectMode(draft.kind)
-                        draft.selectModel(entry.id)
-                    }
-                }
+            GenerationModelTiles(draft: draft, shown: shown, label: "\(draft.kind.title) models") { entry in
+                model.selectMode(draft.kind)
+                draft.selectModel(entry.id)
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("\(draft.kind.title) models")
         }
     }
 }

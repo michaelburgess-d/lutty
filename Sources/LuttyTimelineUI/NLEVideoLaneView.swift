@@ -12,6 +12,9 @@ private final class NLEReorderDragState: ObservableObject {
     @Published var draggingFromIndex: Int?
     @Published var targetItemIndex: Int?
     @Published var insertionX: CGFloat?
+    /// Where the gesture under way started, kept after Escape has put its shot back.
+    var start: CGPoint?
+    var token: Int?
 
     func reset() {
         draggingItemID = nil
@@ -63,6 +66,7 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @StateObject private var reorderState = NLEReorderDragState()
+    @GestureState private var isReorderPressed = false
 
     package init(
         items: [NLEVideoItem],
@@ -207,8 +211,12 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         .onChange(of: requestSig) { _, _ in
             filmstripLoader.updateVisibleTiles(requests, sourceSignature: sourceSignature)
         }
+        .onChange(of: isReorderPressed) { _, pressed in
+            // Reached without `onEnded` when the gesture was taken away.
+            if !pressed, reorderState.start != nil { endReorder(cancelling: true) }
+        }
         .onDisappear {
-            reorderState.reset()
+            if reorderState.start != nil { endReorder(cancelling: true) }
         }
     }
 
@@ -484,7 +492,7 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 .accessibilityAction {
                     interaction.selectItem(id: item.id)
                 }
-                .optionTooltip(accessibilityLabel, detail: "Drag to change the order. Right-click for more.")
+                .optionTooltip(accessibilityLabel, detail: "Drag to change the order, and press Escape to cancel. Right-click for more.")
         } else {
             let hasContextMenu = itemNativeMenu != nil
             let singleHandler: (EditorClicks.Click) -> Void = { click in
@@ -571,24 +579,40 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         scale: Double
     ) -> some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .named("nleVideoLane"))
+            .updating($isReorderPressed) { _, pressed, _ in pressed = true }
             .onChanged { value in
                 guard capabilities.canReorder, !item.isLocked else { return }
-                if reorderState.draggingItemID != item.id {
+                if reorderState.start != value.startLocation {
+                    reorderState.start = value.startLocation
+                    reorderState.token = state.drag.begin { [reorderState] in reorderState.reset() }
                     reorderState.draggingItemID = item.id
                     reorderState.draggingFromIndex = itemIndex
                 }
+                guard state.drag.isLive(reorderState.token) else { return }
                 let target = reorderDropTarget(forX: value.location.x, fromIndex: itemIndex, scale: scale)
                 reorderState.targetItemIndex = target?.targetIndex
                 reorderState.insertionX = target?.insertionX
             }
             .onEnded { value in
+                guard reorderState.start != nil else { return }
+                guard state.drag.isLive(reorderState.token) else { return endReorder(cancelling: true) }
                 let fromIndex = reorderState.draggingFromIndex ?? itemIndex
                 let target = reorderDropTarget(forX: value.location.x, fromIndex: fromIndex, scale: scale)
-                reorderState.reset()
+                endReorder(cancelling: false)
                 if let toIndex = target?.targetIndex, toIndex != fromIndex {
                     interaction.reorderItem(from: fromIndex, to: toIndex)
                 }
             }
+    }
+
+    private func endReorder(cancelling: Bool) {
+        // After Escape another drag may own the timeline, and this one has already been put back.
+        if state.drag.isLive(reorderState.token) {
+            if cancelling { state.drag.cancel() } else { state.drag.finish() }
+        }
+        reorderState.start = nil
+        reorderState.token = nil
+        reorderState.reset()
     }
 
     /// Where Move Shot Earlier and Move Shot Later put a shot: past its nearest neighbour that can move.

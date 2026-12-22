@@ -7,6 +7,8 @@ struct WorkspaceOperation {
     var state: WorkspaceState
     var manifestFiles: [String]?
     var shotMatchWarm: ShotMatchCacheWarmResult? = nil
+    /// What the project recorded about its files, by path. A workspace file records nothing.
+    var mediaFingerprints: [String: UnifyFileFingerprint] = [:]
 
     var id: String { command.command.id }
     var args: [String] { command.arguments }
@@ -118,7 +120,7 @@ struct WorkspaceOperation {
         case "workspace defaults", "workspace recent", "workspace relink", "debug info":
             return try AdditionalCommands.workspace(command, state: &state)
         case "media missing list", "media missing relink", "media missing relink-folder", "media missing dismiss":
-            return try AdditionalCommands.mediaMissing(command, state: &state)
+            return try AdditionalCommands.mediaMissing(command, state: &state, fingerprints: mediaFingerprints)
         case "workspace status":
             return (try json(state), nil)
         case "media open", "media add", "media drop", "media filter", "media select", "media move":

@@ -18,7 +18,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
         HelpTopic(
             id: "media-library",
             title: "Media & Library",
-            summary: "Open folders, browse files, filter, sort, group by date or place, and navigate the media selector.",
+            summary: "Open folders, browse files, filter, sort, group by date or place, and navigate the Media Tray.",
             keywords: ["media", "library", "folders", "browse", "filter", "sort", "group", "place names", "filmstrip"]
         ),
         HelpTopic(
@@ -47,8 +47,8 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
         ),
         HelpTopic(
             id: "depth-blur-haze",
-            title: "Depth Blur & Haze",
-            summary: "Estimate on-device scene depth to add realistic focus blur, pick a focus point, and shape atmospheric haze.",
+            title: "Background Blur & Haze",
+            summary: "Estimate on-device scene depth to add realistic focus blur, pick a focus point, and add haze.",
             keywords: ["depth", "blur", "bokeh", "focus", "haze", "lens blur", "depth map", "portrait"]
         ),
         HelpTopic(

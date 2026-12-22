@@ -1436,6 +1436,55 @@ def retimed_timeline(cli, root):
     assert digest(cli.workspace) == stale
 
 
+@scenario(name="timed-edits-follow-footage", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("timeline",), legacy_suite="extension")
+def timed_edits_follow_footage(cli, root):
+    clip, reference = root / "clip.mp4", root / "reference.png"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0x283850:s=64x36:r=24:d=2",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip),
+    ], check=True, timeout=15)
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0xc49468:s=64x36:d=0.1",
+        "-frames:v", "1", str(reference),
+    ], check=True, timeout=15)
+    cli.call("workspace", "init")
+    cli.call("media", "add", clip, reference)
+    cli.call("media", "select", clip)
+
+    def decision():
+        return loads(cli.workspace.read_text())["state"]["decisions"][str(clip)]
+
+    # No titles: effects and retouching move, and come back with one undo, without them.
+    first = cli.call("timeline", "split", 1)["segments"][0]["id"]
+    cli.call("fx", "add", "blur", "--start", 1.25, "--end", 1.75)
+    for start, end in ((0.25, 0.75), (1.25, 1.75)):
+        cli.call("picture", "retouch", "add", "--x", 0.5, "--y", 0.5, "--radius", 0.05,
+                 "--source-x", 0.3, "--source-y", 0.5, "--start", start, "--end", end)
+    before = decision()
+    cli.call("timeline", "delete", first)
+    after = decision()
+    assert [(round(x["start"], 2), round(x["end"], 2)) for x in after["retouch"]] == [(0.25, 0.75)], after["retouch"]
+    assert after["retouch"][0]["id"] == before["retouch"][1]["id"]
+    assert abs(after["videoFX"][0]["startTime"] - 0.25) < 0.01, after["videoFX"]
+    cli.call("history", "undo", "--scope", "timeline")
+    restored = decision()
+    assert restored["retouch"] == before["retouch"] and restored["videoFX"] == before["videoFX"]
+    assert restored["timeline"] == before["timeline"]
+
+    # The UI's cut and delete keep a shot's own grade with the shot.
+    cli.call("grade", "match", "apply", "--reference", reference, "--file", clip, "--shot", "2")
+
+    def grades(*steps):
+        value = dumps([{"action": action, "value": argument} for action, argument in steps])
+        return cli.call("ui", "action", "sequence", "--value", value)["state"]["shotGradeCount"]
+
+    cut = ("cut-at", 1.5)
+    assert grades(cut) == 2
+    assert grades(cut, ("delete-section", {"time": 1.25})) == 1
+    assert grades(("delete-section", {"time": 1.25})) == 0
+    assert grades(("delete-section", {"time": 0.5})) == 1
+
+
 @scenario(name="workflow-frame-capture", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export",), legacy_suite="extension")
 def workflow_frame_capture(cli, root):
     clip = root / "two-scenes.mp4"

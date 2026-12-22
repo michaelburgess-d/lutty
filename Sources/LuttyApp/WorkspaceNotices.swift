@@ -42,11 +42,6 @@ final class WorkspaceNotices: ObservableObject {
         forgetRemovedNotices()
     }
 
-    func dismiss(_ id: UUID) {
-        board.dismiss(id)
-        forgetRemovedNotices()
-    }
-
     func showResult(_ text: String) {
         if result != text { result = text }
         expiry?.cancel()
@@ -101,8 +96,22 @@ extension Workspace {
         notices.post(failure, remedy: next, blocksViewing: blocksViewing)
     }
 
-    /// Clears the failure an earlier try at the same action left. `doing` must match the words given to `report`.
-    func succeeded(doing: String) { notices.resolve(doing) }
+    /// Clears the failure an earlier try at the same action left, here, in Activity and on the Project Hub. `doing` must
+    /// match the words given to `report`; `Scripts/dev check` looks for the pair.
+    func succeeded(doing: String) {
+        notices.resolve(doing)
+        jobs.settleFailure(doing: doing)
+        projectSession.clearError(doing: doing)
+    }
+
+    /// The person has read a failure and put it away. It clears the same places as success does.
+    func dismissFailure(_ failure: FailureText) { succeeded(doing: failure.doing) }
+
+    /// Puts away the error on the Project Hub or in Project Settings.
+    func dismissProjectError() {
+        if let doing = projectSession.errorAction { succeeded(doing: doing) }
+        projectSession.clearError()
+    }
 
     /// Shows a status message as a result when it reads as one. See `StatusLine`.
     func showStatusResult(_ status: String) {
@@ -127,7 +136,7 @@ struct FailureLine {
         self.notice = notice
         remedy = notices.remedy(for: notice.id)
         onShowActivity = { workspace.jobs.requestShowActivity(filter: .all) }
-        onDismiss = { notices.dismiss(notice.id) }
+        onDismiss = { workspace.dismissFailure(notice.failure) }
     }
 }
 
@@ -233,6 +242,7 @@ struct FailureNoticeRow: View {
 /// Full Screen Preview hides the status bar, so a failure that stops the picture shows over it instead.
 struct FullScreenFailureNotice: View {
     @ObservedObject var notices: WorkspaceNotices
+    let onDismiss: (FailureText) -> Void
 
     var body: some View {
         if let notice = notices.board.notices.first(where: \.blocksViewing) {
@@ -243,7 +253,7 @@ struct FullScreenFailureNotice: View {
                 message: notice.failure.message,
                 actionTitle: remedy?.title,
                 action: remedy?.action,
-                dismissal: .dismiss { notices.dismiss(notice.id) },
+                dismissal: .dismiss { onDismiss(notice.failure) },
                 announces: false
             )
             .frame(maxWidth: 520)

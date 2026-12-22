@@ -100,7 +100,7 @@ struct VideoFXControls: View {
         let canFreeze = workspace.canInsertFreezeFrame
         let holdSeconds = max(0.5, LuttySettings.shared.freezeFrameDefaultSeconds)
         return LuttyIconButton(
-            title: "Insert Freeze + Pop at Playhead",
+            title: "Freeze Frame with Pop",
             systemImage: "snowflake",
             detail: workspace.freezeUnavailableReason
                 ?? "Hold the current frame for \(LuttyTimeFormat.seconds(holdSeconds)) and attach a Freeze Pop effect at the playhead.",

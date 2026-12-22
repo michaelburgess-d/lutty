@@ -35,7 +35,7 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let paths = try container.decode([String].self, forKey: .files)
         guard paths.allSatisfy({ $0.hasPrefix("/") }) else {
-            throw LuttyError.message("Unify commit files must be absolute paths.")
+            throw LuttyError.message("Reel files must be absolute paths.")
         }
         let options = try container.decodeIfPresent(UnifyOptions.self, forKey: .options) ?? UnifyOptions()
         try options.validate()
@@ -113,7 +113,7 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
     /// Decode partial options. Callers validate after applying any overrides of their own.
     package static func decodeOptions(_ data: Data, base: URL) throws -> UnifyOptions {
         guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            throw LuttyError.message("Unify options must be a JSON object.")
+            throw LuttyError.message("Reel options must be a JSON object.")
         }
         if var audio = object["audio"] as? [String: Any], let path = audio["soundtrack"] as? String, !path.isEmpty {
             let expanded = (path as NSString).expandingTildeInPath

@@ -224,6 +224,7 @@ extension Workspace {
             return
         }
         TimelineEdits.syncShotGrades(&next.shotGrades, from: previous.timeline, to: next.timeline)
+        next.keepTimedItemsInStep(from: previous.timeline, sourceDuration: sourceDurationTime)
         let change = EditHistoryChange(media: file, before: previous, after: next)
         applyGradeChanges([change], grades: [file: next], label: label, scope: .timeline,
                           recordAutomation: automationScope == nil)

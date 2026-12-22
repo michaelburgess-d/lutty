@@ -990,7 +990,10 @@ extension Workspace {
     func teardownTutorialScratchProjectIfNeeded(reopenPrevious: Bool = false) async {
         let previousURL = tutorials.previousProjectURLBeforeTutorial
         if tutorials.isUsingTutorialScratchProject {
-            if projectSession.activeProject?.isScratch == true {
+            // They may have closed it, or opened something else, which stays as it is.
+            if ProjectClosePolicy.tutorialCloses(
+                openProject: projectSession.activeProject?.manifest.id,
+                practiceProject: tutorials.practiceProjectID) {
                 guard await closeCurrentProject(confirmUnsaved: true) else { return }
             }
             tutorials.markTutorialScratchProjectActive(false)

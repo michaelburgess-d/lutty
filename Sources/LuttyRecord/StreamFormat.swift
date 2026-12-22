@@ -32,7 +32,7 @@ public enum StreamFormatError: LocalizedError, Equatable, Sendable {
         case let .unknownConnectApp(raw):
             "Unknown meeting app '\(raw)'. Expected one of: zoom, teams, meet, slack, other."
         case .virtualDisplayUnavailable:
-            "macOS virtual display runtime is not available on this system."
+            "Lutty can’t add its own display on this Mac."
         case let .virtualDisplayCreationFailed(reason):
             "Failed to create Lutty virtual display: \(reason)"
         case .noOutputAvailable:

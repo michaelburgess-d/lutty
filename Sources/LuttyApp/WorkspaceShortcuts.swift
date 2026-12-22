@@ -22,17 +22,31 @@ extension Workspace {
             forName: NSWindow.didResignKeyNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.shortcuts.cancelHeld()
-                self?.compareMode = nil
-                if let self { StyleTileHoverController.shared.cancel(in: self) }
+                guard let self else { return }
+                self.compareMode = nil
+                self.releaseHeldKeys()
+                StyleTileHoverController.shared.cancel(in: self)
                 TextPresetHoverPreviewHost.shared.cancel()
-                self?.retouchSession.optionKeyHeld = false
-                self?.retouchSession.spacePanHeld = false
-                if self?.retouchSession.temporaryCompareActive == true {
-                    self?.retouchSession.temporaryCompareActive = false
-                    self?.requestViewerRedraw()
-                }
             }
+        }
+        // An open menu takes the release of a held key too.
+        shortcutMenuObserver = NotificationCenter.default.addObserver(
+            forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.releaseHeldKeys() }
+        }
+    }
+
+    /// Ends everything that lasts while a key is held, when its release will never arrive.
+    private func releaseHeldKeys() {
+        // Compare switched on with its button stays on.
+        if shortcuts.isHolding([.compareCreative, .compareNormalized]) { compareMode = nil }
+        shortcuts.cancelHeld()
+        if retouchSession.optionKeyHeld { retouchSession.optionKeyHeld = false }
+        if retouchSession.spacePanHeld { retouchSession.spacePanHeld = false }
+        if retouchSession.temporaryCompareActive {
+            retouchSession.temporaryCompareActive = false
+            requestViewerRedraw()
         }
     }
 
@@ -50,8 +64,9 @@ extension Workspace {
             cropEditing: cropEditing,
             retouchEditing: retouchEditing,
             selectedTimelineSegment: selectedTimelineSegment != nil,
-            selectedTimelineItem: timelineItemsInView
-                && (selectedTransitionSectionID != nil || selectedVideoFXID != nil || selectedTimelineKeyframeID != nil),
+            selectedTimelineItem: selectedTransitionSectionID != nil || selectedVideoFXID != nil
+                || selectedTimelineKeyframeID != nil,
+            timelineInView: timelineItemsInView,
             selectedTextOverlay: selectedTextOverlay != nil && (page == .text || timelineItemsInView),
             hasSelectedMoment: hasSelectedMoment,
             hasSelectedSuggestedMoment: hasSelectedSuggestedMoment,
@@ -93,6 +108,12 @@ extension Workspace {
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
+        // The saved copy is taking over. Quit, Hide and Minimise still work.
+        if projectSession.editingPauseReason != nil, event.type == .keyDown,
+           event.window === NSApp.mainWindow, NSApp.modalWindow == nil {
+            return !(event.modifierFlags.contains(.command)
+                && ["q", "h", "m"].contains(event.charactersIgnoringModifiers?.lowercased()))
+        }
         // While the palette is open it owns the keyboard; no shortcut reaches the workspace (CommandPalette.swift).
         if commandPalette.isPresented, event.type == .keyDown { return handlePaletteKey(event) }
         // The camera desk covers the window and has its own keys (Camera/CameraDesk.swift).
@@ -102,11 +123,13 @@ extension Workspace {
         if TextCanvasEditor.ownsKey(event) { return false }
         // Escape during a drag on a timeline, or with the cutting tool out, only puts that back.
         if event.type == .keyDown, event.keyCode == 53, cancelTimelineDrag() { return true }
+        // Any other key waits: an edit made now would move the footage under the pointer.
+        if event.type == .keyDown, isDraggingOnTimeline { return true }
         // A focused control has first refusal of its own keys.
         if ShortcutRouter.focusOwns(event) { return false }
         if event.type == .keyDown, event.keyCode == 53, !event.isARepeat,
            event.window?.isSheet != true, event.window?.attachedSheet == nil {
-            if previewFullscreen { leavePreviewFullscreen(); return true }
+            if previewFullscreen, NSApp.modalWindow == nil { leavePreviewFullscreen(); return true }
             if tutorials.expected != nil, NSApp.modalWindow == nil {
                 Task { @MainActor [weak self] in
                     await self?.cancelIsolatedTutorial()
@@ -1094,7 +1117,9 @@ extension Workspace {
         case .markPick, .markReject, .clearMark:
             !libraryMarksLoaded ? "Loading library…"
                 : (page == .media || page == .batch ? "Needs selected media" : "Only on the Media or Batch tab")
-        case .deleteSection: timelineDeleteUnavailableReason ?? "Select something on the timeline first."
+        case .deleteSection:
+            timelineDeleteUnavailableReason
+                ?? (timelineItemsInView ? "Select something on the timeline first." : "Show the timeline first, so you can see what goes.")
         case .trimStartToPlayhead, .trimEndToPlayhead: "Move the playhead inside a shot first."
         case .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater: "Select a shot first."
         case .fullScreenPreview:

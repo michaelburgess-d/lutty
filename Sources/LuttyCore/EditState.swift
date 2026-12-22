@@ -65,6 +65,28 @@ public enum EditState {
         return next
     }
 
+    // MARK: - Adjustments
+
+    /// True when the Adjustments section has edits: whole-picture values, a shot match, or values for one shot.
+    /// Depth effects and Motion & Noise have sections of their own, and Normalise belongs to Input Profile.
+    public static func hasAdjustmentsEdits(_ grade: Grade) -> Bool {
+        bypassingAdjustments(grade).picture != grade.picture
+            || grade.shotMatch != nil
+            || !grade.shotGrades.isEmpty
+    }
+
+    /// The same edit without the Adjustments section, for its Before/After.
+    public static func bypassingAdjustments(_ grade: Grade) -> Grade {
+        var next = grade
+        next.picture = PictureAdjustments()
+        next.picture.depth = grade.picture.depth
+        next.picture.motionBlur = grade.picture.motionBlur
+        next.picture.temporalNoiseReduction = grade.picture.temporalNoiseReduction
+        next.shotMatch = nil
+        next.shotGrades.resetAll()
+        return next
+    }
+
     // MARK: - Crop & Framing
 
 

@@ -2589,12 +2589,15 @@ extension ProductionExport {
                 bitrate = Int(bitsPerSecond)
             }
             var outputCodec = videoCodec
-            if isVideo, id == ExportPresetCatalog.originalID {
-                // H.264 encoders stop at 4096 pixels a side, so larger originals need HEVC.
-                if max(width, height) > 4096, outputCodec == "h264" { outputCodec = MediaFormats.VideoCodec.hevc.rawValue }
-                if delivery.targetBytes == nil {
-                    bitrate = Self.originalVideoBitrate(width: width, height: height, framesPerSecond: outputFPS ?? 30)
+            if isVideo, outputCodec == MediaFormats.VideoCodec.h264.rawValue, !Self.fitsH264(width: width, height: height) {
+                outputCodec = MediaFormats.VideoCodec.hevc.rawValue
+                // Original picks the format itself. Anywhere else H.264 was asked for, so say why it isn't used.
+                if id != ExportPresetCatalog.originalID {
+                    warnings.append("This picture is too large for H.264, so it exports as HEVC.")
                 }
+            }
+            if isVideo, id == ExportPresetCatalog.originalID, delivery.targetBytes == nil {
+                bitrate = Self.originalVideoBitrate(width: width, height: height, framesPerSecond: outputFPS ?? 30)
             }
             if delivery.targetBytes == nil, ["whatsapp", "whatsapp-480p"].contains(id), let outputDuration, let average = bitrate {
                 let limit: Double = 16_000_000
@@ -2767,6 +2770,12 @@ extension ProductionExport {
                         carouselSplit: carouselSplit,
                         frameProcessing: resolvedFrameProcessing,
                         frameProcessingEstimate: resolvedFrameProcessingEstimate)
+        }
+
+        /// Whether an H.264 encoder takes frames this size. It stops at level 5.2, whose frames hold 36,864 macroblocks
+        /// of 16 × 16 pixels (4096 × 2304), and at 4096 pixels a side.
+        static func fitsH264(width: Int, height: Int) -> Bool {
+            max(width, height) <= 4096 && ((width + 15) / 16) * ((height + 15) / 16) <= 36_864
         }
 
         /// Bits per second for the Original preset, which has no fixed frame size to choose one rate for:

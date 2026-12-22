@@ -23,6 +23,8 @@ final class UnifyLiveQueue<Item: Sendable>: Sendable {
     var count: Int { state.withLock { $0.items.count } }
     /// Nothing more is coming, though items may still be waiting.
     var hasEnded: Bool { state.withLock { $0.hasEnded } }
+    /// Nothing more is coming and nothing is waiting.
+    var isFinished: Bool { state.withLock { $0.hasEnded && $0.items.isEmpty } }
 
     func append(_ item: Item) { state.withLock { if !$0.isClosed { $0.items.append(item) } } }
 
@@ -187,8 +189,7 @@ final class UnifyLiveRun: Sendable {
             try Task.checkCancellation()
             let (clock, rate) = state.withLock { ($0.clock, $0.rate) }
             if let clock {
-                // The first picture that can still be on time, given how long one takes.
-                let next = min(plan.frameCount, Int(((clock() + cost * rate) * fps).rounded(.up)))
+                let next = Self.frameOnTime(from: frame, clock: clock() + cost * rate, fps: fps, frameCount: plan.frameCount)
                 let late = next - frame
                 if late > 0 {
                     state.withLock { $0.skipped += late }
@@ -204,10 +205,22 @@ final class UnifyLiveRun: Sendable {
             state.withLock { $0.drawn += 1 }
             let spent = (ContinuousClock.now - began) / Duration.seconds(1)
             cost += (spent - cost) * 0.3
-            // Faster playback shows every second or third frame rather than more than the screen can.
-            frame += max(1, Int(rate))
+            frame = Self.frame(after: frame, rate: rate, frameCount: plan.frameCount)
         }
         pictures.end()
+    }
+
+    /// `frame`, or the first later one a picture finished at `clock` can still be on time for. The last picture is
+    /// never skipped, however far behind drawing is: playback stops on it.
+    static func frameOnTime(from frame: Int, clock: Double, fps: Double, frameCount: Int) -> Int {
+        max(frame, min(frameCount - 1, Int((clock * fps).rounded(.up))))
+    }
+
+    /// Faster playback shows every second or third frame rather than more than the screen can, and still ends on the
+    /// last one. `frameCount` after that.
+    static func frame(after frame: Int, rate: Double, frameCount: Int) -> Int {
+        guard frame < frameCount - 1 else { return frameCount }
+        return min(frameCount - 1, frame + max(1, Int(rate)))
     }
 
     private func warmPhotos(_ photos: UnifyPhotoCache, limit: Int, on queue: isolated MediaReaderQueue) async throws {

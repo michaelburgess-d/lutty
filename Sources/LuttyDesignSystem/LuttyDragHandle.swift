@@ -118,6 +118,7 @@ private struct LuttyDragHandle: ViewModifier {
             .accessibilityActions {
                 ForEach(directions, id: \.self) { direction in
                     Button(direction.title) {
+                        guard isEnabled else { return }
                         session.editing.begin(.assistive, reportingTo: onEditingChanged)
                         onArrow(direction.arrow.across, direction.arrow.up)
                     }

@@ -15,7 +15,7 @@ struct CullInspectorControls: View {
         markingRow
         if workspace.cullingFullSize, workspace.batchSelection.count > 1 {
             LuttyRowNote("P, X and U mark the file on screen, not the \(workspace.batchSelection.count) selected. "
-                + "To mark those, use Pick or Reject in the tray.")
+                + "To mark those, use Pick or Reject in the Media Tray.")
         }
         header
         filterPills
@@ -101,7 +101,7 @@ struct CullInspectorControls: View {
                 }
                 .accessibilityIdentifier("lutty.cull.mark.reject")
 
-                markButton(title: "Clear Mark (U)", symbol: "circle", tint: LuttyTheme.secondary,
+                markButton(title: "Clear (U)", accessibilityTitle: "Clear Mark (U)", symbol: "circle", tint: LuttyTheme.secondary,
                            selected: currentMark == .unmarked, disabled: disabled,
                            tooltip: disabled ? disabledReason : "Clear Pick or Reject mark (U). Undoable with ⌘Z.\(signalsSuffix)") {
                     workspace.markCurrent(.unmarked)
@@ -125,7 +125,7 @@ struct CullInspectorControls: View {
         .accessibilityLabel("Cull marking controls")
     }
 
-    private func markButton(title: String, symbol: String, tint: Color, selected: Bool,
+    private func markButton(title: String, accessibilityTitle: String? = nil, symbol: String, tint: Color, selected: Bool,
                             disabled: Bool, tooltip: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
@@ -145,9 +145,9 @@ struct CullInspectorControls: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .opacity(disabled ? LuttyTheme.disabledOpacity : 1)
-        .accessibilityLabel(title)
+        .accessibilityLabel(accessibilityTitle ?? title)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .optionTooltip(title, detail: tooltip)
+        .optionTooltip(accessibilityTitle ?? title, detail: tooltip)
     }
 
     // MARK: Header

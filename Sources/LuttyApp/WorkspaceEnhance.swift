@@ -11,19 +11,6 @@ extension EnhanceStep {
     /// The chip and menu name. Prefixed so it cannot collide with members LuttyCore may add.
     var barTitle: String { displayName }
 
-    var barSymbol: String {
-        switch self {
-        case .tone: "sun.max"
-        case .whiteBalance: "thermometer.medium"
-        case .vibrance: "paintpalette"
-        case .clarity: "sparkles"
-        case .level: "level"
-        case .audio: "waveform"
-        case .audioClean: "waveform.badge.minus"
-        case .stabilise: "gyroscope"
-        }
-    }
-
     /// The tab and control that own the setting, opened by the chip's arrow.
     var barPage: Page {
         switch self {

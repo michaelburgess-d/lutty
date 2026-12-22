@@ -807,7 +807,7 @@ struct FrameProcessingTests {
         // Depth-only change still yields its depth label.
         var withBlur = base
         withBlur.picture.depth = DepthAdjustments(blur: LensBlurSettings(amount: 0.5))
-        #expect(EditHistoryChange(media: url, before: base, after: withBlur).inferredLabel == "Lens Blur")
+        #expect(EditHistoryChange(media: url, before: base, after: withBlur).inferredLabel == "Background Blur")
 
         // RGB-only change still yields its RGB label.
         var withRGB = base

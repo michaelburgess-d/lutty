@@ -266,16 +266,17 @@ public enum Enhance {
         }
     }
 
+    /// What a step that is off would do. `isEnabled` says that it is off.
     private static func offSummary(for step: EnhanceStep) -> String {
         switch step {
-        case .tone: "off: balances exposure, contrast, highlights and shadows. Turn on in Settings ›"
-        case .whiteBalance: "off: neutralises colour casts. Turn on in Settings ›"
-        case .vibrance: "off: lifts muted colours gently. Turn on in Settings ›"
-        case .clarity: "off: adds subtle local contrast and crispness. Turn on in Settings ›"
-        case .level: "off: straightens tilted horizons without auto-framing. Turn on in Settings ›"
-        case .audio: "off: normalises loudness to the export target. Turn on in Settings ›"
-        case .audioClean: "off: reduces background noise and low rumble. Turn on in Settings ›"
-        case .stabilise: "off: smooths camera shake. Turn on in Settings ›"
+        case .tone: "balances exposure, contrast, highlights and shadows"
+        case .whiteBalance: "neutralises colour casts"
+        case .vibrance: "lifts muted colours gently"
+        case .clarity: "adds subtle local contrast and crispness"
+        case .level: "straightens tilted horizons without auto-framing"
+        case .audio: "normalises loudness to the export target"
+        case .audioClean: "reduces background noise and low rumble"
+        case .stabilise: "smooths camera shake"
         }
     }
 

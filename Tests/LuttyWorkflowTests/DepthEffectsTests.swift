@@ -845,7 +845,7 @@ struct DepthEffectsTests {
 
         var withBlur = base
         withBlur.picture.depth = DepthAdjustments(blur: LensBlurSettings(amount: 0.5))
-        #expect(EditHistoryChange(media: url, before: base, after: withBlur).inferredLabel == "Lens Blur")
+        #expect(EditHistoryChange(media: url, before: base, after: withBlur).inferredLabel == "Background Blur")
 
         var pickedFocus = withBlur
         pickedFocus.picture.depth?.blur.focus = 0.6
@@ -855,7 +855,7 @@ struct DepthEffectsTests {
 
         var withHaze = base
         withHaze.picture.depth = DepthAdjustments(haze: AtmosphericHazeSettings(amount: 0.4))
-        #expect(EditHistoryChange(media: url, before: base, after: withHaze).inferredLabel == "Atmospheric Haze")
+        #expect(EditHistoryChange(media: url, before: base, after: withHaze).inferredLabel == "Haze")
 
         var layer1 = StyleLayerDecision(name: "Look", styleKey: StockLook.warm.rawValue)
         SmartMaskEditing.apply(SmartMaskConfig(kind: .depth, depthRange: DepthMaskRange(near: 0.0, far: 0.4)), to: &layer1)
@@ -983,7 +983,7 @@ struct DepthEffectsTests {
         #expect(EditHistoryChange(media: url, before: Grade(), after: preFocus).inferredLabel == "Pick Focus")
         var preHaze = Grade()
         preHaze.picture.depth = DepthAdjustments(haze: AtmosphericHazeSettings(amount: 0, startDistance: 0.55))
-        #expect(EditHistoryChange(media: url, before: Grade(), after: preHaze).inferredLabel == "Atmospheric Haze")
+        #expect(EditHistoryChange(media: url, before: Grade(), after: preHaze).inferredLabel == "Haze")
     }
 
     // 14. Shortcuts (`F` & `D`) zero conflicts + legacy migration

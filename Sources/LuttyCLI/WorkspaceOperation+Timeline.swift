@@ -535,13 +535,11 @@ extension WorkspaceOperation {
             TimelineEdits.syncShotGrades(&shotGrades, from: previous, to: timeline)
             decision.shotGrades = shotGrades.isEmpty ? nil : shotGrades
         }
-        if command["retime-overlays"] != nil,
-           let overlays = decision.textOverlays,
-           overlays.contains(where: { $0.start != nil || $0.end != nil }) {
-            let map = TimelineRetimingMap(from: previous, to: timeline, sourceDuration: sourceTime)
-            let remapped = map.remap(overlays)
-            decision.textOverlays = remapped
-            result["retimedOverlays"] = remapped.count
+        // Delete and Reset have no choice about it. The others ask with --retime-overlays.
+        if command["retime-overlays"] != nil || id == "timeline delete" || id == "timeline reset" {
+            let hadTimedTitles = (decision.textOverlays ?? []).contains { $0.start != nil || $0.end != nil }
+            decision.keepTimedItemsInStep(from: previous, sourceDuration: sourceTime)
+            if hadTimedTitles { result["retimedOverlays"] = decision.textOverlays?.count ?? 0 }
         }
         state.decisions[video.path] = decision
         state.transport.time = min(state.transport.time, duration)
@@ -731,5 +729,28 @@ private struct TimelineInspectPayload: Encodable {
         self.transitions = snapshot.transitions
         self.effects = snapshot.activeEffectSummary
         self.suggestedCutTimes = snapshot.suggestedCutTimes
+    }
+}
+
+extension Decision {
+    /// Moves everything timed with its footage after `timeline` has changed, as the app does.
+    mutating func keepTimedItemsInStep(from oldTimeline: TimelineEdits, sourceDuration: CMTime) {
+        var grade = Grade()
+        grade.timeline = timeline ?? TimelineEdits()
+        grade.textOverlays = textOverlays ?? []
+        grade.videoFX = videoFX ?? []
+        grade.clipMotion = clipMotion ?? ClipMotion()
+        grade.styleLayers = styleLayers ?? []
+        grade.retouch = retouch ?? []
+        grade.retouchOperations = retouchOperations ?? []
+        grade.reelCover = reelCover
+        grade.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDuration)
+        if textOverlays != nil { textOverlays = grade.textOverlays.isEmpty ? nil : grade.textOverlays }
+        if videoFX != nil { videoFX = grade.videoFX.isEmpty ? nil : grade.videoFX }
+        if clipMotion != nil { clipMotion = grade.clipMotion }
+        if styleLayers != nil { styleLayers = grade.styleLayers.isEmpty ? nil : grade.styleLayers }
+        if retouch != nil { retouch = grade.retouch.isEmpty ? nil : grade.retouch }
+        if retouchOperations != nil { retouchOperations = grade.retouchOperations.isEmpty ? nil : grade.retouchOperations }
+        reelCover = grade.reelCover
     }
 }

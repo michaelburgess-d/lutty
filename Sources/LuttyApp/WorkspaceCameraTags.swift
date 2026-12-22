@@ -71,7 +71,7 @@ extension Workspace {
     /// Files whose tags were read for the `work` that is running now. Empty outside `whenCameraTagsKnown`'s `work`.
     private static var settledCameraTagFiles: Set<URL> = []
 
-    private func cameraTagsChanged(_ changed: [URL]) {
+    func cameraTagsChanged(_ changed: [URL]) {
         if unifyLoaded, page == .unify { unify.gradesChanged() }
         if momentsLoaded { moments.cameraLogTagsChanged(for: changed) }
     }

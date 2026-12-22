@@ -64,6 +64,8 @@ public final class UnifyLivePlayer {
     private var feeder: Task<Void, Never>?
     private var ticks = 0
     private var slowSeconds = 0
+    /// Ticks spent at the end waiting for the last picture, one second at most.
+    private var endWait = 0
     private var flushObserver: UncheckedBox<any NSObjectProtocol>?
 
     private static let interval = Duration.milliseconds(20)
@@ -195,10 +197,18 @@ public final class UnifyLivePlayer {
     private func restart() {
         guard let current, hasBegun else { return }
         if wantsToPlay {
-            play(current.reel, from: time)
+            // A changed reel, or another place, that was about to take over still does.
+            let pending = isChanging ? next.map { ($0.reel, $0.start) } : nil
+            let (reel, start) = Self.restartPoint(playing: (current.reel, time), changingTo: pending)
+            play(reel, from: start)
         } else {
             prepare(current.reel, at: time)
         }
+    }
+
+    /// What to play again when the sound output changes: what was about to take over, or else what is playing.
+    nonisolated static func restartPoint<Reel>(playing: (Reel, Double), changingTo pending: (Reel, Double)?) -> (Reel, Double) {
+        pending ?? playing
     }
 
     // MARK: Feeding the renderers
@@ -234,7 +244,15 @@ public final class UnifyLivePlayer {
         enqueue(playing)
         let now = time
         let duration = playing.reel.plan.duration
-        if now >= duration - 0.001 { return reachEnd(playing) }
+        if now >= duration - 0.001 {
+            // On a busy Mac the last picture can still be on its way. Give it a moment, so playback ends on it.
+            if next == nil, !playing.pictures.isFinished, endWait < 50 {
+                synchronizer.rate = 0
+                endWait += 1
+                return true
+            }
+            return reachEnd(playing)
+        }
         if loops, next == nil, duration - now < 1.5 * rate {
             let run = UnifyLiveRun(playing.reel, from: 0, rate: rate)
             run.begin(photos: photos, levels: levels)
@@ -275,6 +293,7 @@ public final class UnifyLivePlayer {
         hasBegun = true
         soundEnd = run.start
         ticks = 0
+        endWait = 0
         enqueue(run)
         run.follow { [synchronizer, start = run.start] in
             let seconds = synchronizer.currentTime().seconds

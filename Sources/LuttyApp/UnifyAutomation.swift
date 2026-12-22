@@ -172,7 +172,7 @@ struct HistoryMenuCommands: View {
             Button("Redo Edit") { workspace.performHistory(.redo) }
                 .disabled(!workspace.editHistory.availability(.redo).canApply)
         }
-        Button("Edit History", action: workspace.openHistory)
+        Button("History", action: workspace.openHistory)
     }
 }
 

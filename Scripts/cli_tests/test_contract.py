@@ -313,8 +313,11 @@ def settings(cli, root):
     fault_dir.mkdir()
     fault_file = fault_dir / "overrides.json"
     fault_file.write_text("{truncated")
-    cli.call("settings", "list", expected=("E_USAGE", 2), without_workspace=True,
-             env_overrides={"LUTTY_SETTINGS_DIR": str(fault_dir)})
+    for arguments in (("list",), ("get", "appearance.theme"), ("set", "appearance.theme", alt_theme), ("reset", "--all"),
+                      ("export", root / "settings-fault-export.json"), ("import", with_unknown)):
+        problem = cli.call("settings", *arguments, expected=("E_IO", 1), without_workspace=True,
+                           env_overrides={"LUTTY_SETTINGS_DIR": str(fault_dir)})
+        assert "damaged" in problem and "Trash" in problem and str(fault_file) in problem, problem
     assert fault_file.read_text() == "{truncated"
 
     # End-to-end CLI render-parity check: import many settings in a single call and verify identical pixels

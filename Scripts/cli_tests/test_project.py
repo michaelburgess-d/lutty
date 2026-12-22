@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 from pathlib import Path
 import shutil
 
 from .fixtures import tiny_png
-from .harness import scenario
+from .harness import cli_path, scenario
 
 
 def _pcall(cli, project_path, *args, expected=None, env_overrides=None):
@@ -63,6 +65,25 @@ def project_lifecycle(cli, root):
 
     created_reel = cli.call("project", "init", reel_proj, "--kind", "reel", "--folder", media_dir, without_workspace=True)
     assert created_reel["kind"] == "reel" and created_reel["cliKind"] == "reel" and created_reel["mediaCount"] == 3
+
+    # A new Reel takes its shape from its media, however the media gets there
+    def reel_canvas(project):
+        return json.loads((project / "unify.json").read_text())["commit"]["options"]["canvas"]
+
+    assert reel_canvas(reel_proj) == "landscape-1080"
+    upright_dir = root / "upright"
+    upright_dir.mkdir()
+    tiny_png(upright_dir / "tall.png", width=36, height=64)
+    tall_reel = root / "Tall.luttyproj"
+    cli.call("project", "init", tall_reel, "--kind", "reel", "--folder", upright_dir, without_workspace=True)
+    assert reel_canvas(tall_reel) == "portrait-1080"
+    late_reel = root / "Late.luttyproj"
+    cli.call("project", "init", late_reel, "--kind", "reel", without_workspace=True)
+    assert reel_canvas(late_reel) == "portrait-1080"
+    _pcall(cli, late_reel, "project", "media", "add", photo_a)
+    assert reel_canvas(late_reel) == "landscape-1080"
+    _pcall(cli, late_reel, "project", "media", "add", upright_dir / "tall.png")
+    assert reel_canvas(late_reel) == "landscape-1080"
 
     created_comp = cli.call("project", "init", comp_proj, "--kind", "composite", without_workspace=True)
     assert created_comp["kind"] == "composite" and created_comp["cliKind"] == "composite"
@@ -166,6 +187,7 @@ def project_lifecycle(cli, root):
         "--kind", "reel", "--name", "Picked Reel", "--scope", "picked",
     )
     assert spawned["kind"] == "reel" and spawned["mediaCount"] == 1 and spawned["scope"] == "picked", spawned
+    assert reel_canvas(spawned_reel) == "landscape-1080"
     # Spawned reel inherits the saved edits from edits.sqlite
     assert _pcall(cli, spawned_reel, "grade", "show", "--file", photo_a)["look"] == "warm"
 
@@ -302,3 +324,39 @@ def project_lifecycle(cli, root):
     assert run_location("--strip-gps", project=new_proj) == "omit"
     assert delivery(second_proj)["stripGPS"] is True
     cli.call("settings", "reset", "--all", without_workspace=True)
+
+
+@scenario(name="project_relink_folder", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("project", "media"))
+def project_relink_folder(cli, root):
+    """The project's own record of a file finds it where its folder's name doesn't, and rules out another file."""
+    original = root / "card" / "day-1"
+    original.mkdir(parents=True)
+    kept, replaced = original / "IMG_0001.png", original / "IMG_0002.png"
+    tiny_png(kept, rgb=(180, 90, 60))
+    tiny_png(replaced, rgb=(60, 140, 190))
+    project = root / "Trip.luttyproj"
+    cli.call("project", "init", project, "--kind", "edit", "--folder", original, without_workspace=True)
+
+    moved = root / "drive"
+    (moved / "sorted").mkdir(parents=True)
+    (moved / "day-1").mkdir()
+    found, impostor = moved / "sorted" / kept.name, moved / "day-1" / replaced.name
+    shutil.copy2(kept, found)
+    shutil.copy(replaced, impostor)
+    os.utime(impostor, (1_000_000, 1_000_000))
+    expected_match = [{"old": cli_path(kept), "new": cli_path(found)}]
+    expected_unclear = [{"old": cli_path(replaced), "candidates": [cli_path(impostor)]}]
+    shutil.rmtree(original)
+
+    # Another reader has the project open. A dry run only reads too, so it works; relinking has to wait its turn.
+    with (project / ".project.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        planned = _pcall(cli, project, "media", "missing", "relink-folder", moved, "--dry-run")
+        _pcall(cli, project, "media", "missing", "relink-folder", moved, expected=("E_PROJECT_LOCKED", 1))
+    assert planned["dryRun"] is True and planned["relinked"] == expected_match, planned
+    assert planned["unclear"] == expected_unclear and planned["skipped"] == planned["notFound"] == [], planned
+    assert _pcall(cli, project, "media", "missing", "list")["count"] == 2
+
+    applied = _pcall(cli, project, "media", "missing", "relink-folder", moved)
+    assert applied["relinked"] == expected_match and applied["unclear"] == expected_unclear, applied
+    assert _pcall(cli, project, "media", "missing", "list")["count"] == 1

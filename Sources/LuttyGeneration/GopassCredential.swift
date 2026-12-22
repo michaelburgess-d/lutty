@@ -45,11 +45,11 @@ public enum GopassCredential {
 
         public var errorDescription: String? {
             switch self {
-            case .unavailable: "Lutty could not start gopass. Check that it is installed in a standard executable directory."
-            case .missing: "No OpenRouter key was found at either gopass entry."
-            case .unlock: "gopass could not read the entry. Unlock your password store in Terminal, then retry."
-            case .invalid: "The gopass entry did not contain a valid API key."
-            case .timeout: "gopass took too long to respond. Unlock your password store in Terminal, then retry."
+            case .unavailable: "Lutty couldn’t start gopass. Check that it’s installed with Homebrew or MacPorts, then try again."
+            case .missing: "gopass has no OpenRouter key. Save one as lutty/openrouter-api-key, then try again."
+            case .unlock: "gopass couldn’t read the key. Unlock your password store in Terminal, then try again."
+            case .invalid: "What gopass holds isn’t an OpenRouter key."
+            case .timeout: "gopass took too long to answer. Unlock your password store in Terminal, then try again."
             }
         }
     }

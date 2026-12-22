@@ -1,0 +1,265 @@
+import Foundation
+import LuttyComposite
+import LuttyCore
+import LuttyFoundation
+
+/// Where files a project names have gone. A project stores absolute paths in several places: its manifest, reel,
+/// composite, record, batch and export files, and the edits database. When the package or a file in it moves, every
+/// one of them has to follow, or edits and references point at the old copy.
+public struct ProjectPathRemap: Codable, Equatable, Sendable {
+    /// The package folder itself moved, so anything inside it moved with it.
+    public struct PackageMove: Codable, Equatable, Sendable {
+        public let from: String
+        public let to: String
+
+        /// Nil when the package is where it was.
+        public init?(from: String, to: String) {
+            let old = LibraryPathKey.normalizedFolderPath(from)
+            let new = LibraryPathKey.normalizedFolderPath(to)
+            guard old != new, old != "/", new != "/" else { return nil }
+            self.from = old
+            self.to = new
+        }
+    }
+
+    /// Single files that moved, from normalised old path to normalised new path.
+    public private(set) var files: [String: String]
+    public private(set) var packageMove: PackageMove?
+
+    public init(files: [String: String] = [:], packageMove: PackageMove? = nil) {
+        self.files = files
+        self.packageMove = packageMove
+    }
+
+    public var isEmpty: Bool { files.isEmpty && packageMove == nil }
+
+    /// This move followed by `next`.
+    public func followed(by next: ProjectPathRemap) -> ProjectPathRemap {
+        var combined = next.files
+        for (old, new) in files { combined[old] = next.newPath(for: new) ?? new }
+        return ProjectPathRemap(files: combined, packageMove: packageMove ?? next.packageMove)
+    }
+
+    /// The way back for the single files. When two old paths went to the same new one, a path in `preferred` wins.
+    public func reversed(preferring preferred: Set<String> = []) -> ProjectPathRemap {
+        var back: [String: String] = [:]
+        for (old, new) in files.sorted(by: { $0.key < $1.key }) where back[new] == nil || preferred.contains(old) {
+            back[new] = old
+        }
+        return ProjectPathRemap(files: back)
+    }
+
+    /// The new path, or nil when `path` did not move.
+    public func newPath(for path: String) -> String? {
+        guard !isEmpty, path.hasPrefix("/") else { return nil }
+        let key = LibraryPathKey.normalizedFilePath(path)
+        if let moved = files[key] { return moved == key ? nil : moved }
+        guard let packageMove else { return nil }
+        if key == packageMove.from { return packageMove.to }
+        guard key.hasPrefix(packageMove.from + "/") else { return nil }
+        return packageMove.to + key.dropFirst(packageMove.from.count)
+    }
+
+    public func newURL(for url: URL) -> URL {
+        newPath(for: url.path).map { URL(fileURLWithPath: $0) } ?? url
+    }
+
+    /// `value` with every path in it updated, or nil when none of them moved. It goes through JSON so that a path
+    /// added to a model later is not forgotten here.
+    public func updated<Value: Codable>(_ value: Value) throws -> Value? {
+        guard !isEmpty else { return nil }
+        let json = try JSONDecoder().decode(LibraryJSONValue.self, from: JSONEncoder().encode(value))
+        guard let next = moved(json) else { return nil }
+        return try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(next))
+    }
+
+    private func moved(_ value: LibraryJSONValue) -> LibraryJSONValue? {
+        switch value {
+        case .string(let text):
+            return movedText(text).map { LibraryJSONValue.string($0) }
+        case .array(let items):
+            var changed = false
+            let next = items.map { item -> LibraryJSONValue in
+                guard let new = moved(item) else { return item }
+                changed = true
+                return new
+            }
+            return changed ? .array(next) : nil
+        case .object(let fields):
+            var changed = false
+            var next: [String: LibraryJSONValue] = [:]
+            var movedKeys: [(key: String, value: LibraryJSONValue)] = []
+            for (key, field) in fields {
+                let new = moved(field)
+                if new != nil { changed = true }
+                if let newKey = newPath(for: key) {
+                    changed = true
+                    movedKeys.append((newKey, new ?? field))
+                } else {
+                    next[key] = new ?? field
+                }
+            }
+            for entry in movedKeys where next[entry.key] == nil { next[entry.key] = entry.value }
+            return changed ? .object(next) : nil
+        case .bool, .int, .double, .null:
+            return nil
+        }
+    }
+
+    private func movedText(_ text: String) -> String? {
+        if text.hasPrefix("/") { return newPath(for: text) }
+        if text.hasPrefix("file:///"), let url = URL(string: text), let path = newPath(for: url.path) {
+            return URL(fileURLWithPath: path, isDirectory: text.hasSuffix("/")).absoluteString
+        }
+        // Some models keep a whole layout as JSON in one string.
+        if text.hasPrefix("{"),
+           let nested = try? JSONDecoder().decode(LibraryJSONValue.self, from: Data(text.utf8)),
+           let new = moved(nested),
+           let data = try? JSONEncoder().encode(new) {
+            return String(data: data, encoding: .utf8)
+        }
+        return nil
+    }
+}
+
+// MARK: - Edits
+
+extension ProjectPathRemap {
+    /// Edits not written yet, addressed to where their files are now.
+    public func updated(_ batch: LibraryMutationBatch) throws -> LibraryMutationBatch {
+        guard !isEmpty else { return batch }
+        var next = LibraryMutationBatch(extraRequiredCapabilities: batch.extraRequiredCapabilities)
+        next.upsertEdits = try records(batch.upsertEdits)
+        next.deleteEdits = paths(batch.deleteEdits)
+        next.updateEditBookmarks = keyed(batch.updateEditBookmarks)
+        next.upsertMoments = try records(batch.upsertMoments)
+        next.deleteMoments = paths(batch.deleteMoments)
+        next.updateMomentsBookmarks = keyed(batch.updateMomentsBookmarks)
+        next.upsertMarks = keyed(batch.upsertMarks)
+        next.deleteMarks = paths(batch.deleteMarks)
+        next.upsertEnhance = try records(batch.upsertEnhance)
+        next.deleteEnhance = paths(batch.deleteEnhance)
+        next.upsertInheritedDefaults = try records(batch.upsertInheritedDefaults)
+        next.deleteInheritedDefaults = paths(batch.deleteInheritedDefaults)
+        next.upsertPostNotes = keyed(batch.upsertPostNotes)
+        next.deletePostNotes = paths(batch.deletePostNotes)
+        next.upsertFolderDefaults = try records(batch.upsertFolderDefaults)
+        next.deleteFolderDefaults = paths(batch.deleteFolderDefaults)
+        next.replacePlaceNames = batch.replacePlaceNames
+        next.recentFolders = batch.recentFolders
+        if let folders = batch.recentFolders, let moved = try updated(folders) { next.recentFolders = moved }
+        next.styles = batch.styles
+        if let styles = batch.styles, let moved = try updated(styles) { next.styles = moved }
+        next.page = batch.page
+        next.pendingMarkRelinks = batch.pendingMarkRelinks
+        if case .some(.some(let relinks)) = batch.pendingMarkRelinks, let moved = try updated(relinks) {
+            next.pendingMarkRelinks = .some(.some(moved))
+        }
+        next.customStyles = batch.customStyles
+        if case .some(.some(let styles)) = batch.customStyles, let moved = try updated(styles) {
+            next.customStyles = .some(.some(moved))
+        }
+        next.compositeProjects = batch.compositeProjects
+        if case .some(.some(let composites)) = batch.compositeProjects, let moved = try updated(composites) {
+            next.compositeProjects = .some(.some(moved))
+        }
+        next.profileGridOrder = batch.profileGridOrder
+        if case .some(.some(let order)) = batch.profileGridOrder, let moved = try updated(order) {
+            next.profileGridOrder = .some(.some(moved))
+        }
+        return next
+    }
+
+    /// Updates every row in a project's edits database: the files they belong to, and the paths inside them.
+    /// Returns how many files moved.
+    func apply(to store: LibraryStore) async throws -> Int {
+        guard !isEmpty else { return 0 }
+        let saved = try await store.loadSnapshot()
+        var keys = Set(saved.edits.keys)
+        keys.formUnion((saved.momentsByFile ?? [:]).keys)
+        keys.formUnion((saved.marks ?? [:]).keys)
+        keys.formUnion((saved.enhanceByFile ?? [:]).keys)
+        keys.formUnion((saved.inheritedDefaults ?? [:]).keys)
+        keys.formUnion((saved.postNotes ?? [:]).keys)
+        var moves = files
+        for key in keys {
+            if let moved = newPath(for: key) { moves[key] = moved }
+        }
+        let movedCount = moves.isEmpty ? 0 : try await store.remapFilePaths(moves)
+
+        // The rows now sit under their new paths; what is left are paths inside their values.
+        var batch = LibraryMutationBatch()
+        batch.upsertEdits = try changedValues(saved.edits)
+        batch.upsertMoments = try changedValues(saved.momentsByFile ?? [:])
+        batch.upsertEnhance = try changedValues(saved.enhanceByFile ?? [:])
+        batch.upsertInheritedDefaults = try changedValues(saved.inheritedDefaults ?? [:])
+        for (folder, settings) in saved.defaults {
+            guard let moved = newPath(for: folder), saved.defaults[moved] == nil else { continue }
+            batch.removeFolderDefaults(forFolderPath: folder)
+            batch.setFolderDefaults(settings, forFolderPath: moved)
+        }
+        batch.recentFolders = try updated(saved.recentFolders)
+        batch.styles = try updated(saved.styles)
+        if let relinks = saved.pendingMarkRelinks, let moved = try updated(relinks) {
+            batch.pendingMarkRelinks = .some(.some(moved))
+        }
+        if let styles = saved.customStyles, let moved = try updated(styles) {
+            batch.customStyles = .some(.some(moved))
+        }
+        if let composites = saved.compositeProjects, let moved = try updated(composites) {
+            batch.compositeProjects = .some(.some(moved))
+        }
+        if let order = saved.profileGridOrder, let moved = try updated(order) {
+            batch.profileGridOrder = .some(.some(moved))
+        }
+        if !batch.isEmpty { try await store.saveMutations(batch) }
+        return movedCount
+    }
+
+    private func paths(_ set: Set<String>) -> Set<String> {
+        Set(set.map { newPath(for: $0) ?? $0 })
+    }
+
+    private func keyed<Value>(_ values: [String: Value]) -> [String: Value] {
+        var next: [String: Value] = [:]
+        next.reserveCapacity(values.count)
+        for (path, value) in values { next[newPath(for: path) ?? path] = value }
+        return next
+    }
+
+    private func records<Value: Codable>(_ values: [String: Value]) throws -> [String: Value] {
+        var next: [String: Value] = [:]
+        next.reserveCapacity(values.count)
+        for (path, value) in values { next[newPath(for: path) ?? path] = try updated(value) ?? value }
+        return next
+    }
+
+    /// Records whose own contents name something that moved, under their new paths. A row already at the new path
+    /// is newer, so it is left alone.
+    private func changedValues<Value: Codable>(_ values: [String: Value]) throws -> [String: Value] {
+        var next: [String: Value] = [:]
+        for (path, value) in values {
+            guard let changed = try updated(value) else { continue }
+            let target = newPath(for: path)
+            if let target, values[target] != nil { continue }
+            next[target ?? path] = changed
+        }
+        return next
+    }
+}
+
+// MARK: - Project files
+
+extension ProjectPathRemap {
+    /// Updates everything in memory that names a file in a project, except its manifest.
+    func apply(to project: inout OpenedProjectPackage) throws {
+        guard !isEmpty else { return }
+        if let changed = try updated(project.exportConfiguration) { project.exportConfiguration = changed }
+        if let state = project.unifyState, let changed = try updated(state) { project.unifyState = changed }
+        if let composite = project.compositeProject, let changed = try updated(composite) {
+            project.compositeProject = changed
+        }
+        if let state = project.recordState, let changed = try updated(state) { project.recordState = changed }
+        if let state = project.batchState, let changed = try updated(state) { project.batchState = changed }
+    }
+}

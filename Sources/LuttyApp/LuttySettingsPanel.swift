@@ -89,10 +89,22 @@ struct SettingsNotice: Equatable {
     }
 }
 
+/// What stops Lutty reading its settings file, if anything.
+@MainActor
+private final class SettingsFileStatus: ObservableObject {
+    @Published private(set) var problem = SettingsStore.shared.loadError
+
+    func check() {
+        let found = SettingsStore.shared.loadError
+        if problem != found { problem = found }
+    }
+}
+
 /// Pinned Settings header hoisted above `inspectorScroll` in `WorkspacePane` so the search bar, `Changed only`
 /// toggle, backup/reset menu, and wrapping 2-row section switcher stay fixed while scrolling long sections (`B-M3`).
 struct LuttySettingsPinnedHeader: View {
     @ObservedObject var workspace: Workspace
+    @StateObject private var settingsFile = SettingsFileStatus()
     @ObservedObject private var settings = LuttySettings.shared
     @ObservedObject private var focusBus = LuttySettingsFocusBus.shared
     @FocusState private var isSettingsSearchFocused: Bool
@@ -192,6 +204,17 @@ struct LuttySettingsPinnedHeader: View {
             .paletteAnchor(PaletteDestination.settings(currentSection))
             .paletteScrollContainer(.settingsSections)
 
+            if let problem = settingsFile.problem {
+                LuttyBanner(
+                    severity: .error,
+                    title: "Couldn’t read your settings",
+                    message: problem,
+                    actionTitle: "Show in Finder",
+                    action: { NSWorkspace.shared.activateFileViewerSelecting([SettingsStore.shared.fileURL]) },
+                    dismissal: .whileTrue("Clears when the settings file can be read.")
+                )
+                .accessibilityIdentifier("lutty.settings.fileProblem")
+            }
             if let banner = focusBus.settingsBanner {
                 LuttyBanner(
                     severity: banner.severity,
@@ -201,9 +224,14 @@ struct LuttySettingsPinnedHeader: View {
             }
         }
         .onAppear {
+            settingsFile.check()
             if focusBus.consumeSearchFocus() {
                 isSettingsSearchFocused = true
             }
+        }
+        // The person may have just moved the file in the Finder.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            settingsFile.check()
         }
         .onChange(of: focusBus.pendingSearchFocus) { _, pending in
             if pending, focusBus.consumeSearchFocus() {
@@ -236,7 +264,7 @@ private struct SettingsSectionSegmentedTrack: View {
                     )
                 }
             }
-            HStack(spacing: 2) {
+            SettingsSegmentTrackLayout(spacing: 2) {
                 ForEach(SettingsSection.allCases) { section in
                     SettingsSectionSegmentButton(
                         section: section,

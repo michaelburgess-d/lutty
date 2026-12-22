@@ -703,7 +703,7 @@ struct PreviewControls: View {
         .buttonStyle(.plain)
         .optionTooltip(
             "Exit Full Screen",
-            detail: "Show the media selector, Inspector and rail again. Esc returns."
+            detail: "Show the Media Tray, Inspector and rail again. Esc returns."
         )
         .accessibilityLabel("Exit Full Screen")
         .accessibilityIdentifier("lutty.stage.fullscreen")
@@ -1470,7 +1470,7 @@ struct LayoutCommands: View {
         .menuShortcut(.fullScreenPreview, in: settings.shortcuts)
         .disabled(!canFullscreen && !workspace.previewFullscreen)
         .help(workspace.previewFullscreen
-              ? "Show the media selector, Inspector and rail again. Esc returns."
+              ? "Show the Media Tray, Inspector and rail again. Esc returns."
               : (workspace.selection == nil
                  ? "Select media before opening full-screen preview."
                  : "Fills the screen with the picture. Esc returns."))

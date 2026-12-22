@@ -72,6 +72,7 @@ extension Workspace {
     }
 
     private func captureAndSaveCurrentFrame(source: URL, destination target: URL) {
+        finishPendingRetouchCommits()
         let exactTime = currentDisplayedFrameCMTime
         let fallbackTime = overlayTime ?? playhead
         var decision = grade
@@ -156,6 +157,7 @@ extension Workspace {
 
     func copyCurrentFrame() {
         guard let source = selection, isVideo else { return }
+        finishPendingRetouchCommits()
         let exactTime = currentDisplayedFrameCMTime
         let fallbackTime = overlayTime ?? playhead
         var decision = grade
@@ -636,7 +638,7 @@ struct SaveFrameMenuItems: View {
         Button("Save Frame As…", systemImage: "square.and.arrow.down.on.square", action: workspace.saveCurrentFrame)
             .disabled(!canCapture)
             .help(canCapture ? "Choose a location and format (PNG or JPEG) to save this graded frame at full resolution." : "Select a video first.")
-        Button("Copy Graded Frame", systemImage: "document.on.document", action: workspace.copyCurrentFrame)
+        Button("Copy Graded Frame", systemImage: "doc.on.doc", action: workspace.copyCurrentFrame)
             .menuShortcut(.copyFrame, in: settings.shortcuts)
             .disabled(!canCapture)
             .help(canCapture ? "Copy this graded frame to the clipboard at full resolution." : "Select a video first.")

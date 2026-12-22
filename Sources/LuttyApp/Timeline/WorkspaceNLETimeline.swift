@@ -18,25 +18,34 @@ extension Workspace {
         }
         let created = NLETimelineViewState()
         let stage = TrimStagePreview(workspace: self)
+        // Read once for each drag, not at every move.
+        var trimSource: SingleClipTimelineOperations.TrimSource?
         created.drag.playhead = { [weak self] in self?.playhead }
         created.drag.previewTrim = { [weak self] itemID, edge, delta in
-            guard let self, let preview = self.timelineTrimPreview(itemID: itemID, edge: edge, delta: delta) else { return nil }
+            guard let self else { return nil }
+            var timeline = self.grade.timeline
+            timeline.rippleDelete = self.rippleDelete
+            let source = trimSource.flatMap { $0.timeline == timeline ? $0 : nil } ?? .init(timeline)
+            trimSource = source
+            guard let preview = self.timelineTrimPreview(from: source, itemID: itemID, edge: edge, delta: delta) else { return nil }
             stage.show(preview, frameRate: self.effectiveTimelineFPS)
             return preview
         }
-        created.drag.trimEnded = { stage.end(committed: $0) }
+        created.drag.trimEnded = {
+            trimSource = nil
+            stage.end(committed: $0)
+        }
         created.drag.stepsEditing = { [weak self] in self?.sliderEditing($0) }
         Self.nleTimelineStates.setObject(created, forKey: self)
         return created
     }
 
     /// What dragging a shot's edge would do, without doing it.
-    private func timelineTrimPreview(itemID: String, edge: NLETrimEdge, delta: Double) -> NLETrimPreview? {
+    private func timelineTrimPreview(from source: SingleClipTimelineOperations.TrimSource, itemID: String,
+                                     edge: NLETrimEdge, delta: Double) -> NLETrimPreview? {
         guard isVideo, let segmentID = UUID(uuidString: itemID) else { return nil }
-        var timeline = grade.timeline
-        timeline.rippleDelete = rippleDelete
         return SingleClipTimelineOperations.trimPreview(
-            timeline: timeline, segments: timelineSegments, segmentID: segmentID, edge: edge, deltaSeconds: delta,
+            from: source, segments: timelineSegments, segmentID: segmentID, edge: edge, deltaSeconds: delta,
             sourceDuration: sourceDuration, frameRate: effectiveTimelineFPS
         )
     }
@@ -545,6 +554,7 @@ extension Workspace {
             if let reason = timelineDeleteUnavailableReason { status = "Nothing deleted. " + reason }
             return
         }
+        let before = grade
         switch target {
         case .title(let id): removeTextOverlayFromTimeline(id)
         case .keyframe(let id): deleteTimelineKeyframe(id: id)
@@ -554,6 +564,9 @@ extension Workspace {
             if let joinID = timelineJoinID(forIncomingSectionID: sectionID) { removeTimelineCut(joinID: joinID) }
         case .shot(let id), .freeze(let id), .gap(let id): deleteTimelineShotWithConfirmation(id)
         }
+        // What couldn't be deleted stays selected.
+        guard grade.timeline != before.timeline || grade.textOverlays != before.textOverlays
+            || grade.videoFX != before.videoFX || grade.clipMotion != before.clipMotion else { return }
         // Nothing takes its place, so pressing Delete again can't remove something nobody chose.
         keepOnlyTimelineSelection(nil)
     }
@@ -627,7 +640,10 @@ extension Workspace {
         let name = SingleClipShotNaming.shotTitle(for: segment, in: segments)
         let span = max(0, segment.end - segment.start)
         let spanText = SingleClipShotNaming.durationSeconds(span)
-        deleteTimelineSegment(segmentID)
+        guard deleteTimelineSegment(segmentID) else {
+            status = "Nothing deleted. A clip needs at least one shot."
+            return
+        }
         let notice: String
         if rippleDelete {
             notice = "Deleted \(name); later shots moved \(spanText) earlier — ⌘Z restores it."
@@ -664,11 +680,7 @@ extension Workspace {
         next.timeline = result.timeline
         next.timeline.rippleDelete = rippleDelete
         TimelineEdits.syncShotGrades(&next.shotGrades, from: oldTimeline, to: next.timeline)
-        if next.textOverlays.contains(where: { $0.start != nil || $0.end != nil }),
-           sourceDurationTime.isNumeric, sourceDurationTime > .zero {
-            let map = TimelineRetimingMap(from: oldTimeline, to: next.timeline, sourceDuration: sourceDurationTime)
-            next.textOverlays = map.remap(next.textOverlays)
-        }
+        next.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDurationTime)
         edit(result.actionName, scope: .timeline, grade: next,
              mergeKey: mergeKey ?? timelineStepKey("trim.\(itemID).\(edge.rawValue)"))
         if let segment = segments.first(where: { $0.id == segmentID }), segment.isFreeze {
@@ -685,7 +697,7 @@ extension Workspace {
         if edge == .trailing, let shot = next.timeline.segments(sourceDuration: sourceDuration)
             .first(where: { $0.id == segmentID && $0.kind == .clip }) {
             // The cut itself is the next shot's first frame. Stay on the last frame of the shot that was trimmed.
-            resume = max(shot.start, shot.end - 0.5 / max(1, effectiveTimelineFPS))
+            resume = shot.lastFrameTime(frameRate: effectiveTimelineFPS)
         }
         reloadTimeline(url, at: resume)
         lastCommandNotice = result.confirmation
@@ -742,11 +754,7 @@ extension Workspace {
         next.timeline = result.timeline
         next.timeline.rippleDelete = rippleDelete
         TimelineEdits.syncShotGrades(&next.shotGrades, from: oldTimeline, to: next.timeline)
-        if next.textOverlays.contains(where: { $0.start != nil || $0.end != nil }),
-           sourceDurationTime.isNumeric, sourceDurationTime > .zero {
-            let map = TimelineRetimingMap(from: oldTimeline, to: next.timeline, sourceDuration: sourceDurationTime)
-            next.textOverlays = map.remap(next.textOverlays)
-        }
+        next.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDurationTime)
         edit(result.actionName, scope: .timeline, grade: next)
         selectedTimelineSegment = nil
         reloadTimeline(url, at: min(max(0, result.editedPlayheadTime),
@@ -767,17 +775,16 @@ extension Workspace {
               duration > 0, deltaSeconds.isFinite, abs(deltaSeconds) > 1e-4 else { return }
         var next = grade
         let overlay = next.textOverlays[idx]
-        let currentStart = overlay.start ?? 0
-        let currentEnd = overlay.end ?? duration
-        let span = max(0.2, currentEnd - currentStart)
-        let clampedStart = min(max(0, duration - span), max(0, currentStart + deltaSeconds))
-        let clampedEnd = min(duration, clampedStart + span)
-        next.textOverlays[idx].start = clampedStart
-        next.textOverlays[idx].end = clampedEnd
+        let from = NLETimeRange(start: overlay.start ?? 0, end: overlay.end ?? duration)
+        let to = from.moved(by: deltaSeconds, within: duration)
         selectedTextOverlay = uuid
-        edit("Move Title", scope: .text, grade: next)
+        // At the clip's start or end there is nowhere to go, and a title on all the time stays that way.
+        guard to.differs(from: from) else { return }
+        next.textOverlays[idx].start = to.start
+        next.textOverlays[idx].end = to.end
+        edit("Move Title", scope: .text, grade: next, mergeKey: timelineStepKey("title.\(uuid.uuidString).move"))
         let title = overlayDisplayName(overlay)
-        let notice = "Moved '\(title)' to \(MomentsLaneFormat.timecode(clampedStart))–\(MomentsLaneFormat.timecode(clampedEnd)) — ⌘Z restores it."
+        let notice = "Moved '\(title)' to \(MomentsLaneFormat.timecode(to.start))–\(MomentsLaneFormat.timecode(to.end)) — ⌘Z restores it."
         lastCommandNotice = notice
         status = notice
     }
@@ -792,21 +799,15 @@ extension Workspace {
               duration > 0, deltaSeconds.isFinite, abs(deltaSeconds) > 1e-4 else { return }
         var next = grade
         let overlay = next.textOverlays[idx]
-        var start = overlay.start ?? 0
-        var end = overlay.end ?? duration
-        let minSpan = 0.2
-        switch edge {
-        case .leading:
-            start = min(end - minSpan, max(0, start + deltaSeconds))
-        case .trailing:
-            end = max(start + minSpan, min(duration, end + deltaSeconds))
-        }
-        next.textOverlays[idx].start = start
-        next.textOverlays[idx].end = end
+        let from = NLETimeRange(start: overlay.start ?? 0, end: overlay.end ?? duration)
+        let to = from.trimmed(edge, by: deltaSeconds, within: duration)
         selectedTextOverlay = uuid
+        guard to.differs(from: from) else { return }
+        next.textOverlays[idx].start = to.start
+        next.textOverlays[idx].end = to.end
         edit("Retimed Title", scope: .text, grade: next, mergeKey: timelineStepKey("title.\(uuid.uuidString).\(edge.rawValue)"))
         let title = overlayDisplayName(overlay)
-        let notice = "Retimed '\(title)' to \(MomentsLaneFormat.timecode(start))–\(MomentsLaneFormat.timecode(end)) — ⌘Z restores it."
+        let notice = "Retimed '\(title)' to \(MomentsLaneFormat.timecode(to.start))–\(MomentsLaneFormat.timecode(to.end)) — ⌘Z restores it."
         lastCommandNotice = notice
         status = notice
     }
@@ -817,16 +818,17 @@ extension Workspace {
               let idx = grade.videoFX.firstIndex(where: { $0.id == uuid }),
               duration > 0, deltaSeconds.isFinite, abs(deltaSeconds) > 1e-4 else { return }
         var span = grade.videoFX[idx]
-        let currentStart = span.startTime ?? 0
-        let currentEnd = span.endTime ?? duration
-        let length = max(0.2, currentEnd - currentStart)
-        let clampedStart = min(max(0, duration - length), max(0, currentStart + deltaSeconds))
-        let clampedEnd = min(duration, clampedStart + length)
-        span.startTime = clampedStart
-        span.endTime = clampedEnd
+        let from = NLETimeRange(start: span.startTime ?? 0, end: span.endTime ?? duration)
+        let to = from.moved(by: deltaSeconds, within: duration)
         selectedVideoFXID = uuid
-        updateVideoFXSpan(span, label: "Move \(span.kind.displayName)")
-        let notice = "Moved '\(span.kind.displayName)' to \(MomentsLaneFormat.timecode(clampedStart))–\(MomentsLaneFormat.timecode(clampedEnd)) — ⌘Z restores it."
+        guard to.differs(from: from) else { return }
+        span.startTime = to.start
+        span.endTime = to.end
+        // Moved whole, its intensity rises and falls at the same places inside it.
+        let shift = to.start - from.start
+        span.intensityTrack.retime { $0 + shift }
+        updateVideoFXSpan(span, label: "Move \(span.kind.displayName)", control: timelineStepKey("move"))
+        let notice = "Moved '\(span.kind.displayName)' to \(MomentsLaneFormat.timecode(to.start))–\(MomentsLaneFormat.timecode(to.end)) — ⌘Z restores it."
         lastCommandNotice = notice
         status = notice
     }
@@ -837,20 +839,14 @@ extension Workspace {
               let idx = grade.videoFX.firstIndex(where: { $0.id == uuid }),
               duration > 0, deltaSeconds.isFinite, abs(deltaSeconds) > 1e-4 else { return }
         var span = grade.videoFX[idx]
-        var start = span.startTime ?? 0
-        var end = span.endTime ?? duration
-        let minSpan = 0.2
-        switch edge {
-        case .leading:
-            start = min(end - minSpan, max(0, start + deltaSeconds))
-        case .trailing:
-            end = max(start + minSpan, min(duration, end + deltaSeconds))
-        }
-        span.startTime = start
-        span.endTime = end
+        let from = NLETimeRange(start: span.startTime ?? 0, end: span.endTime ?? duration)
+        let to = from.trimmed(edge, by: deltaSeconds, within: duration)
         selectedVideoFXID = uuid
+        guard to.differs(from: from) else { return }
+        span.startTime = to.start
+        span.endTime = to.end
         updateVideoFXSpan(span, label: "Retime \(span.kind.displayName)", control: timelineStepKey(edge.rawValue))
-        let notice = "Retimed '\(span.kind.displayName)' to \(MomentsLaneFormat.timecode(start))–\(MomentsLaneFormat.timecode(end)) — ⌘Z restores it."
+        let notice = "Retimed '\(span.kind.displayName)' to \(MomentsLaneFormat.timecode(to.start))–\(MomentsLaneFormat.timecode(to.end)) — ⌘Z restores it."
         lastCommandNotice = notice
         status = notice
     }

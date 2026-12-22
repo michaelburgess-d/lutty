@@ -238,7 +238,7 @@ struct GenerationReferences: View {
                         LuttyIconButton(
                             title: "Choose Media…",
                             systemImage: "photo.on.rectangle",
-                            detail: "Open the shared media tray in place to choose a reference photo.",
+                            detail: "Open the Media Tray in place to choose a reference photo.",
                             showsTitle: true
                         ) {
                             workspace.showLayoutRegion(.selector)

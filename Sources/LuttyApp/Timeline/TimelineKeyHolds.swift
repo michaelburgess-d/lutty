@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import LuttyCore
 import LuttyTimelineUI
 
@@ -67,6 +67,12 @@ extension Workspace {
         }
     }
 
+    /// Whether the pointer is dragging something on a timeline.
+    var isDraggingOnTimeline: Bool {
+        NSEvent.pressedMouseButtons & 1 != 0
+            && [nleTimelineState, unifyNLETimelineState, compositeNLETimelineState].contains { $0.drag.isActive }
+    }
+
     /// Escape. Returns whether there was a drag or a cutting tool to put back.
     func cancelTimelineDrag() -> Bool {
         var cancelled = false
@@ -81,7 +87,7 @@ extension Workspace {
         return cancelled
     }
 
-    /// The release will never arrive: the window lost the keyboard, or the command palette took it.
+    /// The release will never arrive: the window lost the keyboard, or a menu or the command palette took it.
     func endHeldTimelineKeys() {
         TimelineKeyHolds.holds(for: self).cut = nil
         nleTimelineState.cutTool.hide()

@@ -250,6 +250,7 @@ enum MomentCommands {
                 TimelineEdits.syncShotGrades(&shotGrades, from: timeline, to: updatedTimeline)
                 updatedDecision.shotGrades = shotGrades.isEmpty ? nil : shotGrades
             }
+            updatedDecision.keepTimedItemsInStep(from: timeline, sourceDuration: sourceDuration)
             updatedState.decisions[file] = updatedDecision
             if file == updatedState.current {
                 updatedState.transport.time = min(updatedState.transport.time, newDuration)

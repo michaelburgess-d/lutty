@@ -38,6 +38,33 @@ public struct NLETimeRange: Codable, Equatable, Hashable, Sendable {
         return time >= start && time <= end
     }
 
+    /// The shortest a title or effect can be dragged to, in seconds.
+    public static let shortestBar = 0.2
+
+    /// A title or effect bar moved whole: the same length, inside `duration`.
+    public func moved(by delta: Double, within duration: Double) -> NLETimeRange {
+        guard delta.isFinite, duration > 0 else { return self }
+        let length = min(self.duration, duration)
+        let start = min(duration - length, max(0, self.start + delta))
+        return NLETimeRange(start: start, end: start + length)
+    }
+
+    /// A title or effect bar with one end moved, inside `duration`. A bar already shorter than `shortestBar` only grows.
+    public func trimmed(_ edge: NLETrimEdge, by delta: Double, within duration: Double) -> NLETimeRange {
+        guard delta.isFinite, duration > 0 else { return self }
+        switch edge {
+        case .leading:
+            return NLETimeRange(start: min(max(start, end - Self.shortestBar), max(0, start + delta)), end: end)
+        case .trailing:
+            return NLETimeRange(start: start, end: max(min(end, start + Self.shortestBar), min(duration, end + delta)))
+        }
+    }
+
+    /// Whether two ranges differ by more than rounding.
+    public func differs(from other: NLETimeRange) -> Bool {
+        abs(start - other.start) > 1e-4 || abs(end - other.end) > 1e-4
+    }
+
     public func clamped(to bounds: NLETimeRange) -> NLETimeRange {
         let clampedStart = min(max(start, bounds.start), bounds.end)
         let clampedEnd = min(max(end, bounds.start), bounds.end)
@@ -435,6 +462,8 @@ public struct NLETransitionItem: Identifiable, Codable, Equatable, Hashable, Sen
     public let audioCrossfadeDuration: Double
     public let audioSplitOffset: Double
     public let wasClampedByHandles: Bool
+    /// The longest this transition can be, so dragging its length stops there.
+    public let maximumDuration: Double
 
     public init(
         id: String,
@@ -450,7 +479,8 @@ public struct NLETransitionItem: Identifiable, Codable, Equatable, Hashable, Sen
         incomingSectionID: UUID? = nil,
         audioCrossfadeDuration: Double = 0,
         audioSplitOffset: Double = 0,
-        wasClampedByHandles: Bool = false
+        wasClampedByHandles: Bool = false,
+        maximumDuration: Double = TimelineTransition.durationRange.upperBound
     ) {
         self.id = id
         self.afterItemID = afterItemID
@@ -466,6 +496,14 @@ public struct NLETransitionItem: Identifiable, Codable, Equatable, Hashable, Sen
         self.audioCrossfadeDuration = audioCrossfadeDuration.isFinite ? max(0, audioCrossfadeDuration) : 0
         self.audioSplitOffset = audioSplitOffset.isFinite ? audioSplitOffset : 0
         self.wasClampedByHandles = wasClampedByHandles
+        let range = TimelineTransition.durationRange
+        self.maximumDuration = maximumDuration.isFinite
+            ? min(range.upperBound, max(range.lowerBound, maximumDuration)) : range.upperBound
+    }
+
+    /// `seconds`, kept to a length this transition can play.
+    public func limitedDuration(_ seconds: Double) -> Double {
+        min(maximumDuration, max(TimelineTransition.durationRange.lowerBound, seconds))
     }
 
     public init(from decoder: Decoder) throws {
@@ -484,13 +522,16 @@ public struct NLETransitionItem: Identifiable, Codable, Equatable, Hashable, Sen
             incomingSectionID: try container.decodeIfPresent(UUID.self, forKey: .incomingSectionID),
             audioCrossfadeDuration: try container.decodeIfPresent(Double.self, forKey: .audioCrossfadeDuration) ?? 0,
             audioSplitOffset: try container.decodeIfPresent(Double.self, forKey: .audioSplitOffset) ?? 0,
-            wasClampedByHandles: try container.decodeIfPresent(Bool.self, forKey: .wasClampedByHandles) ?? false
+            wasClampedByHandles: try container.decodeIfPresent(Bool.self, forKey: .wasClampedByHandles) ?? false,
+            maximumDuration: try container.decodeIfPresent(Double.self, forKey: .maximumDuration)
+                ?? TimelineTransition.durationRange.upperBound
         )
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, afterItemID, beforeItemID, joinTime, duration, kind, kindTitle, icon
         case isEditable, isSelected, incomingSectionID, audioCrossfadeDuration, audioSplitOffset, wasClampedByHandles
+        case maximumDuration
     }
 }
 

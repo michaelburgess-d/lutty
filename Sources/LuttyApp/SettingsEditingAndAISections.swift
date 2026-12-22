@@ -544,6 +544,7 @@ struct SettingsAISection: View {
     let onRequestSectionReset: (_ sectionTitle: String, _ overriddenCount: Int, _ perform: @escaping () -> Void) -> Void
 
     @ObservedObject private var settings = LuttySettings.shared
+    @EnvironmentObject private var workspace: Workspace
     @StateObject private var modelSearch = ValueBox("")
     @StateObject private var uiState = UIState()
 
@@ -557,6 +558,7 @@ struct SettingsAISection: View {
         @Published var activeSheet: ActiveSheet?
         @Published var checkingBalance = false
         @Published var disconnecting = false
+        @Published var confirmingDisconnect = false
     }
 
     private static let defaultsKeys = [
@@ -712,21 +714,21 @@ struct SettingsAISection: View {
                         .accessibilityIdentifier("lutty.settings.ai.checkBalance")
 
                         LuttyIconButton(
-                            title: uiState.disconnecting ? "Disconnecting…" : "Disconnect",
+                            title: uiState.disconnecting ? "Disconnecting…" : GenerationDisconnect.title,
                             systemImage: "xmark.circle",
-                            detail: generation.credentialSource == .gopass
-                                ? "Stop reading the key from gopass."
-                                : "Remove the key from your Mac’s keychain.",
+                            detail: GenerationDisconnect.detail(generation.credentialSource),
                             role: .destructive,
                             showsTitle: true
-                        ) {
+                        ) { uiState.confirmingDisconnect = true }
+                        .disabled(uiState.disconnecting)
+                        .generationDisconnectConfirmation(isPresented: $uiState.confirmingDisconnect,
+                                                          source: generation.credentialSource) {
                             Task {
                                 uiState.disconnecting = true
                                 _ = await generation.updateKey(nil)
                                 uiState.disconnecting = false
                             }
                         }
-                        .disabled(uiState.disconnecting)
                         .accessibilityIdentifier("lutty.settings.ai.disconnect")
                     }
                 }
@@ -745,8 +747,14 @@ struct SettingsAISection: View {
         case .turnOnCloudAI: settings.cloudAIEnabled = true
         case .checkOnOpenRouter: OpenRouterPage.activity.open()
         case .addCredit: OpenRouterPage.credits.open()
-        // The model list is further down this page, and a cost is reviewed on the Cloud AI page.
-        case .chooseModel, .reviewAgain, .tryAgain: break
+        case .tryAgain: generation.retryNotice()
+        // Models and costs are chosen on the Cloud AI page, next to what they apply to.
+        case .chooseModel:
+            GenerationReviewButton.openModels(for: generation.activeDraft)
+            workspace.page = .generation
+        case .reviewAgain:
+            workspace.page = .generation
+            generation.review(folder: workspace.currentFolder)
         }
     }
 

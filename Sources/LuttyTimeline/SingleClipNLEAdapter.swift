@@ -464,7 +464,8 @@ public enum SingleClipNLEAdapter {
                         incomingSectionID: incomingID,
                         audioCrossfadeDuration: resolved.effectiveAudioCrossfade,
                         audioSplitOffset: resolved.effectiveAudioSplitOffset,
-                        wasClampedByHandles: resolved.wasClampedByHandles
+                        wasClampedByHandles: resolved.wasClampedByHandles,
+                        maximumDuration: resolved.maximumDuration
                     )
                 )
             } else {
@@ -837,9 +838,9 @@ public enum SingleClipNLEAdapter {
                     NLEEffectBadge(
                         id: "depth.blur",
                         category: .depth,
-                        label: "Depth Blur",
+                        label: "Background Blur",
                         shortCode: "BLR",
-                        detail: "Lens blur (\(pct)%)",
+                        detail: "Blur (\(pct)%)",
                         targetInspectorSection: "picture.depth",
                         targetPaletteDestination: nil,
                         isActive: true,
@@ -855,9 +856,9 @@ public enum SingleClipNLEAdapter {
                     NLEEffectBadge(
                         id: "depth.haze",
                         category: .depth,
-                        label: "Depth Haze",
+                        label: "Haze",
                         shortCode: "HAZ",
-                        detail: "Atmospheric haze (\(pct)%)",
+                        detail: "Haze (\(pct)%)",
                         targetInspectorSection: "picture.depth",
                         targetPaletteDestination: nil,
                         isActive: true,

@@ -809,6 +809,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                     let previousTimeline = state.grade.timeline
                     if state.grade.timeline.keepOnlyMoments(resolved, scope: scope, sourceDuration: exactSourceDuration) {
                         TimelineEdits.syncShotGrades(&state.grade.shotGrades, from: previousTimeline, to: state.grade.timeline)
+                        state.grade.keepTimedItemsInStep(from: previousTimeline, sourceDuration: exactSourceDuration)
                     } else {
                         state.skippedMomentOperations += 1
                     }
@@ -956,6 +957,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                             let previousTimeline = result.grade.timeline
                             if result.grade.timeline.keepOnlyMoments(kept, scope: scope, sourceDuration: exactSourceDuration) {
                                 TimelineEdits.syncShotGrades(&result.grade.shotGrades, from: previousTimeline, to: result.grade.timeline)
+                                result.grade.keepTimedItemsInStep(from: previousTimeline, sourceDuration: exactSourceDuration)
                             } else {
                                 result.skippedMomentOperations += 1
                             }
@@ -1019,6 +1021,10 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     private let styles: AutomationStackChange<StyleLayerDecision>?
     private let text: AutomationStackChange<TextOverlay>?
     private let timeline: TimelineEdits.AutomationChange?
+    /// Set when the edit left everything timed (titles, effects, motion keyframes, and style layers and retouching with
+    /// a time range) where it was. Otherwise a timeline change moves each target's own with its footage, instead of
+    /// copying the recorded times.
+    private let leavesTimedItems: Bool?
     private let shotGrades: ShotGrades.AutomationChange?
     /// Recorded Shot Match layer apply, update, or removal (version 11).
     public let shotMatch: ShotMatchAutomation?
@@ -1038,7 +1044,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
     fileprivate enum CodingKeys: String, CodingKey, CaseIterable {
         case id, title, picture, depth, temporalNoiseReduction, crop, stabilisation, clipMotion, videoFX, auto, autoBias, input, rendering, technical, look, strength
-        case styles, text, timeline, shotGrades, shotMatch, audio, reelCover, moments, momentsAction, styleAuto, enhance, retouch, retouchOperations, dependencyNames, lutDependencies
+        case styles, text, timeline, leavesTimedItems, shotGrades, shotMatch, audio, reelCover, moments, momentsAction, styleAuto, enhance, retouch, retouchOperations, dependencyNames, lutDependencies
     }
 
     package static let allowedCodingKeys: Set<String> = Set(CodingKeys.allCases.map(\.rawValue))
@@ -1079,6 +1085,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         styles = try fields.decodeIfPresent(AutomationStackChange<StyleLayerDecision>.self, forKey: .styles)
         text = try fields.decodeIfPresent(AutomationStackChange<TextOverlay>.self, forKey: .text)
         timeline = try fields.decodeIfPresent(TimelineEdits.AutomationChange.self, forKey: .timeline)
+        leavesTimedItems = try fields.decodeIfPresent(Bool.self, forKey: .leavesTimedItems)
         shotGrades = fields.contains(.shotGrades) ? try fields.decode(ShotGrades.AutomationChange.self, forKey: .shotGrades) : nil
         shotMatch = fields.contains(.shotMatch) ? try fields.decode(ShotMatchAutomation.self, forKey: .shotMatch) : nil
         audio = try fields.decodeIfPresent(AudioEdits.Change.self, forKey: .audio)
@@ -1418,16 +1425,18 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     public var hasMomentOperations: Bool { moments != nil || momentsAction != nil }
 
     public static func capture(id: UUID = UUID(), before: Grade, after: Grade, title: String,
-                               availableStyles: [String: Cube] = [:], resetCuts: Bool = false) throws -> Self? {
+                               availableStyles: [String: Cube] = [:], resetCuts: Bool = false,
+                               leavesTimedItems: Bool = false) throws -> Self? {
         try capture(id: id, before: before, after: after, title: title, availableStyles: availableStyles,
-                    resetCuts: resetCuts, moments: nil)
+                    resetCuts: resetCuts, leavesTimedItems: leavesTimedItems, moments: nil)
     }
 
     public static func capture(id: UUID = UUID(), before: Grade, after: Grade, title: String,
                                availableStyles: [String: Cube] = [:], resetCuts: Bool = false,
+                               leavesTimedItems: Bool = false,
                                moments: (before: ClipMoments, after: ClipMoments)?) throws -> Self? {
         let step = try Self(id: id, before: before, after: after, title: title, availableStyles: availableStyles,
-                            resetCuts: resetCuts, autoFrameMode: nil,
+                            resetCuts: resetCuts, leavesTimedItems: leavesTimedItems, autoFrameMode: nil,
                             moments: moments.flatMap { MomentAutomation.capture(before: $0.before, after: $0.after) })
         guard !step.isEmpty else { return nil }
         try step.validate()
@@ -1476,7 +1485,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     private init(id: UUID, before: Grade, after: Grade, title: String, availableStyles: [String: Cube],
-                 resetCuts: Bool, autoFrameMode: String?, styleAuto: StyleAutoRequest? = nil,
+                 resetCuts: Bool, leavesTimedItems: Bool = false, autoFrameMode: String?, styleAuto: StyleAutoRequest? = nil,
                  moments: MomentAutomation? = nil, momentsAction: AutomationWorkflow.MomentsAction? = nil,
                  enhance: EnhanceRequest? = nil,
                  explicitShotMatch: ShotMatchAutomation? = nil) throws {
@@ -1486,8 +1495,20 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         self.moments = moments
         self.momentsAction = momentsAction
         self.enhance = enhance
-        retouch = before.retouch == after.retouch ? nil : RetouchChange(before: before.retouch, after: after.retouch)
-        retouchOperations = before.retouchOperations == after.retouchOperations ? nil : RetouchOperationsChange(before: before.retouchOperations, after: after.retouchOperations)
+        timeline = after.timeline.automationChange(from: before.timeline, resetCuts: resetCuts)
+        self.leavesTimedItems = timeline != nil && leavesTimedItems ? true : nil
+        // A timeline change moves the target's own timed items, so what only moved here isn't recorded.
+        let movesTimedItems = timeline != nil && !leavesTimedItems
+        let retouchOnlyMoved = movesTimedItems
+            && Self.onlyMoved(before.retouch, after.retouch, isTimed: { $0.isTimed },
+                              untimed: { $0.start = nil; $0.end = nil })
+        retouch = before.retouch == after.retouch || retouchOnlyMoved
+            ? nil : RetouchChange(before: before.retouch, after: after.retouch)
+        let operationsOnlyMoved = movesTimedItems
+            && Self.onlyMoved(before.retouchOperations, after.retouchOperations, isTimed: { $0.isTimed },
+                              untimed: { $0.start = nil; $0.end = nil })
+        retouchOperations = before.retouchOperations == after.retouchOperations || operationsOnlyMoved
+            ? nil : RetouchOperationsChange(before: before.retouchOperations, after: after.retouchOperations)
         let changedPicture = Self.pictureFields.compactMap { field -> (String, Double)? in
             let value = after.picture[keyPath: field.keyPath]
             return before.picture[keyPath: field.keyPath] == value ? nil : (field.name, value)
@@ -1514,13 +1535,20 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         }
         auto = before.autoMode == after.autoMode ? nil : after.autoMode
         stabilisation = before.stabilisation == after.stabilisation ? nil : after.stabilisation
-        clipMotion = before.clipMotion == after.clipMotion ? nil : after.clipMotion
-        videoFX = before.videoFX == after.videoFX ? nil : after.videoFX
         autoBias = before.autoBias == after.autoBias ? nil : AutoBiasChange(value: after.autoBias)
         input = before.input == after.input ? nil : after.input.rawValue
         rendering = before.rendering == after.rendering ? nil : after.rendering
-        text = try .capture(before: before.textOverlays, after: after.textOverlays, fields: Self.textFields)
-        timeline = after.timeline.automationChange(from: before.timeline, resetCuts: resetCuts)
+        let textOnlyMoved = movesTimedItems
+            && Self.onlyMoved(before.textOverlays, after.textOverlays, isTimed: { $0.start != nil || $0.end != nil },
+                              untimed: { $0.start = nil; $0.end = nil })
+        text = try textOnlyMoved ? nil
+            : .capture(before: before.textOverlays, after: after.textOverlays, fields: Self.textFields)
+        let motionOnlyMoved = movesTimedItems && Self.onlyMoved(before.clipMotion, after.clipMotion)
+        clipMotion = before.clipMotion == after.clipMotion || motionOnlyMoved ? nil : after.clipMotion
+        let effectsOnlyMoved = movesTimedItems
+            && Self.onlyMoved(before.videoFX, after.videoFX, isTimed: { $0.startTime != nil || $0.endTime != nil },
+                              untimed: { $0.startTime = nil; $0.endTime = nil; $0.intensityTrack = .init() })
+        videoFX = before.videoFX == after.videoFX || effectsOnlyMoved ? nil : after.videoFX
         shotGrades = ShotGrades.AutomationChange.capture(
             before: before.shotGrades, beforeTimeline: before.timeline,
             after: after.shotGrades, afterTimeline: after.timeline,
@@ -1532,7 +1560,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             shotMatch = before.shotMatch == after.shotMatch ? nil : ShotMatchAutomation(layer: after.shotMatch)
         }
         audio = .init(before: before.audio, after: after.audio)
-        reelCover = before.reelCover == after.reelCover ? nil : ReelCoverChange(before: before.reelCover, after: after.reelCover)
+        let coverOnlyMoved = movesTimedItems && Self.onlyMoved(before.reelCover, after.reelCover)
+        reelCover = before.reelCover == after.reelCover || coverOnlyMoved ? nil : ReelCoverChange(before: before.reelCover, after: after.reelCover)
 
         let library = availableStyles.merging(after.layerStyles) { _, current in current }
         var keys: [String: String] = [:]
@@ -1569,8 +1598,11 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         look = lookChanged ? try styleChange(after.look, unresolved: after.unresolvedCreativeStyle) : nil
         let hasLook = after.look != nil || after.unresolvedCreativeStyle != nil
         strength = (hasLook && (lookChanged || after.strength != before.strength)) ? after.strength : nil
-        if var layers = try AutomationStackChange.capture(before: before.styleLayers, after: after.styleLayers,
-                                                          fields: Self.styleFields) {
+        let layersOnlyMoved = movesTimedItems
+            && Self.onlyMoved(before.styleLayers, after.styleLayers, isTimed: { $0.isTimeRanged },
+                              untimed: { $0.startTime = nil; $0.endTime = nil })
+        if !layersOnlyMoved, var layers = try AutomationStackChange.capture(
+            before: before.styleLayers, after: after.styleLayers, fields: Self.styleFields) {
             for index in layers.upserts.indices {
                 layers.upserts[index] = SmartMaskEditing.portable(layers.upserts[index])
                 if let key = layers.upserts[index].styleKey {
@@ -1801,6 +1833,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             styles: styles,
             text: text,
             timeline: timeline,
+            leavesTimedItems: leavesTimedItems,
             shotGrades: shotGrades,
             shotMatch: shotMatch,
             audio: audio,
@@ -1836,6 +1869,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         styles: AutomationStackChange<StyleLayerDecision>?,
         text: AutomationStackChange<TextOverlay>?,
         timeline: TimelineEdits.AutomationChange?,
+        leavesTimedItems: Bool?,
         shotGrades: ShotGrades.AutomationChange?,
         shotMatch: ShotMatchAutomation?,
         audio: AudioEdits.Change?,
@@ -1868,6 +1902,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         self.styles = styles
         self.text = text
         self.timeline = timeline
+        self.leavesTimedItems = leavesTimedItems
         self.shotGrades = shotGrades
         self.shotMatch = shotMatch
         self.audio = audio
@@ -2064,6 +2099,18 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             } else {
                 TimelineEdits.syncShotGrades(&grade.shotGrades, from: previousTimeline, to: grade.timeline)
             }
+            if leavesTimedItems != true, isVideo, let sourceDuration {
+                // Times this step recorded are already the ones for the edited clip.
+                var moved = grade
+                moved.keepTimedItemsInStep(from: previousTimeline, sourceDuration: TimelineEdits.roundedTime(sourceDuration))
+                if text == nil { grade.textOverlays = moved.textOverlays }
+                if videoFX == nil { grade.videoFX = moved.videoFX }
+                if clipMotion == nil { grade.clipMotion = moved.clipMotion }
+                if styles == nil { grade.styleLayers = moved.styleLayers }
+                if retouch == nil { grade.retouch = moved.retouch }
+                if retouchOperations == nil { grade.retouchOperations = moved.retouchOperations }
+                if reelCover == nil { grade.reelCover = moved.reelCover }
+            }
             grade.stabilisationSolution = nil
         }
         if let shotGrades {
@@ -2080,6 +2127,31 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         guard let style = styles[key] else { throw LuttyError.message("A workflow style could not be resolved.") }
         grade.layerStyles[style.path] = style.cube
         return style.cube
+    }
+
+    /// Whether `before` became `after` only by moving in time, or by losing timed items whose footage has gone.
+    private static func onlyMoved<Item: Equatable & Identifiable>(
+        _ before: [Item], _ after: [Item], isTimed: (Item) -> Bool, untimed: (inout Item) -> Void
+    ) -> Bool where Item.ID == UUID {
+        let left = Set(after.map { $0.id })
+        guard before.allSatisfy({ left.contains($0.id) || isTimed($0) }) else { return false }
+        func bare(_ items: [Item]) -> [Item] {
+            items.map { item in
+                var item = item
+                untimed(&item)
+                return item
+            }
+        }
+        return bare(before.filter { left.contains($0.id) }) == bare(after)
+    }
+
+    private static func onlyMoved(_ before: ClipMotion, _ after: ClipMotion) -> Bool {
+        before.preset == after.preset && before.autoEdgeClamp == after.autoEdgeClamp
+    }
+
+    private static func onlyMoved(_ before: ReelCover?, _ after: ReelCover?) -> Bool {
+        guard let before, let after, before.sourceTimeSeconds == nil, after.sourceTimeSeconds == nil else { return false }
+        return before.gridOffset == after.gridOffset
     }
 
     private static func validFingerprint(_ value: String) -> Bool {

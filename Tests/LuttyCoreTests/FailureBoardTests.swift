@@ -39,11 +39,11 @@ struct FailureBoardTests {
         #expect(board.notices.map(\.failure.doing) == ["save the project"])
     }
 
-    @Test func dismissingShowsTheOneBefore() throws {
+    @Test func dismissingShowsTheOneBefore() {
         var board = FailureBoard()
         board.post(notice("save the project"))
         board.post(notice("add the files"))
-        board.dismiss(try #require(board.current?.id))
+        board.resolve("add the files")
         #expect(board.current?.failure.doing == "save the project")
     }
 
@@ -52,6 +52,34 @@ struct FailureBoardTests {
         for index in 0...FailureBoard.limit { board.post(notice("open file \(index)")) }
         #expect(board.notices.count == FailureBoard.limit)
         #expect(!board.notices.contains { $0.failure.doing == "open file 0" })
+    }
+
+    // MARK: - Activity
+
+    private struct Row: RecordedFailure, Equatable {
+        var id: Int
+        var failedAction: String?
+        var isProblem = false
+        var isSettled = false
+    }
+
+    @Test func anActionThatWorksStopsCountingInActivity() {
+        var rows = [
+            Row(id: 1, failedAction: "save the project", isProblem: true),
+            Row(id: 2, failedAction: "save the project"),
+            Row(id: 3, failedAction: "export the reel", isProblem: true),
+            Row(id: 4, failedAction: nil),
+        ]
+        rows.settleFailure(doing: "save the project")
+        // The kept reason goes. The job stays in the history, settled. Other failures are untouched.
+        #expect(rows == [
+            Row(id: 2, failedAction: "save the project", isSettled: true),
+            Row(id: 3, failedAction: "export the reel", isProblem: true),
+            Row(id: 4, failedAction: nil),
+        ])
+        let settled = rows
+        rows.settleFailure(doing: "open the project")
+        #expect(rows == settled)
     }
 
     // MARK: - Which status messages are results

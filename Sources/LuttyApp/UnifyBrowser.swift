@@ -273,7 +273,7 @@ struct UnifyBrowser: View {
                     .font(LuttyTheme.titleFont)
                     .accessibilityAddTraits(.isHeader)
 
-                Text("Active library filters hide every file in this folder. Clear filters to choose photos and videos from the media strip below — or drop files here.")
+                Text("Active library filters hide every file in this folder. Clear filters to choose photos and videos from the Media Tray below — or drop files here.")
                     .font(LuttyTheme.bodyFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .multilineTextAlignment(.center)
@@ -284,7 +284,7 @@ struct UnifyBrowser: View {
                     LuttyIconButton(
                         title: "Clear Filters",
                         systemImage: "line.3.horizontal.decrease.circle",
-                        detail: "Clear active library filters so files appear in the media strip below.",
+                        detail: "Clear active library filters so files appear in the Media Tray below.",
                         prominent: true,
                         showsTitle: true,
                         action: workspace.clearLibraryFilters

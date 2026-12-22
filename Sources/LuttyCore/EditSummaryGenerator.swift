@@ -140,7 +140,7 @@ public struct FormattedSummary: Equatable, Hashable, Sendable {
 /// One clickable segment of the compact Edits summary line (`UX-004`, `UXP-3`).
 ///
 /// The same segment list feeds the editing-tab Edits line, the inspector info area's Applied slot,
-/// Export (`"Exports this file with: …"`), Multi captions, and Batch rows. Clicking a segment jumps
+/// Export (`"Edits: …"`), Multi captions, and Batch rows. Clicking a segment jumps
 /// to `sectionID` via `openInspectorSection(_:)`.
 public struct EditSummarySegment: Identifiable, Equatable, Hashable, Sendable {
     public let title: String

@@ -464,7 +464,9 @@ extension WorkspaceOperation {
         if let rawTime = command["time"] {
             timeSeconds = try command.number(rawTime, in: 0...max(0, upperBound), label: "time")
         } else {
-            timeSeconds = min(max(0, existing?.timeSeconds ?? state.transport.time), max(0, upperBound))
+            // The cover's frame may have moved since it was chosen.
+            let current = existing?.resolvedTime(in: grade.timeline, sourceDuration: info.duration).editedSeconds
+            timeSeconds = min(max(0, current ?? state.transport.time), max(0, upperBound))
         }
         let gridOffset: Double
         if let rawOffset = command["grid-offset"] {

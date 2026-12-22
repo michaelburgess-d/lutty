@@ -76,6 +76,7 @@ extension Workspace {
         recordWorkspace.onSuccess = { [weak self] in self?.succeeded(doing: $0) }
         composite.onFailure = { [weak self] in self?.report($0, isRecorded: $1) }
         composite.onSuccess = { [weak self] in self?.succeeded(doing: $0) }
+        composite.onFailureShown = { [weak self] in self?.notices.resolve($0) }
         composite.showsExportResult = { [weak self] in
             guard let self else { return false }
             return self.columnRegions.showsInspector && (self.isCompositeActive || self.isCompositeExportActive)

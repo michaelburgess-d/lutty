@@ -1046,11 +1046,7 @@ extension WorkspaceOperation {
                             sourceDuration: sourceLength
                         ) {
                             preparedDecision.timeline = timeline
-                            if let overlays = preparedDecision.textOverlays,
-                               overlays.contains(where: { $0.start != nil || $0.end != nil }) {
-                                let map = TimelineRetimingMap(from: oldTimeline, to: timeline, sourceDuration: sourceLength)
-                                preparedDecision.textOverlays = map.remap(overlays)
-                            }
+                            preparedDecision.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceLength)
                         }
                     }
                 }

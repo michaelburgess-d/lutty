@@ -637,7 +637,9 @@ struct SettingsRegistryTests {
             let expectedBytes = try setup(file)
 
             let store = SettingsStore(directory: dir)
-            #expect(store.loadError != nil, "Expected loadError for \(name)")
+            let problem = try #require(store.loadError, "Expected loadError for \(name)")
+            #expect(problem.contains("uses the default settings and saves no changes"), "\(name): \(problem)")
+            #expect(problem.contains("Trash"), "\(name) doesn’t say what to do: \(problem)")
             #expect(throws: Error.self) { try store.checkReadable() }
             #expect(throws: Error.self) { _ = try store.set(.string("graphite"), for: "appearance.theme") }
             #expect(throws: Error.self) { _ = try store.setValues(["appearance.theme": .string("graphite")]) }
@@ -653,6 +655,20 @@ struct SettingsRegistryTests {
                 #expect(throws: Error.self) { _ = try SettingsStore.readSettingsFile(at: file) }
             }
         }
+    }
+
+    @Test func aSettingsFileFromANewerVersionAsksForAnUpdate() throws {
+        let dir = try makeTempDirectory("newer-version")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appending(path: "overrides.json")
+        try Data(#"{"version":99,"overrides":{}}"#.utf8).write(to: file)
+        let store = SettingsStore(directory: dir)
+        #expect(store.loadError?.contains("Update Lutty") == true)
+
+        // Moving the file away, as the message says, clears the problem.
+        try FileManager.default.removeItem(at: file)
+        try store.reload()
+        #expect(store.loadError == nil)
     }
 
     @Test func unknownV2KeysWithStructuredValuesSurviveWritesAndImports() throws {

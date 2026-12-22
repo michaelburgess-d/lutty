@@ -26,6 +26,11 @@ final class CompositeEditedSoundPlayer {
         /// Counts seeks, so only the newest one ends the wait.
         var seeks = 0
         var isSeeking = false
+        /// How long the last seek took, so the next one can aim that far ahead of the moving clock.
+        var seekSeconds = 0.0
+        /// Corrections wait until then: a player settles for a moment after a seek, and correcting it again at once
+        /// would never let it catch up.
+        var settlesAt = ContinuousClock.now
 
         init(_ request: Request) { self.request = request }
 
@@ -99,19 +104,24 @@ final class CompositeEditedSoundPlayer {
                 continue
             }
             player.volume = plan.previewVolume(atMasterTime: masterSeconds)
+            let playerRate = Float(rate.isFinite && rate > 0 ? rate : 1)
             let position = player.currentTime().seconds
-            if forceSeek || !voice.isSeeking && !(abs(position - target) <= 0.14) {
+            let began = ContinuousClock.now
+            if forceSeek || !voice.isSeeking && began >= voice.settlesAt && !(abs(position - target) <= 0.14) {
                 voice.isSeeking = true
                 voice.seeks += 1
                 let seek = voice.seeks
-                player.seek(to: TimelineEdits.roundedTime(target), toleranceBefore: .zero, toleranceAfter: .zero) { [weak voice] _ in
+                let ahead = min(target + voice.seekSeconds * Double(playerRate), sound.end.seconds)
+                player.seek(to: TimelineEdits.roundedTime(ahead), toleranceBefore: .zero, toleranceAfter: .zero) { [weak voice] _ in
+                    let ended = ContinuousClock.now
                     Task { @MainActor [weak voice] in
                         guard let voice, voice.seeks == seek else { return }
                         voice.isSeeking = false
+                        voice.seekSeconds = min(0.5, (ended - began) / Duration.seconds(1))
+                        voice.settlesAt = ended + .milliseconds(500)
                     }
                 }
             }
-            let playerRate = Float(rate.isFinite && rate > 0 ? rate : 1)
             if player.rate != playerRate { player.rate = playerRate }
         }
     }

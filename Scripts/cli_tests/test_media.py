@@ -12,6 +12,7 @@ import sys
 
 from .fixtures import tiny_png, write_jpeg_with_camera, write_jpeg_with_gps, write_png
 from .harness import CHART, PHOTO, ROOT, SAMPLES, WARM, cli_path, digest, scenario
+from .test_storage import hold_lock
 
 
 @scenario(name="media", tier="full", needs_samples=True, needs_ffmpeg=False, tags=("media",))
@@ -533,12 +534,36 @@ def media_missing(cli, root):
     assert relinked_to_dismissed["new"] == cli_path(b)
     assert cli.call("media", "missing", "list")["count"] == 1
 
-    # One folder relinks what it finds. A dry run reports the same and changes nothing.
-    moved = root / "moved" / "day-1"
+    # The name alone is not enough: cameras reuse names, so another folder's file is only offered as a candidate.
+    other_day = root / "moved" / "day-1"
+    other_day.mkdir(parents=True)
+    write_jpeg_with_camera(other_day / "SHOT-C.jpg", make="Sony", model="ILCE-7M4")
+    unclear = cli.call("media", "missing", "relink-folder", root / "moved")
+    assert unclear["relinked"] == [] and unclear["notFound"] == [], unclear
+    assert unclear["unclear"] == [
+        {"old": cli_path(c), "candidates": [cli_path(other_day / "SHOT-C.jpg")]}
+    ], unclear
+    assert cli.call("media", "missing", "list")["count"] == 1
+
+    # A file already in the workspace never replaces a missing one.
+    reused = root / "reused" / "media"
+    reused.mkdir(parents=True)
+    write_jpeg_with_camera(reused / "shot-c.jpg", make="Sony", model="ILCE-7M4")
+    cli.call("media", "add", reused / "shot-c.jpg")
+    taken = cli.call("media", "missing", "relink-folder", root / "reused")
+    assert taken["relinked"] == [] and taken["unclear"] == [], taken
+    assert [(item["old"], item["new"]) for item in taken["skipped"]] == [
+        (cli_path(c), cli_path(reused / "shot-c.jpg"))
+    ], taken
+    assert "already in the project" in taken["skipped"][0]["reason"], taken
+
+    # One folder relinks what it finds. A dry run reports the same, changes nothing and needs no lock.
+    moved = root / "moved" / "media"
     moved.mkdir(parents=True)
     write_jpeg_with_camera(moved / "SHOT-C.jpg", make="Sony", model="ILCE-7M4")
     expected_match = [{"old": cli_path(c), "new": cli_path(moved / "SHOT-C.jpg")}]
-    planned = cli.call("media", "missing", "relink-folder", root / "moved", "--dry-run")
+    with hold_lock(cli.workspace, ".lock"):
+        planned = cli.call("media", "missing", "relink-folder", root / "moved", "--dry-run")
     assert planned["dryRun"] is True and planned["relinked"] == expected_match, planned
     assert cli.call("media", "missing", "list")["count"] == 1
     applied = cli.call("media", "missing", "relink-folder", root / "moved")

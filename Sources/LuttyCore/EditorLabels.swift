@@ -52,7 +52,7 @@ public enum EditorLabels {
                                                 output: String) -> String? {
         if limit <= 0 { return "This model takes no reference files." }
         if count >= limit { return "This model takes up to \(limit) reference \(limit == 1 ? "file" : "files")." }
-        guard let selection else { return "Select a photo in the tray to add it." }
+        guard let selection else { return "Select a photo in the Media Tray to add it." }
         if !isStill { return "\(selection) is a video. \(output) references are photos; select one to add it." }
         return nil
     }

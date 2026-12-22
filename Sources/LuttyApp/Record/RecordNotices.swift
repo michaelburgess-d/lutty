@@ -162,7 +162,7 @@ extension RecordWorkspace {
         }
         if let globalHotKeyWarning, !dismissedNoticeIDs.contains("hotKey") {
             list.append(RecordNotice(id: "hotKey", severity: .warning, message: globalHotKeyWarning,
-                                     symbol: "keyboard.badge.exclamationmark",
+                                     symbol: "keyboard",
                                      dismiss: { [weak self] in self?.dismissNotice("hotKey") }))
         }
         return list

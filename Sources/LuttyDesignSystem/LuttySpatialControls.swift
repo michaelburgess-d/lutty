@@ -98,9 +98,11 @@ package struct LuttyScrubberPill: View {
                     ZStack(alignment: fraction >= origin ? .trailing : .leading) {
                         Rectangle()
                             .fill(accent.opacity(LuttyTheme.isNeon ? 0.22 : 0.18))
+                        // At the bottom edge, so it doesn't run through the name or the value.
                         Rectangle()
                             .fill(accent)
-                            .frame(width: 2)
+                            .frame(width: 2, height: 9)
+                            .frame(maxHeight: .infinity, alignment: .bottom)
                             .shadow(color: LuttyTheme.isNeon ? accent.opacity(0.55) : .clear, radius: 4, y: 0)
                     }
                     .frame(width: barWidth)

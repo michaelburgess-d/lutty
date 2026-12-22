@@ -235,6 +235,7 @@ public final class SettingsStore: Sendable {
 
     /// Non-nil when the on-disk `overrides.json` could not be loaded safely (e.g. corrupt JSON,
     /// oversized file, non-regular file, or unsupported/future version). Writes are refused until resolved.
+    /// It is written for the person: what is wrong, what Lutty does meanwhile and how to fix it.
     public var loadError: String? {
         state.withLock(\.loadError)
     }
@@ -253,8 +254,7 @@ public final class SettingsStore: Sendable {
                 let loaded = try readDiskStateWithOptionalLock()
                 state.withLock { $0 = loaded }
             } catch {
-                let message = (error as? LuttyError)?.localizedDescription
-                    ?? "Could not read settings file at \(fileURL.path): \(error.localizedDescription)"
+                let message = Self.loadProblem(error)
                 let identity = FileStatIdentity.stat(at: fileURL)
                 state.withLock { $0 = State(loadError: message, fileIdentity: identity) }
                 throw error
@@ -667,8 +667,7 @@ public final class SettingsStore: Sendable {
             state.withLock { $0 = reloaded }
             return reloaded
         } catch {
-            let message = (error as? LuttyError)?.localizedDescription
-                ?? "Could not read settings file at \(fileURL.path): \(error.localizedDescription)"
+            let message = Self.loadProblem(error)
             state.withLock { $0 = State(loadError: message, fileIdentity: diskIdentity) }
             throw error
         }
@@ -724,14 +723,19 @@ public final class SettingsStore: Sendable {
         let identity = FileStatIdentity.stat(at: url)
         do {
             return try readDiskState(from: url)
-        } catch let error as LuttyError {
-            return State(loadError: error.localizedDescription, fileIdentity: identity)
         } catch {
-            return State(
-                loadError: "Could not read settings file at \(url.path): \(error.localizedDescription)",
-                fileIdentity: identity
-            )
+            return State(loadError: loadProblem(error), fileIdentity: identity)
         }
+    }
+
+    private static func loadProblem(_ error: any Error) -> String {
+        (error as? LuttyError)?.localizedDescription ?? unreadable("The settings file can’t be opened.")
+    }
+
+    private static func unreadable(_ reason: String, updating: Bool = false) -> String {
+        reason + " Until Lutty can read it, it uses the default settings and saves no changes. "
+            + (updating ? "Update Lutty, or move overrides.json to the Trash to start again."
+                : "Move overrides.json to the Trash to start again.")
     }
 
     private static func readDiskState(from url: URL) throws -> State {
@@ -748,22 +752,22 @@ public final class SettingsStore: Sendable {
         } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
             return State(fileIdentity: nil)
         } catch let error as BoundedInput.Invalid {
-            throw LuttyError.message(error.message)
+            throw LuttyError.message(unreadable(error.message))
         } catch let error as NSError where error.domain == NSPOSIXErrorDomain {
             let reason = String(cString: strerror(Int32(error.code)))
-            throw LuttyError.message("Could not read settings file at \(url.path): \(reason).")
+            throw LuttyError.message(unreadable("The settings file can’t be opened: \(reason)."))
         }
         let document: DiskDocument
         do {
             document = try JSONDecoder().decode(DiskDocument.self, from: data)
         } catch {
-            throw LuttyError.message("Invalid settings JSON at \(url.path): \(error.localizedDescription)")
+            throw LuttyError.message(unreadable("The settings file is damaged."))
         }
         if document.version > currentVersion {
-            throw LuttyError.message("The settings file (version \(document.version)) requires a newer version of Lutty.")
+            throw LuttyError.message(unreadable("A newer version of Lutty saved the settings file.", updating: true))
         }
         guard document.version >= 1 else {
-            throw LuttyError.message("Unsupported settings file version \(document.version).")
+            throw LuttyError.message(unreadable("The settings file is damaged."))
         }
         var validOverrides: [String: SettingValue] = [:]
         var preservedUnknown: [String: RawJSONValue] = [:]

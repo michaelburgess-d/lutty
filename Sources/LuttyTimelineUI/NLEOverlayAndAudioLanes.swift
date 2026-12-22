@@ -169,9 +169,9 @@ package struct NLEOverlayLaneView: View {
         .nleContextMenu(
             native: itemNativeMenu.map { build in { @MainActor in build(item) } }
         )
-        .modifier(MovableKeyframe(isMovable: canDragKeyframe, name: "\(item.title) keyframe",
-                                  value: SingleClipShotNaming.formatSeconds(baseTime), nudge: nudgeSeconds,
-                                  onEditingChanged: { state?.drag.stepsEditing($0) }) { change in
+        .modifier(MovableItem(isMovable: canDragKeyframe, name: "\(item.title) keyframe",
+                              value: SingleClipShotNaming.formatSeconds(baseTime), nudge: nudgeSeconds,
+                              onEditingChanged: { state?.drag.stepsEditing($0) }) { change in
             nudgeKeyframe(marker, by: change)
         })
         .offset(
@@ -185,18 +185,22 @@ package struct NLEOverlayLaneView: View {
             : "Click to go there.")
     }
 
-    /// Motion and effect keyframes can be moved. Focus keyframes only show where focus changes.
-    private struct MovableKeyframe: ViewModifier {
+    /// Titles, effects, and their keyframes move with the arrow keys and VoiceOver steps. Focus keyframes and moments
+    /// only show where something is.
+    private struct MovableItem: ViewModifier {
         let isMovable: Bool
         let name: String
         let value: String
         let nudge: Double
+        var focusable = true
+        var focusRadius: CGFloat = 12
         let onEditingChanged: (Bool) -> Void
         let onStep: (Double) -> Void
 
         func body(content: Content) -> some View {
             if isMovable {
-                content.luttyDragHandle(name: name, value: value, step: nudge, focusRadius: 12,
+                content.luttyDragHandle(name: name, value: value, step: nudge, focusable: focusable,
+                                        focusRadius: focusRadius,
                                         onEditingChanged: onEditingChanged, onStep: onStep)
             } else {
                 content
@@ -327,11 +331,18 @@ package struct NLEOverlayLaneView: View {
         .nleContextMenu(
             native: itemNativeMenu.map { build in { @MainActor in build(item) } }
         )
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(item.title), \(item.category.rawValue)")
+        .modifier(MovableItem(
+            isMovable: canDrag, name: "\(item.title), \(Self.spokenName(of: item.category))",
+            value: "\(SingleClipShotNaming.formatSeconds(item.timeRange.start)) to "
+                + SingleClipShotNaming.formatSeconds(item.timeRange.end),
+            nudge: nudgeSeconds, focusable: item.isSelected, focusRadius: LuttyTheme.badgeCornerRadius,
+            onEditingChanged: { state?.drag.stepsEditing($0) }
+        ) { change in
+            onMoveOverlay?(item.id, change)
+        })
         .accessibilityAddTraits(item.isSelected ? [.isButton, .isSelected] : [.isButton])
         .accessibilityAction { onSelectItem(item.id) }
-        .optionTooltip(item.title, detail: item.detail ?? (canDrag ? "Click to select. Drag to move it." : "Click to select."))
+        .optionTooltip(item.title, detail: item.detail ?? (canDrag ? "Click to select. Drag or press the arrow keys to move it." : "Click to select."))
         // Leading & trailing edge retime handles (`UX-091`), beside the bar so each has its own name.
         .overlay {
             if let handleWidth {
@@ -343,6 +354,17 @@ package struct NLEOverlayLaneView: View {
             }
         }
         .offset(x: rect.minX, y: yPos)
+    }
+
+    private static func spokenName(of category: NLEOverlayItem.Category) -> String {
+        switch category {
+        case .textOverlay: "title"
+        case .moment: "moment"
+        case .beat: "beat"
+        case .chapterCard: "chapter card"
+        case .fxSpan: "effect"
+        case .focusKeyframe, .motionKeyframe: "keyframe"
+        }
     }
 
     private func overlayMoveGesture(item: NLEOverlayItem, canDrag: Bool) -> some Gesture {
@@ -423,15 +445,11 @@ package struct NLEOverlayLaneView: View {
         case .none, .moveKeyframe:
             return item.timeRange
         case .move:
-            let span = max(0.2, item.timeRange.duration)
-            let start = min(max(0, duration - span), max(0, item.timeRange.start + delta))
-            return NLETimeRange(start: start, end: min(duration, start + span))
+            return item.timeRange.moved(by: delta, within: duration)
         case .trimLeading:
-            let start = min(item.timeRange.end - 0.2, max(0, item.timeRange.start + delta))
-            return NLETimeRange(start: start, end: item.timeRange.end)
+            return item.timeRange.trimmed(.leading, by: delta, within: duration)
         case .trimTrailing:
-            let end = max(item.timeRange.start + 0.2, min(duration, item.timeRange.end + delta))
-            return NLETimeRange(start: item.timeRange.start, end: end)
+            return item.timeRange.trimmed(.trailing, by: delta, within: duration)
         }
     }
 

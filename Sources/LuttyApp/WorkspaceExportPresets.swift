@@ -476,6 +476,7 @@ extension Workspace {
             lastDeletedUserExportPreset = nil
             loadUserExportPresets()
             selectUserExportPreset(restored)
+            succeeded(doing: "restore the preset")
             status = "Restored export preset \"\(restored.name)\"."
         } catch {
             report(error, doing: "restore the preset")
@@ -668,16 +669,11 @@ extension Workspace {
 
     @discardableResult
     func exportBatchFilesMixed(sources: [URL]) -> Bool {
+        finishPendingRetouchCommits()
         guard !sources.isEmpty else {
             status = "Select files to export."
             return false
         }
-        guard whenCameraTagsKnown(sources, { [weak self] in
-            self?.exportBatchFilesMixed(sources: sources)
-        }) else { return true }
-        guard whenTextTokenMetadataKnown(sources, { [weak self] in
-            self?.exportBatchFilesMixed(sources: sources)
-        }) else { return true }
 
         let photoPresetID = effectiveBatchPhotoPresetID
         let videoPresetID = effectiveBatchVideoPresetID

@@ -79,7 +79,7 @@ struct HistoryStatusItem: View {
             } else {
                 StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
                            active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
-                           tooltip: "Edit History", detail: editTooltipDetail,
+                           tooltip: "History", detail: editTooltipDetail,
                            shortcut: .showHistory, action: toggle)
             }
         }
@@ -251,20 +251,20 @@ struct HistoryStatusItem: View {
             } else if let workflowGraph {
                 WorkflowGraphHistoryQuickButtons(automation: workflowGraph, workspace: workspace) { apply($0, nil, nil) }
             } else {
-                Text(navigation.direction.title)
+                Text("History")
                     .font(LuttyTheme.sectionFont)
                     .foregroundStyle(LuttyTheme.primary)
                     .accessibilityAddTraits(.isHeader)
             }
             if hasOpposite {
-                Button(oppositeDirection.title) {
+                Button("Show \(oppositeDirection.title)") {
                     navigation.direction = oppositeDirection
                 }
                 .buttonStyle(LuttyLinkButtonStyle(quiet: true))
                 .fixedSize()
-                .accessibilityLabel("Switch to \(oppositeDirection.title)")
+                .accessibilityLabel("Show \(oppositeDirection.title)")
                 .accessibilityIdentifier("lutty.history.switchDirection")
-                .optionTooltip("Switch to \(oppositeDirection.title)", detail: "Browse edits available to \(oppositeDirection.title.lowercased()).")
+                .optionTooltip("Show \(oppositeDirection.title)", detail: "Browse edits available to \(oppositeDirection.title.lowercased()).")
             }
             Spacer(minLength: 4)
             LuttyPicker("History scope", selection: $navigation.scopeSelection, choices: scopes, showsTitle: false)
@@ -354,7 +354,7 @@ struct HistoryStatusItem: View {
         choices.append(.init(.allEdits, "All Edits"))
         if let scope { choices.append(.init(.scope(scope), scope.title)) }
         if scope != .timeline, history.entries.contains(where: { $0.scope == .timeline }) {
-            choices.append(.init(.scope(.timeline), "Timeline"))
+            choices.append(.init(.scope(.timeline), EditScope.timeline.title))
         }
         return choices
     }
@@ -395,7 +395,7 @@ private struct ReelDomainHistoryView: View {
 
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(spacing: 6) {
-                Text("Reel History")
+                Text("History")
                     .font(LuttyTheme.sectionFont)
                     .foregroundStyle(LuttyTheme.primary)
                     .accessibilityAddTraits(.isHeader)
@@ -533,7 +533,7 @@ private struct CompositeDomainHistoryView: View {
 
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(spacing: 6) {
-                Text("Composite History")
+                Text("History")
                     .font(LuttyTheme.sectionFont)
                     .foregroundStyle(LuttyTheme.primary)
                     .accessibilityAddTraits(.isHeader)
@@ -676,7 +676,7 @@ private struct ReelHistoryTrigger: View {
     var body: some View {
         StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
                    active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
-                   tooltip: "Edit History", detail: detail, shortcut: .showHistory, action: toggle)
+                   tooltip: "History", detail: detail, shortcut: .showHistory, action: toggle)
     }
 
     private var detail: String {
@@ -729,7 +729,7 @@ private struct CompositeHistoryTrigger: View {
     var body: some View {
         StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
                    active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
-                   tooltip: "Edit History", detail: detail, shortcut: .showHistory, action: toggle)
+                   tooltip: "History", detail: detail, shortcut: .showHistory, action: toggle)
     }
 
     private var detail: String {
@@ -783,7 +783,7 @@ private struct RecordCaptureHistoryTrigger: View {
     var body: some View {
         StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
                    active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
-                   tooltip: "Edit History", detail: detail, shortcut: .showHistory, action: toggle)
+                   tooltip: "History", detail: detail, shortcut: .showHistory, action: toggle)
     }
 
     private var detail: String {
@@ -841,7 +841,7 @@ private struct WorkflowGraphHistoryTrigger: View {
     var body: some View {
         StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
                    active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
-                   tooltip: "Edit History", detail: detail, shortcut: .showHistory, action: toggle)
+                   tooltip: "History", detail: detail, shortcut: .showHistory, action: toggle)
     }
 
     private var detail: String {

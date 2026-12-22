@@ -82,7 +82,7 @@ extension Workspace {
 
     func addTextOverlay(_ preset: TextPreset) {
         guard selection != nil else { return }
-        var overlay = preset.overlay()
+        var overlay = preset.overlay().placed(clearOf: grade.textOverlays)
         if preset.defaultsToTimedOnVideo, isVideo, duration > 0 {
             let start = min(playhead, max(0, duration - 0.05))
             overlay.start = start
@@ -119,8 +119,11 @@ extension Workspace {
 
     /// Commits one named edit. Give a slider's edits a `mergeKey`: those with the same key become one undo step and
     /// one Automation step for the whole drag, or while they arrive within the history's merge time.
-    func edit(_ label: String, scope: EditScope, grade next: Grade, resetCuts: Bool = false, mergeKey: String? = nil) {
-        editIntent = (label, scope, resetCuts, mergeKey)
+    /// `leavesTimedItems` says a timeline edit was made with "Keep titles and effects in step" off, so a workflow
+    /// recorded from it leaves them alone too.
+    func edit(_ label: String, scope: EditScope, grade next: Grade, resetCuts: Bool = false,
+              leavesTimedItems: Bool = false, mergeKey: String? = nil) {
+        editIntent = (label, scope, resetCuts, leavesTimedItems, mergeKey)
         grade = next
         editIntent = nil
     }

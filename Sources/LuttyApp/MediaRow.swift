@@ -56,7 +56,7 @@ struct MediaRow: View {
         .overlay(alignment: .top) { LuttyDivider().allowsHitTesting(false) }
         .background { Color.clear.tutorialTarget(selectStep) }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Media selector, row")
+        .accessibilityLabel("Media Tray, row")
         .onChange(of: workspace.searchFocusRequest, initial: true) { _, request in
             guard request?.target == .selector else { return }
             workspace.searchFocusRequest = nil
@@ -130,7 +130,7 @@ struct MediaRow: View {
     // MARK: - Controls
 
     private var sizeMenu: some View {
-        LuttyIconMenu(title: "Media Selector Size", systemImage: "rectangle.split.3x1",
+        LuttyIconMenu(title: "Media Tray Size", systemImage: "rectangle.split.3x1",
                       detail: "A video gets one slim row so its picture can be larger. Choose the full strip or the grid "
                           + "to see file names; Lutty remembers it.") {
             Toggle("Row", isOn: .constant(true))
@@ -250,6 +250,17 @@ private struct MediaRowTile: View, Equatable {
                         .symbolRenderingMode(.palette)
                         .foregroundStyle(LuttyTheme.accentInk, LuttyTheme.accent)
                         .padding(2)
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if mark != .unmarked {
+                    Image(systemName: mark.icon)
+                        .font(LuttyTheme.microFont.weight(.semibold))
+                        .foregroundStyle(mark == .pick ? LuttyTheme.success : LuttyTheme.error)
+                        .padding(3)
+                        .background(Color.black.opacity(0.65), in: Circle())
+                        .padding(1)
+                        .accessibilityHidden(true)
                 }
             }
             .overlay(alignment: .bottomTrailing) {

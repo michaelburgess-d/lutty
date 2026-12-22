@@ -5,10 +5,9 @@ import os
 
 @MainActor
 extension Workspace {
-    /// Canonical check for whether any single-file or batch export is preparing, queued, or actively rendering.
+    /// Canonical check for whether any single-file or batch export is queued or actively rendering.
     var isExportBusy: Bool {
         exporting
-            || exportPreparation != nil
             || exportJobs.contains(where: { $0.status == .waiting || $0.status == .rendering })
     }
 
@@ -18,7 +17,6 @@ extension Workspace {
             $playing.map { _ in () }.eraseToAnyPublisher(),
             $exporting.map { _ in () }.eraseToAnyPublisher(),
             $exportJobs.map { _ in () }.eraseToAnyPublisher(),
-            $exportPreparation.map { _ in () }.eraseToAnyPublisher(),
         ]
     }
 }

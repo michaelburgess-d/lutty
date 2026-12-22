@@ -53,8 +53,13 @@ public struct UnifyHistory: Sendable {
         let label: String
         /// Seconds on any monotonic clock; `-infinity` never coalesces.
         let time: Double
+        /// `canvasFollowsMedia` when the reel was in `state`.
+        let canvasFollowsMedia: Bool
     }
 
+    /// The reel is new and nobody has picked its shape, so its first media will. Undoing back to such a reel makes it
+    /// follow its media again.
+    public private(set) var canvasFollowsMedia = false
     private var undoStack: [Entry] = []
     private var redoStack: [Entry] = []
 
@@ -75,36 +80,67 @@ public struct UnifyHistory: Sendable {
     public mutating func record(from previous: UnifyCommit, to current: UnifyCommit, at time: Double) -> String? {
         guard current != previous else { return nil }
         let label = current.label(from: previous)
+        let followed = canvasFollowsMedia
+        // A shape someone chose is theirs: the first media no longer changes it.
+        if current.options.canvas != previous.options.canvas { canvasFollowsMedia = false }
         redoStack.removeAll()
         if let last = undoStack.last, last.label == label, Self.coalescedLabels.contains(label),
            time - last.time < Self.coalescingWindow {
-            undoStack[undoStack.count - 1] = Entry(state: last.state, label: label, time: time)
+            undoStack[undoStack.count - 1] = Entry(state: last.state, label: label, time: time,
+                                                   canvasFollowsMedia: last.canvasFollowsMedia)
             return label
         }
-        push(Entry(state: previous, label: label, time: time))
+        push(Entry(state: previous, label: label, time: time, canvasFollowsMedia: followed))
         return label
     }
 
-    /// Record a change with its own label that never joins another, such as applying a recipe or workflow.
+    /// Record a change with its own label that never joins another, such as applying a recipe or workflow. One that
+    /// brings media brings its shape too.
     @discardableResult
     public mutating func record(from previous: UnifyCommit, to current: UnifyCommit, label: String) -> Bool {
         guard current != previous else { return false }
         redoStack.removeAll()
-        push(Entry(state: previous, label: label, time: -.infinity))
+        push(Entry(state: previous, label: label, time: -.infinity, canvasFollowsMedia: canvasFollowsMedia))
+        if !current.files.isEmpty || current.options.canvas != previous.options.canvas { canvasFollowsMedia = false }
         return true
     }
 
     /// The state to restore for Undo from `current`, and its label.
     public mutating func undo(from current: UnifyCommit) -> (state: UnifyCommit, label: String)? {
         guard let entry = undoStack.popLast() else { return nil }
-        redoStack.append(Entry(state: current, label: entry.label, time: -.infinity))
+        redoStack.append(Entry(state: current, label: entry.label, time: -.infinity,
+                               canvasFollowsMedia: canvasFollowsMedia))
+        canvasFollowsMedia = entry.canvasFollowsMedia
         return (entry.state, entry.label)
     }
 
     public mutating func redo(from current: UnifyCommit) -> (state: UnifyCommit, label: String)? {
         guard let entry = redoStack.popLast() else { return nil }
-        push(Entry(state: current, label: entry.label, time: -.infinity))
+        push(Entry(state: current, label: entry.label, time: -.infinity, canvasFollowsMedia: canvasFollowsMedia))
+        canvasFollowsMedia = entry.canvasFollowsMedia
         return (entry.state, entry.label)
+    }
+
+    /// The reel is new and empty, so its first media sets its shape.
+    public mutating func beginNewReel() { canvasFollowsMedia = true }
+
+    /// Someone picked the shape the reel already has.
+    public mutating func keepCanvas() { canvasFollowsMedia = false }
+
+    /// The first media has set the shape. That belongs to the step that added it, so it is no step of its own, and
+    /// undoing a later change keeps it.
+    public mutating func settleCanvas(_ canvas: UnifyCanvas) {
+        guard canvasFollowsMedia else { return }
+        canvasFollowsMedia = false
+        func settled(_ entry: Entry) -> Entry {
+            guard entry.canvasFollowsMedia, !entry.state.files.isEmpty else { return entry }
+            var options = entry.state.options
+            options.canvas = canvas
+            return Entry(state: UnifyCommit(files: entry.state.files, options: options), label: entry.label,
+                         time: entry.time, canvasFollowsMedia: false)
+        }
+        undoStack = undoStack.map(settled)
+        redoStack = redoStack.map(settled)
     }
 
     private mutating func push(_ entry: Entry) {

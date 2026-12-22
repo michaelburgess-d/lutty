@@ -122,7 +122,7 @@ package struct ActivityRowActions {
     }
 }
 
-package struct BackgroundJob: Identifiable, Equatable, Sendable {
+package struct BackgroundJob: Identifiable, Equatable, Sendable, RecordedFailure {
     package typealias PauseReason = AnalysisScheduler.PauseReason
 
     package enum Kind: String, Sendable {
@@ -320,6 +320,8 @@ package struct BackgroundJob: Identifiable, Equatable, Sendable {
     package var attachment: ActivityAttachment? = nil
     /// The technical reason a job failed, shown behind Details. Never part of `detail`.
     package var technicalDetail: String? = nil
+    package var failedAction: String? = nil
+    package var isSettled = false
     /// A failure kept for its technical text, not work that ran. It has no place to open.
     package var isProblem: Bool { deduplicationKey?.hasPrefix(Self.problemKeyPrefix) == true }
     static let problemKeyPrefix = "problem:"
@@ -514,7 +516,7 @@ package final class BackgroundJobs: ObservableObject {
 
     package var activeCount: Int { entries.count(where: { $0.state.isActive }) }
     package var pausedCount: Int { entries.count(where: { $0.state.isPaused }) }
-    package var failedCount: Int { entries.count(where: { $0.state == .failed }) }
+    package var failedCount: Int { entries.count(where: { $0.state == .failed && !$0.isSettled }) }
     package var inFlightCount: Int { entries.count(where: { $0.state.isInFlight }) }
     package var cancellableInFlightCount: Int { entries.count(where: { canCancel($0) }) }
 
@@ -709,7 +711,13 @@ package final class BackgroundJobs: ObservableObject {
                 paused[job.id] = job
             } else if !job.state.isInFlight {
                 paused[job.id] = nil
-                if let previous = recent[job.id] { job.recentAt = max(previous.recentAt, job.recentAt) }
+                if let previous = recent[job.id] {
+                    job.recentAt = max(previous.recentAt, job.recentAt)
+                    if job.state == previous.state {
+                        job.failedAction = previous.failedAction
+                        job.isSettled = previous.isSettled
+                    }
+                }
                 recent[job.id] = job
             }
         }
@@ -983,7 +991,7 @@ package final class BackgroundJobs: ObservableObject {
     package func finish(_ id: UUID, state: BackgroundJob.State = .completed, detail: String? = nil,
                 remaining: URL? = nil, outputURL: URL? = nil,
                 attachment: ActivityAttachment? = nil, actions: ActivityRowActions? = nil,
-                technicalDetail: String? = nil, namesReason: Bool = true) {
+                technicalDetail: String? = nil, namesReason: Bool = true, failedAction: String? = nil) {
         if state == .failed, let detail, let remaining {
             recordRemainingFile(message: detail, url: remaining)
         }
@@ -995,6 +1003,7 @@ package final class BackgroundJobs: ObservableObject {
         job.pauseReason = nil
         job.detail = detail
         job.technicalDetail = state == .failed ? technicalDetail : nil
+        job.failedAction = state == .failed ? failedAction : nil
         if state == .failed, !namesReason {
             job.detail = nil
             let reasons = [detail, technicalDetail].compactMap { $0 }.filter { !$0.isEmpty }
@@ -1034,7 +1043,8 @@ package final class BackgroundJobs: ObservableObject {
                       attachment: ActivityAttachment? = nil, actions: ActivityRowActions? = nil,
                       namesReason: Bool = true) {
         finish(id, state: .failed, detail: failure.message, remaining: remaining, attachment: attachment,
-               actions: actions, technicalDetail: failure.details, namesReason: namesReason)
+               actions: actions, technicalDetail: failure.details, namesReason: namesReason,
+               failedAction: failure.doing)
     }
 
     /// Keeps the technical text of a failure that had no job of its own. The person has already been told, so this
@@ -1046,7 +1056,17 @@ package final class BackgroundJobs: ObservableObject {
         var job = BackgroundJob(title: failure.title, kind: kind, state: .failed, detail: failure.message,
                                 sourceDestination: sourceDestination, deduplicationKey: key)
         job.technicalDetail = details
+        job.failedAction = failure.doing
         entries = retained([job] + entries.filter { $0.deduplicationKey != key })
+    }
+
+    /// Stops counting the failures of an action that has worked since, or that the person dismissed.
+    package func settleFailure(doing: String) {
+        guard entries.contains(where: { $0.failedAction == doing && !$0.isSettled }) else { return }
+        var updated = entries
+        updated.settleFailure(doing: doing)
+        entries = updated
+        dockProgress.sync(entries: entries)
     }
 
     private func clearHandlers(for id: UUID) {

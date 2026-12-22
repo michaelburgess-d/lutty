@@ -22,7 +22,7 @@ extension Workspace {
 
     /// Queues what one press of Export made. More than one file becomes a group, so it is reported once.
     func queueExportRun(_ pending: [AppExportJob], name: @autoclosure () -> String) {
-        var run = pending
+        var run = pending.map { capturingExport($0) }
         if run.count > 1, run.allSatisfy({ $0.groupID == nil }) {
             let id = UUID()
             let groupName = name()
@@ -37,6 +37,63 @@ extension Workspace {
         exportJobs += run
         trackQueuedExports(run)
         exportRunStarted()
+        scheduleExports()
+        readExportFacts(for: run)
+    }
+
+    /// `job` with everything it uses fixed now, so nothing done after Export is pressed changes it. Only what has to
+    /// be read from the file is left for later, in `missingFacts`.
+    private func capturingExport(_ job: AppExportJob) -> AppExportJob {
+        var job = job
+        if let id = job.userPresetID, let saved = UserExportPresetStore.shared.preset(id: id) {
+            job.settings = saved.capturedSettings(overriding: job.settings)
+        }
+        job.notes = postNotes(for: job.source)
+        let usesTokens = job.grade?.textOverlays.contains { TextTokens.containsTokens($0.content) } ?? false
+        job.missingFacts = ExportFacts(
+            needsCameraTag: !videosAwaitingCameraTags([job.source]).isEmpty,
+            needsCaptureDetails: usesTokens && cachedTextTokenMetadata(for: job.source) == nil
+                && !textTokenMetadata.failed.contains(job.source),
+            savedPlaces: placeNames.savedNames,
+            index: textTokenIndex(for: job.source)
+        )
+        return job
+    }
+
+    /// Reads what `run` is missing, then starts it. A cancelled export is filled in too, so Retry has what it needs.
+    private func readExportFacts(for run: [AppExportJob]) {
+        let waiting = run.filter { $0.missingFacts != nil }
+        guard !waiting.isEmpty else { return }
+        let ids = Set(waiting.map(\.id))
+        let videos = uniqueSources(waiting, needing: { $0.needsCameraTag })
+        let tokenFiles = uniqueSources(waiting, needing: { $0.needsCaptureDetails })
+        Task { [weak self] in
+            if !videos.isEmpty {
+                let changed = await PreviewMedia.CameraLogTags.shared.inspect(videos)
+                if !changed.isEmpty { self?.cameraTagsChanged(changed) }
+            }
+            var metadata: [URL: MediaMetadata] = [:]
+            if !tokenFiles.isEmpty, let read = await self?.readTextTokenMetadata(tokenFiles) { metadata = read }
+            self?.fillExportFacts(ids, metadata: metadata)
+        }
+    }
+
+    private func uniqueSources(_ jobs: [AppExportJob], needing need: (ExportFacts) -> Bool) -> [URL] {
+        var seen = Set<URL>()
+        return jobs.filter { $0.missingFacts.map(need) ?? false }.map(\.source).filter { seen.insert($0).inserted }
+    }
+
+    private func fillExportFacts(_ ids: Set<UUID>, metadata: [URL: MediaMetadata]) {
+        for index in exportJobs.indices where ids.contains(exportJobs[index].id) {
+            let job = exportJobs[index]
+            guard let facts = job.missingFacts else { continue }
+            exportJobs[index].grade = job.grade.map {
+                facts.filling($0, source: job.source,
+                              cameraTag: PreviewMedia.CameraLogTags.shared.profile(for: job.source) ?? nil,
+                              metadata: metadata[job.source])
+            }
+            exportJobs[index].missingFacts = nil
+        }
         scheduleExports()
     }
 
@@ -63,14 +120,12 @@ extension Workspace {
     /// What the Export header shows while files are being made. Nil when nothing is.
     var exportRunning: PrimaryActionHeader.Running? {
         let jobs = runningExportJobs
-        guard !jobs.isEmpty else {
-            guard let preparation = exportPreparation else { return nil }
-            return .init(title: "Preparing to export", detail: "Reading the details your text uses",
+        guard !jobs.isEmpty else { return nil }
+        if jobs.allSatisfy({ $0.status == .waiting && $0.missingFacts != nil }) {
+            return .init(title: "Preparing to export",
+                         detail: jobs.count == 1 ? "Reading details from the file" : "Reading details from the files",
                          cancelTitle: "Cancel Export", cancelDetail: "Nothing has been written yet.",
-                         cancel: { [weak self] in
-                             self?.exportsAwaitingPreparation = []
-                             preparation.task.cancel()
-                         })
+                         cancel: { [weak self] in self?.cancelRunningExports() })
         }
         let finished = jobs.count { $0.status != .waiting && $0.status != .rendering }
         let failed = jobs.count { $0.status == .failed }
@@ -118,8 +173,6 @@ extension Workspace {
 
     /// Cancels every media export that hasn't finished.
     func cancelRunningExports() {
-        exportsAwaitingPreparation = []
-        exportPreparation?.task.cancel()
         // Waiting files first, so none of them starts when a running one stops.
         let waiting = exportJobs.filter { $0.status == .waiting }.map(\.id)
         let rendering = exportJobs.filter { $0.status == .rendering }.map(\.id)
@@ -161,8 +214,8 @@ extension Workspace {
         writeCarouselCaption(for: job, in: jobs)
         // A carousel is one post, so it has one caption: its first slide's.
         let captions = job.groupKind == .carousel
-            ? jobs.prefix(1).map { postNotes(for: $0.source).caption }
-            : jobs.map { postNotes(for: $0.source).caption }
+            ? jobs.prefix(1).map(\.notes.caption)
+            : jobs.map(\.notes.caption)
         _ = didCompleteExportHandoff(
             outputs: outputs,
             captionText: done.isEmpty ? nil : ExportRunReport.sharedCaption(Array(captions)),
@@ -197,7 +250,7 @@ extension Workspace {
     func writeCaptionFile(at index: Int) {
         let job = exportJobs[index]
         guard job.writeCaptionSidecar, !(job.isCombinedGroup && job.groupKind == .carousel) else { return }
-        let notes = postNotes(for: job.source)
+        let notes = job.notes
         if !job.carouselSplitOutputs.isEmpty {
             let folder = job.groupDirectory ?? job.destination.deletingLastPathComponent()
             guard let text = notes.sidecarText() else { return }
@@ -225,8 +278,8 @@ extension Workspace {
               slides.contains(where: { $0.writeCaptionSidecar }), slides.contains(where: { $0.status == .done }),
               !slides.contains(where: { $0.captionSidecarOutput != nil }), let first = slides.first else { return }
         // Every slide keeps its number, so a slide exported again later still matches the file.
-        let altTexts = slides.enumerated().map { (index: $0.offset + 1, altText: postNotes(for: $0.element.source).altText) }
-        guard let text = PostNotes.carouselSidecarText(caption: postNotes(for: first.source).caption,
+        let altTexts = slides.enumerated().map { (index: $0.offset + 1, altText: $0.element.notes.altText) }
+        guard let text = PostNotes.carouselSidecarText(caption: first.notes.caption,
                                                        slideAltTexts: altTexts) else { return }
         let folder = job.groupDirectory ?? job.destination.deletingLastPathComponent()
         guard let written = try? PostNotes.writeSidecar(text: text, beside: folder.appending(path: "caption.txt")),

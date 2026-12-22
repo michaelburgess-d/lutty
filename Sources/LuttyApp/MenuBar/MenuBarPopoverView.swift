@@ -423,7 +423,9 @@ struct MenuBarPopoverView: View {
             }
             .buttonStyle(.plain)
             .luttyPressFocus(cornerRadius: 14)
-            .optionTooltip("Share", detail: "Export with your last settings, then choose where to share it.")
+            .optionTooltip("Share", detail: sharesNewExport
+                ? "Export with your last settings, then choose where to share it."
+                : "Choose where to share your last export.")
             .luttyDisabled(reason: companion.isExportingForShare
                 ? "Lutty is exporting. The share menu opens when it finishes."
                 : (canShare ? nil : "Add a photo or video, or open a project, to share."))
@@ -431,11 +433,15 @@ struct MenuBarPopoverView: View {
         }
     }
 
+    /// An open project is exported first. Without one, or on air, only the last export can be shared.
+    private var sharesNewExport: Bool {
+        workspace.hasActiveProject && workspace.activeProject?.kind != .stream
+    }
+
     private func triggerShareAction() {
         let anchor = shareAnchorBox.view ?? companion.statusButtonAnchor
-        if workspace.hasActiveProject,
-           workspace.activeProject?.kind != .stream,
-           workspace.quickExportPayloadTitle != nil {
+        if sharesNewExport {
+            // Never an older export: what is open may have changed since, or be another project.
             companion.quickExportAndShare(from: anchor)
         } else if !companion.lastExportOutputs.isEmpty {
             ShareButton.present(urls: companion.lastExportOutputs, relativeTo: anchor)

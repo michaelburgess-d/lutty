@@ -2459,6 +2459,7 @@ final class FrameFinderController: ObservableObject {
                         NSWorkspace.shared.activateFileViewerSelecting(revealTargets)
                     })
                 )
+                workspace.succeeded(doing: "export the frames")
                 workspace.reportWorkflowStatus(summary)
             } catch is CancellationError {
                 guard let self else { return }

@@ -147,6 +147,7 @@ extension Workspace {
                 self.superResolutionDownloadTask = nil
                 self.superResolutionDownloadProgress = nil
                 self.superResolutionDownloadError = nil
+                self.succeeded(doing: "download the Super Resolution model")
                 self.superResolutionAssetStatus = SuperResolutionAsset.status()
                 if let activeJobID = self.superResolutionDownloadJobID {
                     self.jobs.finish(activeJobID, state: .completed, detail: "Ready")
@@ -484,6 +485,7 @@ final class FrameFXPreviewSession: ObservableObject {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     self.loopRenderTask = nil
+                    workspace.succeeded(doing: "render the preview loop")
                     if let activeJobID = self.loopJobID {
                         workspace.jobs.finish(activeJobID, state: .completed, detail: "Ready")
                         self.loopJobID = nil

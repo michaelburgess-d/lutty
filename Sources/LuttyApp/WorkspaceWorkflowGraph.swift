@@ -718,7 +718,7 @@ struct WorkflowAwareHistoryMenuCommands: View {
     var body: some View {
         if workspace.historyDocument == .workflowGraph {
             WorkflowGraphHistoryMenuItems(automation: workspace.automation)
-            Button("Edit History", action: workspace.openHistory)
+            Button("History", action: workspace.openHistory)
         } else {
             CompositeAwareHistoryMenuCommands(workspace: workspace)
         }

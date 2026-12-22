@@ -88,6 +88,7 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
     private var recordCancellables: Set<AnyCancellable> = []
     private var quickShareCancellables: Set<AnyCancellable> = []
     private weak var pendingQuickShareAnchor: NSView?
+    private var quickShareWatch: QuickShareWatch?
     private var quickShareTimeoutTask: Task<Void, Never>?
     private var shareStatusClearTask: Task<Void, Never>?
     private var cueNoticeClearTask: Task<Void, Never>?
@@ -183,8 +184,10 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
 
         appCancellables.removeAll()
 
+        // Published values are sent before they change, so read them on the next pass.
         LuttySettings.shared.$menuBarEnabled
             .removeDuplicates()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.syncStatusItemVisibility()
                 self?.refreshStatusItem()
@@ -193,6 +196,7 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
 
         LuttySettings.shared.$appearance
             .removeDuplicates()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.syncPopoverAppearance()
                 self?.bumpPopoverRevisionIfOpen()
@@ -207,6 +211,7 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
             .store(in: &appCancellables)
 
         workspace.jobs.$entries
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] entries in
                 self?.syncJobBatchTracking(entries: entries)
                 self?.refreshStatusItem()
@@ -261,8 +266,11 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
                 // Published values are sent before they change, so read them on the next pass.
                 record.$phase
                     .removeDuplicates()
+                    .scan((RecordPhase.idle, RecordPhase.idle)) { ($0.1, $1) }
                     .receive(on: DispatchQueue.main)
-                    .sink { [weak self] _ in
+                    .sink { [weak self] before, now in
+                        // The start was cancelled, here or in Lutty, so a later failure isn't this one's.
+                        if now == .idle, before.kind == .countdown { self?.startedFromMenuBar = false }
                         self?.refreshFromRecord()
                     }
                     .store(in: &recordCancellables)
@@ -838,74 +846,77 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
         isExportingForShare = true
         shareStatusMessage = "Exporting…"
         pendingQuickShareAnchor = anchorView
-
-        let preExistingJobIDs = Set(workspace.jobs.entries.map(\.id))
-
-        workspace.$lastCompletedExportOutputs
-            .dropFirst()
-            .sink { [weak self] outputs in
-                guard let self, self.isExportingForShare else { return }
-                let shareable = ShareButton.shareableOutputs(finished: true, outputs: outputs)
-                guard !shareable.isEmpty else { return }
-                let anchor = self.resolvedShareAnchor(self.pendingQuickShareAnchor)
-                self.cancelQuickExportObservation()
-                self.isExportingForShare = false
-                self.shareStatusMessage = nil
-                ShareButton.present(urls: shareable, relativeTo: anchor)
-            }
-            .store(in: &quickShareCancellables)
+        quickShareWatch = QuickShareWatch(earlier: Set(workspace.jobs.entries.map(\.id)))
 
         workspace.jobs.$entries
             .dropFirst()
             .sink { [weak self] entries in
-                guard let self, self.isExportingForShare else { return }
-                let newExportJobs = entries.filter { job in
-                    !preExistingJobIDs.contains(job.id)
-                        && (job.kind == .export || job.kind == .unify || job.kind == .composite)
-                }
-                guard !newExportJobs.isEmpty else { return }
-                let anyInFlight = newExportJobs.contains { $0.state.isInFlight }
-                let anyFailedOrCancelled = newExportJobs.contains { $0.state == .failed || $0.state == .cancelled }
-                if !anyInFlight && anyFailedOrCancelled {
-                    self.cancelQuickExportObservation()
-                    self.isExportingForShare = false
-                    self.showShareStatus("Export did not finish")
-                }
+                self?.followQuickShare(entries)
             }
             .store(in: &quickShareCancellables)
 
         quickShareTimeoutTask = Task { @MainActor [weak self, weak workspace] in
-            // First check briefly if quickExport() declined to enqueue any work (e.g. empty scope).
+            // Quick Export can decline, or the person can cancel its save panel, without starting anything.
             try? await Task.sleep(for: .seconds(2.5))
-            guard !Task.isCancelled, let self, self.isExportingForShare else { return }
-            if let workspace {
-                let hasActiveExport = workspace.jobs.entries.contains { job in
-                    job.state.isInFlight
-                        && (job.kind == .export || job.kind == .unify || job.kind == .composite)
-                }
-                if !hasActiveExport {
-                    let anchor = self.resolvedShareAnchor(self.pendingQuickShareAnchor)
-                    self.cancelQuickExportObservation()
-                    self.isExportingForShare = false
-                    let existing = self.lastExportOutputs
-                    if !existing.isEmpty {
-                        ShareButton.present(urls: existing, relativeTo: anchor)
-                    } else {
-                        self.showShareStatus("Nothing to export")
-                    }
-                    return
-                }
+            guard !Task.isCancelled, let self, self.isExportingForShare, let workspace else { return }
+            if self.quickShareWatch?.answer(for: Self.quickShareJobs(workspace.jobs.entries)) == .notStarted {
+                self.endQuickShare(saying: "Nothing was exported")
+                return
             }
 
             // Overall safety timeout for very long exports so the spinner never locks permanently.
             try? await Task.sleep(for: .seconds(120))
             guard !Task.isCancelled, self.isExportingForShare else { return }
-            self.cancelQuickExportObservation()
-            self.isExportingForShare = false
-            self.showShareStatus("Still exporting in Activity")
+            self.endQuickShare(saying: "Still exporting in Activity")
         }
 
         workspace.quickExport()
+        quickShareWatch?.settle(on: Self.quickShareJobs(workspace.jobs.entries))
+    }
+
+    /// Opens the share menu once everything this press exported is finished.
+    private func followQuickShare(_ entries: [BackgroundJob]) {
+        guard isExportingForShare, let watch = quickShareWatch else { return }
+        switch watch.answer(for: Self.quickShareJobs(entries)) {
+        case .notStarted, .running:
+            break
+        case .unfinished:
+            endQuickShare(saying: "Export did not finish")
+        case .share(let outputs):
+            let shareable = ShareButton.shareableOutputs(finished: true, outputs: outputs)
+            guard !shareable.isEmpty else {
+                endQuickShare(saying: "Export did not finish")
+                return
+            }
+            let anchor = resolvedShareAnchor(pendingQuickShareAnchor)
+            endQuickShare(saying: nil)
+            ShareButton.present(urls: shareable, relativeTo: anchor)
+        }
+    }
+
+    private func endQuickShare(saying message: String?) {
+        cancelQuickExportObservation()
+        isExportingForShare = false
+        if let message {
+            showShareStatus(message)
+        } else {
+            shareStatusMessage = nil
+        }
+    }
+
+    private static func quickShareJobs(_ entries: [BackgroundJob]) -> [QuickShareWatch.Job] {
+        entries.compactMap { job in
+            guard job.kind == .export || job.kind == .unify || job.kind == .composite else { return nil }
+            let others = job.attachment?.secondaryURLs ?? []
+            // A split carousel's own address is its folder; its slides are what people share.
+            let first = job.outputURL.flatMap { url in
+                others.contains { $0.deletingLastPathComponent().standardizedFileURL.path == url.standardizedFileURL.path }
+                    ? nil : url
+            }
+            return .init(id: job.id,
+                         state: job.state.isInFlight ? .running : job.state == .completed ? .finished : .stopped,
+                         outputs: (first.map { [$0] } ?? []) + others)
+        }
     }
 
     private func resolvedShareAnchor(_ preferred: NSView?) -> NSView? {
@@ -920,6 +931,7 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
         quickShareTimeoutTask?.cancel()
         quickShareTimeoutTask = nil
         pendingQuickShareAnchor = nil
+        quickShareWatch = nil
     }
 
     private func showShareStatus(_ message: String) {
@@ -1192,33 +1204,51 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
         enhance: Bool,
         quickExport: Bool
     ) {
+        let actionName = quickExport && enhance ? MenuBarDropAction.enhanceExport.displayTitle
+            : quickExport ? MenuBarDropAction.quickExport.displayTitle : MenuBarDropAction.enhance.displayTitle
         Task { @MainActor [weak workspace] in
             guard let workspace else { return }
-            let targetSet = Set(standardized)
             for _ in 0..<40 {
-                let transitionIdle = !workspace.projectSession.isTransitioning
-                let loadedTarget = workspace.selection.map { targetSet.contains($0.standardizedFileURL) } ?? false
-                let anyLoadedInMedia = standardized.contains { workspace.media.contains($0) }
-                if transitionIdle && workspace.hasActiveProject && (loadedTarget || anyLoadedInMedia) {
+                if !workspace.projectSession.isTransitioning, workspace.hasActiveProject,
+                   !DroppedMedia.loaded(standardized, in: workspace.media).isEmpty {
                     break
                 }
                 try? await Task.sleep(for: .milliseconds(75))
             }
 
-            let matchedMedia = standardized.filter { workspace.media.contains($0) }
-            if matchedMedia.count > 1 {
-                workspace.batchSelection = Set(matchedMedia)
-            } else if let first = matchedMedia.first, workspace.selection?.standardizedFileURL != first {
-                workspace.select(first)
+            // Only the dropped files are changed or exported, never whatever else happens to be open.
+            let dropped = DroppedMedia.loaded(standardized, in: workspace.media)
+            guard let first = dropped.first else {
+                let folder = standardized.first {
+                    (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                }?.lastPathComponent
+                workspace.status = DroppedMedia.nothingLoadedMessage(folder: folder, action: actionName)
+                return
+            }
+            if dropped.count > 1 {
+                workspace.batchSelection = Set(dropped)
+            } else {
+                if workspace.selection?.standardizedFileURL != first.standardizedFileURL { workspace.select(first) }
+                // An unfinished crop or perspective edit can keep the open file on screen.
+                guard workspace.selection?.standardizedFileURL == first.standardizedFileURL else {
+                    workspace.status = "\(actionName) didn’t run, because another file is still being edited."
+                    return
+                }
             }
 
             if enhance {
-                if matchedMedia.count > 1 {
+                if dropped.count > 1 {
+                    let batchChoice = workspace.batchTargetScope
+                    workspace.batchTargetScope = .selected
                     workspace.enhanceBatch()
+                    workspace.batchTargetScope = batchChoice
                     if quickExport {
                         await workspace.batchEnhanceTask?.value
                     }
-                } else if workspace.enhanceUnavailableReason == nil {
+                } else if let reason = workspace.enhanceUnavailableReason {
+                    workspace.status = quickExport ? "\(reason) Nothing was exported." : reason
+                    return
+                } else {
                     workspace.enhanceCurrent()
                     if quickExport {
                         await workspace.enhanceTask?.value
@@ -1226,9 +1256,23 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
                 }
             }
 
-            if quickExport {
-                workspace.quickExport()
+            guard quickExport else { return }
+            // A Reel or Talk & Composite export is the whole project, which doesn't have the dropped files in it yet.
+            guard workspace.activeProject?.kind == .mediaEdit else {
+                workspace.status = "Lutty added the dropped files. Export the project when they’re in place."
+                return
             }
+            if dropped.count > 1 {
+                workspace.batchSelection = Set(dropped)
+                workspace.useExportScopeOnce(.selected)
+            } else {
+                guard workspace.selection?.standardizedFileURL == first.standardizedFileURL else {
+                    workspace.status = "Lutty didn’t export \(first.lastPathComponent), because another file was opened."
+                    return
+                }
+                workspace.useExportScopeOnce(.current)
+            }
+            workspace.quickExport()
         }
     }
 
@@ -1253,6 +1297,7 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
             workspace.report(error, doing: "add the picture from the clipboard")
             return
         }
+        workspace.succeeded(doing: "add the picture from the clipboard")
         closePopover()
         if workspace.hasActiveProject {
             _ = workspace.dropFiles([tempURL])

@@ -346,11 +346,11 @@ struct PrivacySettingsView: View {
                     title: "Screen Recording",
                     symbol: "rectangle.dashed.badge.record",
                     status: snap.screenRecording,
-                    detail: "Used by Record when capturing a persistent display, window, or application list.",
+                    detail: "Lets Record list every display, window and app, and remember your choice.",
                     settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
                 )
                 LuttyRowNote(
-                    "macOS’s native Screen Picker shares a display, window, or app for the session without requiring persistent Screen Recording permission.",
+                    "Choose Screen… in Record shares one display, window or app for the session without this permission.",
                     font: LuttyTheme.captionFont
                 )
                 if let record = workspace.loadedRecord, record.screenRecordingRequiresRestart {

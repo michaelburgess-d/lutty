@@ -54,20 +54,6 @@ enum SectionCompareScope: String, CaseIterable, Hashable, Sendable {
     }
 }
 
-/// True when `grade` carries non-default edits belonging to the `Adjustments` section
-/// (whole-image tonal/colour/detail controls, Auto Adjust, Shot Match, or per-shot overrides),
-/// excluding Depth Effects and Frame Processing fields that live in separate sections.
-func hasAdjustmentsSectionEdits(_ grade: Grade) -> Bool {
-    var stripped = grade.picture
-    stripped.depth = nil
-    stripped.motionBlur = 0
-    stripped.temporalNoiseReduction = false
-    return stripped != PictureAdjustments()
-        || grade.autoAdjustment != nil
-        || grade.shotMatch != nil
-        || !grade.shotGrades.isEmpty
-}
-
 /// Bypasses ONLY the fields owned by `scope` on a transient render copy of `grade`.
 /// Never mutates committed workspace state.
 func applyingSectionCompare(_ scope: SectionCompareScope, to grade: inout Grade) {
@@ -78,17 +64,7 @@ func applyingSectionCompare(_ scope: SectionCompareScope, to grade: inout Grade)
         grade.styleLayers.removeAll { $0.mask == .whole }
 
     case .adjustments:
-        let savedDepth = grade.picture.depth
-        let savedMotionBlur = grade.picture.motionBlur
-        let savedTemporalNR = grade.picture.temporalNoiseReduction
-        grade.picture = PictureAdjustments()
-        grade.picture.depth = savedDepth
-        grade.picture.motionBlur = savedMotionBlur
-        grade.picture.temporalNoiseReduction = savedTemporalNR
-        grade.autoAdjustment = nil
-        grade.autoBias = nil
-        grade.shotMatch = nil
-        grade.shotGrades.resetAll()
+        grade = EditState.bypassingAdjustments(grade)
 
     case .localMasks:
         grade.styleLayers.removeAll { $0.mask != .whole }

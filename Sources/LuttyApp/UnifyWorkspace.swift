@@ -130,8 +130,6 @@ final class UnifyWorkspace: ObservableObject {
     @Published var options = UnifyOptions() {
         didSet {
             guard options != oldValue else { return }
-            // A shape someone chose is theirs: the first media no longer changes it.
-            if !applyingCommit, options.canvas != oldValue.canvas { canvasFollowsMedia = false }
             clearHoverPreview()
             recordCommit(UnifyCommit(files: selection, options: oldValue))
             scheduleRefresh()
@@ -171,9 +169,9 @@ final class UnifyWorkspace: ObservableObject {
     private(set) var didAutoRevealAfterFirstAdd = false
     /// Signature of an orientation-mismatch suggestion the user dismissed in the storyboard header.
     @Published private var dismissedOrientationMismatchKey: String?
-    /// A new Reel project still has no shape of its own, so its first media sets one.
-    private var canvasFollowsMedia = false
-    /// The empty reel offers its shape. True for a new project until something is in it.
+    /// This Reel project was started empty since it was opened.
+    private var startedEmpty = false
+    /// The empty reel offers its shape. True for a new project until something is in it, and again if that is undone.
     @Published private(set) var offersCanvasChoice = false
     @Published private(set) var draft = Draft.none
     /// Live playback is on screen: playing, or paused until a sharp still replaces its last picture.
@@ -257,6 +255,8 @@ final class UnifyWorkspace: ObservableObject {
     /// Told when an export fails or works, so the workspace can say so while the inspector is hidden.
     var onFailure: ((FailureText) -> Void)?
     var onSuccess: ((_ doing: String) -> Void)?
+    /// Told when a failure shows somewhere better than the status bar. It still counts as failed in Activity.
+    var onFailureShown: ((_ doing: String) -> Void)?
     /// Whether the export's result is on screen, beside the button that starts it. A failure is told there, or in the
     /// status bar when it isn't, never in both.
     var showsExportResult: (() -> Bool)?
@@ -735,6 +735,7 @@ final class UnifyWorkspace: ObservableObject {
     func undo() {
         guard let step = history.undo(from: commit) else { return }
         restore(step.state)
+        offersCanvasChoice = startedEmpty && selection.isEmpty
         onStateChanged?()
     }
 
@@ -928,15 +929,18 @@ final class UnifyWorkspace: ObservableObject {
         }
     }
 
-    /// A new project's first media sets its shape, once. Lutty chose the shape it replaces, so this is not an edit to
-    /// undo; the storyboard plans again with it.
+    /// A new project's first media sets its shape, once. The shape belongs to the step that added the media: it is
+    /// recorded after it and undone with it. The storyboard plans again with it.
     private func followMediaShape(_ prepared: Prepared) {
-        guard canvasFollowsMedia else { return }
-        canvasFollowsMedia = false
-        guard let canvas = UnifyPlan.canvasFollowing(prepared.items), canvas != options.canvas else { return }
+        guard history.canvasFollowsMedia else { return }
+        let before = commit
+        let canvas = UnifyPlan.canvasFollowing(prepared.items) ?? options.canvas
+        history.settleCanvas(canvas)
+        guard canvas != options.canvas else { return }
         applyingCommit = true
         options.canvas = canvas
         applyingCommit = false
+        onCommit?(before, commit, "Set Reel Shape", false)
         onStateChanged?()
     }
 
@@ -1133,7 +1137,7 @@ final class UnifyWorkspace: ObservableObject {
         // Frame problems are found again by rendering the new storyboard; isolated analysis issues stay visible.
         issues = next.failedIssues
         stillError = nil
-        if let shown, livePlays || !draftIsCurrent, let reel = liveReel(for: next) {
+        if let shown, livePlays || !draftIsCurrent, let reel = try? liveReel(for: next) {
             // Playback carries on, and shows the change as soon as its first pictures are ready.
             let start = next.plan.time(following: shown.time + 0.3 * playbackRate, in: shown.plan)
             startLive(reel, from: start)
@@ -1193,7 +1197,7 @@ final class UnifyWorkspace: ObservableObject {
             seekDraft(to: plan.segments[index].start)
             return
         }
-        if livePlays, let prepared, let reel = liveReel(for: prepared) {
+        if livePlays, let prepared, let reel = try? liveReel(for: prepared) {
             inspectTime = plan.segments[index].start
             startLive(reel, from: inspectTime)
             return
@@ -1442,7 +1446,13 @@ final class UnifyWorkspace: ObservableObject {
             playing = true
             return
         }
-        guard let reel = liveReel(for: prepared) else { return }
+        let reel: UnifyLiveReel
+        do {
+            reel = try liveReel(for: prepared)
+        } catch {
+            playbackError = FailureText.plainReason(for: error)
+            return
+        }
         // Someone who presses Play while a full-quality preview is being made is no longer waiting for it.
         autoplay.withdraw()
         inspectTime = start
@@ -1464,24 +1474,21 @@ final class UnifyWorkspace: ObservableObject {
             self.playing = false
             self.showsLive = false
             self.playbackError = message
+            // Play again tries from where it stopped, not from the start.
+            self.playbackPosition.navigate(inPlace: true)
             self.renderStill()
         }
         liveIfLoaded = live
         return live
     }
 
-    /// `prepared` for live playback, or nil, with `playbackError` set, when it can't be played.
-    private func liveReel(for prepared: Prepared) -> UnifyLiveReel? {
+    /// `prepared` for live playback. Throws when it can't be played.
+    private func liveReel(for prepared: Prepared) throws -> UnifyLiveReel {
         if let preparedLiveReel { return preparedLiveReel }
-        do {
-            let reel = try UnifyLiveReel(sources: prepared.sources, plan: prepared.plan, options: prepared.options,
-                                         revisions: prepared.keys.map(\.fingerprint), engine: engine)
-            preparedLiveReel = reel
-            return reel
-        } catch {
-            playbackError = FailureText.plainReason(for: error)
-            return nil
-        }
+        let reel = try UnifyLiveReel(sources: prepared.sources, plan: prepared.plan, options: prepared.options,
+                                     revisions: prepared.keys.map(\.fingerprint), engine: engine)
+        preparedLiveReel = reel
+        return reel
     }
 
     private func startLive(_ reel: UnifyLiveReel, from start: Double) {
@@ -1803,7 +1810,8 @@ final class UnifyWorkspace: ObservableObject {
                 guard !Task.isCancelled, let self, self.isOnScreen, self.canRender, !self.playing, !self.draftIsCurrent,
                       !self.isRenderingDraft, let prepared = self.prepared else { return }
                 if self.idlePreviewIsAllowed {
-                    guard let reel = self.liveReel(for: prepared) else { return }
+                    // Nobody has asked to play yet, so a reel that can't is reported when they do.
+                    guard let reel = try? self.liveReel(for: prepared) else { return }
                     let live = self.live
                     // Paused where Play will start, it is ready already.
                     if live.phase == .paused, live.reel?.id == reel.id,
@@ -2132,7 +2140,8 @@ final class UnifyWorkspace: ObservableObject {
                         detail: message,
                         attachment: ActivityAttachment(),
                         actions: ActivityRowActions(onDismiss: { [weak self] in self?.dismissExport(id) }),
-                        namesReason: false
+                        namesReason: false,
+                        failedAction: "export the reel"
                     )
                 case let .needsAttention(message, url):
                     let remainingURL = url.standardizedFileURL
@@ -2151,7 +2160,8 @@ final class UnifyWorkspace: ObservableObject {
                                 NSWorkspace.shared.activateFileViewerSelecting([remainingURL])
                             },
                             onDismiss: { [weak self] in self?.dismissExport(id) }
-                        )
+                        ),
+                        failedAction: "export the reel"
                     )
                 }
                 return
@@ -2237,6 +2247,7 @@ final class UnifyWorkspace: ObservableObject {
     }
 
     func dismissExport(_ id: UUID) {
+        if case .failed? = exports.first(where: { $0.id == id })?.state { onSuccess?("export the reel") }
         exports.removeAll { $0.id == id && !$0.state.isActive }
     }
 
@@ -2260,7 +2271,7 @@ final class UnifyWorkspace: ObservableObject {
     }
 
     /// The failure is now shown beside Export, so the status bar no longer needs to.
-    func exportFailureShown() { onSuccess?("export the reel") }
+    func exportFailureShown() { onFailureShown?("export the reel") }
 
     private func noteOutcome(_ export: Export) {
         switch export.state {
@@ -2286,7 +2297,7 @@ extension UnifyWorkspace {
     /// sidecar-save notification. Planning refreshes immediately against the new selection and options.
     func loadFromProject(_ state: ProjectUnifyState) {
         pausePlayback()
-        canvasFollowsMedia = false
+        startedEmpty = false
         offersCanvasChoice = false
         clearHoverPreview()
         applyingCommit = true
@@ -2309,14 +2320,16 @@ extension UnifyWorkspace {
         applyingCommit = true
         options.canvas = .newProject
         applyingCommit = false
-        canvasFollowsMedia = true
+        history.beginNewReel()
+        startedEmpty = true
         offersCanvasChoice = true
     }
 
     /// The shape picked while the reel was still empty.
     func chooseCanvas(_ canvas: UnifyOptions.Canvas) {
-        canvasFollowsMedia = false
         options.canvas = canvas
+        // Picking the shape it already has changes nothing, but settles it all the same.
+        history.keepCanvas()
     }
 
     /// Deterministic project-switch teardown: pauses the draft player, cancels planning, thumbnail, still,
@@ -2341,7 +2354,7 @@ extension UnifyWorkspace {
         idlePreviewTask?.cancel()
         idlePreviewTask = nil
         discardDraft()
-        canvasFollowsMedia = false
+        startedEmpty = false
         offersCanvasChoice = false
         applyingCommit = true
         selection = []
@@ -2457,35 +2470,5 @@ extension UnifyOptions.Canvas {
         case .square1080: "Square 1:1"
         case .portrait4x5: "Portrait 4:5"
         }
-    }
-}
-
-// MARK: Playback position policy
-
-/// Where the next Play starts. Self-contained so its transitions can be checked outside the app.
-struct UnifyPlaybackPosition: Equatable {
-    /// The reel played to its end and nothing has been navigated since.
-    private(set) var atEnd = false
-    /// The playhead was put where it is, by pausing, scrubbing or stepping, rather than by choosing a segment.
-    private(set) var inPlace = false
-
-    mutating func reachEnd() {
-        atEnd = true
-        inPlace = false
-    }
-
-    /// A deliberate seek, segment choice, Frame/Draft switch, new plan or a start of playback.
-    mutating func navigate(inPlace: Bool = false) {
-        atEnd = false
-        self.inPlace = inPlace
-    }
-
-    /// After the end: the beginning. On a paused draft, or a playhead put in place: there, or the beginning within
-    /// 0.05 s of the end.
-    /// From the still: the selected segment's start, or the beginning when none is given.
-    func start(showingDraft: Bool, time: Double, duration: Double, selectedStart: Double?) -> Double {
-        if atEnd { return 0 }
-        if showingDraft || inPlace { return time >= duration - 0.05 ? 0 : time }
-        return selectedStart ?? 0
     }
 }

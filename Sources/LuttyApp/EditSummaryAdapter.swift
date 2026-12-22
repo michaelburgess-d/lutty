@@ -38,9 +38,10 @@ extension Workspace {
 
     /// Collapsed-header summary for one edit section of the current file (`nil` at its default),
     /// for the owning panel's `LuttyDisclosure(detail:)` slot.
-    func headerSummary(for section: EditSummarySection) -> String? {
+    func headerSummary(for section: EditSummarySection,
+                       maxLength: Int = EditSummaryGenerator.defaultMaxLength) -> String? {
         guard selection != nil else { return nil }
-        return EditSummaryGenerator.sectionSummary(for: section, in: editSummaryInput)
+        return EditSummaryGenerator.sectionSummary(for: section, in: editSummaryInput, maxLength: maxLength)
     }
 
     /// Full (compact + tooltip) collapsed-header summary for one edit section of the current file.
@@ -122,10 +123,10 @@ extension Page {
 /// `"Teal & Amber · 2 brushes · 9:16 crop"`, shown only while the file has edits. Each segment is
 /// a button that jumps to its owning section through `openInspectorSection` (PaletteJump.swift) —
 /// the same path the Command Palette takes — and the full untruncated string is the tooltip.
-/// Hosts place it under an editing tab's title; Export prefixes it with `"Exports this file with:"`.
+/// Hosts place it under an editing tab's title; Export prefixes it with `"Edits:"`.
 struct EditsSummaryLine: View {
     @ObservedObject var workspace: Workspace
-    /// Leading words naming what the line describes, such as `"Exports this file with:"`.
+    /// Leading words naming what the line describes, such as `"Edits:"`.
     var prefix: String?
 
     var body: some View {

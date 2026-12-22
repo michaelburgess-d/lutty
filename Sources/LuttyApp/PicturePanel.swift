@@ -775,7 +775,7 @@ struct PicturePanel: View {
                         VStack(alignment: .leading, spacing: 8) {
                             if workspace.isRawStill {
                                 Toggle(
-                                    "Lens Profile from This RAW File: \(geometry.rawLensCorrection ? "On" : "Off")",
+                                    "Lens Profile from This RAW File",
                                     isOn: workspace.geometryBoolBinding(\.rawLensCorrection)
                                 )
                                 .font(LuttyTheme.secondaryFont)

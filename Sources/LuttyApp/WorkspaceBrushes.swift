@@ -995,6 +995,7 @@ extension Workspace {
         let removed = customStyles[index]
         do {
             customStyles = try CustomStyleStore.shared.remove(id: id)
+            succeeded(doing: "delete the style")
             status = "Deleted custom style “\(removed.name)” from every project’s Style Library."
             StylesUndoNotices.shared.show("Deleted “\(removed.name)”", systemImage: "trash") { [weak self] in
                 self?.restoreCustomAdjustmentStyle(removed, at: index)
@@ -1007,6 +1008,7 @@ extension Workspace {
     private func restoreCustomAdjustmentStyle(_ style: CustomAdjustmentStyle, at index: Int) {
         do {
             customStyles = try CustomStyleStore.shared.restore(style, at: index)
+            succeeded(doing: "restore the style")
             let name = customStyles.first(where: { $0.id == style.id })?.name ?? style.name
             status = name == style.name
                 ? "Restored “\(name)”."

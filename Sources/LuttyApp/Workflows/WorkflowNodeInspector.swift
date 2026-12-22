@@ -702,6 +702,7 @@ struct WorkflowNodePaletteView: View {
                             do {
                                 let step = try workspace.makeWorkflowStep(from: recipe)
                                 automation.addGraphNode(.step(step))
+                                workspace.succeeded(doing: "add the step")
                             } catch {
                                 workspace.report(error, doing: "add the step", unaffected: "The workflow is unchanged.")
                             }
@@ -725,6 +726,7 @@ struct WorkflowNodePaletteView: View {
                             do {
                                 let step = try workspace.makeWorkflowStep(from: customStyle)
                                 automation.addGraphNode(.step(step))
+                                workspace.succeeded(doing: "add the step")
                             } catch {
                                 workspace.report(error, doing: "add the step", unaffected: "The workflow is unchanged.")
                             }

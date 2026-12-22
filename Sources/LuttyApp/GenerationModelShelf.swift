@@ -151,17 +151,11 @@ struct GenerationModelShelfGrid: View {
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 6)], alignment: .leading, spacing: 6) {
-                    ForEach(GenerationPriceHint.sorted(shown, by: draft.prices)) { entry in
-                        GenerationModelTile(entry: entry, selected: entry.id == draft.selectedModelID,
-                                            price: draft.prices[entry.id]) {
-                            model.activate(draft)
-                            draft.selectModel(entry.id)
-                        }
-                    }
+                GenerationModelTiles(draft: draft, shown: shown,
+                                     label: "\(draft.cleanup ? "Cloud Edit" : draft.kind.title) models") { entry in
+                    model.activate(draft)
+                    draft.selectModel(entry.id)
                 }
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("\(draft.cleanup ? "Cloud Edit" : draft.kind.title) models")
             }
             if GenerationModelOptions.available(for: draft) {
                 LuttyDivider()
@@ -193,6 +187,36 @@ struct GenerationModelShelfGrid: View {
     static func emptyMessage(for draft: GenerationDraft) -> String {
         if draft.cleanup { return "No model can edit this right now. Use Refresh to look again." }
         return "No \(draft.kind.title.lowercased()) models are listed. Check your internet connection, then use Refresh."
+    }
+}
+
+/// The model tiles, cheapest first. Prices arrive after the tiles and change with the settings, so while the pointer
+/// is over them the tiles stay where they are: a click always lands on the model it was aimed at.
+struct GenerationModelTiles: View {
+    @ObservedObject var draft: GenerationDraft
+    let shown: [GenerationModel]
+    let label: String
+    let choose: (GenerationModel) -> Void
+    @StateObject private var held = ValueBox<[String]?>(nil)
+
+    private var sorted: [GenerationModel] { GenerationPriceHint.sorted(shown, by: draft.prices) }
+
+    private var ordered: [GenerationModel] {
+        guard let order = held.value, Set(order) == Set(shown.map(\.id)) else { return sorted }
+        let byID = Dictionary(shown.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return order.compactMap { byID[$0] }
+    }
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 6)], alignment: .leading, spacing: 6) {
+            ForEach(ordered) { entry in
+                GenerationModelTile(entry: entry, selected: entry.id == draft.selectedModelID,
+                                    price: draft.prices[entry.id]) { choose(entry) }
+            }
+        }
+        .onHover { inside in held.value = inside ? ordered.map(\.id) : nil }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
     }
 }
 

@@ -113,7 +113,7 @@ struct WorkspaceView: View {
                 }
                 .overlay(alignment: .bottom) {
                     if !regions.showsRail {
-                        FullScreenFailureNotice(notices: workspace.notices)
+                        FullScreenFailureNotice(notices: workspace.notices, onDismiss: workspace.dismissFailure)
                     }
                 }
                 .background {
@@ -137,6 +137,9 @@ struct WorkspaceView: View {
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+        }
+        .overlay {
+            if let reason = workspace.projectSession.editingPauseReason { ProjectEditingPause(reason: reason) }
         }
         .modifier(WorkspaceEnvironmentModifier(
             workspace: workspace,
@@ -1427,22 +1430,22 @@ extension Workspace {
                 id: "media", title: "Media",
                 note: "",
                 shown: false, enabled: false,
-                detail: "Media strip is not used on Record.",
+                detail: "Media Tray is not used on Record.",
                 shortcut: .toggleMediaSelector) {})
         } else if !regions.selectorEligible {
             toggles.append(StatusToggle(
                 id: "media", title: "Media",
                 note: "",
                 shown: false, enabled: false,
-                detail: "Open a folder or add media to show the media selector.",
+                detail: "Open a folder or add media to show the Media Tray.",
                 shortcut: .toggleMediaSelector) {})
         } else {
             let mediaDetail: String = if isCompositeActive || isCompositeExportActive {
-                "Media Selector — click to add sources to Composite."
+                "Media Tray — click to add sources to Composite."
             } else if page == .unify || isReelExportActive {
                 "Click to add to the reel; click again to remove."
             } else {
-                "Media Selector — choose the current file; filters apply on every tab."
+                "Media Tray — choose the current file; filters apply on every tab."
             }
             toggles.append(StatusToggle(
                 id: "media", title: "Media",

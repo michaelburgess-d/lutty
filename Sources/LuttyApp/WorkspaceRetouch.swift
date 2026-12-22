@@ -814,7 +814,8 @@ extension Workspace {
         }
     }
 
-    /// Commits any stroke still waiting for its donor search, before undo, leaving Retouch or changing file.
+    /// Commits any stroke still waiting for its donor search, before undo, leaving Retouch, changing file,
+    /// saving, exporting or copying the edits.
     func finishPendingRetouchCommits() {
         let session = retouchSession
         guard !session.pendingCommits.isEmpty else { return }
@@ -859,6 +860,7 @@ extension Workspace {
             report(error, doing: "add the retouch", unaffected: "Nothing was changed.")
             return
         }
+        succeeded(doing: "add the retouch")
         var next = grade
         next.retouchOperations.append(committed)
         let label = switch committed {

@@ -4,7 +4,18 @@ public enum EditScope: String, CaseIterable, Identifiable, Sendable {
     case media, styles, picture, text, timeline, audio, batch
 
     public var id: Self { self }
-    public var title: String { rawValue.capitalized }
+    /// The tabs these edits are made on.
+    public var title: String {
+        switch self {
+        case .media: "Media"
+        case .styles: "Styles"
+        case .picture: "TouchUp & Frame"
+        case .text: "Text"
+        case .timeline: "Video"
+        case .audio: "Audio"
+        case .batch: "Batch"
+        }
+    }
 }
 
 public enum EditDirection: Hashable, Sendable {
@@ -73,10 +84,10 @@ public struct EditHistoryChange: Sendable {
                             oldDepth.blur.focusMode != newDepth.blur.focusMode) {
                         return "Pick Focus"
                     }
-                    return "Lens Blur"
+                    return "Background Blur"
                 }
                 if oldDepth.blur == newDepth.blur && oldDepth.haze != newDepth.haze {
-                    return "Atmospheric Haze"
+                    return "Haze"
                 }
                 return "Depth Effects"
             }
@@ -798,8 +809,8 @@ private struct MediaPatch: Sendable {
         return deltas.contains { ours in
             other.deltas.contains { theirs in
                 ours.field == theirs.field ||
-                    (ours.field == .timeline && (theirs.changesTimedText || theirs.changesTimedVideoFX || theirs.changesMotionKeyframes || theirs.field == .shotGrades)) ||
-                    (theirs.field == .timeline && (ours.changesTimedText || ours.changesTimedVideoFX || ours.changesMotionKeyframes || ours.field == .shotGrades))
+                    (ours.field == .timeline && (theirs.changesTimedItems || theirs.field == .shotGrades)) ||
+                    (theirs.field == .timeline && (ours.changesTimedItems || ours.field == .shotGrades))
             }
         }
     }
@@ -835,19 +846,22 @@ private struct FieldDelta: Sendable {
     let before: Value
     let after: Value
 
-    var changesTimedText: Bool {
-        guard case .text(let before) = before, case .text(let after) = after else { return false }
-        return before.filter { $0.start != nil || $0.end != nil } != after.filter { $0.start != nil || $0.end != nil }
-    }
-
-    var changesTimedVideoFX: Bool {
-        guard case .videoFX(let before) = before, case .videoFX(let after) = after else { return false }
-        return before.filter { $0.startTime != nil || $0.endTime != nil } != after.filter { $0.startTime != nil || $0.endTime != nil }
-    }
-
-    var changesMotionKeyframes: Bool {
-        guard case .clipMotion(let before) = before, case .clipMotion(let after) = after else { return false }
-        return before.hasKeyframes || after.hasKeyframes
+    /// Whether this changes something a timeline edit moves with its footage, so the later of the two is undone first.
+    var changesTimedItems: Bool {
+        switch (before, after) {
+        case let (.text(old), .text(new)):
+            old.filter { $0.start != nil || $0.end != nil } != new.filter { $0.start != nil || $0.end != nil }
+        case let (.videoFX(old), .videoFX(new)):
+            old.filter { $0.startTime != nil || $0.endTime != nil } != new.filter { $0.startTime != nil || $0.endTime != nil }
+        case let (.clipMotion(old), .clipMotion(new)):
+            old.hasKeyframes || new.hasKeyframes
+        case let (.styles(_, _, _, old), .styles(_, _, _, new)):
+            old.filter(\.isTimeRanged) != new.filter(\.isTimeRanged)
+        case let (.retouch(oldSpots, oldOperations), .retouch(newSpots, newOperations)):
+            oldSpots.filter(\.isTimed) != newSpots.filter(\.isTimed)
+                || oldOperations.filter(\.isTimed) != newOperations.filter(\.isTimed)
+        default: false
+        }
     }
 }
 
