@@ -101,134 +101,83 @@ struct WorkspaceLibraryTests {
         #expect(resolutions[unmodifiedC] == .prune(reason: .duplicateRelocatedSample))
     }
 
+    /// A missing sample that nobody changed is removed from the project without asking.
     @Test func isUnmodifiedSampleEditRejectsEveryModifiedField() throws {
-        let videoPath = "/Samples/Extra/Lavender-Rec709.mp4"
-
-        func check(
-            _ edit: MissingMediaResolver.SavedEditState = .init(),
-            moments: ClipMoments? = nil,
-            mark: MediaMark? = nil,
-            enhance: EnhanceRecord? = nil
-        ) -> Bool {
-            MissingMediaResolver.isUnmodifiedSampleEdit(
-                path: videoPath,
-                edit: edit,
-                moments: moments,
-                mark: mark,
-                enhance: enhance
-            )
+        typealias Edit = MissingMediaResolver.SavedEditState
+        func isUnmodified(_ edit: Edit?, moments: ClipMoments? = nil, mark: MediaMark? = nil,
+                          enhance: EnhanceRecord? = nil, notes: PostNotes? = nil) -> Bool {
+            MissingMediaResolver.isUnmodifiedSampleEdit(path: "/Samples/Extra/Lavender-Rec709.mp4", edit: edit,
+                                                        moments: moments, mark: mark, enhance: enhance, postNotes: notes)
         }
+        // Fields that are present but hold their defaults count as unmodified, as does having no edit.
+        #expect(isUnmodified(nil))
+        #expect(isUnmodified(
+            .init(geometry: PictureGeometry(), auto: AutoMode.off.rawValue, picture: PictureAdjustments(), retouch: [],
+                  retouchOperations: [], styleLayers: [], textOverlays: [], timeline: TimelineEdits(), shotGrades: ShotGrades(),
+                  moments: ClipMoments(), audio: AudioEdits(), rendering: LogRendering.standard.rawValue,
+                  stabilisation: StabilisationSettings(), clipMotion: ClipMotion(), videoFX: []),
+            moments: ClipMoments(), mark: .unmarked, enhance: EnhanceRecord(), notes: PostNotes()))
 
-        // Baseline default edit is unmodified.
-        #expect(check(
-            .init(
-                input: InputProfile.display.rawValue,
-                strength: 1.0,
-                crop: FrameCrop.original.rawValue,
-                geometry: PictureGeometry(),
-                auto: AutoMode.folderDefault.rawValue,
-                picture: PictureAdjustments(),
-                retouch: [],
-                styleLayers: [],
-                textOverlays: [],
-                timeline: TimelineEdits(),
-                shotGrades: ShotGrades(),
-                moments: ClipMoments(),
-                audio: AudioEdits(),
-                rendering: LogRendering.standard.rawValue
-            ),
-            moments: ClipMoments(),
-            mark: .unmarked,
-            enhance: EnhanceRecord()
-        ) == true)
-
-        // strength
-        #expect(check(.init(strength: 0.5)) == false)
-        #expect(check(.init(strength: 1.01)) == false)
-
-        // unknown input and non-default valid input
-        #expect(check(.init(input: "unknown-input-profile")) == false)
-        #expect(check(.init(input: InputProfile.slog3Cine.rawValue)) == false)
-
-        // look & technical
-        #expect(check(.init(look: StockLook.warm.rawValue)) == false)
-        #expect(check(.init(technical: "/styles/tech.cube")) == false)
-
-        // rendering
-        #expect(check(.init(rendering: LogRendering.punchy.rawValue)) == false)
-
-        // crop, rectangle, customCropRatio, cropVariants
-        #expect(check(.init(crop: FrameCrop.square.rawValue)) == false)
-        #expect(check(.init(rectangle: CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8))) == false)
-        #expect(check(.init(customCropRatio: 1.5)) == false)
-        #expect(check(.init(cropVariants: ["square": CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)])) == false)
-
-        // geometry
+        let frame = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
         var tilted = PictureGeometry()
-        tilted.straighten = 2.0
-        #expect(check(.init(geometry: tilted)) == false)
+        tilted.straighten = 2
+        var brighter = PictureAdjustments()
+        brighter.exposure = 0.25
+        var hazy = PictureAdjustments()
+        hazy.depth = DepthAdjustments(haze: AtmosphericHazeSettings(amount: 0.35))
+        var split = TimelineEdits()
+        #expect(split.split(at: 1, sourceDuration: 4) != nil)
+        var matchedShots = ShotGrades()
+        matchedShots.setShotMatch(ShotMatchLayer(), for: UUID())
+        var muted = AudioEdits()
+        muted.muted = true
+        var moments = ClipMoments()
+        try moments.upsert(try Moment(
+            sourceTime: CMTime(seconds: 0.5, preferredTimescale: 600), sourceStart: .zero,
+            sourceEnd: CMTime(seconds: 1, preferredTimescale: 600), origin: .user, score: 1, reasons: [.manual],
+            state: .kept, label: "Peak"))
+        let spot = try RetouchSpot(center: CGPoint(x: 0.5, y: 0.5), radius: 0.02, sourceOffset: CGPoint(x: 0.1, y: 0))
+        let modified: [(name: String, edit: Edit)] = [
+            ("strength", .init(strength: 0.5)),
+            ("strength just over 1", .init(strength: 1.01)),
+            ("an input this version doesn't know", .init(input: "unknown-input-profile")),
+            ("another input", .init(input: InputProfile.slog3Cine.rawValue)),
+            ("look", .init(look: StockLook.warm.rawValue)),
+            ("technical look", .init(technical: "/styles/tech.cube")),
+            ("rendering", .init(rendering: LogRendering.punchy.rawValue)),
+            ("crop", .init(crop: FrameCrop.square.rawValue)),
+            ("crop frame", .init(rectangle: frame)),
+            ("crop ratio", .init(customCropRatio: 1.5)),
+            ("crop variants", .init(cropVariants: ["square": frame])),
+            ("geometry", .init(geometry: tilted)),
+            ("Auto", .init(auto: AutoMode.auto.rawValue)),
+            ("Auto bias", .init(autoBias: try AutoBias(offsets: [.exposure: 0.25]))),
+            ("shot match", .init(shotMatch: ShotMatchLayer())),
+            ("adjustments", .init(picture: brighter)),
+            ("depth", .init(picture: hazy)),
+            ("retouch spots", .init(retouch: [spot])),
+            ("retouch strokes", .init(retouchOperations: [.spot(spot)])),
+            ("style layers", .init(styleLayers: [StyleLayerDecision(styleKey: StockLook.warm.rawValue)])),
+            ("text", .init(textOverlays: [TextOverlay(kind: .title)])),
+            ("timeline", .init(timeline: split)),
+            ("shot grades", .init(shotGrades: matchedShots)),
+            ("audio", .init(audio: muted)),
+            ("moments in the edit", .init(moments: moments)),
+            ("stabilisation", .init(stabilisation: StabilisationSettings(enabled: true))),
+            ("motion", .init(clipMotion: ClipMotion(preset: .punchIn))),
+            ("effects", .init(videoFX: [VideoFXSpan(kind: .zoomPulse)])),
+            ("reel cover", .init(reelCover: ReelCover(timeSeconds: 2.5))),
+            ("fields from a newer version", .init(hasUnknownFields: true)),
+        ]
+        for item in modified { #expect(!isUnmodified(item.edit), "\(item.name)") }
 
-        // auto & autoBias
-        #expect(check(.init(auto: AutoMode.auto.rawValue)) == false)
-        let bias = try AutoBias(offsets: [.exposure: 0.25])
-        #expect(check(.init(autoBias: bias)) == false)
-
-        // shotMatch
-        #expect(check(.init(shotMatch: ShotMatchLayer())) == false)
-
-        // picture
-        var adjusted = PictureAdjustments()
-        adjusted.exposure = 0.25
-        #expect(check(.init(picture: adjusted)) == false)
-
-        // retouch
-        let spot = try RetouchSpot(center: CGPoint(x: 0.5, y: 0.5), radius: 0.02, sourceOffset: CGPoint(x: 0.1, y: 0.0))
-        #expect(check(.init(retouch: [spot])) == false)
-
-        // styleLayers
-        #expect(check(.init(styleLayers: [StyleLayerDecision(styleKey: StockLook.warm.rawValue)])) == false)
-
-        // textOverlays
-        #expect(check(.init(textOverlays: [TextOverlay(kind: .title)])) == false)
-
-        // timeline
-        var timeline = TimelineEdits()
-        _ = timeline.split(at: 1.0, sourceDuration: 4.0)
-        #expect(check(.init(timeline: timeline)) == false)
-
-        // shotGrades
-        var shotGrades = ShotGrades()
-        shotGrades.setShotMatch(ShotMatchLayer(), for: UUID())
-        #expect(check(.init(shotGrades: shotGrades)) == false)
-
-        // audio
-        var audio = AudioEdits()
-        audio.muted = true
-        #expect(check(.init(audio: audio)) == false)
-
-        // moments (both legacy edit.moments and sidecar moments parameter)
-        var clipMoments = ClipMoments()
-        try clipMoments.upsert(try Moment(
-            sourceTime: CMTime(seconds: 0.5, preferredTimescale: 600),
-            sourceStart: CMTime(seconds: 0.0, preferredTimescale: 600),
-            sourceEnd: CMTime(seconds: 1.0, preferredTimescale: 600),
-            origin: .user,
-            score: 1.0,
-            reasons: [.manual],
-            state: .kept,
-            label: "Peak"
-        ))
-        #expect(check(.init(moments: clipMoments)) == false)
-        #expect(check(.init(), moments: clipMoments) == false)
-
-        // mark
-        #expect(check(.init(), mark: .pick) == false)
-        #expect(check(.init(), mark: .reject) == false)
-
-        // enhance
         var enhance = EnhanceRecord()
         enhance.setDeclined([.audio], to: true)
-        #expect(check(.init(), enhance: enhance) == false)
+        #expect(!isUnmodified(nil, moments: moments))
+        #expect(!isUnmodified(nil, mark: .pick))
+        #expect(!isUnmodified(nil, mark: .reject))
+        #expect(!isUnmodified(nil, enhance: enhance))
+        #expect(!isUnmodified(nil, notes: PostNotes(altText: "Portrait")))
     }
 
     // MARK: Relinking a folder

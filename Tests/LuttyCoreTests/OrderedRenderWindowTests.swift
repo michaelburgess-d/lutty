@@ -3,77 +3,8 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import LuttyTestSupport
-import os
 import Testing
 @testable import LuttyCore
-
-@Suite("Ordered prefetch", .fastTest, .timeLimit(.minutes(1)))
-struct OrderedPrefetchTests {
-    private struct Stop: Error, Equatable { let id: Int }
-
-    /// Produces 0, 1, 2… up to `count`, recording how far it ran.
-    private final class Source: Sendable {
-        let next = OSAllocatedUnfairLock(initialState: 0)
-        func take(_ count: Int) -> Int? {
-            next.withLock { value in
-                guard value < count else { return nil }
-                defer { value += 1 }
-                return value
-            }
-        }
-        var produced: Int { next.withLock { $0 } }
-    }
-
-    @Test func keepsOrderAndStaysWithinDepth() async throws {
-        let source = Source()
-        var seen: [Int] = []
-        try await withOrderedPrefetch(depth: 3) { source.take(500) } consume: { value in
-            // The producer may hold `depth` finished elements besides the one being consumed.
-            #expect(source.produced <= value + 4)
-            seen.append(value)
-            if value % 50 == 0 { try await Task.sleep(for: .milliseconds(1)) }
-        }
-        #expect(seen == Array(0..<500))
-    }
-
-    @Test func producerErrorArrivesAfterEarlierElements() async {
-        let source = Source()
-        var seen: [Int] = []
-        await #expect(throws: Stop(id: 5)) {
-            try await withOrderedPrefetch(depth: 3) { () -> Int? in
-                let value = source.take(10)
-                if value == 5 { throw Stop(id: 5) }
-                return value
-            } consume: { seen.append($0) }
-        }
-        #expect(seen == [0, 1, 2, 3, 4])
-    }
-
-    @Test func consumerErrorStopsTheProducerBeforeReturning() async throws {
-        let source = Source()
-        await #expect(throws: Stop(id: 2)) {
-            try await withOrderedPrefetch(depth: 2) { source.take(.max) } consume: { value in
-                if value == 2 { throw Stop(id: 2) }
-            }
-        }
-        let produced = source.produced
-        try await Task.sleep(for: .milliseconds(20))
-        #expect(source.produced == produced)
-    }
-
-    @Test func cancellingTheCallerStopsBothSides() async {
-        let source = Source()
-        let task = Task {
-            try await withOrderedPrefetch(depth: 2) { () -> Int? in
-                try Task.checkCancellation()
-                return source.take(.max)
-            } consume: { _ in try await Task.sleep(for: .microseconds(100)) }
-        }
-        while source.produced < 5 { await Task.yield() }
-        task.cancel()
-        await #expect(throws: CancellationError.self) { try await task.value }
-    }
-}
 
 @Suite("Ordered render window", .fastTest, .timeLimit(.minutes(1)))
 struct OrderedRenderWindowTests {

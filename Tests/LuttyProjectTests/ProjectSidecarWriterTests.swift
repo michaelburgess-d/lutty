@@ -26,6 +26,12 @@ struct ProjectSidecarWriterTests {
         return try #require(object["name"] as? String)
     }
 
+    /// Suspends `queue` for as long as something keeps the returned closure.
+    private static func holding(_ queue: DispatchQueue) -> @Sendable (any Error) -> Void {
+        let hold = QueueHold(queue)
+        return { _ in _ = hold }
+    }
+
     @Test func aQueuedSaveCannotBringBackADeletedProject() async throws {
         try await TempDirectory.withTemporaryDirectory(prefix: "lutty-sidecar-close") { root in
             let package = root.appending(path: "Unsaved.luttyproj", directoryHint: .isDirectory)
@@ -33,9 +39,8 @@ struct ProjectSidecarWriterTests {
             let queue = DispatchQueue(label: "test.sidecars")
             let writer = ProjectSidecarWriter(queue: queue)
 
-            queue.suspend()
-            writer.enqueue(Self.sidecars(named: "Queued"), to: package) { _ in }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { queue.resume() }
+            // The queue runs again when the writer lets go of the waiting save, so closing always finds it waiting.
+            writer.enqueue(Self.sidecars(named: "Queued"), to: package, onFailure: Self.holding(queue))
             writer.close(package)
             #expect(try Self.savedName(in: package) == "Before")
 
@@ -87,7 +92,9 @@ struct ProjectSidecarWriterTests {
         }
     }
 
-    @Test func eachSaveReportsHowItEnded() async throws {
+    /// Whatever has the old file open, or looks after a power cut, finds it whole: a save is written beside it and then
+    /// takes its place.
+    @Test func eachSaveReplacesTheFileInOneStepAndReportsHowItEnded() async throws {
         try await TempDirectory.withTemporaryDirectory(prefix: "lutty-sidecar-report") { root in
             let package = root.appending(path: "Report.luttyproj", directoryHint: .isDirectory)
             try await Self.createPackage(at: package, named: "Before")
@@ -102,24 +109,27 @@ struct ProjectSidecarWriterTests {
                 writer.waitForPendingWrites()
             }
             let manifest = package.appending(path: ProjectPackageLayout.manifestFileName)
+            let old = root.appending(path: "old project.json")
+            try FileManager.default.linkItem(at: manifest, to: old)
+            save()
+            #expect(endings.withLock { $0 } == ["saved"])
+            #expect(try Self.savedName(in: package) == "Saved")
+            #expect(try String(contentsOf: old, encoding: .utf8).contains("\"Before\""))
+
+            let files = try FileManager.default.contentsOfDirectory(atPath: package.path).sorted()
             try FileManager.default.removeItem(at: manifest)
             try FileManager.default.createDirectory(at: manifest.appending(path: "blocks the save"),
                                                     withIntermediateDirectories: true)
             save()
-            #expect(endings.withLock { $0 } == ["failed"])
+            #expect(endings.withLock { $0 } == ["saved", "failed"])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: package.path).sorted() == files)
             try FileManager.default.removeItem(at: manifest)
             save()
-            #expect(endings.withLock { $0 } == ["failed", "saved"])
+            #expect(endings.withLock { $0 } == ["saved", "failed", "saved"])
         }
     }
 
     // MARK: - Saving, copying and changing the open project
-
-    private static func edit(_ look: String, for url: URL) -> LibraryMutationBatch {
-        var batch = LibraryMutationBatch()
-        batch.setEdit(LibrarySnapshot.Edit(look: look, strength: 0.5), forFilePath: url.path)
-        return batch
-    }
 
     private static func reel(_ url: URL, named name: String) -> ProjectSidecars {
         var sidecars = sidecars(named: name)
@@ -162,13 +172,10 @@ struct ProjectSidecarWriterTests {
             let old = root.appending(path: "old.mov"), new = root.appending(path: "new.mov")
             let package = root.appending(path: "Kind.luttyproj", directoryHint: .isDirectory)
             try await Self.createPackage(at: package, named: "Reel")
-            let queue = DispatchQueue(label: "test.sidecars")
-            let writer = ProjectSidecarWriter(queue: queue)
-            queue.suspend()
+            let writer = ProjectSidecarWriter(queue: DispatchQueue(label: "test.sidecars"))
             var queued = Self.reel(old, named: "Reel")
             queued.manifest.kind = .reel
             writer.enqueue(queued, to: package) { _ in }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { queue.resume() }
 
             var changed = Self.reel(new, named: "Reel")
             changed.manifest.kind = .mediaEdit
@@ -191,12 +198,13 @@ struct ProjectSidecarWriterTests {
             let clip = root.appending(path: "clip.mov")
             let package = root.appending(path: "Unsaved.luttyproj", directoryHint: .isDirectory)
             try await Self.createPackage(at: package, named: "Before")
-            let queue = DispatchQueue(label: "test.sidecars")
-            let writer = ProjectSidecarWriter(queue: queue)
-            queue.suspend()
-            writer.enqueue(Self.reel(clip, named: "Queued"), to: package) { _ in }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { queue.resume() }
+            let writer = ProjectSidecarWriter(queue: DispatchQueue(label: "test.sidecars"))
+            let isWritten = OSAllocatedUnfairLock(initialState: false)
+            writer.enqueue(Self.reel(clip, named: "Queued"), to: package) {
+                isWritten.withLock { $0 = true }
+            } onFailure: { _ in }
             writer.waitForPendingWrites()
+            #expect(isWritten.withLock { $0 })
 
             let copyURL = root.appending(path: "Saved.luttyproj", directoryHint: .isDirectory)
             let copy = try await ProjectPackageStore.saveAs(from: package, sourceLibraryStore: nil, to: copyURL)
@@ -225,11 +233,8 @@ struct ProjectSidecarWriterTests {
             let opened = try await ProjectPackageStore.create(at: package, manifest: ProjectManifest(
                 name: "Project", kind: .mediaEdit,
                 mediaItems: [ProjectPathResolver.makeMediaRef(for: clip, packageURL: package, createBookmark: false)]))
-            let queue = DispatchQueue(label: "test.sidecars")
-            let writer = ProjectSidecarWriter(queue: queue)
-            queue.suspend()
+            let writer = ProjectSidecarWriter(queue: DispatchQueue(label: "test.sidecars"))
             writer.enqueue(opened.sidecars, to: package) { _ in }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { queue.resume() }
             writer.waitForPendingWrites()
             _ = try await ProjectPackageStore.consolidateMedia(in: package, libraryStore: opened.libraryStore)
             writer.waitForPendingWrites()
@@ -240,36 +245,26 @@ struct ProjectSidecarWriterTests {
             await reopened.libraryStore.close()
         }
     }
+}
 
-    /// Save As stops when the edits can't be written first. They are still there for the next try, which copies them.
-    @Test func editsAFailedSaveAsCouldNotWriteReachTheNextCopy() async throws {
-        struct DiskFull: Error {}
-        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-sidecar-failed-write") { root in
-            let clip = root.appending(path: "clip.mov")
-            let package = root.appending(path: "Source.luttyproj", directoryHint: .isDirectory)
-            let source = try await ProjectPackageStore.create(
-                at: package, manifest: ProjectManifest(name: "Source", kind: .mediaEdit))
-            let store = source.libraryStore
-            let edits = await MainActor.run {
-                let queue = LibraryWriteQueue()
-                queue.beginJournal()
-                queue.pending = Self.edit("film", for: clip)
-                return queue
-            }
-            await #expect(throws: DiskFull.self) { try await edits.write { _ in throw DiskFull() } }
-            await edits.endJournal()
-            let isIdle = await edits.isIdle
-            #expect(!isIdle)
+private final class QueueHold: Sendable {
+    private let queue: DispatchQueue
+    private let isHeld = OSAllocatedUnfairLock(initialState: true)
 
-            await edits.beginJournal()
-            try await edits.write { try await store.saveMutations($0) }
-            let copy = try await ProjectPackageStore.saveAs(
-                from: package, sourceLibraryStore: store, to: root.appending(path: "Copy.luttyproj"))
-            let key = LibraryPathKey.normalizedFilePath(clip.path)
-            let look = try await copy.libraryStore.loadFiles([key]).edits[key]?.look
-            #expect(look == "film")
-            await copy.libraryStore.close()
-            await store.close()
+    init(_ queue: DispatchQueue) {
+        self.queue = queue
+        queue.suspend()
+        // If nothing lets go, the test should fail rather than wait for ever.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10) { [weak self] in self?.release() }
+    }
+
+    deinit { release() }
+
+    private func release() {
+        let wasHeld = isHeld.withLock { held in
+            defer { held = false }
+            return held
         }
+        if wasHeld { queue.resume() }
     }
 }

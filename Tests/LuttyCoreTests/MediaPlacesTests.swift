@@ -1,417 +1,149 @@
-import CoreLocation
 import Foundation
-#if canImport(MapKit)
-import MapKit
-#endif
 import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct MediaPlacesTests {
-    // MARK: - Nearest Saved Name & Group Place Labels
-
-    @Test func lookupServiceReplaceClearAndDisablePreservePersistenceInvariants() async throws {
-        let sanDiego = try #require(MediaPlaces.RoundedCoordinate(latitude: 32.660, longitude: -117.330))
-        let la = try #require(MediaPlaces.RoundedCoordinate(latitude: 34.052, longitude: -118.244))
-        let resolver = StubPlaceNameResolver(responses: [
-            sanDiego: [.success(MediaPlaces.Placemark(locality: "San Diego"))],
-            la: [.success(MediaPlaces.Placemark(locality: "Los Angeles"))],
-        ])
-        let service = MediaPlaces.LookupService(
-            configuration: MediaPlaces.LookupConfiguration(isEnabled: false, requestInterval: .zero),
-            resolver: resolver,
-            sleep: { _ in }
-        )
-
-        // Replacing saved names populates persisted storage while disabled lookup still issues zero requests.
-        let loaded = MediaPlaces.SavedNames(["32.66,-117.33": "San Diego"])
-        await service.replaceSavedNames(loaded)
-        #expect(await service.persistedSavedNames() == ["32.660,-117.330": "San Diego"])
-
-        let disabledReport = try await service.resolve([sanDiego, la])
-        #expect(disabledReport.requestsAttempted == 0)
-        #expect(await resolver.requestedCoordinates().isEmpty)
-        #expect(disabledReport.entries.map(\.status) == [.cached("San Diego"), .skippedDisabled])
-
-        // Enabling resolves only uncached coordinates, then clearing yields nil persisted dictionary.
-        await service.setEnabled(true)
-        let enabledReport = try await service.resolve([sanDiego, la])
-        #expect(enabledReport.requestsAttempted == 1)
-        #expect(await resolver.requestedCoordinates() == [la])
-        #expect(await service.persistedSavedNames() == [
-            "32.660,-117.330": "San Diego",
-            "34.052,-118.244": "Los Angeles",
-        ])
-
-        await service.clearSavedNames()
-        #expect(await service.persistedSavedNames() == nil)
-        await service.setEnabled(false)
-        let afterDisableAndClear = try await service.resolve([sanDiego, la])
-        #expect(afterDisableAndClear.requestsAttempted == 0)
-        #expect(afterDisableAndClear.entries.map(\.status) == [.skippedDisabled, .skippedDisabled])
+    private let sanDiego = MediaPlaces.RoundedCoordinate(latitude: 32.715, longitude: -117.161)!
+    private let losAngeles = MediaPlaces.RoundedCoordinate(latitude: 34.052, longitude: -118.244)!
+    private let sanFrancisco = MediaPlaces.RoundedCoordinate(latitude: 37.775, longitude: -122.419)!
+    private var names: [MediaPlaces.RoundedCoordinate: String] {
+        [sanDiego: "San Diego", losAngeles: "Los Angeles", sanFrancisco: "San Francisco"]
     }
 
-    // MARK: - Opt-In Default Disabled, One Request Per Cluster, Cache Reuse & Clear
-
-    @Test func lookupIsDisabledByDefaultAndNeverCallsResolver() async throws {
-        let resolver = StubPlaceNameResolver()
+    /// Looking up a name sends the place to Apple, so it happens only when turned on, and once for each place.
+    @Test func lookupIsDisabledByDefaultAndThenAsksOncePerPlace() async throws {
+        let resolver = StubPlaceNameResolver(names)
         let sleeps = SleepRecorder()
-        let sanDiego = try #require(MediaPlaces.RoundedCoordinate(latitude: 32.660, longitude: -117.330))
-        let la = try #require(MediaPlaces.RoundedCoordinate(latitude: 34.052, longitude: -118.244))
-
-        var initialSaved = MediaPlaces.SavedNames()
-        initialSaved.setName("San Diego", for: sanDiego)
-
-        // Default configuration is disabled even when a resolver is passed.
-        let service = MediaPlaces.LookupService(
-            savedNames: initialSaved,
-            resolver: resolver,
-            sleep: { await sleeps.record($0) }
-        )
+        let service = MediaPlaces.LookupService(resolver: resolver, sleep: { await sleeps.record($0) })
         #expect(await service.configuration.isEnabled == false)
-
-        let report = try await service.resolve([sanDiego, la])
-        #expect(report.requestsAttempted == 0)
-        #expect(await resolver.requestedCoordinates().isEmpty)
-        #expect(await sleeps.durations().isEmpty)
-        #expect(report.entries == [
-            MediaPlaces.ResolutionEntry(coordinate: sanDiego, status: .cached("San Diego"), displayName: "San Diego"),
-            MediaPlaces.ResolutionEntry(coordinate: la, status: .skippedDisabled, displayName: "34.05° N, 118.24° W"),
+        await service.replaceSavedNames(MediaPlaces.SavedNames(["32.715,-117.161": "Home"]))
+        let off = try await service.resolve([sanDiego, losAngeles])
+        #expect(off.requestsAttempted == 0)
+        #expect(off.entries == [
+            .init(coordinate: sanDiego, status: .cached("Home"), displayName: "Home"),
+            .init(coordinate: losAngeles, status: .skippedDisabled, displayName: "34.05° N, 118.24° W"),
         ])
-    }
+        #expect(await resolver.requested.isEmpty)
 
-    @Test func resolvesOneRoundedRequestPerClusterReusesSavedNamesAndSupportsClear() async throws {
-        let sanDiegoItems = [
-            locatedItem("/sd1.mov", latitude: 32.71512, longitude: -117.16114),
-            locatedItem("/sd2.mov", latitude: 32.71588, longitude: -117.16186),
-            locatedItem("/sd3.mov", latitude: 32.71601, longitude: -117.16201),
+        // Turned on, it asks only for the place without a saved name.
+        await service.updateConfiguration(.init(isEnabled: true, requestInterval: .seconds(1)))
+        #expect(try await service.resolve([sanDiego, losAngeles]).requestsAttempted == 1)
+        #expect(await resolver.requested == [losAngeles])
+        #expect(await service.persistedSavedNames() == ["32.715,-117.161": "Home", "34.052,-118.244": "Los Angeles"])
+
+        // Forgetting the names asks again: once per group of nearby files, a second apart.
+        await service.clearSavedNames()
+        #expect(await service.persistedSavedNames() == nil)
+        let items = [
+            item("/sd1.mov", 32.71412, -117.16014), item("/sd2.mov", 32.71588, -117.16186),
+            item("/no-gps.mov", nil, nil), item("/sd3.mov", 32.715, -117.161),
+            item("/la1.mov", 34.05141, -118.24368), item("/la2.mov", 34.05259, -118.24432),
         ]
-        let laItems = [
-            locatedItem("/la1.mov", latitude: 34.05223, longitude: -118.24368),
-            locatedItem("/la2.mov", latitude: 34.05291, longitude: -118.24312),
-        ]
-        let unlocated = MediaGrouping.Item(url: URL(fileURLWithPath: "/no-gps.mov"))
-        let allItems = sanDiegoItems + [unlocated] + laItems
-
-        let expectedClusters = MediaPlaces.cluster(allItems) { MediaPlaces.Coordinate($0.metadata) }
-        #expect(expectedClusters.count == 2)
-        let firstCenter = expectedClusters[0].center
-        let secondCenter = expectedClusters[1].center
-
-        let resolver = StubPlaceNameResolver(responses: [
-            firstCenter: [.success(MediaPlaces.Placemark(locality: "San Diego"))],
-            secondCenter: [.success(MediaPlaces.Placemark(locality: "Los Angeles"))],
-        ])
-        let sleeps = SleepRecorder()
         let updates = UpdateRecorder()
-
-        let service = MediaPlaces.LookupService(
-            configuration: MediaPlaces.LookupConfiguration(
-                isEnabled: true,
-                requestInterval: .seconds(1),
-                initialRetryDelay: .seconds(2),
-                maxRetryDelay: .seconds(8),
-                backoffMultiplier: 2,
-                maxRetries: 2
-            ),
-            resolver: resolver,
-            sleep: { await sleeps.record($0) }
-        )
-
-        let firstRun = try await service.resolve(allItems) { coord, name in
-            await updates.record(coord, name)
-        }
-        #expect(firstRun.requestsAttempted == 2)
-        #expect(await resolver.requestedCoordinates() == [firstCenter, secondCenter])
-        // No sleep before the first request; one pacing interval before the second.
-        #expect(await sleeps.durations() == [.seconds(1)])
+        let found = try await service.resolve(items) { await updates.record($0, $1) }
+        #expect(found.requestsAttempted == 2)
+        #expect(await resolver.requested == [losAngeles, sanDiego, losAngeles])
         #expect(await updates.entries() == [
-            RecordedUpdate(coordinate: firstCenter, name: "San Diego"),
-            RecordedUpdate(coordinate: secondCenter, name: "Los Angeles"),
+            RecordedUpdate(coordinate: sanDiego, name: "San Diego"), RecordedUpdate(coordinate: losAngeles, name: "Los Angeles"),
         ])
-        #expect(firstRun.savedNames.name(for: firstCenter) == "San Diego")
-        #expect(firstRun.savedNames.name(for: secondCenter) == "Los Angeles")
+        let places = MediaPlaces.places(for: items, savedNames: found.savedNames)
+        #expect(places.map(\.displayName) == ["San Diego", "Los Angeles"])
+        #expect(places.map(\.count) == [3, 2])
+        let again = try await service.resolve(items)
+        #expect(again.requestsAttempted == 0)
+        #expect(again.entries.map(\.status) == [.cached("San Diego"), .cached("Los Angeles")])
 
-        // Local summary helper reuses saved names and exposes clip counts without network calls.
-        let summaries = MediaPlaces.places(for: allItems, savedNames: firstRun.savedNames)
-        #expect(summaries.map(\.center) == [firstCenter, secondCenter])
-        #expect(summaries.map(\.savedName) == ["San Diego", "Los Angeles"])
-        #expect(summaries.map(\.displayName) == ["San Diego", "Los Angeles"])
-        #expect(summaries.map(\.count) == [3, 2])
-
-        // Second run reuses saved names with zero resolver calls and zero sleeps.
-        let secondRun = try await service.resolve(allItems)
-        #expect(secondRun.requestsAttempted == 0)
-        #expect(await resolver.requestedCoordinates().count == 2)
-        #expect(await sleeps.durations() == [.seconds(1)])
-        #expect(secondRun.entries.map(\.status) == [.cached("San Diego"), .cached("Los Angeles")])
-
-        // Clearing saved names removes persisted values and forces re-resolution on the next run.
-        await service.clearSavedNames()
-        #expect(await service.persistedSavedNames() == nil)
-        await resolver.enqueue(firstCenter, .success(MediaPlaces.Placemark(locality: "San Diego")))
-        await resolver.enqueue(secondCenter, .success(MediaPlaces.Placemark(locality: "Los Angeles")))
-
-        let afterClear = try await service.resolve([firstCenter, secondCenter])
-        #expect(afterClear.requestsAttempted == 2)
-        #expect(afterClear.entries.map(\.status) == [.resolved("San Diego"), .resolved("Los Angeles")])
-    }
-
-    // MARK: - Serial Pacing, Retry & Exponential Backoff
-
-    @Test func clearingSavedNamesDuringInFlightLookupDoesNotRepopulateCache() async throws {
-        let coord = try #require(MediaPlaces.RoundedCoordinate(latitude: 32.660, longitude: -117.330))
-        let gate = AsyncGate()
-        let resolver = StubPlaceNameResolver(
-            responses: [coord: [.success(MediaPlaces.Placemark(locality: "San Diego"))]],
-            gate: gate
-        )
-        let service = MediaPlaces.LookupService(
-            configuration: MediaPlaces.LookupConfiguration(isEnabled: true, requestInterval: .zero),
-            resolver: resolver,
-            sleep: { _ in }
-        )
-
-        let lookupTask = Task {
-            try await service.resolve([coord])
-        }
-
-        await gate.waitUntilEntered()
-        await service.clearSavedNames()
-        await gate.release()
-
-        let report = try await lookupTask.value
-        #expect(report.entries == [
-            MediaPlaces.ResolutionEntry(
-                coordinate: coord,
-                status: .invalidated,
-                displayName: MediaPlaces.coordinateFallback(coord)
-            ),
-        ])
-        #expect(await service.persistedSavedNames() == nil)
-    }
-
-    @Test func clearingSavedNamesInvalidatesRemainingActiveBatchAndQueuedBatches() async throws {
-        let coordA = try #require(MediaPlaces.RoundedCoordinate(latitude: 32.660, longitude: -117.330))
-        let coordB = try #require(MediaPlaces.RoundedCoordinate(latitude: 34.052, longitude: -118.244))
-        let coordC = try #require(MediaPlaces.RoundedCoordinate(latitude: 37.775, longitude: -122.419))
-        let gate = AsyncGate()
-        let updates = UpdateRecorder()
-        let resolver = StubPlaceNameResolver(
-            responses: [
-                coordA: [.success(MediaPlaces.Placemark(locality: "San Diego"))],
-                coordB: [.success(MediaPlaces.Placemark(locality: "Los Angeles"))],
-                coordC: [.success(MediaPlaces.Placemark(locality: "San Francisco"))],
-            ],
-            gate: gate
-        )
-        let service = MediaPlaces.LookupService(
-            configuration: MediaPlaces.LookupConfiguration(isEnabled: true, requestInterval: .zero),
-            resolver: resolver,
-            sleep: { _ in }
-        )
-
-        let activeTask = Task {
-            try await service.resolve([coordA, coordB]) { coord, name in
-                await updates.record(coord, name)
-            }
-        }
-        await gate.waitUntilEntered()
-
-        let queuedTask = Task {
-            try await service.resolve([coordC]) { coord, name in
-                await updates.record(coord, name)
-            }
-        }
-        while await service.pendingWaiterCount == 0 {
-            await Task.yield()
-        }
+        // Nothing waits before the very first request, and nothing waits when no request is made.
+        #expect(await sleeps.durations() == [.seconds(1), .seconds(1)])
 
         await service.clearSavedNames()
-
-        // Queued batch must be invalidated immediately without waiting for the active request.
-        let queuedReport = try await queuedTask.value
-        #expect(queuedReport.requestsAttempted == 0)
-        #expect(queuedReport.entries == [
-            MediaPlaces.ResolutionEntry(
-                coordinate: coordC,
-                status: .invalidated,
-                displayName: MediaPlaces.coordinateFallback(coordC)
-            ),
-        ])
-
-        await gate.release()
-
-        let activeReport = try await activeTask.value
-        #expect(activeReport.requestsAttempted == 1)
-        #expect(activeReport.entries == [
-            MediaPlaces.ResolutionEntry(
-                coordinate: coordA,
-                status: .invalidated,
-                displayName: MediaPlaces.coordinateFallback(coordA)
-            ),
-            MediaPlaces.ResolutionEntry(
-                coordinate: coordB,
-                status: .invalidated,
-                displayName: MediaPlaces.coordinateFallback(coordB)
-            ),
-        ])
-        #expect(await resolver.requestedCoordinates() == [coordA])
-        #expect(await service.persistedSavedNames() == nil)
-        #expect(await updates.entries().isEmpty)
-
-        // A fresh batch started after clearSavedNames() runs normally.
-        let freshReport = try await service.resolve([coordB])
-        #expect(freshReport.requestsAttempted == 1)
-        #expect(freshReport.entries == [
-            MediaPlaces.ResolutionEntry(coordinate: coordB, status: .resolved("Los Angeles"), displayName: "Los Angeles"),
-        ])
-        #expect(await service.savedName(for: coordB) == "Los Angeles")
-    }
-
-    @Test func disablingAndReenablingInvalidatesActiveAndQueuedBatches() async throws {
-        let coordA = try #require(MediaPlaces.RoundedCoordinate(latitude: 32.660, longitude: -117.330))
-        let coordB = try #require(MediaPlaces.RoundedCoordinate(latitude: 34.052, longitude: -118.244))
-        let coordC = try #require(MediaPlaces.RoundedCoordinate(latitude: 37.775, longitude: -122.419))
-        let gate = AsyncGate()
-        let updates = UpdateRecorder()
-        let resolver = StubPlaceNameResolver(
-            responses: [
-                coordA: [.success(MediaPlaces.Placemark(locality: "San Diego"))],
-                coordB: [.success(MediaPlaces.Placemark(locality: "Los Angeles"))],
-                coordC: [.success(MediaPlaces.Placemark(locality: "San Francisco"))],
-            ],
-            gate: gate
-        )
-        let service = MediaPlaces.LookupService(
-            configuration: MediaPlaces.LookupConfiguration(isEnabled: true, requestInterval: .zero),
-            resolver: resolver,
-            sleep: { _ in }
-        )
-
-        let activeTask = Task {
-            try await service.resolve([coordA, coordB]) { coord, name in
-                await updates.record(coord, name)
-            }
-        }
-        await gate.waitUntilEntered()
-
-        let queuedTask = Task {
-            try await service.resolve([coordC]) { coord, name in
-                await updates.record(coord, name)
-            }
-        }
-        while await service.pendingWaiterCount == 0 {
-            await Task.yield()
-        }
-
-        // Disable then immediately re-enable: previously active and queued batches must stay invalidated.
         await service.setEnabled(false)
-        await service.setEnabled(true)
-
-        let queuedReport = try await queuedTask.value
-        #expect(queuedReport.requestsAttempted == 0)
-        #expect(queuedReport.entries == [
-            MediaPlaces.ResolutionEntry(
-                coordinate: coordC,
-                status: .skippedDisabled,
-                displayName: MediaPlaces.coordinateFallback(coordC)
-            ),
-        ])
-
-        await gate.release()
-
-        let activeReport = try await activeTask.value
-        #expect(activeReport.requestsAttempted == 1)
-        #expect(activeReport.entries == [
-            MediaPlaces.ResolutionEntry(
-                coordinate: coordA,
-                status: .skippedDisabled,
-                displayName: MediaPlaces.coordinateFallback(coordA)
-            ),
-            MediaPlaces.ResolutionEntry(
-                coordinate: coordB,
-                status: .skippedDisabled,
-                displayName: MediaPlaces.coordinateFallback(coordB)
-            ),
-        ])
-        #expect(await resolver.requestedCoordinates() == [coordA])
-        #expect(await service.persistedSavedNames() == nil)
-        #expect(await updates.entries().isEmpty)
-
-        // A new batch started after re-enabling resolves normally.
-        let freshReport = try await service.resolve([coordB])
-        #expect(freshReport.requestsAttempted == 1)
-        #expect(freshReport.entries.map(\.status) == [.resolved("Los Angeles")])
+        #expect(try await service.resolve(items).entries.map(\.status) == [.skippedDisabled, .skippedDisabled])
+        #expect(await resolver.requested.count == 3)
     }
 
-    @Test func disablingViaUpdateConfigurationInterruptsActivePacingSleep() async throws {
-        let coordA = try #require(MediaPlaces.RoundedCoordinate(latitude: 32.660, longitude: -117.330))
-        let coordB = try #require(MediaPlaces.RoundedCoordinate(latitude: 34.052, longitude: -118.244))
-        let sleepGate = CancellableAsyncGate()
-        let resolver = StubPlaceNameResolver(responses: [
-            coordA: [.success(MediaPlaces.Placemark(locality: "San Diego"))],
-            coordB: [.success(MediaPlaces.Placemark(locality: "Los Angeles"))],
-        ])
-        let service = MediaPlaces.LookupService(
-            configuration: MediaPlaces.LookupConfiguration(isEnabled: true, requestInterval: .seconds(30)),
-            resolver: resolver,
-            sleep: { _ in try await sleepGate.enterAndWaitUntilCancelled() }
-        )
+    enum Interruption: CaseIterable { case clearingNames, turningOffAndOn }
 
-        let activeTask = Task {
-            try await service.resolve([coordA, coordB])
-        }
-        await sleepGate.waitUntilEntered()
-        await service.updateConfiguration(.disabled)
-
-        let report = try await activeTask.value
-        #expect(report.requestsAttempted == 1)
-        #expect(await resolver.requestedCoordinates() == [coordA])
-        #expect(report.entries == [
-            MediaPlaces.ResolutionEntry(coordinate: coordA, status: .resolved("San Diego"), displayName: "San Diego"),
-            MediaPlaces.ResolutionEntry(
-                coordinate: coordB,
-                status: .skippedDisabled,
-                displayName: MediaPlaces.coordinateFallback(coordB)
-            ),
-        ])
-        #expect(await service.savedName(for: coordA) == "San Diego")
-        #expect(await service.savedName(for: coordB) == nil)
-    }
-
-    @Test func cancelledLookupDoesNotSaveOrPublishLateResolverResult() async throws {
-        let coord = try #require(MediaPlaces.RoundedCoordinate(latitude: 32.660, longitude: -117.330))
+    @Test(arguments: Interruption.allCases)
+    func interruptingALookupStopsEverythingAskedForBefore(_ interruption: Interruption) async throws {
         let gate = AsyncGate()
         let updates = UpdateRecorder()
-        let resolver = StubPlaceNameResolver(
-            responses: [coord: [.success(MediaPlaces.Placemark(locality: "San Diego"))]],
-            gate: gate
-        )
-        let service = MediaPlaces.LookupService(
-            configuration: MediaPlaces.LookupConfiguration(isEnabled: true, requestInterval: .zero),
-            resolver: resolver,
-            sleep: { _ in }
-        )
-
-        let lookupTask = Task {
-            try await service.resolve([coord]) { resolvedCoord, name in
-                await updates.record(resolvedCoord, name)
-            }
+        let resolver = StubPlaceNameResolver(names, gate: gate)
+        let service = MediaPlaces.LookupService(configuration: .init(isEnabled: true, requestInterval: .zero),
+                                                resolver: resolver, sleep: { _ in })
+        let active = Task {
+            try await service.resolve([sanDiego, losAngeles]) { await updates.record($0, $1) }
         }
         await gate.waitUntilEntered()
-        lookupTask.cancel()
-        await gate.release()
-
-        await #expect(throws: CancellationError.self) {
-            _ = try await lookupTask.value
+        let queued = Task {
+            try await service.resolve([sanFrancisco]) { await updates.record($0, $1) }
         }
+        while await service.pendingWaiterCount == 0 { await Task.yield() }
+
+        let status: MediaPlaces.ResolutionStatus
+        switch interruption {
+        case .clearingNames:
+            await service.clearSavedNames()
+            status = .invalidated
+        case .turningOffAndOn:
+            await service.setEnabled(false)
+            await service.setEnabled(true)
+            status = .skippedDisabled
+        }
+        func unnamed(_ coordinate: MediaPlaces.RoundedCoordinate) -> MediaPlaces.ResolutionEntry {
+            .init(coordinate: coordinate, status: status, displayName: MediaPlaces.coordinateFallback(coordinate))
+        }
+        // The queued lookup ends at once, without waiting for the request under way.
+        let queuedReport = try await queued.value
+        #expect(queuedReport.requestsAttempted == 0)
+        #expect(queuedReport.entries == [unnamed(sanFrancisco)])
+
+        // The answer to the request under way arrives late and is dropped.
+        await gate.release()
+        let activeReport = try await active.value
+        #expect(activeReport.requestsAttempted == 1)
+        #expect(activeReport.entries == [unnamed(sanDiego), unnamed(losAngeles)])
+        #expect(await resolver.requested == [sanDiego])
         #expect(await service.persistedSavedNames() == nil)
         #expect(await updates.entries().isEmpty)
+
+        // One started afterwards runs as usual.
+        #expect(try await service.resolve([losAngeles]).entries.map(\.status) == [.resolved("Los Angeles")])
+        #expect(await service.savedName(for: losAngeles) == "Los Angeles")
     }
 
-    // MARK: - System Resolver Cancellation Races & Error Classification (Pure Stubs, No Apple Calls)
+    @Test func turningLookupOffOrCancellingItEndsItsWait() async throws {
+        // Turned off between two requests: the first name stays, the second is never asked for.
+        let pause = AsyncGate()
+        let resolver = StubPlaceNameResolver(names)
+        let service = MediaPlaces.LookupService(
+            configuration: .init(isEnabled: true, requestInterval: .seconds(30)), resolver: resolver,
+            sleep: { _ in
+                await pause.enter()
+                try await Task.sleep(for: .seconds(3_600))
+            })
+        let paced = Task { try await service.resolve([sanDiego, losAngeles]) }
+        await pause.waitUntilEntered()
+        await service.updateConfiguration(.disabled)
+        #expect(try await paced.value.entries.map(\.status) == [.resolved("San Diego"), .skippedDisabled])
+        #expect(await resolver.requested == [sanDiego])
+        #expect(await service.persistedSavedNames() == ["32.715,-117.161": "San Diego"])
+
+        // Cancelled during a request: its late answer is neither saved nor shown.
+        let gate = AsyncGate()
+        let updates = UpdateRecorder()
+        let slow = MediaPlaces.LookupService(configuration: .init(isEnabled: true, requestInterval: .zero),
+                                             resolver: StubPlaceNameResolver(names, gate: gate), sleep: { _ in })
+        let cancelled = Task { try await slow.resolve([sanDiego]) { await updates.record($0, $1) } }
+        await gate.waitUntilEntered()
+        cancelled.cancel()
+        await gate.release()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        #expect(await slow.persistedSavedNames() == nil)
+        #expect(await updates.entries().isEmpty)
+    }
 
     @Test func pendingRequestCancellationWhileRunningCancelsOnceAndIgnoresLateFinish() async {
         let stub = StubSystemRequest()
@@ -443,9 +175,7 @@ struct MediaPlacesTests {
         #expect(stub.events() == ["start", "cancel"])
     }
 
-    // MARK: - Test Helpers
-
-    private func locatedItem(_ path: String, latitude: Double, longitude: Double) -> MediaGrouping.Item {
+    private func item(_ path: String, _ latitude: Double?, _ longitude: Double?) -> MediaGrouping.Item {
         var facts = MediaMetadata()
         facts.latitude = latitude
         facts.longitude = longitude
@@ -488,63 +218,27 @@ private actor AsyncGate {
     private var enteredWaiter: CheckedContinuation<Void, Never>?
     private var releaseWaiter: CheckedContinuation<Void, Never>?
 
-    func enterAndWait() async {
+    func enter() {
         entered = true
         enteredWaiter?.resume()
         enteredWaiter = nil
+    }
+
+    func enterAndWait() async {
+        enter()
         guard !released else { return }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            releaseWaiter = continuation
-        }
+        await withCheckedContinuation { releaseWaiter = $0 }
     }
 
     func waitUntilEntered() async {
         guard !entered else { return }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            enteredWaiter = continuation
-        }
+        await withCheckedContinuation { enteredWaiter = $0 }
     }
 
     func release() {
         released = true
         releaseWaiter?.resume()
         releaseWaiter = nil
-    }
-}
-
-private actor CancellableAsyncGate {
-    private var entered = false
-    private var enteredWaiter: CheckedContinuation<Void, Never>?
-    private var sleepWaiter: CheckedContinuation<Void, any Error>?
-
-    func enterAndWaitUntilCancelled() async throws {
-        entered = true
-        enteredWaiter?.resume()
-        enteredWaiter = nil
-        try Task.checkCancellation()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                if Task.isCancelled {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                sleepWaiter = continuation
-            }
-        } onCancel: {
-            Task { await self.cancelWaiter() }
-        }
-    }
-
-    func waitUntilEntered() async {
-        guard !entered else { return }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            enteredWaiter = continuation
-        }
-    }
-
-    private func cancelWaiter() {
-        sleepWaiter?.resume(throwing: CancellationError())
-        sleepWaiter = nil
     }
 }
 
@@ -565,53 +259,20 @@ private final class StubSystemRequest: @unchecked Sendable {
     }
 }
 
+/// Answers with a town for each place, once `gate` lets it.
 private actor StubPlaceNameResolver: PlaceNameResolver {
-    private var queues: [MediaPlaces.RoundedCoordinate: [Result<MediaPlaces.Placemark?, any Error>]]
-    private var requested: [MediaPlaces.RoundedCoordinate] = []
-    private var inFlight = 0
-    private var maxInFlight = 0
-    private let yieldBeforeReturning: Bool
+    private let names: [MediaPlaces.RoundedCoordinate: String]
     private let gate: AsyncGate?
+    private(set) var requested: [MediaPlaces.RoundedCoordinate] = []
 
-    init(
-        responses: [MediaPlaces.RoundedCoordinate: [Result<MediaPlaces.Placemark?, any Error>]] = [:],
-        yieldBeforeReturning: Bool = false,
-        gate: AsyncGate? = nil
-    ) {
-        self.queues = responses
-        self.yieldBeforeReturning = yieldBeforeReturning
+    init(_ names: [MediaPlaces.RoundedCoordinate: String], gate: AsyncGate? = nil) {
+        self.names = names
         self.gate = gate
-    }
-
-    func enqueue(_ coordinate: MediaPlaces.RoundedCoordinate, _ outcome: Result<MediaPlaces.Placemark?, any Error>) {
-        queues[coordinate, default: []].append(outcome)
-    }
-
-    func requestedCoordinates() -> [MediaPlaces.RoundedCoordinate] {
-        requested
-    }
-
-    func maxInFlightCount() -> Int {
-        maxInFlight
     }
 
     func resolve(_ coordinate: MediaPlaces.RoundedCoordinate) async throws -> MediaPlaces.Placemark? {
         requested.append(coordinate)
-        inFlight += 1
-        maxInFlight = max(maxInFlight, inFlight)
-        defer { inFlight -= 1 }
-
-        if let gate {
-            await gate.enterAndWait()
-        } else if yieldBeforeReturning {
-            await Task.yield()
-        }
-
-        guard var queue = queues[coordinate], !queue.isEmpty else {
-            return nil
-        }
-        let next = queue.removeFirst()
-        queues[coordinate] = queue
-        return try next.get()
+        await gate?.enterAndWait()
+        return names[coordinate].map { MediaPlaces.Placemark(locality: $0) }
     }
 }

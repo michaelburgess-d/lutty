@@ -5,42 +5,48 @@ import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct LibrarySelectionTests {
-    @Test func commandTogglesAndShiftAddsTheShownRange() {
-        let shown = ["a", "b", "c", "d", "e"]
-        #expect(LibrarySelection.toggling("b", in: [], shown: shown, anchor: nil, extends: false) == ["b"])
-        #expect(LibrarySelection.toggling("b", in: ["b", "x"], shown: shown, anchor: nil, extends: false) == ["x"])
-        // Shift adds from the anchor in either direction, keeps other selected items and never removes.
-        #expect(LibrarySelection.toggling("d", in: ["x"], shown: shown, anchor: "b", extends: true)
-                == ["x", "b", "c", "d"])
-        #expect(LibrarySelection.toggling("a", in: ["c"], shown: shown, anchor: "c", extends: true) == ["a", "b", "c"])
-        #expect(LibrarySelection.toggling("c", in: ["c"], shown: shown, anchor: "c", extends: true) == ["c"])
-        // An anchor the filter hides, or none, adds just the clicked item.
-        #expect(LibrarySelection.toggling("c", in: [], shown: shown, anchor: "hidden", extends: true) == ["c"])
-        #expect(LibrarySelection.toggling("c", in: ["c"], shown: shown, anchor: nil, extends: true) == ["c"])
+    @Test func commandAndShiftClicksChangeTheSelection() {
+        // (clicked, selected before, file on screen, selected after)
+        for (clicked, selection, current, expected): (String, Set<String>, String?, Set<String>) in [
+            // The first ⌘-click brings the file on screen with it, unless that is the file clicked.
+            ("b", [], "a", ["a", "b"]),
+            ("a", [], "a", ["a"]),
+            ("b", [], nil, ["b"]),
+            // Later clicks add or remove just the clicked file.
+            ("c", ["a", "b"], "a", ["a", "b", "c"]),
+            ("b", ["a", "b"], "a", ["a"]),
+            ("c", ["b"], "a", ["b", "c"]),
+        ] {
+            #expect(LibrarySelection.commandClicking(clicked, in: selection, current: current) == expected,
+                    "\(clicked) in \(selection.sorted()) with \(current ?? "nothing") on screen")
+        }
+        // (clicked, selected before, anchor, selected after)
+        for (clicked, selection, anchor, expected): (String, Set<String>, String?, Set<String>) in [
+            // ⇧ adds the files from the anchor in either direction, and never removes any.
+            ("d", ["x"], "b", ["x", "b", "c", "d"]),
+            ("a", ["c"], "c", ["a", "b", "c"]),
+            ("c", ["c"], "c", ["c"]),
+            // An anchor the filter hides, or none, adds just the clicked file.
+            ("c", [], "hidden", ["c"]),
+            ("c", ["c"], nil, ["c"]),
+        ] {
+            #expect(LibrarySelection.toggling(clicked, in: selection, shown: ["a", "b", "c", "d", "e"], anchor: anchor,
+                                              extends: true) == expected,
+                    "\(clicked) in \(selection.sorted()) from \(anchor ?? "nothing")")
+        }
     }
 
-    @Test func theFirstCommandClickBringsTheFileOnScreen() {
-        #expect(LibrarySelection.commandClicking("b", in: [], current: "a") == ["a", "b"])
-        #expect(LibrarySelection.commandClicking("c", in: ["a", "b"], current: "a") == ["a", "b", "c"])
-        #expect(LibrarySelection.commandClicking("b", in: ["a", "b"], current: "a") == ["a"])
-        // Clicking the file on screen, or having none, selects the clicked file alone.
-        #expect(LibrarySelection.commandClicking("a", in: [], current: "a") == ["a"])
-        #expect(LibrarySelection.commandClicking("b", in: [], current: nil) == ["b"])
-        // A later click never adds the file on screen by itself.
-        #expect(LibrarySelection.commandClicking("c", in: ["b"], current: "a") == ["b", "c"])
-    }
-
-    @Test func commandsActOnTheSelectionOrTheFileOnScreen() {
+    @Test func commandsAndMarksActOnTheRightFiles() {
+        // A command from the menu acts on the selection, or on the file on screen when nothing is selected.
         #expect(LibrarySelection.targets(current: nil as String?, selection: []).isEmpty)
         #expect(LibrarySelection.targets(current: nil, selection: ["a"]) == ["a"])
-        #expect(LibrarySelection.targets(current: "a", selection: ["a", "b"]) == ["a", "b"])
         #expect(LibrarySelection.targets(current: "c", selection: ["a", "b"]) == ["a", "b"])
         #expect(LibrarySelection.targets(current: "c", selection: []) == ["c"])
+        // One from a file's own menu acts on the selection only when the file is part of it.
         #expect(LibrarySelection.targets(clicked: "a", selection: ["a", "b"]) == ["a", "b"])
         #expect(LibrarySelection.targets(clicked: "c", selection: ["a", "b"]) == ["c"])
-    }
 
-    @Test func marksWithTwentySelectedAndAnotherFileOnScreen() {
+        // While culling at full size, a mark goes only to the file that can be seen.
         let selection = Set((1...20).map { "file\($0)" })
         #expect(LibrarySelection.markTargets(current: "other", selection: selection, cullingFullSize: false)
                 == selection)

@@ -12,22 +12,10 @@ import Testing
 struct ProjectWorkSafetyTests {
     private struct DiskFull: Error {}
 
-    private static func key(_ url: URL) -> String { LibraryPathKey.normalizedFilePath(url.path) }
-
     /// Nothing here decodes, so a few bytes stand in for media.
     private static func writeFile(_ url: URL, _ text: String = "media") throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(text.utf8).write(to: url)
-    }
-
-    private static func edit(_ look: String, for url: URL) -> LibraryMutationBatch {
-        var batch = LibraryMutationBatch()
-        batch.setEdit(LibrarySnapshot.Edit(look: look, strength: 0.5), forFilePath: url.path)
-        return batch
-    }
-
-    private static func look(of url: URL, in store: LibraryStore) async throws -> String? {
-        try await store.loadFiles([key(url)]).edits[key(url)]?.look
     }
 
     // MARK: - Missing and loading files
@@ -54,6 +42,14 @@ struct ProjectWorkSafetyTests {
         // Saved while the folder is still being scanned: nothing is dropped, and every bookmark survives.
         #expect(saved(state, tray: []) == refs)
 
+        // Opening the same folder again is still that scan. Another one stops the wait, and only the missing file is kept.
+        var other = state
+        other.folderOpened(URL(fileURLWithPath: "/shoot"))
+        #expect(other.isLoading)
+        other.folderOpened(URL(fileURLWithPath: "/other"))
+        #expect(!other.isLoading)
+        #expect(!other.keeps("/shoot/a.png") && other.keeps("/shoot/gone.png"))
+
         state.finishLoading(present: ["a", "b"].map { URL(fileURLWithPath: "/shoot/\($0).png") })
         #expect(!state.isLoading)
         #expect(saved(state, tray: ["a", "b"]) == refs)
@@ -70,45 +66,7 @@ struct ProjectWorkSafetyTests {
         #expect(saved(state, tray: ["a", "b"]) == [refs[0], refs[2], refs[3]])
     }
 
-    @Test func openingAnotherFolderStopsWaitingForTheFirst() {
-        let ref = ProjectMediaRef(absolutePath: "/shoot/a.png")
-        let gone = ProjectMediaRef(absolutePath: "/shoot/gone.png")
-        var state = UnresolvedProjectMedia(resolved: [
-            ResolvedMediaRef(ref: ref, resolvedURL: URL(fileURLWithPath: "/shoot/a.png"), tier: .absolute,
-                             didRelocate: false, updatedRef: ref),
-            ResolvedMediaRef(ref: gone, resolvedURL: nil, tier: .missing, didRelocate: false, updatedRef: gone),
-        ], folder: URL(fileURLWithPath: "/shoot"))
-        state.folderOpened(URL(fileURLWithPath: "/shoot"))
-        #expect(state.isLoading)
-        state.folderOpened(URL(fileURLWithPath: "/other"))
-        #expect(!state.isLoading)
-        #expect(!state.keeps("/shoot/a.png"))
-        #expect(state.keeps("/shoot/gone.png"))
-    }
-
-    @Test func scanningTheFolderAgainKeepsFilesFromElsewhere() {
-        func url(_ path: String) -> URL { URL(fileURLWithPath: path) }
-        let folder = url("/shoot")
-        let fromFolder = url("/shoot/a.png")
-        let fromSubfolder = url("/shoot/day 2/b.png")
-        let picked = url("/shoot/day 3/picked.png")
-        let elsewhere = url("/music/cover.png")
-        let deleted = url("/shoot/deleted.png")
-        func kept(_ tray: [URL], found: Set<URL>, recursive: Bool) -> [URL] {
-            LinkedFolderMedia.looseFiles(
-                in: tray, foundBefore: found, folder: folder, recursive: recursive, exists: { $0 != deleted })
-        }
-
-        // Include Subfolders is turned off: what only that scan found goes, what the person added stays, in order.
-        let tray = [fromFolder, fromSubfolder, elsewhere, picked]
-        #expect(kept(tray, found: [fromFolder, fromSubfolder], recursive: false) == [elsewhere, picked])
-        #expect(kept(tray, found: [fromFolder, fromSubfolder], recursive: true) == [elsewhere, picked])
-        // A file deleted from the folder goes, even when it was added after the last scan.
-        #expect(kept([elsewhere, deleted], found: [], recursive: false) == [elsewhere])
-        #expect(kept([elsewhere, elsewhere], found: [], recursive: false) == [elsewhere])
-    }
-
-    @Test func openingAnotherFolderKeepsFilesAddedOneByOne() {
+    @Test func openingOrRereadingAFolderKeepsFilesAddedOneByOne() {
         func url(_ path: String) -> URL { URL(fileURLWithPath: path) }
         let fromFolder = url("/shoot/a.png")
         let picked = url("/shoot/picked.png")
@@ -131,6 +89,35 @@ struct ProjectWorkSafetyTests {
         #expect(kept([picked], found: [], previous: url("/shoot"), recursive: true) == [picked, elsewhere])
         // Without a folder, every file was added some other way.
         #expect(kept([], found: [], previous: nil) == [fromFolder, picked, arrived, subfolder, elsewhere])
+
+        // Reading the same folder again.
+        let deleted = url("/shoot/deleted.png")
+        func loose(_ tray: [URL], found: Set<URL>, recursive: Bool) -> [URL] {
+            LinkedFolderMedia.looseFiles(in: tray, foundBefore: found, folder: url("/shoot"), recursive: recursive,
+                                         exists: { $0 != deleted })
+        }
+        // Include Subfolders is turned off: what only that scan found goes, what the person added stays, in order.
+        let mixed = [fromFolder, subfolder, elsewhere, url("/shoot/day 3/picked.png")]
+        for recursive in [false, true] {
+            #expect(loose(mixed, found: [fromFolder, subfolder], recursive: recursive) == Array(mixed[2...]))
+        }
+        // A file deleted from the folder goes, even when it was added after the last scan.
+        #expect(loose([elsewhere, deleted, elsewhere], found: [], recursive: false) == [elsewhere])
+    }
+
+    @Test func everyChosenFolderIsRead() throws {
+        try TempDirectory.withTemporaryDirectory(prefix: "lutty-new-media") { root in
+            let first = root.appending(path: "First", directoryHint: .isDirectory)
+            let second = root.appending(path: "Second", directoryHint: .isDirectory)
+            let photo = second.appending(path: "b.jpg"), style = first.appending(path: "look.cube")
+            for file in [first.appending(path: "a.mov"), photo, second.appending(path: "notes.txt"), style] {
+                try Self.writeFile(file)
+            }
+            // A chosen style file stays, a file in a chosen folder is listed once, and other kinds in folders are left out.
+            let files = NewProjectMedia.files(in: [first, second, photo, style], recursive: false)
+            #expect(files.map(\.lastPathComponent) == ["a.mov", "b.jpg", "look.cube"])
+            #expect(NewProjectMedia.isFolder(first) && !NewProjectMedia.isFolder(photo))
+        }
     }
 
     @Test func removedFilesStayRemovedAndKeepTheirEdits() async throws {
@@ -152,7 +139,7 @@ struct ProjectWorkSafetyTests {
                     .init(path: removed.path, addedIndividually: true), .init(path: kept.path),
                     .init(path: removed.path), .init(path: inside.path),
                 ]))
-            try await made.libraryStore.saveMutations(Self.edit("kept", for: removed))
+            try await made.libraryStore.saveMutations(.edit("kept", for: removed))
             await made.libraryStore.checkpointAndClose()
 
             let opened = try await ProjectPackageStore.open(at: package)
@@ -160,7 +147,7 @@ struct ProjectWorkSafetyTests {
                 .init(path: removed.path, addedIndividually: true), .init(path: inside.path),
             ])
             #expect(opened.manifest.mediaItems.map(\.addedIndividually) == [true])
-            #expect(try await Self.look(of: removed, in: opened.libraryStore) == "kept")
+            #expect(try await opened.libraryStore.look(of: removed) == "kept")
 
             // Removed while Save As was copying the project.
             var copy = try await ProjectPackageStore.saveAs(
@@ -171,7 +158,7 @@ struct ProjectWorkSafetyTests {
             live.manifest.removedMedia.append(.init(path: kept.path))
             _ = try copy.carry(live, edits: LibraryMutationBatch())
             let insideCopy = copy.packageURL.appending(path: "media/inside.png")
-            #expect(copy.manifest.removedMedia.map(\.path) == [Self.key(removed), Self.key(insideCopy), Self.key(kept)])
+            #expect(copy.manifest.removedMedia.map(\.path) == [removed.libraryKey, insideCopy.libraryKey, kept.libraryKey])
             await copy.libraryStore.close()
             await opened.libraryStore.checkpointAndClose()
 
@@ -206,11 +193,11 @@ struct ProjectWorkSafetyTests {
             let folder = root.appending(path: "Shoot", directoryHint: .isDirectory)
             let loose = root.appending(path: "Other/loose.png")
             let store = LibraryStore(file: root.appending(path: "edits.sqlite"))
-            try await store.saveMutations(Self.edit("kept", for: loose))
+            try await store.saveMutations(.edit("kept", for: loose))
             let alone = try await store.loadFolder(folder.path, recursive: true)
             #expect(alone.edits.isEmpty)
             let slice = try await store.loadFolder(folder.path, recursive: true, keeping: [loose.path])
-            #expect(slice.edits[Self.key(loose)]?.look == "kept")
+            #expect(slice.edits[loose.libraryKey]?.look == "kept")
             await store.close()
         }
     }
@@ -223,15 +210,15 @@ struct ProjectWorkSafetyTests {
         let song = package.appending(path: "media/song.m4a")
         let take = package.appending(path: "takes/Take 1", directoryHint: .isDirectory)
         let manifest = ProjectManifest(name: "Packed", kind: .reel, mediaItems: [
-            ProjectMediaRef(packageRelativePath: "media/clip.mov", absolutePath: key(clip)),
+            ProjectMediaRef(packageRelativePath: "media/clip.mov", absolutePath: clip.libraryKey),
             ProjectMediaRef(packageRelativePath: "media/lost.mov",
-                            absolutePath: key(package.appending(path: "media/lost.mov"))),
+                            absolutePath: package.appending(path: "media/lost.mov").libraryKey),
         ])
         let opened = try await ProjectPackageStore.create(at: package, manifest: manifest)
         try writeFile(clip)
         try writeFile(song)
         try writeFile(take.appending(path: "camera.mov"))
-        try await opened.libraryStore.saveMutations(edit("film", for: clip))
+        try await opened.libraryStore.saveMutations(.edit("film", for: clip))
 
         var options = UnifyOptions()
         options.audio.soundtrack = song
@@ -251,7 +238,7 @@ struct ProjectWorkSafetyTests {
 
     /// Everything in the package that names a file names one inside it.
     private static func expectPathsInside(_ package: URL, _ opened: OpenedProjectPackage) throws {
-        let prefix = key(package) + "/"
+        let prefix = package.libraryKey + "/"
         func inside(_ path: String?) -> Bool {
             path.map { LibraryPathKey.normalizedFilePath($0).hasPrefix(prefix) } ?? false
         }
@@ -282,7 +269,7 @@ struct ProjectWorkSafetyTests {
 
             let opened = try await ProjectPackageStore.open(at: moved)
             try Self.expectPathsInside(moved, opened)
-            let look = try await Self.look(of: moved.appending(path: "media/clip.mov"), in: opened.libraryStore)
+            let look = try await opened.libraryStore.look(of: moved.appending(path: "media/clip.mov"))
             #expect(look == "film")
             await opened.libraryStore.checkpointAndClose()
 
@@ -298,14 +285,27 @@ struct ProjectWorkSafetyTests {
         try await TempDirectory.withTemporaryDirectory(prefix: "lutty-saveas-paths") { root in
             let package = root.appending(path: "Old.luttyproj", directoryHint: .isDirectory)
             try await Self.makePackagedProject(at: package)
-            let copy = root.appending(path: "Copy.luttyproj", directoryHint: .isDirectory)
-            let opened = try await ProjectPackageStore.saveAs(from: package, sourceLibraryStore: nil, to: copy)
+            let source = try await ProjectPackageStore.open(at: package)
+            let copyURL = root.appending(path: "Copy.luttyproj", directoryHint: .isDirectory)
+            let copiedClip = copyURL.appending(path: "media/clip.mov")
+            var copy = try await ProjectPackageStore.saveAs(
+                from: package, sourceLibraryStore: source.libraryStore, to: copyURL)
+            try Self.expectPathsInside(copyURL, copy)
+
+            // Work done on the original meanwhile is addressed to the copy's own files.
+            let movesFiles = try copy.movesFiles(of: source.sidecars)
+            #expect(movesFiles)
+            let carried = try copy.carry(
+                source.sidecars, edits: .edit("later", for: package.appending(path: "media/clip.mov")))
+            #expect(Array(carried.upsertEdits.keys) == [copiedClip.libraryKey])
+            try Self.expectPathsInside(copyURL, copy)
+            await source.libraryStore.close()
+
             // The original goes to the Trash after a rename, so nothing may need it.
             try FileManager.default.removeItem(at: package)
-            try Self.expectPathsInside(copy, opened)
-            let look = try await Self.look(of: copy.appending(path: "media/clip.mov"), in: opened.libraryStore)
+            let look = try await copy.libraryStore.look(of: copiedClip)
             #expect(look == "film")
-            await opened.libraryStore.close()
+            await copy.libraryStore.close()
         }
     }
 
@@ -317,13 +317,13 @@ struct ProjectWorkSafetyTests {
                 let package = root.appending(path: "\(name).luttyproj", directoryHint: .isDirectory)
                 let made = try await ProjectPackageStore.create(
                     at: package, manifest: ProjectManifest(name: name, kind: .mediaEdit, mediaItems: media))
-                try await made.libraryStore.saveMutations(Self.edit(look, for: photo))
+                try await made.libraryStore.saveMutations(.edit(look, for: photo))
                 await made.libraryStore.checkpointAndClose()
                 return package
             }
             func look(at package: URL) async throws -> String? {
                 let opened = try await ProjectPackageStore.open(at: package)
-                let look = try await Self.look(of: photo, in: opened.libraryStore)
+                let look = try await opened.libraryStore.look(of: photo)
                 await opened.libraryStore.checkpointAndClose()
                 return look
             }
@@ -415,16 +415,16 @@ struct ProjectWorkSafetyTests {
             let source = try await ProjectPackageStore.create(at: package, manifest: ProjectManifest(
                 name: "Source", kind: .reel,
                 mediaItems: [ProjectPathResolver.makeMediaRef(for: first, packageURL: package, createBookmark: false)]))
-            try await source.libraryStore.saveMutations(Self.edit("before", for: first))
+            try await source.libraryStore.saveMutations(.edit("before", for: first))
 
             let copyURL = root.appending(path: "Copy.luttyproj", directoryHint: .isDirectory)
             var copy = try await ProjectPackageStore.saveAs(
                 from: package, sourceLibraryStore: source.libraryStore, to: copyURL, newName: "Copy")
 
             // The person went on editing the original, which must still take their work.
-            try await source.libraryStore.saveMutations(Self.edit("during", for: first))
-            var edits = Self.edit("during", for: first)
-            edits.merge(Self.edit("new", for: added))
+            try await source.libraryStore.saveMutations(.edit("during", for: first))
+            var edits = LibraryMutationBatch.edit("during", for: first)
+            edits.merge(.edit("new", for: added))
             var live = source.sidecars
             live.manifest.mediaItems.append(
                 ProjectPathResolver.makeMediaRef(for: added, packageURL: package, createBookmark: false))
@@ -444,33 +444,14 @@ struct ProjectWorkSafetyTests {
             let reopened = try await ProjectPackageStore.open(at: copyURL)
             #expect(reopened.manifest.id != source.manifest.id && reopened.manifest.name == "Copy")
             let media = reopened.resolvedMedia.compactMap { $0.resolvedURL?.path }
-            #expect(media == [Self.key(first), Self.key(added)])
-            let reel = (reopened.unifyState?.commit.files ?? []).map { Self.key($0) }
-            #expect(reel == [Self.key(added), Self.key(first)])
-            let looks = [try await Self.look(of: first, in: reopened.libraryStore),
-                         try await Self.look(of: added, in: reopened.libraryStore)]
+            #expect(media == [first.libraryKey, added.libraryKey])
+            let reel = (reopened.unifyState?.commit.files ?? []).map { $0.libraryKey }
+            #expect(reel == [added.libraryKey, first.libraryKey])
+            let looks = [try await reopened.libraryStore.look(of: first),
+                         try await reopened.libraryStore.look(of: added)]
             #expect(looks == ["during", "new"])
             #expect(FileManager.default.fileExists(atPath: copyURL.appending(path: "takes/Take 2/camera.mov").path))
             await reopened.libraryStore.close()
-        }
-    }
-
-    @Test func editsToFilesInsideThePackageAreAddressedToTheCopy() async throws {
-        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-saveas-inside") { root in
-            let package = root.appending(path: "Old.luttyproj", directoryHint: .isDirectory)
-            try await Self.makePackagedProject(at: package)
-            let source = try await ProjectPackageStore.open(at: package)
-            let copyURL = root.appending(path: "Copy.luttyproj", directoryHint: .isDirectory)
-            var copy = try await ProjectPackageStore.saveAs(
-                from: package, sourceLibraryStore: source.libraryStore, to: copyURL)
-            let movesFiles = try copy.movesFiles(of: source.sidecars)
-            #expect(movesFiles)
-            let carried = try copy.carry(
-                source.sidecars, edits: Self.edit("later", for: package.appending(path: "media/clip.mov")))
-            #expect(Array(carried.upsertEdits.keys) == [Self.key(copyURL.appending(path: "media/clip.mov"))])
-            try Self.expectPathsInside(copyURL, copy)
-            await copy.libraryStore.close()
-            await source.libraryStore.close()
         }
     }
 
@@ -486,23 +467,23 @@ struct ProjectWorkSafetyTests {
                     ProjectPathResolver.makeMediaRef(for: $0, packageURL: package, createBookmark: false)
                 }))
             let store = opened.libraryStore
-            var edits = Self.edit("one", for: first)
-            edits.merge(Self.edit("two", for: second))
+            var edits = LibraryMutationBatch.edit("one", for: first)
+            edits.merge(.edit("two", for: second))
             try await store.saveMutations(edits)
 
             let result = try await ProjectPackageStore.consolidateMedia(in: package, libraryStore: store)
             #expect(result.copiedMediaCount == 2)
             // Saved while the copies were being made, so still under the original file.
-            try await store.saveMutations(Self.edit("newer", for: first))
+            try await store.saveMutations(.edit("newer", for: first))
             try await ProjectPackageStore.undoConsolidation(
                 result, in: package, libraryStore: store, keeping: opened.sidecars)
             await store.checkpointAndClose()
 
             let reopened = try await ProjectPackageStore.open(at: package)
             let media = reopened.resolvedMedia.compactMap { $0.resolvedURL?.path }
-            #expect(media == [Self.key(first), Self.key(second)])
-            let looks = [try await Self.look(of: first, in: reopened.libraryStore),
-                         try await Self.look(of: second, in: reopened.libraryStore)]
+            #expect(media == [first.libraryKey, second.libraryKey])
+            let looks = [try await reopened.libraryStore.look(of: first),
+                         try await reopened.libraryStore.look(of: second)]
             #expect(looks == ["newer", "two"])
             let copies = try FileManager.default.contentsOfDirectory(atPath: package.appending(path: "media").path)
             #expect(copies.isEmpty)
@@ -512,13 +493,20 @@ struct ProjectWorkSafetyTests {
 
     // MARK: - Writing edits
 
+    /// Save As stops when the edits can't be written first. They are still there for the next try, which copies them.
     @MainActor
     @Test func aFailedWriteKeepsItsEditsUnderNewerOnes() async throws {
-        let first = URL(fileURLWithPath: "/shoot/a.png")
-        let second = URL(fileURLWithPath: "/shoot/b.png")
+        let root = FileManager.default.temporaryDirectory.appending(path: "lutty-failed-write-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = root.appending(path: "a.png"), second = root.appending(path: "b.png")
+        let package = root.appending(path: "Source.luttyproj", directoryHint: .isDirectory)
+        let store = try await ProjectPackageStore.create(
+            at: package, manifest: ProjectManifest(name: "Source", kind: .mediaEdit)).libraryStore
         let queue = LibraryWriteQueue()
-        queue.pending = Self.edit("old", for: first)
-        queue.pending.merge(Self.edit("only", for: second))
+        queue.beginJournal()
+        queue.pending = .edit("old", for: first)
+        queue.pending.merge(.edit("only", for: second))
 
         let gate = WriteGate()
         let write = Task { @MainActor in
@@ -529,29 +517,28 @@ struct ProjectWorkSafetyTests {
         }
         await gate.untilArrived()
         // Made while the write was running, and still there to be seen by anything that reads unsaved edits.
-        queue.pending.merge(Self.edit("new", for: first))
-        #expect(queue.unsaved.upsertEdits[Self.key(second)]?.look == "only")
+        queue.pending.merge(.edit("new", for: first))
+        #expect(queue.unsaved.upsertEdits[second.libraryKey]?.look == "only")
         await gate.open()
-
-        var failed = false
-        do { try await write.value } catch { failed = true }
-        #expect(failed)
+        await #expect(throws: DiskFull.self) { try await write.value }
+        queue.endJournal()
         #expect(!queue.isIdle)
-        #expect(queue.pending.upsertEdits[Self.key(first)]?.look == "new")
-        #expect(queue.pending.upsertEdits[Self.key(second)]?.look == "only")
 
-        let written = BatchLog()
-        try await queue.write { await written.add($0) }
+        try await queue.write { try await store.saveMutations($0) }
         #expect(queue.isIdle)
-        let looks = await written.looks(of: Self.key(first))
-        #expect(looks == ["new"])
+        let copy = try await ProjectPackageStore.saveAs(
+            from: package, sourceLibraryStore: store, to: root.appending(path: "Copy.luttyproj")).libraryStore
+        let looks = [try await copy.look(of: first), try await copy.look(of: second)]
+        #expect(looks == ["new", "only"])
+        await copy.close()
+        await store.close()
     }
 
     @MainActor
     @Test func cancellingTheCallerDoesNotLoseTheWrite() async throws {
         let file = URL(fileURLWithPath: "/shoot/a.png")
         let queue = LibraryWriteQueue()
-        queue.pending = Self.edit("kept", for: file)
+        queue.pending = .edit("kept", for: file)
         let gate = WriteGate()
         let written = BatchLog()
         let write = Task { @MainActor in
@@ -566,14 +553,14 @@ struct ProjectWorkSafetyTests {
         await gate.open()
         await queue.waitForRunningWrite()
         #expect(queue.isIdle)
-        let looks = await written.looks(of: Self.key(file))
+        let looks = await written.looks(of: file.libraryKey)
         #expect(looks == ["kept"])
     }
 
     @MainActor
     @Test func anOldProjectsWriteCannotReachTheNextOne() async throws {
         let queue = LibraryWriteQueue()
-        queue.pending = Self.edit("old project", for: URL(fileURLWithPath: "/old/a.png"))
+        queue.pending = .edit("old project", for: URL(fileURLWithPath: "/old/a.png"))
         let gate = WriteGate()
         let write = Task { @MainActor in
             try await queue.write { _ in
@@ -595,12 +582,12 @@ struct ProjectWorkSafetyTests {
         let waiting = URL(fileURLWithPath: "/shoot/waiting.png")
         let queue = LibraryWriteQueue()
         queue.beginJournal()
-        queue.pending = Self.edit("saved", for: saved)
+        queue.pending = .edit("saved", for: saved)
         try await queue.write { _ in }
-        queue.pending = Self.edit("waiting", for: waiting)
+        queue.pending = .edit("waiting", for: waiting)
         let journal = queue.journaled
-        #expect(journal.upsertEdits[Self.key(saved)]?.look == "saved")
-        #expect(journal.upsertEdits[Self.key(waiting)]?.look == "waiting")
+        #expect(journal.upsertEdits[saved.libraryKey]?.look == "saved")
+        #expect(journal.upsertEdits[waiting.libraryKey]?.look == "waiting")
         queue.endJournal()
         #expect(queue.journaled.upsertEdits.count == 1)
     }
@@ -631,40 +618,29 @@ struct ProjectWorkSafetyTests {
             try Self.expectPathsInside(moved, opened)
             let store = opened.libraryStore
             let clip = moved.appending(path: "media/clip.mov")
-            let look = try await Self.look(of: clip, in: store)
+            let look = try await store.look(of: clip)
             #expect(look == "film")
             let snapshot = try await store.loadSnapshot()
-            #expect(Array(snapshot.edits.keys) == [Self.key(clip)])
+            #expect(Array(snapshot.edits.keys) == [clip.libraryKey])
             let folder = try await store.loadFolder(clip.deletingLastPathComponent().path)
-            #expect(Array(folder.edits.keys) == [Self.key(clip)])
+            #expect(Array(folder.edits.keys) == [clip.libraryKey])
 
             // A project made from it takes the edits along.
             let spawned = try await ProjectPackageStore.spawn(
                 from: moved, sourceLibraryStore: store,
                 to: root.appending(path: "Spawned.luttyproj", directoryHint: .isDirectory),
                 kind: .mediaEdit, name: "Spawned", selectedURLs: [clip])
-            let spawnedLook = try await Self.look(of: clip, in: spawned.libraryStore)
+            let spawnedLook = try await spawned.libraryStore.look(of: clip)
             #expect(spawnedLook == "film")
             await spawned.libraryStore.close()
 
             var refused = false
-            do { try await store.saveMutations(Self.edit("mine", for: clip)) } catch { refused = true }
+            do { try await store.saveMutations(.edit("mine", for: clip)) } catch { refused = true }
             #expect(refused)
             await store.checkpointAndClose()
             let after = try contents()
             #expect(after == before)
         }
-    }
-
-    @Test func aReadOnlyProjectSaysSoAndIsLeftAlone() {
-        let choices: [UnsavedProjectChoice?] = [.save, .dontSave, .cancel, nil]
-        for choice in choices {
-            #expect(ProjectClosePolicy.disposal(
-                neverSaved: true, hasUserChanges: true, isReadOnly: true, choice: choice) == .keep)
-        }
-        let subtitle = ProjectKind.reel.windowSubtitle(
-            projectName: "Holiday", neverSaved: false, hasUserChanges: true, isReadOnly: true)
-        #expect(subtitle.contains("Read only"))
     }
 
     // MARK: - Asking before closing
@@ -712,18 +688,14 @@ struct ProjectWorkSafetyTests {
         await first.value
         await second.value
         #expect(log.events == ["save starts", "inner", "save ends", "close"])
-    }
 
-    /// Double-clicking a project in Finder while "Save before closing?" is on screen starts a task from inside that
-    /// question. It isn't part of the transition, so it waits.
-    @MainActor
-    @Test func aTaskStartedInsideATransitionWaitsForIt() async {
-        let gate = ProjectTransitionGate()
-        let log = EventLog()
-        var other: Task<Void, Never>?
+        // Double-clicking a project in Finder while "Save before closing?" is on screen starts a task from inside that
+        // question. It isn't part of the transition, so it waits.
+        log.events = []
+        var opening: Task<Void, Never>?
         await gate.run {
             log.add("save starts")
-            other = Task { @MainActor in
+            opening = Task { @MainActor in
                 #expect(!gate.isInside)
                 await gate.run { log.add("open") }
             }
@@ -731,50 +703,11 @@ struct ProjectWorkSafetyTests {
             #expect(gate.isInside)
             log.add("save ends")
         }
-        await other?.value
+        await opening?.value
         #expect(log.events == ["save starts", "save ends", "open"])
     }
 
-    @Test func aTutorialClosesOnlyItsOwnProject() {
-        let practice = UUID()
-        #expect(ProjectClosePolicy.tutorialCloses(openProject: practice, practiceProject: practice))
-        #expect(!ProjectClosePolicy.tutorialCloses(openProject: UUID(), practiceProject: practice))
-        #expect(!ProjectClosePolicy.tutorialCloses(openProject: nil, practiceProject: nil))
-    }
-
     // MARK: - Unsaved projects
-
-    @Test func aNewProjectNobodyOpenedIsCleared() async throws {
-        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-settle") { root in
-            let opened = try await ScratchProjectManager.createScratch(kind: .reel, root: root)
-            await opened.libraryStore.checkpointAndClose()
-            let isOpen = await ScratchProjectManager.settleNewScratch(
-                at: opened.packageURL, openProject: opened.packageURL, root: root)
-            #expect(isOpen)
-            #expect(FileManager.default.fileExists(atPath: opened.packageURL.path))
-
-            let isStillOpen = await ScratchProjectManager.settleNewScratch(
-                at: opened.packageURL, openProject: root.appending(path: "Other.luttyproj"), root: root)
-            #expect(!isStillOpen)
-            #expect(!FileManager.default.fileExists(atPath: opened.packageURL.path))
-        }
-    }
-
-    @Test func deletingSaysWhetherTheProjectIsGone() async throws {
-        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-discard") { root in
-            let opened = try await ScratchProjectManager.createScratch(kind: .reel, root: root)
-            await opened.libraryStore.checkpointAndClose()
-            let lock = try ProjectPackageStore.acquireLock(for: opened.packageURL, exclusive: true)
-            let whileInUse = await ScratchProjectManager.discardScratch(
-                at: opened.packageURL, libraryStore: nil, root: root)
-            #expect(!whileInUse)
-            #expect(FileManager.default.fileExists(atPath: opened.packageURL.path))
-            lock.release()
-            let afterwards = await ScratchProjectManager.discardScratch(
-                at: opened.packageURL, libraryStore: nil, root: root)
-            #expect(afterwards)
-        }
-    }
 
     @Test func promotingKeepsTheUnsavedProjectUntilTheCopyIsComplete() async throws {
         try await TempDirectory.withTemporaryDirectory(prefix: "lutty-promote") { root in
@@ -786,8 +719,8 @@ struct ProjectWorkSafetyTests {
                 at: scratch.packageURL, libraryStore: scratch.libraryStore,
                 to: root.appending(path: "Saved.luttyproj", directoryHint: .isDirectory), removesScratch: false)
             // If anything fails now, the original still takes edits.
-            try await scratch.libraryStore.saveMutations(Self.edit("late", for: photo))
-            let look = try await Self.look(of: photo, in: scratch.libraryStore)
+            try await scratch.libraryStore.saveMutations(.edit("late", for: photo))
+            let look = try await scratch.libraryStore.look(of: photo)
             #expect(look == "late")
             await ScratchProjectManager.removePromotedScratch(
                 at: scratch.packageURL, libraryStore: scratch.libraryStore)
@@ -814,8 +747,8 @@ struct ProjectWorkSafetyTests {
 
             let reopened = try await ProjectPackageStore.open(at: package)
             #expect(reopened.manifest.kind == .mediaEdit)
-            let reel = (reopened.unifyState?.commit.files ?? []).map { Self.key($0) }
-            #expect(reel == [Self.key(clip)])
+            let reel = (reopened.unifyState?.commit.files ?? []).map { $0.libraryKey }
+            #expect(reel == [clip.libraryKey])
             await reopened.libraryStore.close()
         }
     }

@@ -4,121 +4,205 @@ import os
 import Testing
 @testable import LuttyCore
 
-@Suite("Ordered analysis", .fastTest, .timeLimit(.minutes(1)))
+@Suite("Ordered analysis and prefetch", .fastTest, .timeLimit(.minutes(1)))
 struct OrderedAnalysisTests {
     private struct Stop: Error, Equatable { let id: Int }
 
-    private final class Counter: Sendable {
-        private let state = OSAllocatedUnfairLock(initialState: (next: 0, running: 0, peak: 0))
-        func take(_ count: Int) -> Int? {
+    /// Hands out 0, 1, 2… and tracks the work on them, so a test can hold one item back until another has got far enough.
+    private final class Work: Sendable {
+        private struct State { var next = 0, running = 0, peak = 0; var reached: Set<Int> = [] }
+        private let state = OSAllocatedUnfairLock(initialState: State())
+
+        func take(_ count: Int = .max) -> Int? {
             state.withLock { state in
                 guard state.next < count else { return nil }
                 defer { state.next += 1 }
                 return state.next
             }
         }
-        func enter() { state.withLock { $0.running += 1; $0.peak = max($0.peak, $0.running) } }
-        func leave() { state.withLock { $0.running -= 1 } }
         var taken: Int { state.withLock { $0.next } }
         var running: Int { state.withLock { $0.running } }
         var peak: Int { state.withLock { $0.peak } }
+
+        func enter() { state.withLock { $0.running += 1; $0.peak = max($0.peak, $0.running) } }
+        func leave() { state.withLock { $0.running -= 1 } }
+
+        func reach(_ item: Int) { state.withLock { _ = $0.reached.insert(item) } }
+        func wait(for item: Int) async throws {
+            while !state.withLock({ $0.reached.contains(item) }) {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+
+        /// Work that only cancelling ends, and that takes a moment to wind down.
+        func runUntilCancelled(as item: Int) async throws {
+            enter()
+            reach(item)
+            defer { leave() }
+            do { try await Task.sleep(for: .seconds(3_600)) } catch {
+                for _ in 0..<200 { await Task.yield() }
+                throw error
+            }
+        }
     }
 
-    @Test func consumesInOrderWithinTheLimit() async throws {
-        let counter = Counter()
+    @Test func analysisKeepsItsOrderAndLimit() async throws {
+        let work = Work()
         var seen: [Int] = []
         try await withOrderedAnalysis(limit: 3) { () -> Int? in
-            counter.take(60)
+            work.take(60)
         } analyse: { (value: Int) -> Int in
-            counter.enter()
-            defer { counter.leave() }
-            // Later items finish first.
-            try await Task.sleep(for: .milliseconds(3 - value % 3))
+            work.enter()
+            defer { work.leave(); work.reach(value) }
+            // In each three, the last to be read finishes first.
+            if value % 3 < 2 { try await work.wait(for: value + 1) }
             return value * 10
         } consume: { value in
-            #expect(counter.taken <= value / 10 + 4)
+            #expect(work.taken <= value / 10 + 4)
             seen.append(value)
             return true
         }
         #expect(seen == (0..<60).map { $0 * 10 })
-        #expect(counter.peak <= 3)
+        #expect(work.peak == 3)
     }
 
-    @Test func throwsTheFirstErrorInItemOrder() async {
-        let counter = Counter()
+    @Test func prefetchKeepsItsOrderAndDepth() async throws {
+        let work = Work()
         var seen: [Int] = []
+        try await withOrderedPrefetch(depth: 3) { () -> Int? in
+            let value = work.take(50)
+            if let value { work.reach(value) }
+            return value
+        } consume: { value in
+            // Three elements are made ready while this one is in use, and no more.
+            try await work.wait(for: min(value + 3, 49))
+            #expect(work.taken <= value + 4)
+            seen.append(value)
+        }
+        #expect(seen == Array(0..<50))
+    }
+
+    @Test func anErrorArrivesAfterTheItemsBeforeIt() async {
+        let analysing = Work()
+        var analysed: [Int] = []
         await #expect(throws: Stop(id: 4)) {
             try await withOrderedAnalysis(limit: 4) { () -> Int? in
-                counter.take(20)
+                analysing.take(20)
             } analyse: { (value: Int) -> Int in
-                if value == 5 { throw Stop(id: 5) }
+                if value == 5 {
+                    analysing.reach(5)
+                    throw Stop(id: 5)
+                }
                 if value == 4 {
-                    try await Task.sleep(for: .milliseconds(20))
+                    try await analysing.wait(for: 5)
                     throw Stop(id: 4)
                 }
                 return value
             } consume: { value in
-                seen.append(value)
+                analysed.append(value)
                 return true
             }
         }
-        #expect(seen == [0, 1, 2, 3])
-    }
+        #expect(analysed == [0, 1, 2, 3])
 
-    @Test func readErrorArrivesAfterEarlierItems() async {
-        let counter = Counter()
-        var seen: [Int] = []
+        let reading = Work()
+        var read: [Int] = []
         await #expect(throws: Stop(id: 3)) {
             try await withOrderedAnalysis(limit: 3) { () -> Int? in
-                let value = counter.take(20)
-                if value == 3 { throw Stop(id: 3) }
+                let value = reading.take(20)
+                if value == 3 {
+                    reading.reach(3)
+                    throw Stop(id: 3)
+                }
                 return value
             } analyse: { (value: Int) -> Int in
-                try await Task.sleep(for: .milliseconds(2))
+                if value == 2 { try await reading.wait(for: 3) }
+                return value
+            } consume: { value in
+                read.append(value)
+                return true
+            }
+        }
+        #expect(read == [0, 1, 2])
+
+        let producing = Work()
+        var consumed: [Int] = []
+        await #expect(throws: Stop(id: 5)) {
+            try await withOrderedPrefetch(depth: 3) { () -> Int? in
+                let value = producing.take(10)
+                if value == 5 {
+                    producing.reach(5)
+                    throw Stop(id: 5)
+                }
+                return value
+            } consume: { value in
+                if value == 4 { try await producing.wait(for: 5) }
+                consumed.append(value)
+            }
+        }
+        #expect(consumed == [0, 1, 2, 3, 4])
+    }
+
+    @Test func stoppingWaitsForTheWorkStillRunning() async {
+        let analysing = Work()
+        var seen: [Int] = []
+        await #expect(throws: Never.self) {
+            try await withOrderedAnalysis(limit: 3) { () -> Int? in
+                analysing.take()
+            } analyse: { (value: Int) -> Int in
+                if value > 2 { try await analysing.runUntilCancelled(as: value) }
+                if value == 2 { try await analysing.wait(for: 3) }
                 return value
             } consume: { value in
                 seen.append(value)
-                return true
+                return value < 2
             }
         }
         #expect(seen == [0, 1, 2])
-    }
+        #expect(analysing.running == 0)
 
-    @Test func stoppingLeavesNothingRunning() async throws {
-        let counter = Counter()
-        var seen: [Int] = []
-        try await withOrderedAnalysis(limit: 3) { () -> Int? in
-            counter.take(.max)
-        } analyse: { (value: Int) -> Int in
-            counter.enter()
-            defer { counter.leave() }
-            try? await Task.sleep(for: .milliseconds(5))
-            return value
-        } consume: { value in
-            seen.append(value)
-            return value < 2
+        let producing = Work()
+        await #expect(throws: Stop(id: 2)) {
+            try await withOrderedPrefetch(depth: 2) { () -> Int? in
+                let value = producing.take() ?? 0
+                if value > 2 { try await producing.runUntilCancelled(as: value) }
+                return value
+            } consume: { value in
+                guard value == 2 else { return }
+                try await producing.wait(for: 3)
+                throw Stop(id: 2)
+            }
         }
-        #expect(seen == [0, 1, 2])
-        #expect(counter.running == 0)
-        let taken = counter.taken
-        try await Task.sleep(for: .milliseconds(20))
-        #expect(counter.taken == taken)
+        #expect(producing.running == 0)
     }
 
-    @Test func cancellationStopsTheRun() async {
-        let counter = Counter()
-        let task = Task {
+    @Test func cancellingTheCallerStopsTheRun() async throws {
+        let analysing = Work()
+        let analysis = Task {
             try await withOrderedAnalysis(limit: 2) { () -> Int? in
-                try Task.checkCancellation()
-                return counter.take(.max)
+                analysing.take()
             } analyse: { (value: Int) -> Int in
-                try await Task.sleep(for: .milliseconds(1))
+                if value > 2 { try await analysing.runUntilCancelled(as: value) }
                 return value
             } consume: { _ in true }
         }
-        while counter.taken < 3 { await Task.yield() }
-        task.cancel()
-        await #expect(throws: CancellationError.self) { try await task.value }
-        #expect(counter.running == 0)
+        try await analysing.wait(for: 3)
+        analysis.cancel()
+        await #expect(throws: CancellationError.self) { try await analysis.value }
+        #expect(analysing.running == 0)
+
+        let producing = Work()
+        let prefetch = Task {
+            try await withOrderedPrefetch(depth: 2) { () -> Int? in
+                let value = producing.take() ?? 0
+                if value > 2 { try await producing.runUntilCancelled(as: value) }
+                return value
+            } consume: { _ in }
+        }
+        try await producing.wait(for: 3)
+        prefetch.cancel()
+        await #expect(throws: CancellationError.self) { try await prefetch.value }
+        #expect(producing.running == 0)
     }
 }

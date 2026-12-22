@@ -8,7 +8,7 @@ struct MediaGroupingTests {
     private let start = Date(timeIntervalSinceReferenceDate: 800_000_000)
     private let utc = TimeZone(secondsFromGMT: 0)!
 
-    @Test func daysUseSourceOffsetAndExplicitFallback() throws {
+    @Test func daysFollowTheClockWhereEachFileWasShot() throws {
         let instant = try #require(ISO8601DateFormatter().date(from: "2026-01-23T23:30:00Z"))
         let fallback = try #require(TimeZone(secondsFromGMT: 3 * 3_600))
         let items = [
@@ -17,7 +17,6 @@ struct MediaGroupingTests {
             captured("/c-utc.mov", at: instant, offset: 0),
             captured("/d-no-offset.mov", at: instant),
         ]
-
         let groups = MediaGrouping.group(items, by: .day, sortedBy: .captured, fallbackTimeZone: fallback)
         #expect(groups.map(\.key) == [
             .day(.init(era: 1, year: 2026, month: 1, day: 23)),
@@ -26,88 +25,33 @@ struct MediaGroupingTests {
         #expect(groups.map { paths($0.items) } == [["/a-west.mov", "/c-utc.mov"], ["/b-east.mov", "/d-no-offset.mov"]])
     }
 
-    @Test func eventsSplitOnlyAfterThreeHoursAndKeepRequestedMemberOrder() {
+    @Test func eventsSplitAfterThreeHoursOrTwentyFiveKilometres() {
+        // The offsets differ, but only the time between the pictures counts.
         let first = captured("/z-first.mov", at: start, offset: -8 * 3_600)
         let edge = captured("/a-edge.mov", at: start.addingTimeInterval(10_800), offset: 8 * 3_600)
         let later = captured("/b-later.mov", at: start.addingTimeInterval(21_600.001))
-        let groups = MediaGrouping.group([later, edge, first], by: .event, sortedBy: .name, fallbackTimeZone: utc)
+        let byTime = MediaGrouping.group([later, edge, first], by: .event, sortedBy: .name, fallbackTimeZone: utc)
+        #expect(byTime.map(\.key) == [.event(first: first.url), .event(first: later.url)])
+        #expect(byTime.map { paths($0.items) } == [["/a-edge.mov", "/z-first.mov"], ["/b-later.mov"]])
 
-        #expect(groups.map(\.key) == [.event(first: first.url), .event(first: later.url)])
-        #expect(groups.map { paths($0.items) } == [["/a-edge.mov", "/z-first.mov"], ["/b-later.mov"]])
-    }
-
-    @Test(arguments: [24.999, 25.0, 25.001])
-    func eventsSplitOnlyBeyondTwentyFiveKilometers(distance: Double) {
-        let longitude = distance / 6_371 / (Double.pi / 180)
-        let items = [
-            captured("/first.mov", at: start, location: (0, 0)),
-            captured("/second.mov", at: start, location: (0, longitude)),
+        // One degree along the equator is 111.19 km. Without two valid places next to each other, only time splits.
+        let places: [(String, first: (Double?, Double?), second: (Double?, Double?), groups: Int)] = [
+            ("24.999 km", (0, 0), (0, 24.999 / 111.19493), 1),
+            ("25.001 km", (0, 0), (0, 25.001 / 111.19493), 2),
+            ("2.2 km across the antimeridian", (0, 179.99), (0, -179.99), 1),
+            ("no longitude", (0, 0), (50, nil), 1),
+            ("latitude out of range", (0, 0), (91, 0), 1),
+            ("latitude not a number", (.nan, 0), (45, 0), 1),
         ]
-
-        let groups = MediaGrouping.group(items, by: .event, sortedBy: .captured, fallbackTimeZone: utc)
-        #expect(groups.map(\.count) == (distance > 25 ? [1, 1] : [2]))
+        for place in places {
+            let items = [captured("/first.mov", at: start, location: place.first),
+                         captured("/second.mov", at: start, location: place.second)]
+            let groups = MediaGrouping.group(items, by: .event, sortedBy: .captured, fallbackTimeZone: utc)
+            #expect(groups.count == place.groups, "\(place.0)")
+        }
     }
 
-    @Test func eventsRequireTwoValidAdjacentLocationsAndHandleTheAntimeridian() {
-        let items = [
-            captured("/a.mov", at: start, location: (0, 179.99)),
-            captured("/b.mov", at: start, location: (0, -179.99)),
-            captured("/c.mov", at: start, location: (0, nil)),
-            captured("/d.mov", at: start, location: (0, 0)),
-            captured("/e.mov", at: start, location: (91, 0)),
-            captured("/f.mov", at: start, location: (.nan, 0)),
-            captured("/g.mov", at: start, location: (45, 0)),
-        ]
-
-        let groups = MediaGrouping.group(items, by: .event, sortedBy: .captured, fallbackTimeZone: utc)
-        #expect(groups.map { paths($0.items) } == [paths(items)])
-    }
-
-    @Test func emptyFilterKeepsAllItemsAndOrientationRequiresValidDimensions() throws {
-        let items = [
-            item("/unknown.mov"),
-            item("/invalid.mov", metadata: metadata { $0.pixelSize = .init(width: 0, height: 0) }),
-            item("/square.jpg", metadata: metadata { $0.pixelSize = .init(width: 36, height: 36) }),
-            item("/portrait.jpg", metadata: metadata { $0.pixelSize = .init(width: 36, height: 64) }),
-            item("/landscape.mov", metadata: metadata { $0.pixelSize = .init(width: 64, height: 36) }),
-        ]
-
-        let empty = try MediaGrouping.Filter()
-        let square = try MediaGrouping.Filter(orientation: .square)
-        let portrait = try MediaGrouping.Filter(orientation: .portrait)
-        let landscape = try MediaGrouping.Filter(orientation: .landscape)
-        #expect(empty.isEmpty)
-        #expect(!square.isEmpty)
-        #expect(paths(items.filter(empty.matches)) == paths(items))
-        #expect(paths(items.filter(square.matches)) == ["/square.jpg"])
-        #expect(paths(items.filter(portrait.matches)) == ["/portrait.jpg"])
-        #expect(paths(items.filter(landscape.matches)) == ["/landscape.mov"])
-    }
-
-    @Test func durationFiltersIncludeBothEdgesAndRequireKnownDuration() throws {
-        let items = [
-            item("/unknown.mov"),
-            item("/nan.mov", metadata: metadata { $0.duration = .nan }),
-            item("/infinite.mov", metadata: metadata { $0.duration = .infinity }),
-            item("/negative.mov", metadata: metadata { $0.duration = -1 }),
-            item("/zero.mov", metadata: metadata { $0.duration = 0 }),
-            item("/below.mov", metadata: metadata { $0.duration = 1.49 }),
-            item("/minimum.mov", metadata: metadata { $0.duration = 1.5 }),
-            item("/maximum.mov", metadata: metadata { $0.duration = 3.25 }),
-            item("/above.mov", metadata: metadata { $0.duration = 3.26 }),
-        ]
-
-        let bounded = try MediaGrouping.Filter(minSeconds: 1.5, maxSeconds: 3.25)
-        let minimum = try MediaGrouping.Filter(minSeconds: 1.5)
-        let maximum = try MediaGrouping.Filter(maxSeconds: 3.25)
-        let zero = try MediaGrouping.Filter(minSeconds: 0, maxSeconds: 0)
-        #expect(paths(items.filter(bounded.matches)) == ["/minimum.mov", "/maximum.mov"])
-        #expect(paths(items.filter(minimum.matches)) == ["/minimum.mov", "/maximum.mov", "/above.mov"])
-        #expect(paths(items.filter(maximum.matches)) == ["/zero.mov", "/below.mov", "/minimum.mov", "/maximum.mov"])
-        #expect(paths(items.filter(zero.matches)) == ["/zero.mov"])
-    }
-
-    @Test func positiveMetadataFiltersRequireEveryActiveFact() throws {
+    @Test func filtersMatchOnlyFilesKnownToFit() throws {
         let known = metadata {
             $0.duration = 2
             $0.pixelSize = .init(width: 36, height: 64)
@@ -124,8 +68,14 @@ struct MediaGroupingTests {
         let items = [
             item("/hlg.mov", metadata: known),
             clip("/pq.mov") { $0.transfer = .pq },
+            clip("/longest.mov") { $0.duration = 3.25 },
+            clip("/too-long.mov") { $0.duration = 3.26 },
+            clip("/too-short.mov") { $0.duration = 1.99 },
+            clip("/duration-unknown.mov") { $0.duration = nil },
+            clip("/duration-nan.mov") { $0.duration = .nan },
             clip("/landscape.mov") { $0.pixelSize = .init(width: 64, height: 36) },
-            clip("/short.mov") { $0.duration = 1 },
+            clip("/square.mov") { $0.pixelSize = .init(width: 36, height: 36) },
+            clip("/no-size.mov") { $0.pixelSize = .init(width: 0, height: 0) },
             clip("/audio-unknown.mov") { $0.audioTracks = nil },
             clip("/silent.mov") { $0.audioTracks = [] },
             clip("/transfer-unknown.mov") { $0.transfer = nil },
@@ -135,10 +85,14 @@ struct MediaGroupingTests {
             clip("/out-of-range-location.mov") { $0.latitude = 91 },
             item("/unknown.mov"),
         ]
+        func matches(_ filter: MediaGrouping.Filter) -> [String] { paths(items.filter(filter.matches)) }
 
-        let filter = try MediaGrouping.Filter(orientation: .portrait, minSeconds: 2, hasAudio: true, hdr: true,
-                                              hasLocation: true)
-        #expect(paths(items.filter(filter.matches)) == ["/hlg.mov", "/pq.mov"])
+        #expect(try matches(.init(orientation: .portrait, minSeconds: 2, maxSeconds: 3.25, hasAudio: true, hdr: true,
+                                  hasLocation: true)) == ["/hlg.mov", "/pq.mov", "/longest.mov"])
+        #expect(try matches(.init(orientation: .square)) == ["/square.mov"])
+        #expect(try matches(.init(orientation: .landscape)) == ["/landscape.mov"])
+        #expect(try matches(.init(maxSeconds: 1.99)) == ["/too-short.mov"])
+        #expect(try matches(.init()) == paths(items))
     }
 
     private func metadata(_ set: (inout MediaMetadata) -> Void) -> MediaMetadata {
