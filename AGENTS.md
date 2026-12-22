@@ -17,7 +17,7 @@ The wrappers pass the same four-job limit and Swift Testing plugin path to build
 Scripts/dev build                       # Default `fast` profile: Lutty.app ONLY (no lutty-cli, ~5-6s incremental)
 Scripts/dev build --profile complete    # Lutty.app + lutty-cli + Lutty_Models.bundle
 Scripts/dev build --profile core        # LuttyCore library only
-Scripts/dev check                       # All 7 static checkers in one shared-lexer pass (~1s)
+Scripts/dev check                       # All 8 static checkers in one shared-lexer pass (~1s)
 Scripts/dev test                        # Default Swift `fast` tier (11 modular targets; never builds lutty-cli or probes)
 Scripts/dev test --changed              # Only build & run Swift test targets affected by git diff
 Scripts/dev test all --filter 'GeometryTests|PictureControlsTests'
@@ -26,7 +26,7 @@ Scripts/dev test parity                 # Strict 323/323 CLI parity check
 # Coordinator only
 Scripts/dev test media
 Scripts/dev test all
-Scripts/dev test cli --tier full        # All 136 headless CLI scenarios (parallel --jobs 4)
+Scripts/dev test cli --tier full        # All 142 headless CLI scenarios (parallel --jobs 4)
 Scripts/dev test probes                 # Opt-in LuttyProbesTests (sets LUTTY_INCLUDE_PROBES=1)
 Scripts/dev release shared vX.Y.Z       # Locked atomic ~/Shared/lutty publish + auto verification
 Scripts/dev release github vX.Y.Z       # Fail-fast preflight + atomic gh release create (Lutty.app only)

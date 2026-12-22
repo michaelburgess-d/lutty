@@ -16,6 +16,10 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 - **Typing on the picture** doesn't cover mirrored cards or text parts placed on a Composite layout. Automatic correction, text replacement and Writing Tools are off while typing there.
 - **Layout Studio handles** take the keyboard after a click only, because Tab cycles its parts.
 - **A tutorial cut short by a crash** leaves its practice project on the Hub as unsaved work.
+- **An empty Reel's shape in the CLI** — `project media add` can't tell a shape someone chose from the starting one, so wide media still switches an untouched, empty Reel to 16:9.
+- **The CLI can't read an open project** — The app locks a project while editing, so read-only commands such as `media missing relink-folder --dry-run` get `E_PROJECT_LOCKED`. Shared reads need a change to the lock design.
+- **A moved project opened read-only** shows the right links, but edits to files inside the package appear only once it is opened normally. SQLite may still make its own lock files beside it.
+- **Quitting during a long media copy** waits for the copy to finish.
 - **Volume for each shot** is planned separately ([Plan 140](../Plans/140-volume-for-each-shot-NEXT.md)).
 - **Dead code** to remove after the performance branch is merged: `TimelineEditor`, `TimelineEditorLeadingControls`, `AudioTimeline`, `centreStatusText` and the progress slot in `InfoTray`.
 
@@ -27,6 +31,7 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 **Owner questions**
 - Should Remove from Library forget a file's edits, or only hide the file?
 - Should Info in Media start open?
+- Opening a different folder in a project replaces the whole Media Tray, including files added one by one. Their edits return if the files are added again. Should those files stay instead?
 
 **Needs hardware or hands**
 - A camera or microphone unplugged mid-take; closing the output window on air; the notification fallback on an unsigned build; menu bar redraw rate in a long recording.
@@ -858,7 +863,6 @@ Open follow-ups:
 - **Workflow cancel.** A running workflow can be cancelled only from Jobs.
 - **Unify browser.** Its own filters remain. Proposed for the Unify thread: use the shared library filter and selection badges.
 - **Saved recipes in the CLI.** The CLI cannot apply the app's saved recipes by name, because they live in UserDefaults.
-- **Leftover state.** `Workspace.exportPreparation` is no longer set but is still read by Export and Folder Enhance.
 - **Tab art.** `TabAutomation.svg` is unused.
 - **Graded Batch tiles.** Decide whether Batch tiles should show each file's committed look.
 

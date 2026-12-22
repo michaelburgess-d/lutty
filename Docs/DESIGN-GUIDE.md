@@ -153,7 +153,7 @@ Every text token reaches 4.5 : 1 on every surface in every theme (`ThemeContrast
 - **Typing on the picture:** double-click types where the words are drawn. The renderer draws the words; the editor draws only the caret and selection. Escape, `⌘Return` or a click away finishes, as one undo step.
 
 ### 5.8 Notices & Failures
-- **Failures** go through `Workspace.report(_:doing:unaffected:next:)`, and `succeeded(doing:)` with the same words clears them. Say what failed, what is safe (only where the code shows it) and what to do next. System wording goes in Details. `Scripts/dev check` fails on a bare `localizedDescription`.
+- **Failures** go through `Workspace.report(_:doing:unaffected:next:)`, and `succeeded(doing:)` with the same words clears them. Say what failed, what is safe (only where the code shows it) and what to do next. System wording goes in Details. `Scripts/dev check` fails on a bare `localizedDescription`, and when a reported `doing:` has no matching success in the same file. Success and dismissal also clear Activity.
 - **Results** show in the status bar for a few seconds. Progress lives in Activity.
 - **Banners:** one component, `LuttyBanner`, with a required `dismissal`: `.dismiss {}` or `.whileTrue("Clears when …")`. Its buttons are always quiet.
 - **Speech:** `luttyAnnounce`. Give messages that replace each other a `group:`.

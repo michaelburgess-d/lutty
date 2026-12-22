@@ -31,30 +31,43 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Export on one page** — See the file you will get, its size and where it goes before you export. Find Frames is there for videos.
 - **One export, one job** — Exporting many files shows one progress row, one message and one Finder window. A second export can start while the first prepares, and Export Picks applies only once.
 - **Selection you can trust** — ⌘-clicking a second file now includes the one on screen, and paste, marks and styles say how many files will change. Full-size Cull marks only the file you are looking at.
-- **Find moved files** — Locate Folder… finds missing files by name and relinks them together. The command line has `media missing relink-folder`.
+- **Find moved files** — Locate Folder… finds missing files, checks they are the same ones, and lists each move for you to tick before relinking. The command line has `media missing relink-folder`.
 - **Styles in working order** — Adjustments sit under the Style Library, Strength is at the top, and tiles are larger. Add Mask makes a mask in one press, with new Brighten Face and Background choices.
 - **Depth Effects made simpler** — Background Blur and Haze are two clear groups. Cinematic Focus is hidden until it changes the picture.
 - **Clearer Speech** — One click evens the level, isolates the voice and lifts the words.
 - **More from ⌘K** — Change simple settings and set shortcuts without leaving the palette.
 - **Hints where you point** — The status bar says what the mouse and keys do under the pointer. Drag along the filmstrip to scrub.
-- **Cloud AI without surprises** — Saving a key no longer turns Cloud AI on, new setups suggest a US$20 monthly limit, and prices show before you ask for a quote.
-- **Reels that fit your media** — A new reel takes its shape from your files, and choosing a folder for a new Reel or Talk project adds its clips.
+- **Cloud AI without surprises** — Saving a key no longer turns Cloud AI on, new setups suggest a US$20 monthly limit, and prices show before you ask for a quote. Disconnect OpenRouter… asks before it deletes your key.
+- **Reels that fit your media** — A new reel takes its shape from your files, in the app and the command line, and choosing a folder for a new Reel or Talk project adds its clips.
 - **Composite title cards** — Edit a card's words, background and length after adding it. Composite has fewer sections, and shows export results beside the Export button.
 - **Find Frames** — Its button is beside the timecode, Export stays in view and counts what it has saved, and labels are in plain words.
 - **More you can undo** — Deleting a custom style or a saved workflow can be undone, and Reset Crop & Framing also clears straighten, rotate and flip. Retouched files now count as edited.
+- **Menu bar acts on the right file** — Dropped files that can't be opened no longer let it enhance or export another file, and Share never offers an older export.
+- **Choose what Enhance does** — Its steps are one list with checkboxes, and you can turn single corrections off afterwards.
+- **One name for each thing** — The Media Tray, Folder & File Names, Background Blur and Haze are called the same everywhere, and History uses the names of the tabs you see.
 - **Tutorials that finish** — The Batch tutorial can be completed, and practice projects no longer pile up as unsaved work.
 - **Failures you can see** — When something fails, the status bar says what failed, what is safe and what to do next, and keeps it there until you dismiss it or it works. Before, many failures showed nothing. System wording is kept in Activity, under Details.
+- **A damaged settings file is reported** — Settings says when its file can't be read, that nothing is being saved, and how to fix it.
 - **Results you can see** — A finished action shows its result in the status bar for a few seconds, and every banner can be closed or says when it will clear.
 - **A failed save never closes your project** — If Lutty can't save your last changes, closing or quitting asks first, and keeps the project open unless you choose to lose them.
 - **Reels play at once** — Play starts a Reel straight from your shots, with its styles, trims, transitions and music, and changes appear while it plays. The Live chip says how it can differ from the export, and Full-Quality Preview renders it at full size.
 - **Silent keeps your dissolves** — Setting one shot to Silent no longer removes the sound of every dissolve in that clip.
 - **Frame sets side by side** — Exporting frames to a folder that already holds a set adds a numbered set beside it.
 - **Safe-zone guides on every export preview** — Reel and Composite export previews now draw them.
-- **Trimming keeps your transitions** — Trimming a shot or removing a cut no longer deletes the transitions on other cuts.
+- **Trimming keeps your transitions** — Trimming a shot or removing a cut no longer deletes the transitions on other cuts, and Q keeps the one into the shot.
+- **Titles, effects and motion stay on their footage** — Trimming, deleting, closing gaps and changing speed now move all of them, and timed style layers and retouching too, and remove any whose footage has gone. Before, effects and motion stayed at their old times.
+- **One set of speed controls** — The popover and Video › Edit have the same speeds, ramps and names.
 - **Normalised exports keep every sound** — With Normalise on, an export lost dissolve sound and audio set to start early or late at a cut. It now matches the preview, and the preview's level accounts for transitions too.
 - **Dissolve sound in Composite** — A clip with a speed change now keeps its dissolve sound in a Composite, in the preview and the export.
 - **Match Audio hears your edit** — It measures the sound you will export, with transitions, speed changes and Silent shots, instead of the clip without them.
 - **Replace a saved frame plan** — Choosing Replace when saving a frame plan now replaces the file, and exporting only a contact sheet twice numbers the second one.
+- **Exports keep what you pressed Export on** — Editing, or starting a second export, while Lutty prepares one no longer changes the first.
+- **Large video exports in HEVC** — Clips too large for H.264, such as open-gate 4:3 at 4K, now export as HEVC, and the export card says so first.
+- **Missing files stay in your project** — Opening a project while a disk is disconnected no longer drops its files from the project when you save. Files added from elsewhere also stay when the linked folder is scanned again.
+- **Move or rename a project freely** — Everything inside it, takes included, is found again. Renaming, copying and Save As wait until a recording, broadcast or export has finished.
+- **Keep working during Save As** — Changes you make while Lutty copies a project are in the copy too.
+- **Closing asks before it stops anything** — Lutty asks about unsaved work, recordings and exports first, and Cancel leaves them all running.
+- **Read-only means read-only** — A project opened read-only is never written to, and the window says so.
 - **Try a save again** — If Lutty can't save your work automatically, the message now has a Try Again button.
 
 - **Still treatments** — Find Frames matches SDR source brightness and compares film and book looks. Use `frames extract` for video or `frames treat` for existing JPEGs and PNGs. Both support two independent .cube LUTs or built-in styles.
