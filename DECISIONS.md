@@ -43,3 +43,7 @@ The owner requested implementation of Find Frames across Lutty and `lutty-cli`, 
 Support a single still, a sequence of actual video frames and samples across an interval. The owner requested a compact translucent label in the top right, sized to its film title and whole-second clock. Place larger italic grey subtitles at the bottom centre with a black outline and no background bar. Both fonts are independently selectable. Retain exact presentation timestamps for replay.
 
 The owner requested independent per-film photographic treatment and an optional second look across a book, with reversible overrides. Match SDR source brightness for new Find Frames extractions, retain managed sRGB replay for old plans, and apply credits after both looks. Keep clean masters available for grading proofs.
+
+## 5. Performance overhaul (2026-12-22)
+
+**Transition exports use the source frame nearest in time**, as the preview does. Frames beside a cut, or a gap in variable-frame-rate video, can differ by one from earlier versions. The owner accepted this.

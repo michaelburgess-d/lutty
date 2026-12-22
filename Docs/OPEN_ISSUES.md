@@ -20,7 +20,7 @@ This file tracks the v0.3.0 backlog and its verification. The numbered sections 
 - There is no LuttyApp test target, so these need a person at the app: a late Spot Heal result keeping the current selection, poster tiles after a rescan, the muted audio meter, and Composite scrubbing back and forth.
 - Composite preview and Stream with repeated source frames have no direct comparison with the old build.
 
-**Behaviour change to accept:** Transition frames can differ from earlier versions by one source frame next to a cut or a gap in variable-frame-rate video. The export now picks the frame nearest in time, as the preview does.
+**Behaviour change, accepted by the owner:** Transition frames can differ from earlier versions by one source frame next to a cut or a gap in variable-frame-rate video. The export now picks the frame nearest in time, as the preview does.
 
 **Found on the way, present before this work**
 
