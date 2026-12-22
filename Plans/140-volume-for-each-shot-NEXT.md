@@ -157,13 +157,13 @@ Use generated clips: 64×36, 1–2 s, a 1 kHz tone at 48 kHz, two or three shots
 | `ShotLevelsTests` (new, no media) | Steps, 20 ms ramps, very short shots, handle gains, same result for any buffer size. |
 | `TimelineEditsTests` | Old JSON decodes and re-encodes unchanged; bad values read as 0; split, freeze, keep-only, speed and reset follow the table above. |
 | `NLETimelineTests` | Trim, roll and Remove Cut keep volume **and transitions**. |
-| `RetimedAudioPlaybackTests`, `AudioDeliveryMediaTests` | Preview PCM equals lossless export PCM within the tolerance those suites already use, for: volume only, a straight split, a dissolve, a J cut and a 2× shot. |
+| `RetimedAudioExportTests`, `AudioDeliveryMediaTests` | Preview PCM equals lossless export PCM within the tolerance those suites already use, for: volume only, a straight split, a dissolve, a J cut and a 2× shot. |
 | Same suites | All volumes at 0 dB give bit-identical samples to a clip without the field. |
 | Same suites | A +12 dB shot stays under the ceiling in preview and export with neutral audio settings. |
-| `AudioCalibrationLoudnessTests` | With Normalise on, the export meets its target and keeps the set difference between shots. |
+| `AudioDeliveryMediaTests` | With Normalise on, the export meets its target and keeps the set difference between shots. |
 | Click check | The largest sample-to-sample step at a straight split with a 12 dB change is no more than that of the louder tone alone, plus a small tolerance. |
 | `LuttyUnifyTests`, `LuttyCompositeTests` | A volume-only source clip sounds the same there as in its own export. |
-| `TimelineRetimeAuthoringTests` | Automation records, replays and versions the change. |
+| `SpeedChangesTests` | Automation records, replays and versions the change. |
 | `Scripts/cli_tests/test_timeline_audio.py` | The commands above, undo, errors, and measured level in an exported file. |
 
 ```sh
