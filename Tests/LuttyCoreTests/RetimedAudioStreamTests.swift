@@ -289,24 +289,107 @@ struct RetimedAudioStreamTests {
         #expect(sought == Array(sequential[Int(seek)...]))
     }
 
+    /// Making one shot silent used to replace every dissolve's sound in the clip with an 8 ms dip.
+    @Test func aSilentShotKeepsTheSoundOfTheDissolvesAroundIt() throws {
+        let segments = [
+            segment(edited: 0..<48_000, source: 0..<48_000),
+            segment(edited: 48_000..<96_000, source: 60_000..<108_000),
+            segment(edited: 96_000..<144_000, source: 120_000..<168_000, audio: .mute),
+        ]
+        let transitions = [transition(at: 48_000, crossfade: 0.4), transition(at: 96_000, crossfade: 0.4)]
+        let plan = try makePlan(segments, track: 0..<200_000, transitions: transitions)
+        let feed = try RetimedAudioPreviewFeed(plan: plan, delivery: delivery()) { _ in
+            FixtureReader([try self.constant(0.5, in: 0..<200_000)])
+        }
+        let reader = try feed.start(at: 0)
+        defer { reader.cancel() }
+        let sound = try readPreview(reader, from: 0, through: 144_000)
+        #expect(sound[30_000] == 0.5)
+        // Both shots at equal power in the middle of the dissolve.
+        #expect(abs(sound[48_000] - 0.5 * Float(2).squareRoot()) < 1e-3)
+        #expect(sound[70_000] == 0.5)
+        // The sound before the silent shot fades across the join, and nothing else is heard in that shot.
+        #expect(abs(sound[96_000] - 0.5 * Float(0.5).squareRoot()) < 1e-3)
+        #expect(sound[105_600...].allSatisfy { $0 == 0 })
+
+        for start: Int64 in [40_000, 50_001, 100_000, 120_000] {
+            let seek = try feed.start(at: start)
+            defer { seek.cancel() }
+            #expect(try readPreview(seek, from: start, through: 144_000) == Array(sound[Int(start)...]))
+        }
+        // The preview carrier must have audio wherever the fade is heard.
+        #expect(plan.audible.map { $0.edited } == [0..<48_000, 48_000..<96_000, 96_000..<105_600])
+    }
+
+    @Test func soundThatStartsEarlySurvivesASpeedChange() throws {
+        let double = try #require(RationalRate(numerator: 2, denominator: 1))
+        let segments = [
+            segment(edited: 0..<48_000, source: 0..<96_000, rate: double),
+            segment(edited: 48_000..<96_000, source: 150_000..<198_000),
+        ]
+        let plan = try makePlan(segments, track: 0..<300_000,
+                                transitions: [transition(at: 48_000, crossfade: 0.1, split: -0.25)])
+        let voices = try #require(plan.voices)
+        // Centred 12,000 frames before the cut, 2,400 frames each side.
+        #expect(voices[1].run.editedFrames == 33_600..<96_000)
+        #expect(voices[1].run.sourceFrames == 135_600..<198_000)
+        #expect(voices[1].gain(at: 33_599) == 0)
+        #expect(voices[1].gain(at: 38_400) == 1)
+        #expect(voices[0].run.editedFrames == 0..<48_000)
+        #expect(voices[0].gain(at: 38_400) == 0)
+
+        let trailing = try makePlan(segments, track: 0..<300_000, transitions: [transition(at: 48_000, crossfade: 0.2)])
+        let outgoing = try #require(trailing.voices?.first)
+        #expect(outgoing.run.editedFrames == 0..<52_800)
+        #expect(outgoing.run.sourceFrames == 0..<105_600)
+    }
+
+    @Test func aDissolveUsesOnlyTheSoundTheSourceHas() throws {
+        let segments = [
+            segment(edited: 0..<48_000, source: 0..<48_000),
+            segment(edited: 48_000..<96_000, source: 60_000..<108_000, audio: .mute),
+            segment(edited: 96_000..<144_000, source: 1_000..<49_000),
+        ]
+        let transitions = [transition(at: 48_000, crossfade: 0.4), transition(at: 96_000, crossfade: 0.4)]
+        let plan = try makePlan(segments, track: 0..<108_000, transitions: transitions)
+        // 1,000 frames come before the last shot's start, so its fade is that long on each side of the join.
+        #expect(plan.voices?.last?.run.editedFrames == 95_000..<144_000)
+        #expect(plan.voices?.last?.fadeIn == RetimedAudioPlan.Voice.Fade(start: 95_000, end: 97_000))
+
+        let plain = try makePlan(segments, track: 0..<108_000)
+        #expect(plain.voices == nil)
+        #expect(plain.runs == plan.runs)
+    }
+
+    private func transition(at frame: Int64, crossfade: Double, split: Double = 0) -> ResolvedTransitionSpan {
+        let incoming = UUID()
+        return ResolvedTransitionSpan(
+            incomingSectionID: incoming, outgoingSectionID: UUID(),
+            transition: TimelineTransition(incomingSectionID: incoming, duration: 0.4, audioSplitOffset: split),
+            joinEditedTime: time(frame).seconds, joinTime: time(frame), effectiveDuration: 0.4,
+            effectiveAudioCrossfade: crossfade, effectiveAudioSplitOffset: split, wasClampedByHandles: false)
+    }
+
     private func time(_ frame: Int64) -> CMTime { CMTime(value: frame, timescale: CMTimeScale(sampleRate)) }
 
     private func segment(_ kind: TimelineSegment.Kind = .clip, edited: Range<Int64>,
-                         source: Range<Int64>, rate: RationalRate? = nil) -> TimelineSegment {
+                         source: Range<Int64>, rate: RationalRate? = nil,
+                         audio: SegmentAudioSpeedMode = .keepPitch) -> TimelineSegment {
         let id = UUID()
         let start = time(edited.lowerBound)
         let end = time(edited.upperBound)
         let sourceStart = time(source.lowerBound)
         let sourceEnd = time(source.upperBound)
-        return TimelineSegment(id: id, sectionID: id, kind: kind, rationalRate: rate,
+        return TimelineSegment(id: id, sectionID: id, kind: kind, rationalRate: rate, audioMode: audio,
                                start: start.seconds, end: end.seconds, sourceStart: sourceStart.seconds, sourceEnd: sourceEnd.seconds,
                                startTime: start, endTime: end, sourceStartTime: sourceStart, sourceEndTime: sourceEnd,
                                usesRetimeMath: true)
     }
 
-    private func makePlan(_ segments: [TimelineSegment], track: Range<Int64>) throws -> RetimedAudioPlan {
+    private func makePlan(_ segments: [TimelineSegment], track: Range<Int64>,
+                          transitions: [ResolvedTransitionSpan] = []) throws -> RetimedAudioPlan {
         try RetimedAudioPlan(segments: segments, trackRange: CMTimeRange(start: time(track.lowerBound), end: time(track.upperBound)),
-                             sampleRate: sampleRate)
+                             sampleRate: sampleRate, transitions: transitions)
     }
 
     private func delivery(channels: Int = 1) -> AudioDeliveryFormat {

@@ -569,8 +569,22 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .smallerRetouchBrush, .largerRetouchBrush, .retouchSofterBrush, .retouchHarderBrush,
              .previousEdit, .nextEdit, .backTenFrames, .forwardTenFrames, .timelineZoomIn, .timelineZoomOut:
             true
+        default: trimsByFrame
+        }
+    }
+
+    /// Moves an edge of the selected shot by one frame. A held key or a run of presses is one undo step.
+    public var trimsByFrame: Bool {
+        switch self {
+        case .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater: true
         default: false
         }
+    }
+
+    /// Whether letting go of `chord` matters: it ends a comparison or a run of trims, or puts the cutting tool away.
+    /// Split with ⌘ always cuts straight away.
+    public func usesRelease(of chord: ShortcutChord) -> Bool {
+        holds || trimsByFrame || (self == .split && !chord.modifiers.contains(.command))
     }
 
     public var defaults: [ShortcutChord] {

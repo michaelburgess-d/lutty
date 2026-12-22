@@ -41,12 +41,14 @@ package struct RetimedPlaybackCarrier: @unchecked Sendable {
             throw LuttyError.message("The native playback carrier requires exact timeline boundaries.")
         }
 
+        let transitions = timeline.resolvedTransitions(segments: segments, sourceDuration: sourceDuration)
         let carrier = AVMutableComposition()
         pictureRanges = try await Self.insertPicture(from: video, segments: segments, into: carrier)
         var originalTracks: [CMPersistentTrackID: AVAssetTrack] = [:]
         for audio in try await original.loadTracks(withMediaType: .audio) {
             try Task.checkCancellation()
-            if let track = try await Self.insertAudio(from: audio, segments: segments, end: end, into: carrier) {
+            if let track = try await Self.insertAudio(from: audio, segments: segments, transitions: transitions, end: end,
+                                                         into: carrier) {
                 originalTracks[track.trackID] = audio
             }
         }
@@ -61,8 +63,26 @@ package struct RetimedPlaybackCarrier: @unchecked Sendable {
         snappedSegments = segments
         audioTrackIDs = Set(originalTracks.keys)
         playbackSource = AudioEditing.PlaybackSource(retimedCarrier: composition, original: original,
-                                                     snappedSegments: segments,
+                                                     snappedSegments: segments, transitions: transitions,
                                                      originalTracksByCarrierID: originalTracks)
+    }
+
+    /// One track's edited sound on its own, for a player that shows its picture elsewhere. `end` is where the sound
+    /// stops. Nil when none of the track is heard.
+    package static func sound(of audio: AVAssetTrack, in original: AVURLAsset, timeMap: TimelineTimeMap)
+        async throws -> (composition: AVComposition, source: AudioEditing.PlaybackSource, end: CMTime)? {
+        let carrier = AVMutableComposition()
+        guard let track = try await insertAudio(from: audio, segments: timeMap.segments, transitions: timeMap.transitions,
+                                                end: timeMap.editedDuration, into: carrier) else { return nil }
+        guard let composition = carrier.copy() as? AVComposition,
+              let end = track.segments.last(where: { !$0.isEmpty })?.timeMapping.target.end else {
+            throw LuttyError.message("Could not create a native playback carrier track.")
+        }
+        MediaFormats.retainVideoLease(from: original, in: composition)
+        let source = AudioEditing.PlaybackSource(retimedCarrier: composition, original: original,
+                                                 snappedSegments: timeMap.segments, transitions: timeMap.transitions,
+                                                 originalTracksByCarrierID: [track.trackID: audio])
+        return (composition, source, end)
     }
 
     package func steppedTime(from time: CMTime, by frames: Int) -> CMTime? {
@@ -243,23 +263,25 @@ package struct RetimedPlaybackCarrier: @unchecked Sendable {
         return CMTimeRange(start: start, end: end)
     }
 
-    private static func insertAudio(from source: AVAssetTrack, segments: [TimelineSegment], end: CMTime,
+    private static func insertAudio(from source: AVAssetTrack, segments: [TimelineSegment],
+                                    transitions: [ResolvedTransitionSpan], end: CMTime,
                                     into carrier: AVMutableComposition) async throws -> AVMutableCompositionTrack? {
         let (range, descriptions) = try await source.load(.timeRange, .formatDescriptions)
         guard let description = descriptions.first, let format = AudioDeliveryFormat.preview(of: description) else {
             throw LuttyError.message("The native playback carrier requires a supported source audio format.")
         }
-        let plan = try RetimedAudioPlan(segments: segments, trackRange: range, sampleRate: format.sampleRate)
+        let plan = try RetimedAudioPlan(segments: segments, trackRange: range, sampleRate: format.sampleRate,
+                                        transitions: transitions)
+        let audible = plan.audible
         guard plan.runs.contains(where: { $0.sourceFrames != nil }) else { return nil }
 
         let track = try await addTrack(like: source, to: carrier)
         func time(_ frame: Int64) -> CMTime { CMTime(value: frame, timescale: plan.sampleRate) }
 
-        for run in plan.runs {
-            guard let sourceFrames = run.sourceFrames else { continue }
+        for (editedFrames, sourceFrames) in audible {
             let sourceCount = sourceFrames.upperBound - sourceFrames.lowerBound
-            var start = run.editedFrames.lowerBound
-            let runEnd = run.editedFrames.upperBound
+            var start = editedFrames.lowerBound
+            let runEnd = editedFrames.upperBound
             // Fill with the longest available 1× slice. The repetition count follows the
             // rate ratio, regardless of clip length. Allow extra slices for rounding at both edges.
             guard (runEnd - start - 1) / sourceCount < 32 else {
@@ -283,10 +305,10 @@ package struct RetimedPlaybackCarrier: @unchecked Sendable {
         // Require continuous 1× coverage wherever the replacement can emit PCM.
         let media = track.segments.filter { !$0.isEmpty }.map(\.timeMapping)
         var index = media.startIndex
-        for run in plan.runs where run.sourceFrames != nil {
+        for (editedFrames, _) in audible {
             try Task.checkCancellation()
-            var cursor = time(run.editedFrames.lowerBound)
-            let runEnd = min(end, time(run.editedFrames.upperBound))
+            var cursor = time(editedFrames.lowerBound)
+            let runEnd = min(end, time(editedFrames.upperBound))
             while cursor < runEnd {
                 while index < media.endIndex, media[index].target.end <= cursor { index += 1 }
                 guard index < media.endIndex, media[index].target.start <= cursor,

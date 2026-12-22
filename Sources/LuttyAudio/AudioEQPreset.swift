@@ -24,7 +24,7 @@ public enum AudioEQPreset: String, CaseIterable, Identifiable, Sendable {
     public var taskTitle: String {
         switch self {
         case .flat: "Flat"
-        case .podcast: "Speech Clearer"
+        case .podcast: "Speech"
         case .lessBoomy: "Less Boomy"
         case .treble: "Brighter"
         case .voice: "Speech Boost"

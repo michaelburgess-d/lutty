@@ -216,6 +216,8 @@ struct StyleTile: View {
             Button(fullTitle) { activate(modifiers: []) }
                 .disabled(workspace.selection == nil)
                 .accessibilityValue(spokenValue(membership, pill: inUsePill, enabled: enabled))
+                // The representation replaces the tile, so the tooltip's own hint never reaches VoiceOver.
+                .accessibilityHint(tooltip(membership))
                 .accessibilityAddTraits(enabled ? .isSelected : [])
                 .accessibilityActions { spokenActions(layer: layer, enabled: enabled) }
         }
@@ -433,6 +435,8 @@ struct StyleTile: View {
         let outline = outlined ? LuttyTheme.accent : LuttyTheme.primary.opacity(enabled ? 0.45 : hidden ? 0.4 : 0.15)
         return VStack(spacing: 4) {
             picture(inUsePill: inUsePill, showsCheck: enabled && isOriginal)
+                // Original always shows a tick of its own.
+                .luttySelectedTick(enabled && !isOriginal)
                 .overlay {
                     // A hidden whole-frame layer keeps a dashed outline, so it reads as part of the stack but off.
                     RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)

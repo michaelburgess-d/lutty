@@ -319,6 +319,8 @@ struct RecordLayoutEditorCanvas: View {
     var suppressTabKey: Bool = false
     /// Invoked when the user double-clicks a slot or overlay part on the canvas to open its inspector config.
     var onInspectPart: ((String) -> Void)? = nil
+    /// Asked first when a title card is double-clicked, with the point on the canvas. True when typing started there.
+    var onTypeOnCard: ((String, CGPoint) -> Bool)? = nil
 
     @MainActor
     final class InteractionState: ObservableObject {
@@ -568,9 +570,12 @@ struct RecordLayoutEditorCanvas: View {
             guard studio.isEditable else { return }
             studio.onSelectPart(layer.id)
         }
-        .simultaneousGesture(TapGesture(count: 2).onEnded {
+        .simultaneousGesture(SpatialTapGesture(
+            count: 2, coordinateSpace: .named("recordLayoutEditorCanvas")
+        ).onEnded { tap in
             guard studio.isEditable else { return }
             studio.onSelectPart(layer.id)
+            if layer.role == .card, onTypeOnCard?(layer.id, tap.location) == true { return }
             if let onInspectPart {
                 onInspectPart(layer.id)
             } else {
@@ -649,6 +654,17 @@ struct RecordLayoutEditorCanvas: View {
 
     // MARK: - 8-Point Resize Handles
 
+    /// A circle fills only part of its frame, so it is resized from what is drawn.
+    private func resizeStartFrame(for layer: CanvasLayer) -> CompositeRect {
+        guard layer.shape == .circle, canvasSize.width > 0, canvasSize.height > 0 else { return layer.frame }
+        return CompositeRect(
+            x: Double(layer.rect.minX / canvasSize.width),
+            y: Double(layer.rect.minY / canvasSize.height),
+            width: Double(layer.rect.width / canvasSize.width),
+            height: Double(layer.rect.height / canvasSize.height)
+        )
+    }
+
     private func resizeHandlesOverlay(for layer: CanvasLayer, allLayers: [CanvasLayer]) -> some View {
         let siblingFrames = allLayers
             .filter { $0.id != layer.id && !$0.isHidden }
@@ -663,16 +679,7 @@ struct RecordLayoutEditorCanvas: View {
                     if interaction.resizingHandle != handle || interaction.draggingPartID != layer.id {
                         interaction.draggingPartID = layer.id
                         interaction.resizingHandle = handle
-                        if layer.shape == .circle, canvasSize.width > 0, canvasSize.height > 0 {
-                            interaction.dragStartFrame = CompositeRect(
-                                x: Double(layer.rect.minX / canvasSize.width),
-                                y: Double(layer.rect.minY / canvasSize.height),
-                                width: Double(layer.rect.width / canvasSize.width),
-                                height: Double(layer.rect.height / canvasSize.height)
-                            )
-                        } else {
-                            interaction.dragStartFrame = layer.frame
-                        }
+                        interaction.dragStartFrame = resizeStartFrame(for: layer)
                     }
                     guard let startFrame = interaction.dragStartFrame,
                           canvasSize.width > 0, canvasSize.height > 0 else { return }
@@ -729,6 +736,22 @@ struct RecordLayoutEditorCanvas: View {
                 onDoubleTap: { handle in
                     guard handle.isCorner else { return }
                     interaction.cornerPopoverPartID = layer.id
+                },
+                sizeText: "\(Int((layer.frame.width * 100).rounded()))% wide, \(Int((layer.frame.height * 100).rounded()))% high",
+                onNudgeEditing: { editing in
+                    if !editing { studio.onCommitPreviewedLayout("Resize Part · \(layer.name)") }
+                },
+                onNudge: { handle, right, down in
+                    guard studio.isEditable, !layer.isLocked else { return }
+                    let resized = CompositeLayoutGeometry.resize(
+                        frame: resizeStartFrame(for: layer),
+                        handle: handle,
+                        deltaX: Double(right) / max(1, Double(studio.logicalCanvasSize.width)),
+                        deltaY: Double(down) / max(1, Double(studio.logicalCanvasSize.height)),
+                        canvasSize: studio.logicalCanvasSize,
+                        lockAspect: layer.shape == .circle
+                    )
+                    studio.onPreviewLayout(applyFrame(resized, to: layer.id))
                 }
             )
 
@@ -1195,7 +1218,8 @@ struct RecordLayoutEditorCanvas: View {
 
         // Arrow / ⇧+Arrow nudges selected unlocked part by 1 px / 10 px on the logical canvas
         guard studio.selectedPartID != nil,
-              mods.isEmpty || mods == [.shift] else {
+              mods.isEmpty || mods == [.shift],
+              !ShortcutRouter.focusOwns(event) else { // A resize handle with focus moves by itself.
             return false
         }
         let pixels = mods.contains(.shift) ? 10.0 : 1.0

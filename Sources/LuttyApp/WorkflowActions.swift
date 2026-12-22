@@ -47,8 +47,10 @@ extension Workspace {
         let directory = mainExportDestination ?? defaultExportDirectory(for: source, batch: false)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            succeeded(doing: "create the export folder")
         } catch {
-            reportWorkflowStatus(error.localizedDescription)
+            report(error, doing: "create the export folder", unaffected: "Nothing was exported.",
+                   next: chooseExportFolderRemedy)
             return
         }
         let stem = source.deletingPathExtension().lastPathComponent + "__frame"
@@ -139,15 +141,15 @@ extension Workspace {
                 }
                 trimExportHistory()
                 jobs.finish(jobID, detail: "Saved \(destination.lastPathComponent)")
+                succeeded(doing: "save the frame")
                 reportWorkflowStatus("Saved \(destination.lastPathComponent).")
             } catch {
                 if let idx = exportJobs.firstIndex(where: { $0.id == deliveryID }) {
                     exportJobs[idx].status = .failed
-                    exportJobs[idx].error = error.localizedDescription
+                    exportJobs[idx].error = FailureText.plainReason(for: error)
                 }
                 trimExportHistory()
-                jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
-                reportWorkflowStatus(error.localizedDescription)
+                report(error, doing: "save the frame", job: jobID)
             }
         }
     }
@@ -198,9 +200,10 @@ extension Workspace {
                 guard NSPasteboard.general.setData(png, forType: .png) else {
                     throw LuttyError.message("Could not copy the frame to the clipboard.")
                 }
+                succeeded(doing: "copy the frame")
                 reportWorkflowStatus("Copied the full-resolution frame.")
             } catch {
-                reportWorkflowStatus(error.localizedDescription)
+                report(error, doing: "copy the frame")
             }
         }
     }

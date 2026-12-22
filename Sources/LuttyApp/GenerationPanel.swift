@@ -182,7 +182,7 @@ struct GenerationPanel: View {
                         .foregroundStyle(LuttyTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                HStack(spacing: 8) {
+                LuttyFlowLayout(spacing: 8, rowSpacing: 8) {
                     if model.hasCredential && !settings.cloudAIEnabled {
                         LuttyIconButton(
                             title: "Turn On Cloud AI",
@@ -281,7 +281,8 @@ struct GenerationPanel: View {
                 severity: .warning,
                 message: "Your OpenRouter key has nothing left to spend.",
                 actionTitle: GenerationNotice.Action.addCredit.title,
-                action: { OpenRouterPage.credits.open() }
+                action: { OpenRouterPage.credits.open() },
+                dismissal: .whileTrue("Clears when the key has credit.")
             )
             .accessibilityIdentifier("lutty.generation.budgetBanner")
         } else {

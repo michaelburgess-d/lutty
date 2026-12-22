@@ -234,10 +234,11 @@ struct RecipeControls: View {
         do {
             let recipe = try PortableEditRecipe(name: state.name, grade: workspace.grade, groups: state.savedGroups, autoFrame: state.autoFrame)
             workspace.workflow.saveRecipe(recipe)
+            workspace.succeeded(doing: "save the recipe")
             selection.wrappedValue = recipe.id
             state.saving = false
         } catch {
-            workspace.reportWorkflowStatus(error.localizedDescription)
+            workspace.report(error, doing: "save the recipe")
         }
     }
 
@@ -265,9 +266,10 @@ struct RecipeControls: View {
                 throw LuttyError.message("This file has no supported edit recipe.")
             }
             workspace.workflow.saveRecipe(recipe)
+            workspace.succeeded(doing: "import the recipe")
             selection.wrappedValue = recipe.id
         } catch {
-            workspace.reportWorkflowStatus(error.localizedDescription)
+            workspace.report(error, doing: "import the recipe", unaffected: "Your recipes are unchanged.")
         }
     }
 
@@ -280,9 +282,10 @@ struct RecipeControls: View {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(recipe).write(to: url, options: .atomic)
+            workspace.succeeded(doing: "export the recipe")
             workspace.reportWorkflowStatus("Saved \(url.lastPathComponent).")
         } catch {
-            workspace.reportWorkflowStatus(error.localizedDescription)
+            workspace.report(error, doing: "export the recipe", unaffected: "It is still saved in Lutty.")
         }
     }
 }

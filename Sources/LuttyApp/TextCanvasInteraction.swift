@@ -20,9 +20,9 @@ final class TextCanvasInteraction {
         let origin: CGPoint
         let inverse: CGAffineTransform
         let corner: TextOverlayLayout.Corner?
-        /// Set by a double-click on text: releasing without moving opens its adjustments instead of committing.
+        /// Set by a double-click on text: releasing without moving starts typing instead of committing.
         let editOnRelease: Item?
-        /// True on the Text tab where dragging moves or resizes overlays; false on other tabs where only double-click opens config.
+        /// True on the Text tab where dragging moves or resizes overlays; false on other tabs where only double-click acts.
         let allowsDrag: Bool
         var last: CGPoint
         var touched = false
@@ -33,8 +33,11 @@ final class TextCanvasInteraction {
     private var items: [Item] = []
     private var drag: Drag?
     let decoration = TextSelectionDecoration(frame: .zero)
-    /// Opens the adjustment popover for an overlay, anchored to its frame in view coordinates.
-    var requestEdit: ((UUID, CGRect) -> Void)?
+    private var typing: TitleTypingSession?
+    /// The view that shows the picture. The words are typed in it.
+    weak var host: NSView?
+    /// Draws the picture again when typing starts and ends.
+    var redraw: (() -> Void)?
 
     func update(asset: URL, overlays: [TextOverlay], canvas: CGRect, transform: CGAffineTransform,
                 selected: UUID?, tokenContext: TextTokenContext? = nil, showSelectionDecoration: Bool = true) {
@@ -46,20 +49,42 @@ final class TextCanvasInteraction {
             items = TextOverlayHitTest.targets(for: overlays, canvas: canvas, transform: transform,
                                                context: tokenContext)
         }
-        decoration.outline = showSelectionDecoration ? items.first { $0.overlay.id == selected }?.bounds : nil
+        // The words being typed have their own frame, without the resize handles.
+        decoration.outline = showSelectionDecoration && typing == nil
+            ? items.first { $0.overlay.id == selected }?.bounds : nil
+        typing?.place(canvas: canvas, transform: transform)
     }
+
+    /// Types a title's words on the picture, with the caret at `point` or after the last word.
+    func type(_ id: UUID, at point: CGPoint? = nil, selectsAll: Bool = false, workspace: Workspace) {
+        typing?.finish()
+        guard let host, host.window != nil,
+              let session = TitleTypingSession(titleID: id, workspace: workspace, ended: { [weak self] in
+                  self?.typing = nil
+                  self?.redraw?()
+              }) else { return }
+        typing = session
+        decoration.outline = nil
+        if let key { session.place(canvas: key.canvas, transform: key.transform) }
+        session.begin(in: host, caretAt: point, selectsAll: selectsAll)
+        redraw?()
+    }
+
+    func finishTyping() { typing?.finish() }
 
     func clear() {
         key = nil
         items.removeAll()
         drag = nil
         decoration.outline = nil
+        typing?.finishSoon()
     }
 
     /// Where an overlay was last drawn, in view coordinates. Nil until the canvas has drawn it.
     func bounds(of id: UUID) -> CGRect? { items.first { $0.overlay.id == id }?.bounds }
 
     func preview(in workspace: Workspace) -> TextOverlay? {
+        if let typing { return typing.preview }
         let allowsDirectTextEdit = workspace.page == .text || workspace.isEditingTextOnCanvas
         guard let drag, allowsDirectTextEdit, workspace.selection == drag.asset,
               workspace.grade.textOverlays.contains(drag.item.overlay) else { return nil }
@@ -154,18 +179,8 @@ final class TextCanvasInteraction {
         if let target = drag.editOnRelease, !drag.touched,
            workspace.selection == drag.asset,
            workspace.grade.textOverlays.contains(target.overlay) {
-            // Double-click on visible text always opens its Adjust Text configuration popover on the preview.
-            if !drag.allowsDrag {
-                workspace.beginTextPreviewEdit(target.overlay.id)
-            } else {
-                workspace.selectedTextOverlay = target.overlay.id
-            }
-            if workspace.page == .text {
-                LuttySectionRegistry.open("text.layers")
-            } else {
-                workspace.isEditingTextOnCanvas = true
-            }
-            requestEdit?(target.overlay.id, target.bounds)
+            if workspace.page == .text { LuttySectionRegistry.open("text.layers") }
+            type(target.overlay.id, at: point, selectsAll: target.overlay.isPlaceholderText, workspace: workspace)
         } else if drag.allowsDrag {
             workspace.commitTextPreviewEdit(drag.preview, replacing: drag.item.overlay,
                                             on: drag.asset, resized: drag.corner != nil)

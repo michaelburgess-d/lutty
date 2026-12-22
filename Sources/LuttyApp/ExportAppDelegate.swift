@@ -235,15 +235,18 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
         let hadActiveProject = workspace.projectSession.hasActiveProject
         let activeStore = workspace.activeLibraryStore
         let disposal = workspace.projectDisposal(after: choice)
-        if hadActiveProject, disposal.keepsFiles {
-            guard await workspace.flushProject() else {
+        var changesAbandoned = false
+        if hadActiveProject, disposal.keepsFiles, !(await workspace.flushProject()) {
+            let name = workspace.projectSession.activeProject?.displayName ?? "Untitled Project"
+            guard workspace.confirmLosingUnsavedChanges(to: name, quitting: true) else {
                 deciding = false
                 sender.reply(toApplicationShouldTerminate: false)
                 return
             }
+            changesAbandoned = true
         }
         // A project that isn't being kept must not stop Lutty quitting because a last write failed.
-        while disposal.keepsFiles, workspace.hasDirtyLibrary {
+        while disposal.keepsFiles, !changesAbandoned, workspace.hasDirtyLibrary {
             guard await workspace.flushLibrary() else {
                 deciding = false
                 sender.reply(toApplicationShouldTerminate: false)

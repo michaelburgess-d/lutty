@@ -210,15 +210,17 @@ struct StylesPanel: View {
     }
 
     private func sourceProblemBanner(_ problem: SourceInputProblem) -> some View {
-        LuttyErrorBanner(problem.bannerMessage) {
-            Button("Fix in Input Profile") {
+        LuttyBanner(
+            severity: .error,
+            message: problem.bannerMessage,
+            systemImage: "exclamationmark.triangle.fill",
+            actionTitle: "Fix in Input Profile",
+            action: {
                 LuttySectionRegistry.open("styles.source")
                 DispatchQueue.main.async { inputProfileFocused = true }
-            }
-            .font(LuttyTheme.secondaryFont.weight(.semibold))
-            .buttonStyle(LuttyButtonStyle())
-            .optionTooltip("Fix in Input Profile", detail: "Opens Input Profile so you can choose how the file was recorded.")
-        }
+            },
+            dismissal: .whileTrue("Clears when the input profile matches the file.")
+        )
         .accessibilityIdentifier("lutty.styles.sourceProblemBanner")
     }
 

@@ -22,6 +22,8 @@ package struct NLETransitionJoinView: View {
     package var showsAddTransition: Bool = false
     /// The shots on either side, so each join has its own spoken name.
     package var shotTitles: (before: String, after: String)? = nil
+    /// The timeline's drag, so Escape cancels a new length.
+    package var drag: NLELiveDrag? = nil
     package let onSelect: () -> Void
     package let onResize: (Double) -> Void
     package var onRemoveCut: (() -> Void)? = nil
@@ -31,11 +33,19 @@ package struct NLETransitionJoinView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @StateObject private var joinState = JoinState()
+    @GestureState private var isLengthPressed = false
+
+    private static let durationRange: ClosedRange<Double> = 0.05...5
+    /// One arrow key press or VoiceOver step, in seconds.
+    private static let durationStep = 0.1
 
     @MainActor
     private final class JoinState: ObservableObject {
         @Published var isHovered = false
-        var dragStartDuration: Double?
+        /// The length being dragged to, shown before it is applied.
+        @Published var draggedDuration: Double?
+        var isDragging = false
+        var token: Int?
         private var cursorPushed = false
 
         func setCursorPushed(_ pushed: Bool) {
@@ -81,24 +91,26 @@ package struct NLETransitionJoinView: View {
         .onDisappear {
             joinState.isHovered = false
             joinState.setCursorPushed(false)
+            if joinState.isDragging { stopLengthDrag() }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spokenName(isCut: isCut))
         .accessibilityValue(join.duration > 0 ? NLETimelineView.formatDurationShort(join.duration) : "Cut at \(NLETimelineView.formatTimecode(join.joinTime))")
-        .accessibilityHint(
-            canEdit
-                ? (isCut ? "Opens the Transitions controls for this cut." : "Opens this transition's controls.")
-                : (canRemoveCut ? "Selects this cut." : "Shot cut point.")
-        )
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
         .accessibilityAction { if canEdit || canRemoveCut { onSelect() } }
         .accessibilityActions {
             if !isCut, let onRemoveTransition { Button("Remove Transition", action: onRemoveTransition) }
             if canRemoveCut, let onRemoveCut { Button("Remove Cut", action: onRemoveCut) }
+            if !isCut, canEdit {
+                Button("Lengthen Transition") { changeLength(by: Self.durationStep) }
+                Button("Shorten Transition") { changeLength(by: -Self.durationStep) }
+            }
         }
-        .help(join.duration > 0
-              ? "\(join.kindTitle) (\(NLETimelineView.formatDurationShort(join.duration)))"
-              : (canEdit ? "Click to add or edit a transition on this cut." : canRemoveCut ? "Click to select this cut, or right-click to remove it." : join.kindTitle))
+        .optionTooltip(
+            join.duration > 0 ? "\(join.kindTitle), \(NLETimelineView.formatDurationShort(join.duration))" : "Cut",
+            detail: canEdit
+                ? (isCut ? "Click to add a transition to this cut." : "Click to change this transition, or drag an edge for its length.")
+                : (canRemoveCut ? "Click to select this cut, or right-click to remove it." : "Where one shot meets the next."))
     }
 
     @ViewBuilder
@@ -150,7 +162,8 @@ package struct NLETransitionJoinView: View {
 
     private func durationJoinView(joinX: CGFloat, emphasise: Bool) -> some View {
         let hovered = joinState.isHovered
-        let durationWidth = CGFloat(join.duration * pixelsPerSecond)
+        let shownDuration = joinState.draggedDuration ?? join.duration
+        let durationWidth = CGFloat(shownDuration * pixelsPerSecond)
         let chipWidth: CGFloat = max(compact ? 22 : 28, durationWidth)
         let boundedHeight = effectiveHitHeight
         let chipHeight: CGFloat = compact ? min(20, max(8, boundedHeight - 4)) : min(26, max(10, boundedHeight - 8))
@@ -168,8 +181,8 @@ package struct NLETransitionJoinView: View {
                     Image(systemName: join.icon)
                         .font(LuttyTheme.captionFont.weight(.bold))
                         .foregroundStyle(LuttyTheme.primary)
-                    if join.duration > 0, chipWidth >= 42 {
-                        Text(NLETimelineView.formatDurationShort(join.duration))
+                    if shownDuration > 0, chipWidth >= 42 {
+                        Text(NLETimelineView.formatDurationShort(shownDuration))
                             .font(LuttyTheme.captionFont.weight(.semibold).monospaced())
                             .monospacedDigit()
                             .foregroundStyle(LuttyTheme.primary)
@@ -192,35 +205,73 @@ package struct NLETransitionJoinView: View {
             return menu
         }
         .overlay(alignment: .trailing) {
-            if canEdit {
-                Color.clear
-                    .frame(width: 6, height: chipHeight)
-                    .contentShape(Rectangle())
-                    .onHover { inside in
-                        joinState.setCursorPushed(inside)
-                    }
-                    .onDisappear {
-                        joinState.setCursorPushed(false)
-                    }
-                    .gesture(
-                        DragGesture(minimumDistance: 2)
-                            .onChanged { _ in
-                                if joinState.dragStartDuration == nil {
-                                    joinState.dragStartDuration = join.duration
-                                }
-                            }
-                            .onEnded { value in
-                                let base = joinState.dragStartDuration ?? join.duration
-                                joinState.dragStartDuration = nil
-                                guard pixelsPerSecond > 0 else { return }
-                                let delta = Double(value.translation.width) / pixelsPerSecond
-                                let next = min(5.0, max(0.05, base + delta))
-                                onResize(next)
-                            }
-                    )
-            }
+            // The strip grows inward, leaving the rest of the chip to click.
+            if canEdit { lengthHandle(width: min(24, max(8, chipWidth - 24)), height: chipHeight) }
         }
         .offset(x: joinX - chipWidth * 0.5, y: yOffset)
+    }
+
+    private func lengthHandle(width: CGFloat, height: CGFloat) -> some View {
+        Color.clear
+            .frame(width: width, height: height)
+            .contentShape(Rectangle())
+            .onHover { joinState.setCursorPushed($0) }
+            .onDisappear { joinState.setCursorPushed(false) }
+            .gesture(lengthGesture)
+            .onChange(of: isLengthPressed) { _, pressed in
+                if !pressed, joinState.isDragging { stopLengthDrag() }
+            }
+            .luttyDragHandle(
+                name: "Length of \(spokenName(isCut: false))",
+                value: NLETimelineView.formatDurationShort(join.duration),
+                step: Self.durationStep,
+                focusable: isSelected,
+                onEditingChanged: { drag?.stepsEditing($0) },
+                onStep: changeLength(by:)
+            )
+    }
+
+    private func changeLength(by change: Double) {
+        let next = Self.clampedDuration(join.duration + change)
+        if next != join.duration { onResize(next) }
+    }
+
+    private static func clampedDuration(_ seconds: Double) -> Double {
+        min(durationRange.upperBound, max(durationRange.lowerBound, seconds))
+    }
+
+    private var lengthGesture: some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .global)
+            .updating($isLengthPressed) { _, pressed, _ in pressed = true }
+            .onChanged { value in
+                if !joinState.isDragging {
+                    joinState.isDragging = true
+                    joinState.token = drag?.begin { [joinState] in joinState.draggedDuration = nil }
+                }
+                guard isLengthDragLive, let next = draggedLength(value) else { return }
+                joinState.draggedDuration = next
+            }
+            .onEnded { value in
+                guard joinState.isDragging else { return }
+                let next = isLengthDragLive ? draggedLength(value) : nil
+                stopLengthDrag()
+                if let next, abs(next - join.duration) > 1e-4 { onResize(next) }
+            }
+    }
+
+    private var isLengthDragLive: Bool { drag.map { $0.isLive(joinState.token) } ?? true }
+
+    /// The chip is centred on the cut, so its end moves half as far as its length changes.
+    private func draggedLength(_ value: DragGesture.Value) -> Double? {
+        guard pixelsPerSecond > 0 else { return nil }
+        return Self.clampedDuration(join.duration + 2 * Double(value.translation.width) / pixelsPerSecond)
+    }
+
+    private func stopLengthDrag() {
+        if let drag, drag.isLive(joinState.token) { drag.finish() }
+        joinState.isDragging = false
+        joinState.token = nil
+        joinState.draggedDuration = nil
     }
 
     private var transitionShape: AnyShape {
@@ -259,6 +310,7 @@ package struct NLETransitionJoinView: View {
         isHighlighted: Bool = false,
         showsAddTransition: Bool = false,
         shotTitles: (before: String, after: String)? = nil,
+        drag: NLELiveDrag? = nil,
         onSelect: @escaping () -> Void,
         onResize: @escaping (Double) -> Void,
         onRemoveCut: (() -> Void)? = nil,
@@ -275,6 +327,7 @@ package struct NLETransitionJoinView: View {
         self.isHighlighted = isHighlighted
         self.showsAddTransition = showsAddTransition
         self.shotTitles = shotTitles
+        self.drag = drag
         self.onSelect = onSelect
         self.onResize = onResize
         self.onRemoveCut = onRemoveCut
@@ -625,12 +678,7 @@ private struct NLEEffectBadgePill: View {
         }
         .accessibilityLabel("\(badge.label), \(badge.category.rawValue) effect")
         .accessibilityValue(badge.isBypassed ? "Bypassed" : badge.detail)
-        .accessibilityHint(
-            badge.canToggleBypass && canToggleBypass
-                ? "Click to open inspector. Right-click or Option-click to toggle bypass."
-                : "Click to open inspector."
-        )
-        .help(tooltip)
+        .optionTooltip(badge.label, detail: tooltip)
     }
 }
 

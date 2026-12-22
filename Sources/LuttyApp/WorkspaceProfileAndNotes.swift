@@ -259,6 +259,7 @@ extension Workspace {
                     self.trimExportHistory()
                     let summary = (["Exported cover \(result.destination.lastPathComponent)"] + result.warnings).joined(separator: " · ")
                     self.jobs.finish(jobID, detail: summary)
+                    self.succeeded(doing: "export the cover")
                     self.status = summary
                 }
             } catch {
@@ -267,11 +268,10 @@ extension Workspace {
                     self.activeCoverExportDestinations.remove(destination)
                     if let idx = self.exportJobs.firstIndex(where: { $0.id == deliveryID }) {
                         self.exportJobs[idx].status = .failed
-                        self.exportJobs[idx].error = error.localizedDescription
+                        self.exportJobs[idx].error = FailureText.plainReason(for: error)
                     }
                     self.trimExportHistory()
-                    self.jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
-                    self.status = error.localizedDescription
+                    self.report(error, doing: "export the cover", job: jobID)
                 }
             }
         }
@@ -287,8 +287,10 @@ extension Workspace {
         let folder = projectExportDestinationURL()
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            succeeded(doing: "create the export folder")
         } catch {
-            status = error.localizedDescription
+            report(error, doing: "create the export folder", unaffected: "Nothing was exported.",
+                   next: chooseExportFolderRemedy)
             return
         }
         let stem = (reelSettings.filenameStem?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
@@ -366,6 +368,7 @@ extension Workspace {
                     }
                     let summary = "Exported cover \(destination.lastPathComponent)"
                     self.jobs.finish(jobID, detail: summary)
+                    self.succeeded(doing: "export the cover")
                     self.status = summary
                 }
             } catch {
@@ -374,11 +377,10 @@ extension Workspace {
                     self.activeCoverExportDestinations.remove(destination)
                     if let deliveryID, let idx = self.exportJobs.firstIndex(where: { $0.id == deliveryID }) {
                         self.exportJobs[idx].status = .failed
-                        self.exportJobs[idx].error = error.localizedDescription
+                        self.exportJobs[idx].error = FailureText.plainReason(for: error)
                     }
                     self.trimExportHistory()
-                    self.jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
-                    self.status = error.localizedDescription
+                    self.report(error, doing: "export the cover", job: jobID)
                 }
             }
         }

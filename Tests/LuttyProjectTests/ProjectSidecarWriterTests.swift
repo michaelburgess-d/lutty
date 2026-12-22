@@ -1,6 +1,7 @@
 import Foundation
 import LuttyProject
 import LuttyTestSupport
+import os
 import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
@@ -81,6 +82,32 @@ struct ProjectSidecarWriterTests {
             writer.enqueue(Self.sidecars(named: "Fifth"), to: package) { _ in }
             try writer.writeManifest(ProjectManifest(name: "Sixth", kind: .mediaEdit), to: package)
             #expect(try Self.savedName(in: package) == "Sixth")
+        }
+    }
+
+    @Test func eachSaveReportsHowItEnded() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-sidecar-report") { root in
+            let package = root.appending(path: "Report.luttyproj", directoryHint: .isDirectory)
+            try await Self.createPackage(at: package, named: "Before")
+            let writer = ProjectSidecarWriter(queue: DispatchQueue(label: "test.sidecars"))
+            let endings = OSAllocatedUnfairLock(initialState: [String]())
+            func save() {
+                writer.enqueue(Self.sidecars(named: "Saved"), to: package) {
+                    endings.withLock { $0.append("saved") }
+                } onFailure: { _ in
+                    endings.withLock { $0.append("failed") }
+                }
+                writer.waitForPendingWrites()
+            }
+            let manifest = package.appending(path: ProjectPackageLayout.manifestFileName)
+            try FileManager.default.removeItem(at: manifest)
+            try FileManager.default.createDirectory(at: manifest.appending(path: "blocks the save"),
+                                                    withIntermediateDirectories: true)
+            save()
+            #expect(endings.withLock { $0 } == ["failed"])
+            try FileManager.default.removeItem(at: manifest)
+            save()
+            #expect(endings.withLock { $0 } == ["failed", "saved"])
         }
     }
 }

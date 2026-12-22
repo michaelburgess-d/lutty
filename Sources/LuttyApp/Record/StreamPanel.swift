@@ -426,7 +426,7 @@ struct StreamPanel: View {
     @ViewBuilder private var broadcastNotices: some View {
         if let error = stream.goOnAirError {
             LuttyBanner(severity: .error, title: StreamWorkspace.notOnAirTitle, message: error,
-                        dismissAction: { stream.dismissError() })
+                        dismissal: .dismiss { stream.dismissError() })
         }
         if let offAir = stream.offAirNotice {
             RecordNoticeBanner(notice: .offAir(offAir, stream: stream))
@@ -436,7 +436,7 @@ struct StreamPanel: View {
         }
         if let fallback = stream.fallbackNotice {
             LuttyBanner(severity: .warning, message: fallback, systemImage: "info.circle",
-                        dismissAction: { stream.dismissFallbackNotice() })
+                        dismissal: .dismiss { stream.dismissFallbackNotice() })
         }
         RecordNoticeList(notices: record.notices(in: .stream))
         if record.phase == .review, let take = record.review {
@@ -466,7 +466,8 @@ struct StreamPanel: View {
         if readiness.level != .ready {
             VStack(alignment: .leading, spacing: 4) {
                 if readiness.level == .partial || stream.isOnAir, let message = readiness.message {
-                    LuttyBanner(severity: .warning, message: message)
+                    LuttyBanner(severity: .warning, message: message,
+                                dismissal: .whileTrue("Clears when everything is ready."))
                 }
                 ForEach(readiness.items) { item in
                     HStack(spacing: 8) {
@@ -513,7 +514,8 @@ struct StreamPanel: View {
             "Changing to \(nextSize.formatted) · \(nextRate.title) while on air will recreate the display and briefly interrupt screen sharing."
         }
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            LuttyBanner(severity: .warning, message: warningDetail)
+            LuttyBanner(severity: .warning, message: warningDetail,
+                        dismissal: .whileTrue("Clears when you apply or cancel the change."))
             HStack(spacing: LuttyTheme.rowSpacing) {
                 Button("Apply and Reopen") {
                     stream.confirmPendingDisplayChange()
@@ -682,7 +684,8 @@ struct StreamPanel: View {
                     .buttonStyle(LuttyButtonStyle(compact: true))
                 }
                 if let sizeError = stream.customSizeError {
-                    LuttyBanner(severity: .error, message: sizeError)
+                    LuttyBanner(severity: .error, message: sizeError,
+                                dismissal: .whileTrue("Clears when the size is valid."))
                 }
             }
 
@@ -708,7 +711,8 @@ struct StreamPanel: View {
                     LuttyBanner(
                         severity: .warning,
                         message: "Connect a secondary monitor to use Secondary Display mode.",
-                        systemImage: "display.trianglebadge.exclamationmark"
+                        systemImage: "display.trianglebadge.exclamationmark",
+                        dismissal: .whileTrue("Clears when a second display is connected.")
                     )
                 } else {
                     LuttyPicker(
@@ -740,7 +744,8 @@ struct StreamPanel: View {
             if !stream.virtualDisplaySupported {
                 LuttyBanner(
                     severity: .info,
-                    message: "macOS virtual display runtime is unavailable on this Mac. Automatic mode will use a secondary display or Output Window."
+                    message: "macOS virtual display runtime is unavailable on this Mac. Automatic mode will use a secondary display or Output Window.",
+                    dismissal: .whileTrue("Shown on every Mac without virtual displays.")
                 )
             }
         }
@@ -760,7 +765,8 @@ struct StreamPanel: View {
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             LuttyBanner(severity: .info,
                         message: "Lutty sends the picture, not your voice. Mute yourself in \(app).",
-                        systemImage: "mic")
+                        systemImage: "mic",
+                        dismissal: .whileTrue("Shown while this guide is open."))
                 .accessibilityIdentifier("lutty.stream.sound.meetingApp")
             LuttyGroupLabel("To share sound")
             VStack(alignment: .leading, spacing: 5) {
@@ -811,10 +817,11 @@ struct StreamPanel: View {
             }
 
             ForEach(guide.notes, id: \.self) { tip in
-                LuttyBanner(severity: .info, message: tip)
+                LuttyBanner(severity: .info, message: tip, dismissal: .whileTrue("Shown while this guide is open."))
             }
 
-            LuttyBanner(severity: .info, message: guide.cameraTip, systemImage: "video.slash")
+            LuttyBanner(severity: .info, message: guide.cameraTip, systemImage: "video.slash",
+                        dismissal: .whileTrue("Shown while this guide is open."))
         }
     }
 }

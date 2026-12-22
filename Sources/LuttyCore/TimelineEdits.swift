@@ -409,12 +409,19 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         package let rateDenominator: Int32?
         package let holdDurationValue: Int64?
         package let holdDurationTimeScale: Int32?
+        // Nil, and so absent from the key, for a plain cut at a constant speed.
+        package let ramp: SpeedRamp?
+        package let audioMode: SegmentAudioSpeedMode?
+        package let transitionDuration: Double?
+        package let audioCrossfadeDuration: Double?
+        package let audioSplitOffset: Double?
     }
 
     /// Direct UUID-independent canonical projection of playback-relevant timeline sections for cache keys.
     package var canonicalCacheProjection: [CanonicalCacheSection] {
         sections.map { section in
-            CanonicalCacheSection(
+            let transition = transition(forIncomingSectionID: section.id)
+            return CanonicalCacheSection(
                 start: section.start,
                 startValue: section.startValue,
                 startTimeScale: section.startTimeScale,
@@ -422,7 +429,12 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                 rateNumerator: section.rate?.numerator,
                 rateDenominator: section.rate?.denominator,
                 holdDurationValue: section.hold?.duration.value,
-                holdDurationTimeScale: section.hold?.duration.timescale
+                holdDurationTimeScale: section.hold?.duration.timescale,
+                ramp: section.ramp,
+                audioMode: section.audioMode == .keepPitch ? nil : section.audioMode,
+                transitionDuration: transition?.duration,
+                audioCrossfadeDuration: transition?.audioCrossfadeDuration,
+                audioSplitOffset: transition?.audioSplitOffset
             )
         }
     }
@@ -557,6 +569,16 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             let end = sections.indices.contains(next) ? sections[next].time() : nil
             return (section.id, section.time(), end)
         }
+    }
+
+    /// What makes `hasRetimeEdits` true, to follow "This clip has". Nil when nothing does.
+    package var retimeCause: String? {
+        guard hasRetimeEdits else { return nil }
+        if sections.contains(where: { $0.rate != nil || $0.ramp != nil }) { return "a speed change" }
+        if sections.contains(where: { $0.hold != nil }) { return "a freeze frame" }
+        if sections.contains(where: { $0.audioMode == .mute }) { return "a shot set to Silent" }
+        if conformedFrameRate != nil { return "a changed frame rate" }
+        return "changed speed settings"
     }
 
     package func requireUnretimedPlayback() throws {

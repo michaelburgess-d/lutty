@@ -235,7 +235,7 @@ private struct FrameTreatmentSheet: View {
                     previews.value[index] = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
                 } catch {
                     guard !Task.isCancelled else { return }
-                    errors.value[index] = error.localizedDescription
+                    errors.value[index] = FailureText.plainReason(for: error)
                 }
             }
         }

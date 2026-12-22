@@ -17,6 +17,7 @@ extension Workspace {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             self?.handleKey(event) == true ? nil : event
         }
+        shortcuts.onCancelHeld = { [weak self] in self?.endHeldTimelineKeys() }
         shortcutFocusObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -94,6 +95,10 @@ extension Workspace {
     private func handleKey(_ event: NSEvent) -> Bool {
         // While the palette is open it owns the keyboard; no shortcut reaches the workspace (CommandPalette.swift).
         if commandPalette.isPresented, event.type == .keyDown { return handlePaletteKey(event) }
+        // Escape and ⌘Return finish a title being typed on the picture.
+        if TextCanvasEditor.ownsKey(event) { return false }
+        // Escape during a drag on a timeline, or with the cutting tool out, only puts that back.
+        if event.type == .keyDown, event.keyCode == 53, cancelTimelineDrag() { return true }
         // A focused control has first refusal of its own keys.
         if ShortcutRouter.focusOwns(event) { return false }
         if event.type == .keyDown, event.keyCode == 53, !event.isARepeat,
@@ -358,9 +363,10 @@ extension Workspace {
         if let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) {
             if match.phase == .suppressedRepeat { return true }
             if match.phase == .released {
-                compareMode = nil
+                if !releaseTimelineKey(match.action, at: event.timestamp) { compareMode = nil }
                 return true
             }
+            if match.isHeld, holdTimelineKey(match.action, at: event.timestamp) { return true }
             performShortcut(match.action)
             return true
         }
@@ -787,11 +793,7 @@ extension Workspace {
         case .compareCreative: compareMode = "creative"
         case .compareNormalized: compareMode = "normalized"
         case .split:
-            if playhead > 0, playhead < duration {
-                splitTimeline()
-            } else {
-                status = "Nothing split. Move the playhead inside a shot first."
-            }
+            splitShot(at: playhead)
         case .freezeFrame: insertFreezeFrame()
         case .openSegmentSpeed:
             if speedTarget != nil || selectedFreezeFrame != nil {

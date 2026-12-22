@@ -122,11 +122,12 @@ extension Workspace {
             var updated = clipMoments(for: file)
             try updated.upsert(moment)
             commitMoments(updated, for: file, label: "Add Moment")
+            succeeded(doing: "change the moment")
             moments.notifyCommittedChanged(for: file)
             selectMoment(moment.id)
             if tutorials.run?.source == file { tutorials.perform(.addMoment) } // VIDEO tutorials (round 2)
         } catch {
-            status = error.localizedDescription
+            report(error, doing: "change the moment", unaffected: "The clip’s moments are unchanged.")
         }
     }
 
@@ -138,9 +139,10 @@ extension Workspace {
         do {
             try updated.upsert(candidate.withState(.kept))
             commitMoments(updated, for: file, label: "Keep Moment")
+            succeeded(doing: "change the moment")
             moments.notifyCommittedChanged(for: file)
         } catch {
-            status = error.localizedDescription
+            report(error, doing: "change the moment", unaffected: "The clip’s moments are unchanged.")
         }
     }
 
@@ -154,9 +156,10 @@ extension Workspace {
                                                  segments: momentSegments)
             try updated.upsert(adjusted)
             commitMoments(updated, for: file, label: "Adjust Moment")
+            succeeded(doing: "change the moment")
             moments.notifyCommittedChanged(for: file)
         } catch {
-            status = error.localizedDescription
+            report(error, doing: "change the moment", unaffected: "The clip’s moments are unchanged.")
         }
     }
 
@@ -168,10 +171,11 @@ extension Workspace {
         do {
             try updated.upsert(original.withState(.dismissed))
             commitMoments(updated, for: file, label: "Dismiss Moment")
+            succeeded(doing: "change the moment")
             moments.notifyCommittedChanged(for: file)
             if selectedMomentID == id { selectMoment(nil) }
         } catch {
-            status = error.localizedDescription
+            report(error, doing: "change the moment", unaffected: "The clip’s moments are unchanged.")
         }
     }
 

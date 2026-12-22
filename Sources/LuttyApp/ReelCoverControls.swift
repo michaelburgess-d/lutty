@@ -94,7 +94,8 @@ struct ReelCoverControls: View {
                 }
 
                 if let warning = resolved?.warning {
-                    LuttyBanner(severity: .warning, message: warning)
+                    LuttyBanner(severity: .warning, message: warning,
+                                dismissal: .whileTrue("Clears when the cover is ready."))
                 }
 
                 HStack(spacing: 6) {

@@ -16,7 +16,8 @@ struct ExportPresetsGridView: View {
         let recentIDs = recentStore.recentPresetIDs(for: mode)
         VStack(alignment: .leading, spacing: 10) {
             if let loadError = UserExportPresetStore.shared.loadError {
-                LuttyBanner(severity: .warning, message: loadError)
+                LuttyBanner(severity: .warning, message: FailureText.plain(loadError),
+                            dismissal: .whileTrue("Clears when the saved presets can be read."))
             }
 
             if let deleted = workspace.lastDeletedUserExportPreset,
@@ -183,7 +184,7 @@ struct ExportPresetsGridView: View {
                     do {
                         try workspace.deleteUserExportPreset(id: preset.id)
                     } catch {
-                        workspace.status = error.localizedDescription
+                        workspace.report(error, doing: "delete the preset", unaffected: "It is still in the list.")
                     }
                 }
             } label: {
@@ -208,7 +209,7 @@ struct ExportPresetsGridView: View {
                 do {
                     try workspace.deleteUserExportPreset(id: preset.id)
                 } catch {
-                    workspace.status = error.localizedDescription
+                    workspace.report(error, doing: "delete the preset", unaffected: "It is still in the list.")
                 }
             }
             return menu
@@ -299,6 +300,7 @@ struct PhotoOutputSettingsView: View {
 
         if !base.isPrintPreset && base != .customPhoto && base != .custom {
             LuttyPicker("DPI", selection: $workspace.exportDPI, choices: Self.dpiChoices)
+                .optionTooltip("DPI", detail: "The print size written into the file. The number of pixels stays the same.")
         }
         if workspace.isInstagramStillTarget {
             Toggle("Fit under 8 MB", isOn: $workspace.instagramStillAutoFit)
@@ -331,6 +333,7 @@ struct PhotoOutputSettingsView: View {
             selection: $workspace.printOrientation,
             choices: [.init("auto", "Automatic"), .init("landscape", "Landscape"), .init("portrait", "Portrait")]
         )
+        .optionTooltip("Orientation", detail: "Which way the paper is turned. Automatic follows the picture.")
         LuttyPicker(
             "Format",
             selection: Binding(
@@ -359,6 +362,7 @@ struct PhotoOutputSettingsView: View {
             ),
             choices: Self.printDPIChoices
         )
+        .optionTooltip("DPI", detail: "More dots per inch print finer detail and make a larger file. 300 suits most prints.")
     }
 }
 

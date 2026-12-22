@@ -184,7 +184,7 @@ extension Workspace {
         batchEnhance.showsProgress = false
         batchEnhance.summary = summary
         status = summary
-        AccessibilityNotification.Announcement(summary).post()
+        luttyAnnounce(summary)
     }
 
     private func commitBatchEnhance(_ items: [BatchEnhanceItem], members: Set<URL>, noSteps: Int, outsideFolder: Int) {
@@ -464,7 +464,7 @@ extension Workspace {
             session.cancelActive()
             lastCommandNotice = "Cancelled — no files changed"
             status = "Cancelled — no files changed"
-            AccessibilityNotification.Announcement("Cancelled — no files changed").post()
+            luttyAnnounce("Cancelled — no files changed")
             return
         }
         if automation.running {
@@ -473,7 +473,7 @@ extension Workspace {
             }
             lastCommandNotice = "Cancelled — no files changed"
             status = "Cancelled — no files changed"
-            AccessibilityNotification.Announcement("Cancelled — no files changed").post()
+            luttyAnnounce("Cancelled — no files changed")
         }
     }
 
@@ -580,6 +580,7 @@ extension Workspace {
                 }
                 self.applyGradeChanges(changes, grades: grades, label: "Apply " + recipe.name, scope: .batch)
                 let msg = "Applied \(recipe.name) to \(grades.count) \(grades.count == 1 ? "file" : "files"). One Undo restores them."
+                self.succeeded(doing: "apply the recipe")
                 self.lastCommandNotice = msg
                 self.status = msg
                 self.jobs.finish(jobID, detail: msg)
@@ -589,8 +590,7 @@ extension Workspace {
                 self.lastCommandNotice = "Cancelled — no files changed"
                 self.status = "Cancelled — no files changed"
             } catch {
-                self.jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
-                self.status = error.localizedDescription
+                self.report(error, doing: "apply the recipe", unaffected: "No file was changed.", job: jobID)
             }
         }
 
@@ -608,7 +608,7 @@ extension Workspace {
         guard !session.running else { return }
         switch EditClipboard.shared.load() {
         case .failure(let error):
-            reportWorkflowStatus(error.localizedDescription)
+            report(error, doing: "paste the edits", unaffected: "No file was changed.")
             return
         case .success(let copy):
             let groups = batchCopiedEditGroups.intersection(copy.recipe.groups)
@@ -648,6 +648,7 @@ extension Workspace {
                         self.jobs.update(jobID, completed: index + 1, total: targets.count)
                     }
                     try Task.checkCancellation()
+                    self.succeeded(doing: "paste the edits")
                     if !changes.isEmpty {
                         self.applyGradeChanges(changes, grades: grades, label: "Paste Edits", scope: .batch)
                         let msg = "Pasted edits onto \(changes.count) \(changes.count == 1 ? "file" : "files"). One Undo restores them."
@@ -665,8 +666,7 @@ extension Workspace {
                     self.lastCommandNotice = "Cancelled — no files changed"
                     self.status = "Cancelled — no files changed"
                 } catch {
-                    self.jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
-                    self.status = error.localizedDescription
+                    self.report(error, doing: "paste the edits", unaffected: "No file was changed.", job: jobID)
                 }
             }
 
@@ -783,7 +783,7 @@ private enum BatchEnhanceAnalysis {
             throw CancellationError()
         } catch {
             try Task.checkCancellation()
-            return .unavailable(target.url, error.localizedDescription)
+            return .unavailable(target.url, FailureText.plainReason(for: error))
         }
     }
 }

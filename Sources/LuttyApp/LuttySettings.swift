@@ -622,7 +622,7 @@ final class LuttySettings: ObservableObject {
             SettingsMigration.mirrorToLegacyDefaults(val, for: "editing.crop.guide", defaults: defaults)
         }
     }
-    /// Whether a Reel's preview is rendered before anyone presses Play (`timeline.reelPreviewsWhileIdle`). On by default.
+    /// Whether a Reel is got ready to play before anyone presses Play (`timeline.reelPreviewsWhileIdle`). On by default.
     @Published var reelPreviewsWhileIdle: Bool {
         didSet {
             guard !syncingFromStore else { return }

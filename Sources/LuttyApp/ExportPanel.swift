@@ -400,7 +400,8 @@ struct ModelPreflightHeaderBanner: View {
                 message: summary,
                 systemImage: report.isOffline ? "wifi.slash" : "arrow.down.circle",
                 actionTitle: showsDownloadButton ? report.downloadButtonTitle : nil,
-                action: showsDownloadButton ? onDownload : nil
+                action: showsDownloadButton ? onDownload : nil,
+                dismissal: .whileTrue("Clears when the models are ready.")
             )
             .accessibilityIdentifier("lutty.modelPreflight.download")
         } else if showsDownloadButton, let buttonTitle = report.downloadButtonTitle {
@@ -449,7 +450,8 @@ struct ExportPanel: View {
             LuttyBanner(
                 severity: .info,
                 message: "Live Stream projects present On Air on a virtual display. Recorded takes can be exported from Record › Review or opened in a new Talk & Composite project.",
-                systemImage: "antenna.radiowaves.left.and.right"
+                systemImage: "antenna.radiowaves.left.and.right",
+                dismissal: .whileTrue("Shown for every Live Stream project.")
             )
             .accessibilityIdentifier("lutty.export.streamNotice")
         case .mediaEdit:
@@ -1032,7 +1034,8 @@ struct ExportPanel: View {
             }
             .font(LuttyTheme.secondaryFont)
         } else if let unavailableReason = workspace.exportUnavailableReason(preset: workspace.exportTarget, scope: workspace.exportScope) {
-            LuttyBanner(severity: .warning, message: unavailableReason)
+            LuttyBanner(severity: .warning, message: unavailableReason,
+                        dismissal: .whileTrue("Clears when the export can start."))
         } else if !modeMatchesSelection {
             LuttyRowNote(
                 workspace.outputsStillInExportInspector
@@ -1050,7 +1053,8 @@ struct ExportPanel: View {
             && scoped.contains(where: GradeEngine.isStill)
             && scoped.contains(where: GradeEngine.isVideo)
         if !isMixed, let skipNotice = workspace.exportPartialSkipNotice(for: workspace.exportTarget, scope: workspace.exportScope) {
-            LuttyBanner(severity: .warning, message: skipNotice)
+            LuttyBanner(severity: .warning, message: skipNotice,
+                        dismissal: .whileTrue("Clears when the preset fits every file."))
         }
     }
 

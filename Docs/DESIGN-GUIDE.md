@@ -121,6 +121,7 @@ Every text token reaches 4.5 : 1 on every surface in every theme (`ThemeContrast
 - **Visible `Revert` Action:** Labelled `↺ Revert` tonal button right beside `Enhance ▾`, displaying a warm amber/neon edit-count badge (`3`) whenever edits exist (dimmed clearly but legible when unedited).
 - **The Picture Fills the Stage:** media opens at Fit, enlarged to at most one point per pixel. Actual size is one key away, and a setting can make it the default. Full Screen Preview ignores the limit and fills the screen. Percentages always mean actual pixels.
 - **Quiet Viewer Zoom Readout:** Concise monospaced readout (`Fit · 140%`, `100%`, `200%`) on a neutral `surface` pill when zoomed (never a glowing blue box). Full meaning (`"100% (actual pixels) — Double-click to Fit"`) lives in tooltip & VoiceOver.
+- **Slim Media Row:** beside a video, thumbnails take one row without names (`MediaRow`). Photos, Reel, Cull and Find Frames keep the full strip or grid. The inspector starts 368 pt wide.
 - **Unobstructed Timeline:** Never glue non-dismissable instructional text over filmstrip thumbnails. First-use tips appear as a compact dismissable (`×`) hint in quiet chrome and auto-dismiss after first use.
 
 ### 5.5 Adjustments Inspector (`Styles › Adjustments`)
@@ -139,10 +140,30 @@ Every text token reaches 4.5 : 1 on every surface in every theme (`ThemeContrast
   - Line 1: Output filename (`#F0F1F3` semibold) + trailing clickable destination path (`Documents/export/ ↗`).
   - Line 2: Cleanly spaced monospaced spec tokens (`1920×1080`, `30 fps`, `H.264 SDR`, `0:40 · 6 shots`).
   - Disclosure headers below show concise summaries (`16:9 HD`) rather than repeating the full spec string.
+  - Everything needed to export is above the first disclosure: the file, Files, Save to and Include location. Many files are one export run with one progress row.
 - **Settings Navigation (Locked Option 1 — Quiet Segmented Track):**
   - Concise single-row labels guaranteed never to wrap at `368 pt`: **`Interface` · `Edit` · `Models` · `AI` · `Privacy` · `Keys`**.
   - VoiceOver, Settings search, and `⌘K` Command Palette retain full glossary names (`Editing`, `On-Device Models`, `Cloud AI`, `Shortcuts`).
   - Rendered inside a recessed `canvas` pill track (`3 pt` padding) with an `elevated` active pill — zero `|` pipes, zero blue focus rings.
+
+### 5.7 Handles, Tools & Typing on the Picture
+- **Drag handles** use `luttyDragHandle(name:value:step:onStep:)`: a 24 pt hit area that grows inward only where the clip is wide enough, a spoken name and value, arrow keys (`⇧` for ten steps) and a focus ring. A held key is one undo step.
+- **During a drag:** show the result, not only a number. Escape cancels and restores the playhead. Holding `⌘` suspends snapping. Edges never snap to where they started.
+- **Tool rows** use `LuttyToolRow`, `LuttyToolGroup` and `LuttyToolButton`, which hide labels before they crowd. Hold-to-use tools (`B` to cut) also work as a tap.
+- **Typing on the picture:** double-click types where the words are drawn. The renderer draws the words; the editor draws only the caret and selection. Escape, `⌘Return` or a click away finishes, as one undo step.
+
+### 5.8 Notices & Failures
+- **Failures** go through `Workspace.report(_:doing:unaffected:next:)`, and `succeeded(doing:)` with the same words clears them. Say what failed, what is safe (only where the code shows it) and what to do next. System wording goes in Details. `Scripts/dev check` fails on a bare `localizedDescription`.
+- **Results** show in the status bar for a few seconds. Progress lives in Activity.
+- **Banners:** one component, `LuttyBanner`, with a required `dismissal`: `.dismiss {}` or `.whileTrue("Clears when …")`. Its buttons are always quiet.
+- **Speech:** `luttyAnnounce`. Give messages that replace each other a `group:`.
+- **Tooltips:** `optionTooltip` everywhere, and it must add to the name. `.help` only in menus and on whole-picture or whole-strip surfaces.
+- **Hints:** `luttyHint` puts what the mouse and keys do here in the status bar.
+- **Close buttons** are `LuttyCloseButton`.
+
+### 5.9 Selection
+- One selection for the whole app. `⌘`-clicking a second file keeps the one on screen selected. Paste, marks and styles act on the selection and say how many files will change. Full-size Cull is the exception: marks go to the file on screen.
+- A one-time choice, such as Export Picks, is never saved in the project.
 
 ---
 

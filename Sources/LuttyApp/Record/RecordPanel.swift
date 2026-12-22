@@ -521,7 +521,8 @@ struct RecordPanel: View {
                 )
                 .padding(.vertical, 2)
                 if let error = record.monitorError {
-                    LuttyBanner(severity: .warning, message: error, systemImage: "mic.slash")
+                    LuttyBanner(severity: .warning, message: error, systemImage: "mic.slash",
+                                dismissal: .dismiss { record.dismissMonitorError() })
                 }
             }
             if record.systemAudio && record.screen != .none {
@@ -735,7 +736,8 @@ struct RecordPanel: View {
                     message: "After enabling Lutty in System Settings › Privacy & Security › Screen & System Audio Recording, restart Lutty so macOS applies Screen Recording access.",
                     systemImage: "arrow.clockwise.circle",
                     actionTitle: record.canRelaunchAppBundle ? "Restart Lutty to Apply" : nil,
-                    action: record.canRelaunchAppBundle ? { record.relaunchAppForPermissions() } : nil
+                    action: record.canRelaunchAppBundle ? { record.relaunchAppForPermissions() } : nil,
+                    dismissal: .whileTrue("Clears when Lutty restarts.")
                 )
             }
 

@@ -164,10 +164,12 @@ extension Workspace {
             } catch {
                 self.superResolutionDownloadTask = nil
                 self.superResolutionDownloadProgress = nil
-                self.superResolutionDownloadError = error.localizedDescription
+                let failure = FailureText(doing: "download the Super Resolution model",
+                                          unaffected: "Exports can still use Standard Scaling.", error: error)
+                self.superResolutionDownloadError = failure.text
                 self.superResolutionAssetStatus = SuperResolutionAsset.status()
                 if let activeJobID = self.superResolutionDownloadJobID {
-                    self.jobs.finish(activeJobID, state: .failed, detail: error.localizedDescription)
+                    self.jobs.fail(activeJobID, with: failure)
                     self.superResolutionDownloadJobID = nil
                 }
             }
@@ -287,6 +289,10 @@ final class FrameFXPreviewSession: ObservableObject {
         pausedFrame = nil
         pausedSignature = nil
         viewerRevision &+= 1
+    }
+
+    func dismissLoopFailure() {
+        if case .failed = loopState { loopState = .idle }
     }
 
     func handleEditChanged(workspace: Workspace) {
@@ -509,13 +515,14 @@ final class FrameFXPreviewSession: ObservableObject {
                     }
                 }
             } catch {
+                let failure = FailureText(doing: "render the preview loop", unaffected: "Your edits are unchanged.", error: error)
                 await MainActor.run {
                     self.loopRenderTask = nil
                     if let activeJobID = self.loopJobID {
-                        workspace.jobs.finish(activeJobID, state: .failed, detail: error.localizedDescription)
+                        workspace.jobs.fail(activeJobID, with: failure)
                         self.loopJobID = nil
                     }
-                    self.loopState = .failed(error.localizedDescription)
+                    self.loopState = .failed(failure.text)
                 }
             }
         }
@@ -715,7 +722,8 @@ struct MotionFrameFXControls: View {
                     severity: .warning,
                     message: reason,
                     actionTitle: "Retry",
-                    action: { preview.startLoopRender(workspace: workspace) }
+                    action: { preview.startLoopRender(workspace: workspace) },
+                    dismissal: .dismiss { preview.dismissLoopFailure() }
                 )
             }
         }
@@ -917,7 +925,8 @@ struct FrameProcessingEstimateReadout: View {
                     LuttyBanner(
                         severity: .warning,
                         message: "Estimated render exceeds 5 minutes on this Mac.",
-                        systemImage: "clock.badge.exclamationmark"
+                        systemImage: "clock.badge.exclamationmark",
+                        dismissal: .whileTrue("Clears when the estimate drops below 5 minutes.")
                     )
                     LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                         if quality == .highQuality, let onSwitchToBalanced {
@@ -1214,7 +1223,8 @@ struct ExportFrameProcessingControls: View {
                         severity: .warning,
                         message: "Super Resolution requires macOS 26 on Apple silicon.",
                         actionTitle: "Use Standard Scaling",
-                        action: { workspace.exportFrameProcessing.enhanceResolution = false }
+                        action: { workspace.exportFrameProcessing.enhanceResolution = false },
+                        dismissal: .whileTrue("Clears when you turn Super Resolution off.")
                     )
                 } else if workspace.superResolutionAssetStatus != "ready" {
                     SuperResolutionAssetBanner(
@@ -1281,7 +1291,8 @@ private struct SuperResolutionAssetBanner: View {
                 }
             } else {
                 if let error = workspace.superResolutionDownloadError {
-                    LuttyBanner(severity: .warning, message: error)
+                    LuttyBanner(severity: .warning, message: error,
+                                dismissal: .dismiss { workspace.superResolutionDownloadError = nil })
                 } else {
                     Text("Super Resolution model needed")
                         .font(LuttyTheme.secondaryFont.weight(.medium))

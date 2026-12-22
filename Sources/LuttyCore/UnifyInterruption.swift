@@ -37,7 +37,7 @@ public enum UnifyInterruption: Equatable, Sendable {
             let subject = destination.map { "Could not save \($0.lastPathComponent)" } ?? "Could not save the video"
             return .failed("\(subject): \(reason).")
         }
-        return cancelRequested ? .cancelled : .failed(error.localizedDescription)
+        return cancelRequested ? .cancelled : .failed(FailureText.plainReason(for: error))
     }
 
     /// The operating system's reason for a POSIX or Cocoa file error, looking through underlying errors.
@@ -105,6 +105,8 @@ public struct ExportJobOutcome: Equatable, Sendable {
     /// The scratch or destination volume that ran out of space.
     package let diskFullVolume: String?
     public var diskFull: Bool { diskFullVolume != nil }
+    /// The system's own words for Activity, when `detail` couldn't use them.
+    package var technicalDetail: String?
 
     public static let done = ExportJobOutcome(state: .done, detail: nil, remaining: nil, diskFullVolume: nil)
     public static let cancelled = ExportJobOutcome(state: .cancelled, detail: nil, remaining: nil, diskFullVolume: nil)
@@ -121,7 +123,11 @@ public struct ExportJobOutcome: Equatable, Sendable {
         case .cancelled:
             return .cancelled
         case let .failed(message):
-            return ExportJobOutcome(state: .failed, detail: message, remaining: nil, diskFullVolume: diskFullVolume)
+            var outcome = ExportJobOutcome(state: .failed, detail: message, remaining: nil, diskFullVolume: diskFullVolume)
+            if message == FailureText.plainReason(for: error) {
+                outcome.technicalDetail = FailureText(doing: "export", error: error).details
+            }
+            return outcome
         case let .needsAttention(message, url):
             return ExportJobOutcome(state: .failed, detail: message, remaining: url.standardizedFileURL,
                                     diskFullVolume: diskFullVolume)

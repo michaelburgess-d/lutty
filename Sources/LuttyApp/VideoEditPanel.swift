@@ -771,7 +771,8 @@ private struct InlineShotSpeedEditor: View {
     }
 
     private var presetPills: some View {
-        LuttyFlowLayout(spacing: 5, rowSpacing: 5) {
+        // Close enough together that all seven speeds stay on one row.
+        LuttyFlowLayout(spacing: 3, rowSpacing: 5) {
             ForEach(Workspace.speedPresets) { preset in
                 let clampedValue = min(maxAllowedRate, max(SpeedRamp.minRate, preset.value))
                 let exceedsLimit = preset.value > maxAllowedRate + 1e-6
@@ -795,6 +796,7 @@ private struct InlineShotSpeedEditor: View {
                 .buttonStyle(LuttyButtonStyle(prominent: isCurrent, compact: true))
                 .accessibilityLabel("Set speed to \(preset.spokenTitle)")
                 .accessibilityAddTraits(isCurrent ? .isSelected : [])
+                .optionTooltip("Set Speed to \(preset.title)", detail: "Changes this shot’s speed. ⌘Z restores it.")
                 .luttyDisabled(reason: exceedsLimit ? SpeedSlider.limitReason(maxAllowedRate) : nil)
             }
         }
@@ -864,7 +866,7 @@ private struct InlineShotSpeedEditor: View {
 
     private var inlineSpeedRampSection: some View {
         let rampStatus = draft.rampEnabled ? "On" : "Off"
-        return DisclosureGroup("Speed Ramp · \(rampStatus)", isExpanded: $draft.rampExpanded) {
+        return DisclosureGroup(isExpanded: $draft.rampExpanded) {
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                 LuttyFlowLayout(spacing: 5, rowSpacing: 5) {
                     rampPresetChip("Ramp In", detail: "Start at 1× and ease smoothly down to 0.25×.") {
@@ -913,6 +915,9 @@ private struct InlineShotSpeedEditor: View {
                 )
             }
             .padding(.top, 6)
+        } label: {
+            Text("Speed Ramp · \(rampStatus)")
+                .optionTooltip("Speed Ramp", detail: "Changes speed smoothly within this shot.")
         }
         .font(LuttyTheme.secondaryFont)
         .accessibilityIdentifier("lutty.video.shot.speedRamp")

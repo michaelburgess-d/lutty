@@ -790,9 +790,8 @@ final class GenerationWorkspace: ObservableObject {
                 let problem = cancelled ? nil : GenerationNotice.describing(error, during: .checkingPrice)
                 monitor.finish(background, state: cancelled ? .cancelled : .failed, detail: problem?.text)
                 if !cancelled {
-                    self?.report(error, during: .checkingPrice) { [weak self, weak draft] in
-                        guard let self, let draft else { return }
-                        self.review(folder: folder, draft: draft)
+                    self?.report(error, during: .checkingPrice) { [weak self, draft] in
+                        self?.review(folder: folder, draft: draft)
                     }
                 }
             }

@@ -25,6 +25,7 @@ from lutty_dev.checks import (  # noqa: E402
     code_hygiene,
     glossary,
     icon_only,
+    raw_errors,
     resolve_check_names,
     run_checks,
     section_inventory,
@@ -235,6 +236,7 @@ class RunChecksTests(unittest.TestCase):
                 "glossary",
                 "section_inventory",
                 "code_hygiene",
+                "raw_errors",
             ),
         )
 
@@ -304,6 +306,7 @@ class RunChecksTests(unittest.TestCase):
         self.assertEqual(data["checks"]["theme_literals"]["hard_count"], 0)
         self.assertEqual(data["checks"]["section_inventory"]["hard_count"], 0)
         self.assertEqual(data["checks"]["code_hygiene"]["hard_count"], 0)
+        self.assertEqual(data["checks"]["raw_errors"]["hard_count"], 0)
         for st_name, st_info in data["self_test"].items():
             self.assertTrue(st_info["ok"], f"self_test failed for {st_name}: {st_info}")
 
@@ -311,6 +314,7 @@ class RunChecksTests(unittest.TestCase):
         self.assertEqual(accessibility.self_test(quiet=True), 0)
         self.assertEqual(icon_only.self_test(quiet=True), 0)
         self.assertEqual(theme_literals.self_test(quiet=True), 0)
+        self.assertEqual(raw_errors.self_test(quiet=True), 0)
         self.assertEqual(glossary.self_test(_REPO_ROOT, quiet=True), 0)
         self.assertEqual(section_inventory.self_test(_REPO_ROOT, quiet=True), 0)
 

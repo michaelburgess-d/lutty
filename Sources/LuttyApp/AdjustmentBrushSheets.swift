@@ -127,10 +127,7 @@ struct MoveAdjustmentsToBrushSheet: View {
             }
 
             if let errorMessage = form.errorMessage {
-                Label(errorMessage, systemImage: "xmark.octagon")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.error)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyBanner(severity: .error, message: errorMessage, dismissal: .dismiss { form.errorMessage = nil })
             }
 
             HStack {
@@ -295,10 +292,7 @@ struct SaveCustomStyleSheet: View {
             }
 
             if let errorMessage = form.errorMessage {
-                Label(errorMessage, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.error)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyBanner(severity: .error, message: errorMessage, dismissal: .dismiss { form.errorMessage = nil })
             }
 
             HStack {
@@ -324,7 +318,7 @@ struct SaveCustomStyleSheet: View {
                         try workspace.saveCustomAdjustmentStyle(name: form.name, fromLayer: layerID)
                         onDismiss()
                     } catch {
-                        form.errorMessage = error.localizedDescription
+                        form.errorMessage = FailureText.plainReason(for: error)
                     }
                 }
                 .keyboardShortcut(.defaultAction)
@@ -379,10 +373,7 @@ struct RenameCustomStyleSheet: View {
             }
 
             if let errorMessage = form.errorMessage {
-                Label(errorMessage, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.error)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyBanner(severity: .error, message: errorMessage, dismissal: .dismiss { form.errorMessage = nil })
             }
 
             HStack {
@@ -408,7 +399,7 @@ struct RenameCustomStyleSheet: View {
                         try workspace.renameCustomAdjustmentStyle(style.id, to: form.name)
                         onDismiss()
                     } catch {
-                        form.errorMessage = error.localizedDescription
+                        form.errorMessage = FailureText.plainReason(for: error)
                     }
                 }
                 .keyboardShortcut(.defaultAction)

@@ -584,7 +584,7 @@ extension Workspace {
                 : "Moved adjustments to \(layerName). Paint on the picture to reveal them."
             return nil
         } catch {
-            return error.localizedDescription
+            return FailureText.plainReason(for: error)
         }
     }
 
@@ -1000,7 +1000,7 @@ extension Workspace {
                 self?.restoreCustomAdjustmentStyle(removed, at: index)
             }
         } catch {
-            status = error.localizedDescription
+            report(error, doing: "delete the style", unaffected: "It is still in the Style Library.")
         }
     }
 
@@ -1012,7 +1012,7 @@ extension Workspace {
                 ? "Restored “\(name)”."
                 : "Restored as “\(name)”, because another style now uses its old name."
         } catch {
-            status = error.localizedDescription
+            report(error, doing: "restore the style")
         }
     }
 

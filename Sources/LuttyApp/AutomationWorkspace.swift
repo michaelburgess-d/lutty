@@ -172,6 +172,10 @@ final class AutomationWorkspace: ObservableObject {
     var onInvalidateDryRun: (() -> Void)?
     /// Invoked whenever a graph edit, undo, or redo occurs so `Workspace` can clear stale notices.
     var onGraphDraftMutated: (() -> Void)?
+    /// Shows a failure in the status bar too, for when Last Run is out of sight.
+    var onFailure: ((FailureText) -> Void)?
+    /// The action with this name worked, so its earlier failure can go.
+    var onSuccess: ((String) -> Void)?
 
     var canUndoGraph: Bool { canEdit && !running && graphUndo.canUndo }
     var canRedoGraph: Bool { canEdit && !running && graphUndo.canRedo }
@@ -363,7 +367,8 @@ final class AutomationWorkspace: ObservableObject {
             }.value
         } catch {
             canWriteLibrary = false
-            libraryLoadError = "Could not read the workflow library. " + error.localizedDescription
+            libraryLoadError = FailureText(doing: "read the workflow library",
+                                           unaffected: "The file is unchanged.", error: error).text
             message = libraryLoadError
         }
     }
@@ -516,7 +521,7 @@ final class AutomationWorkspace: ObservableObject {
         do {
             try step.validate()
         } catch {
-            message = error.localizedDescription
+            message = FailureText(doing: "record this step", error: error).text
             return
         }
         let before = makeDraftSnapshot()
@@ -742,7 +747,7 @@ final class AutomationWorkspace: ObservableObject {
                     }
                 } catch {
                     guard !Task.isCancelled, self.draftEpoch == epoch else { return }
-                    self.showStatus(error.localizedDescription)
+                    self.showFailure(error, doing: "record this step", unaffected: "Recording stopped. Your edit is kept.")
                     self.recordingAsset = nil
                     self.pendingTimer?.cancel()
                     self.pendingTimer = nil
@@ -774,7 +779,7 @@ final class AutomationWorkspace: ObservableObject {
             unsaved = true
             LuttySectionRegistry.open("workflows.workflow")
         } catch {
-            showStatus(error.localizedDescription)
+            showFailure(error, doing: "record this step", unaffected: "Your edit is kept.")
         }
     }
 
@@ -980,7 +985,8 @@ final class AutomationWorkspace: ObservableObject {
             resetGraphSessionState(clearDryRun: true)
             unsaved = true
             save()
-        } catch { showStatus(error.localizedDescription) }
+            onSuccess?("import the workflow")
+        } catch { showFailure(error, doing: "import the workflow", unaffected: "Your workflows are unchanged.") }
     }
 
     func exportWorkflow(to url: URL) {
@@ -994,7 +1000,8 @@ final class AutomationWorkspace: ObservableObject {
                     try Self.workflowData(workflow).write(to: url, options: .atomic)
                 }.value
                 showStatus("Exported “\(workflow.name)”.")
-            } catch { showStatus(error.localizedDescription) }
+                onSuccess?("export the workflow")
+            } catch { showFailure(error, doing: "export the workflow", unaffected: "The workflow is still in Lutty.") }
         }
     }
 
@@ -1032,8 +1039,9 @@ final class AutomationWorkspace: ObservableObject {
                 saved = workflows
                 saving = false
                 completion()
+                onSuccess?("save the workflow library")
             } catch {
-                showStatus(error.localizedDescription)
+                showFailure(error, doing: "save the workflow library", unaffected: "The saved file is unchanged.")
                 saving = false
             }
         }
@@ -1081,6 +1089,13 @@ final class AutomationWorkspace: ObservableObject {
             self.pendingRunPurpose = nil
         }
         showStatus(message)
+    }
+
+    private func showFailure(_ error: any Error, doing: String, unaffected: String? = nil) {
+        guard !FailureText.isCancellation(error) else { return }
+        let failure = FailureText(doing: doing, unaffected: unaffected, error: error)
+        showStatus(failure.text)
+        onFailure?(failure)
     }
 
     private func showStatus(_ text: String) {
@@ -1134,7 +1149,7 @@ final class AutomationWorkspace: ObservableObject {
                 draft.setGraph(next)
                 selectedNodeID = node.id
             } catch {
-                graphError = error.localizedDescription
+                graphError = FailureText.plainReason(for: error)
             }
         }
         graphUndo.record(before: before, label: label)
@@ -1216,7 +1231,7 @@ final class AutomationWorkspace: ObservableObject {
             invalidateDraftDryRunIfNeeded()
             onGraphDraftMutated?()
         } catch {
-            graphError = error.localizedDescription
+            graphError = FailureText.plainReason(for: error)
         }
     }
 
@@ -1233,7 +1248,7 @@ final class AutomationWorkspace: ObservableObject {
             try mutate(&next)
             try next.validate()
         } catch {
-            graphError = error.localizedDescription
+            graphError = FailureText.plainReason(for: error)
             return false
         }
         graphUndo.record(before: before, label: label, coalesceKey: coalesceKey)
@@ -1339,7 +1354,7 @@ final class AutomationWorkspace: ObservableObject {
             try next.moveNode(id, to: position)
             try next.validate()
         } catch {
-            graphError = error.localizedDescription
+            graphError = FailureText.plainReason(for: error)
             return
         }
         graphUndo.record(before: before, label: "Move \(existingNode.kindNoun) · \(existingNode.displayTitle)")
@@ -1441,7 +1456,7 @@ final class AutomationWorkspace: ObservableObject {
             }
             try next.validate()
         } catch {
-            graphError = error.localizedDescription
+            graphError = FailureText.plainReason(for: error)
             return
         }
         graphUndo.record(before: before, label: "Insert \(nodeDesc)")

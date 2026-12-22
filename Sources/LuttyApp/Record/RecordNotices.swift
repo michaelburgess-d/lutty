@@ -331,7 +331,8 @@ struct RecordNoticeBanner: View {
                 title: notice.title,
                 message: notice.message,
                 systemImage: notice.symbol,
-                dismissAction: notice.dismiss.map { dismiss in { dismiss() } })
+                dismissal: notice.dismiss.map { dismiss in LuttyBannerDismissal.dismiss { dismiss() } }
+                    ?? .whileTrue("Clears when the problem is fixed."))
             if !notice.actions.isEmpty {
                 HStack(spacing: LuttyTheme.rowSpacing) {
                     ForEach(notice.actions) { action in

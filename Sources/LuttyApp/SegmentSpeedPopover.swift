@@ -347,8 +347,18 @@ struct SegmentSpeedPopover: View {
                     .frame(height: 112)
                     .optionTooltip(
                         "Speed Ramp Curve",
-                        detail: "Click curve to add up to 6 points. Drag points to shape speed; right-click or double-click an interior point to remove it."
+                        detail: "Click the curve to add a point. Drag points to change the speed. Double-click a point to remove it."
                     )
+                    // The curve itself can only be clicked. This adds a point from the keyboard too.
+                    let withPoint = SpeedRamp.addingPoint(to: draft.rampPoints)
+                    Button("Add Point") {
+                        guard let withPoint else { return }
+                        draft.rampPoints = withPoint
+                        commitRamp()
+                    }
+                    .buttonStyle(LuttyButtonStyle(compact: true))
+                    .optionTooltip("Add Point", detail: "Adds a point in the widest gap of the curve. Arrow keys move the point in focus.")
+                    .luttyDisabled(reason: withPoint == nil ? "A curve has up to \(SpeedRamp.maxPoints) points." : nil)
                 }
             }
             .padding(.top, 6)
@@ -491,6 +501,7 @@ struct SpeedRampCurveEditor: View {
     @Binding var points: [SpeedRampPoint]
     let onCommit: () -> Void
     @StateObject private var draggedIndex = ValueBox<Int?>(nil)
+    @StateObject private var dragStart = ValueBox<CGPoint?>(nil)
 
     private let minLog = log2(0.1)
     private let maxLog = log2(16.0)
@@ -572,23 +583,39 @@ struct SpeedRampCurveEditor: View {
                         .fill(draggedIndex.value == index ? Color.white : LuttyTheme.accent)
                         .overlay { Circle().strokeBorder(.white, lineWidth: 1.5) }
                         .frame(width: 10, height: 10)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                        .luttyDragHandle(
+                            name: "Speed Point \(index + 1) of \(points.count)",
+                            value: summary,
+                            focusRadius: 12,
+                            directions: isInterior ? [.left, .right] : [],
+                            onEditingChanged: { if !$0 { onCommit() } },
+                            onAdjust: { step(index, along: 0, faster: $0) },
+                            onMove: { right, down in step(index, along: right, faster: -down) }
+                        )
                         .position(pos)
                         .gesture(
-                            DragGesture(minimumDistance: 0)
+                            // From the point itself, so picking it up off centre doesn't move it.
+                            DragGesture(minimumDistance: 1)
                                 .onChanged { value in
-                                    draggedIndex.value = index
-                                    updatePoint(at: index, to: value.location, in: plot)
+                                    if draggedIndex.value != index || dragStart.value == nil {
+                                        draggedIndex.value = index
+                                        dragStart.value = pos
+                                    }
+                                    guard let start = dragStart.value else { return }
+                                    updatePoint(at: index, to: CGPoint(x: start.x + value.translation.width,
+                                                                       y: start.y + value.translation.height), in: plot)
                                 }
                                 .onEnded { _ in
                                     draggedIndex.value = nil
+                                    dragStart.value = nil
                                     onCommit()
                                 }
                         )
                         .onTapGesture(count: 2) {
                             removeInteriorPoint(at: index)
                         }
-                        .accessibilityLabel("Ramp Point, \(summary)")
-                        .accessibilityAddTraits(.isButton)
                         .contextMenu {
                             if isInterior {
                                 Button("Remove Point", role: .destructive) {
@@ -597,7 +624,7 @@ struct SpeedRampCurveEditor: View {
                             }
                         }
                         .optionTooltip(
-                            "Ramp Point",
+                            "Speed Point",
                             detail: summary
                         )
                     if isInterior {
@@ -610,6 +637,15 @@ struct SpeedRampCurveEditor: View {
                 }
             }
         }
+    }
+
+    /// Steps along the shot by 1% of it, and faster by 5%.
+    private func step(_ index: Int, along: Int, faster: Int) {
+        guard points.indices.contains(index) else { return }
+        let point = points[index]
+        points = SpeedRamp.movingPoint(index, in: points,
+                                       toFraction: point.sourceFraction + Double(along) * 0.01,
+                                       rate: SpeedRamp.steppedRate(point.rate, by: faster))
     }
 
     private func yForRate(_ rate: Double, in plot: CGRect) -> CGFloat {
@@ -625,20 +661,9 @@ struct SpeedRampCurveEditor: View {
     }
 
     private func updatePoint(at index: Int, to location: CGPoint, in plot: CGRect) {
-        guard points.indices.contains(index) else { return }
-        let newRate = min(SpeedRamp.maxRate, max(SpeedRamp.minRate, rateForY(location.y, in: plot)))
-        let newU: Double
-        if index == 0 {
-            newU = 0
-        } else if index == points.count - 1 {
-            newU = 1
-        } else {
-            let lo = points[index - 1].sourceFraction + 0.02
-            let hi = points[index + 1].sourceFraction - 0.02
-            let raw = (location.x - plot.minX) / plot.width
-            newU = min(hi, max(lo, raw))
-        }
-        points[index] = SpeedRampPoint(sourceFraction: newU, rate: newRate)
+        points = SpeedRamp.movingPoint(index, in: points,
+                                       toFraction: Double((location.x - plot.minX) / plot.width),
+                                       rate: rateForY(location.y, in: plot))
     }
 
     private func addPoint(at location: CGPoint, in plot: CGRect) {

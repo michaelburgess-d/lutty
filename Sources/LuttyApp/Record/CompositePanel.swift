@@ -36,7 +36,7 @@ struct CompositePrimaryActionHeader: View {
         .banner {
             CompositeExportResultBanner(composite: composite)
             if let notice = composite.notice {
-                LuttyBanner(message: notice, dismissAction: composite.dismissNotice)
+                LuttyBanner(message: notice, dismissal: .dismiss(composite.dismissNotice))
                     .accessibilityIdentifier("lutty.composite.notice")
             }
         }
@@ -84,9 +84,10 @@ struct CompositeExportResultBanner: View {
                 message: "\(error) Your project is unchanged.",
                 actionTitle: composite.retryLastExport == nil ? nil : "Try Again",
                 action: composite.retryLastExport,
-                dismissAction: composite.dismissLastExportStatus
+                dismissal: .dismiss(composite.dismissLastExportStatus)
             )
             .accessibilityIdentifier("lutty.composite.export.failed")
+            .onAppear { composite.exportFailureShown() }
             Button("Choose Another Folder…", action: composite.presentExportVideoPanel)
                 .buttonStyle(LuttyLinkButtonStyle())
                 .optionTooltip("Choose Another Folder", detail: "Exports again to a folder and name you pick now.")
@@ -98,7 +99,7 @@ struct CompositeExportResultBanner: View {
                 systemImage: "checkmark.circle",
                 actionTitle: "Show in Finder",
                 action: composite.revealLastExport,
-                dismissAction: composite.dismissLastExportStatus
+                dismissal: .dismiss(composite.dismissLastExportStatus)
             )
             .accessibilityIdentifier("lutty.composite.export.done")
         }

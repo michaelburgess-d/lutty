@@ -63,7 +63,8 @@ struct CarouselDeliverableControls: View {
                         actionTitle: "Switch to Multi-Slide",
                         action: {
                             workspace.carouselDeliveryModeOverride = .multiSlide
-                        }
+                        },
+                        dismissal: .whileTrue("Clears when you switch to Multi-Slide or choose pictures that can be split.")
                     )
                     .accessibilityIdentifier("lutty.export.carousel.splitUnavailable")
                 } else {
@@ -236,11 +237,13 @@ struct BatchCarouselExportControls: View {
                 selection: $workspace.batchCarouselOptions.frame,
                 choices: CarouselFrame.allCases.map { .init($0, $0.title) }
             )
+            .optionTooltip("Slide Frame", detail: "The shape every slide in the carousel shares.")
             LuttyPicker(
                 "When shapes differ",
                 selection: framingBinding,
                 choices: ExportFramingChoice.allCases.map { .init($0, $0.title) }
             )
+            .optionTooltip("When Shapes Differ", detail: "How a picture fits a slide of another shape. Your crop stays as it is.")
             if options.aspect == ExportAspect.keep.rawValue {
                 if options.fill == .color {
                     LuttyFormRow("Fill colour") {
@@ -309,16 +312,19 @@ struct BatchCarouselExportControls: View {
             }
 
             Toggle("Number prefix (01_, 02_, …)", isOn: $workspace.batchCarouselOptions.numberPrefix)
+                .optionTooltip("Number Prefix", detail: "Starts each filename with its slide number, so the files sort in order.")
 
             if !plan.skipped.isEmpty {
                 LuttyBanner(
                     severity: .warning,
                     message: plan.slides.isEmpty
                         ? "None of these files can be \(options.frame.title) slides."
-                        : "\(plan.skipped.count) of \(targets.count) files can't be \(options.frame.title) slides, so \(plan.skipped.count == 1 ? "it is" : "they are") left out."
+                        : "\(plan.skipped.count) of \(targets.count) files can't be \(options.frame.title) slides, so \(plan.skipped.count == 1 ? "it is" : "they are") left out.",
+                    dismissal: .whileTrue("Clears when every file fits the carousel.")
                 )
             }
-            ForEach(plan.preflight) { notice in
+            // With fewer than two files the Export button already says why, so the list doesn't repeat it.
+            ForEach(plan.preflight.filter { targets.count > 1 || $0.code != "carousel-too-few" }) { notice in
                 Label(notice.message, systemImage: notice.severity == .warning ? "exclamationmark.triangle" : "info.circle")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(notice.severity == .warning ? LuttyTheme.warning : LuttyTheme.secondary)

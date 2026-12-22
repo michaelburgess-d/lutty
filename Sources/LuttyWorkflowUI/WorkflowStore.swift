@@ -90,8 +90,8 @@ package final class WorkflowStore {
         } catch {
             saved = Saved()
             marksTable = MediaMarkTable()
-            recoveryMessage = "Could not read saved recipes and marks. Workflow changes last only for this session. "
-                + error.localizedDescription
+            recoveryMessage = FailureText(doing: "read your recipes and marks",
+                                          unaffected: "Changes to them last only until you quit.", error: error).text
         }
         // Plan 115 §2.3: idempotent one-time migration of legacy UserDefaults recipes into app-wide RecipeLibraryStore,
         // keeping UserDefaults intact for downgrade safety.

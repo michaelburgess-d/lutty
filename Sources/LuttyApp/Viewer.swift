@@ -55,9 +55,8 @@ struct Viewer: NSViewRepresentable {
             decoration.wantsLayer = true
             decoration.layer?.zPosition = 1
             view.addSubview(decoration)
-            view.textInteraction.requestEdit = { [weak view] id, bounds in
-                view?.showTextAdjustments(for: id, at: bounds)
-            }
+            view.textInteraction.host = view
+            view.textInteraction.redraw = { [weak view] in view?.redrawText() }
         }
         return view
     }
@@ -75,11 +74,12 @@ struct Viewer: NSViewRepresentable {
             view.showCaptureSnapshot(workspace.captureImage)
         }
         context.coordinator.updateDrawing(in: view)
-        if !cleanExternalOutput { view.openRequestedTextEditor() }
+        if !cleanExternalOutput { view.startRequestedTyping() }
     }
 
     static func dismantleNSView(_ view: CanvasView, coordinator: Renderer) {
         view.closeTextAdjustments()
+        view.textInteraction.finishTyping()
         coordinator.invalidateDisplayLink()
         coordinator.clearMetrics()
     }
@@ -306,14 +306,13 @@ final class CanvasView: MTKView {
         textAdjustmentPopover = popover
     }
 
-    /// Opens the words of a title just added by Add Title, once the update that draws it has finished.
-    func openRequestedTextEditor() {
-        guard let id = TextInlineEditFocusBus.shared.takeCanvasRequest() else { return }
+    /// Types the title that a command asked for, such as Add Title, once the update that draws it has finished.
+    func startRequestedTyping() {
+        guard let request = TextInlineEditFocusBus.shared.takeCanvasRequest() else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.window != nil else { return }
-            self.showTextAdjustments(for: id, at: self.textInteraction.bounds(of: id) ?? .zero)
-            // The words take the keys only in the key window.
-            self.textAdjustmentPopover?.contentViewController?.view.window?.makeKey()
+            guard let self, let workspace = self.renderer?.workspace else { return }
+            self.closeTextAdjustments()
+            self.textInteraction.type(request.overlayID, selectsAll: request.selectAll, workspace: workspace)
         }
     }
 
@@ -383,7 +382,7 @@ final class CanvasView: MTKView {
         return NSCursor(image: image, hotSpot: CGPoint(x: 10, y: 10))
     }
 
-    private func redrawText() {
+    fileprivate func redrawText() {
         renderer?.updateDrawing(in: self)
     }
 
@@ -853,7 +852,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let sectionCompare = workspace.compareMode == nil ? workspace.activeSectionCompare : nil
         let bypassFrameFX = workspace.compareMode != nil || sectionCompare == .frameProcessing
         let activeFrameFX = bypassFrameFX ? nil : workspace.activeFrameFXViewerFrame()
-        var source = activeFrameFX?.image ?? workspace.frame(using: engine, at: hostTime)
+        var source = activeFrameFX?.image
+            ?? workspace.trimPreviewFrame(over: workspace.frame(using: engine, at: hostTime), using: engine)
         let frameFXRevision = activeFrameFX?.revision ?? 0
         let skipSpatialDenoise = activeFrameFX?.temporalApplied ?? false
         let usesLanczos = !workspace.viewerPlaysContinuously

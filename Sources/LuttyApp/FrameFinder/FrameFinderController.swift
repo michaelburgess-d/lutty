@@ -520,6 +520,8 @@ final class FrameFinderController: ObservableObject {
     @Published var includeContactSheet = false
     @Published var sheetOnly = false
     @Published var customSheetURL: URL? = nil
+    /// The sheet the person agreed to replace in a save panel. Only the next export may replace it.
+    private var sheetToReplace: URL?
     @Published var includeTextInManifest = false
     @Published var treatment = FrameStillTreatment() {
         didSet {
@@ -911,7 +913,7 @@ final class FrameFinderController: ObservableObject {
                 self.loadedSubtitles = FrameSubtitles()
                 self.subtitleMatches = []
                 self.loadingSubtitles = false
-                self.subtitleSearchError = error.localizedDescription
+                self.subtitleSearchError = FailureText.plainReason(for: error)
             }
         }
     }
@@ -970,7 +972,7 @@ final class FrameFinderController: ObservableObject {
             }
             scheduleAutoPlan()
         } catch {
-            subtitleSearchError = error.localizedDescription
+            subtitleSearchError = FailureText.plainReason(for: error)
             subtitleMatches = []
         }
     }
@@ -1097,7 +1099,7 @@ final class FrameFinderController: ObservableObject {
             }
             scheduleAutoPlan(immediate: true)
         } catch {
-            timeParseError = error.localizedDescription
+            timeParseError = FailureText.plainReason(for: error)
         }
     }
 
@@ -1126,7 +1128,7 @@ final class FrameFinderController: ObservableObject {
                 scheduleAutoPlan(immediate: true)
             }
         } catch {
-            timeParseError = error.localizedDescription
+            timeParseError = FailureText.plainReason(for: error)
         }
     }
 
@@ -1629,8 +1631,8 @@ final class FrameFinderController: ObservableObject {
             targets = try buildTargets()
             timeParseError = nil
         } catch {
-            timeParseError = error.localizedDescription
-            planError = error.localizedDescription
+            timeParseError = FailureText.plainReason(for: error)
+            planError = FailureText.plainReason(for: error)
             return
         }
 
@@ -1680,7 +1682,7 @@ final class FrameFinderController: ObservableObject {
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 self.planning = false
-                self.planError = error.localizedDescription
+                self.planError = FailureText(doing: "find frames", error: error).text
             }
         }
     }
@@ -1823,8 +1825,8 @@ final class FrameFinderController: ObservableObject {
             } catch {
                 guard let self, !Task.isCancelled, self.planRevision == revision else { return }
                 if plan.options.credit != nil || plan.options.filmLook != nil || plan.options.bookLook != nil {
-                    self.exportError = error.localizedDescription
-                } else { self.planError = error.localizedDescription }
+                    self.exportError = FailureText.plainReason(for: error)
+                } else { self.planError = FailureText(doing: "show these frames", error: error).text }
                 self.loadingPreviewIDs = []
                 return
             }
@@ -2046,7 +2048,7 @@ final class FrameFinderController: ObservableObject {
                 self.reloadSinglePreview(for: self.reviewItems[idx])
                 self.noticeMessage = "Replaced frame with playhead at \(FrameSearch.timecode(pick.time))."
             } catch {
-                if !Task.isCancelled { self.planError = error.localizedDescription }
+                if !Task.isCancelled { self.planError = FailureText(doing: "replace the frame", error: error).text }
             }
         }
     }
@@ -2262,7 +2264,13 @@ final class FrameFinderController: ObservableObject {
         panel.nameFieldStringValue = "\(stem)-sheet.jpg"
         panel.directoryURL = destinationDirectory ?? activeSourceURL?.deletingLastPathComponent()
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        customSheetURL = url.standardizedFileURL
+        useSheet(url)
+    }
+
+    private func useSheet(_ url: URL) {
+        let sheet = url.standardizedFileURL
+        customSheetURL = sheet
+        sheetToReplace = FileManager.default.fileExists(atPath: sheet.path) ? sheet : nil
     }
 
     private func buildExportablePlan() -> FramePlan? {
@@ -2346,8 +2354,8 @@ final class FrameFinderController: ObservableObject {
                 panel.nameFieldStringValue = "\(source.deletingPathExtension().lastPathComponent)-contact-sheet.jpg"
                 panel.directoryURL = destinationDirectory ?? source.deletingLastPathComponent()
                 guard panel.runModal() == .OK, let chosen = panel.url else { return }
-                customSheetURL = chosen
-                targetSheet = chosen
+                useSheet(chosen)
+                targetSheet = customSheetURL
             }
             targetDir = nil
         } else {
@@ -2367,6 +2375,7 @@ final class FrameFinderController: ObservableObject {
             }
         }
 
+        let replacing = targetSheet == sheetToReplace ? sheetToReplace : nil
         let uniqueCount = uniqueIncludedCount
         let renderGrade = preparedGrade(for: source, workspace: workspace)
         exportError = nil
@@ -2401,7 +2410,9 @@ final class FrameFinderController: ObservableObject {
                     plan: exportPlan,
                     directory: targetDir,
                     sheet: targetSheet,
+                    numbersSheet: true,
                     savePlan: nil,
+                    replacing: replacing,
                     dryRun: false,
                     progress: { [weak self] done, total in
                         await self?.noteExported(done, of: total, job: jobID)
@@ -2415,23 +2426,29 @@ final class FrameFinderController: ObservableObject {
                 } else {
                     []
                 }
+                let writtenSheet = targetSheet.map {
+                    replacing == nil ? FrameFinder.numbered($0, resultPlan.setNumber) : $0
+                }
                 var revealTargets = writtenFiles
-                if let targetSheet { revealTargets.insert(targetSheet, at: 0) }
+                if let writtenSheet { revealTargets.insert(writtenSheet, at: 0) }
                 if revealTargets.isEmpty, let targetDir { revealTargets = [targetDir] }
 
                 self.exporting = false
                 self.exportTask = nil
+                if self.sheetToReplace == replacing { self.sheetToReplace = nil }
                 let completion = FrameExportCompletion(
                     stillCount: self.sheetOnly ? 0 : resultPlan.picks.count,
                     directory: targetDir,
-                    sheetURL: targetSheet,
+                    sheetURL: writtenSheet,
                     savedPlanURL: nil,
                     revealURLs: revealTargets
                 )
                 self.lastExportCompletion = completion
                 let summary = self.sheetOnly
-                    ? "Saved contact sheet (\(resultPlan.picks.count) frames)."
+                    ? "Saved contact sheet (\(resultPlan.picks.count) frames)"
+                        + (resultPlan.setNumber.flatMap { _ in writtenSheet.map { " as \($0.lastPathComponent), beside the earlier one" } } ?? "") + "."
                     : "Exported \(resultPlan.picks.count) \(resultPlan.picks.count == 1 ? "frame" : "frames")."
+                        + (resultPlan.setNumber.map { " Names end in -\($0), beside the earlier set." } ?? "")
                 workspace.jobs.finish(
                     jobID,
                     state: .completed,
@@ -2452,8 +2469,9 @@ final class FrameFinderController: ObservableObject {
                 guard let self else { return }
                 self.exporting = false
                 self.exportTask = nil
-                self.exportError = error.localizedDescription
-                workspace.jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
+                let failure = FailureText(doing: "export the frames", error: error)
+                self.exportError = failure.message
+                workspace.jobs.fail(jobID, with: failure)
             }
         }
         exportTask = task
@@ -2493,14 +2511,16 @@ final class FrameFinderController: ObservableObject {
                     directory: nil,
                     sheet: nil,
                     savePlan: destination,
+                    // The save panel has asked about a file already there.
+                    replacing: destination,
                     dryRun: false
                 )
                 guard let self else { return }
+                workspace.succeeded(doing: "save the frame plan")
                 self.lastSavedPlanURL = destination.standardizedFileURL
                 self.noticeMessage = "Saved frame plan to \(destination.lastPathComponent)."
             } catch {
-                guard let self else { return }
-                self.exportError = error.localizedDescription
+                workspace.report(error, doing: "save the frame plan", unaffected: "The frames you chose are still here.")
             }
         }
     }
@@ -2573,7 +2593,7 @@ final class FrameFinderController: ObservableObject {
             noticeMessage = "Loaded \(reviewItems.count) \(reviewItems.count == 1 ? "frame" : "frames") from \(url.lastPathComponent)."
             refreshPreviews(for: decoded)
         } catch {
-            planError = "Could not load plan: \(error.localizedDescription)"
+            planError = FailureText(doing: "open the frame plan", error: error).text
         }
     }
 

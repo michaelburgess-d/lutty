@@ -239,7 +239,7 @@ public struct TextOverlay: Codable, Equatable, Identifiable, Sendable {
         let resolved = TextTokens.resolve(content, in: context).text
         guard !resolved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let fullGlyphs = OverlayGlyphs.image(self, text: resolved, bounds: bounds) else { return nil }
-        let rasterScale = max(1, max(bounds.width, bounds.height) / 4096)
+        let rasterScale = OverlayGlyphs.rasterScale(for: bounds)
         let naturalSize = CGSize(width: CGFloat(fullGlyphs.width) * rasterScale, height: CGFloat(fullGlyphs.height) * rasterScale)
         let layout = TextOverlayLayout(overlay: self, canvas: bounds, naturalSize: naturalSize)
 
@@ -431,28 +431,61 @@ enum OverlayGlyphs {
         return (CGSize(width: 0, height: -scale), 2 * scale, 0.7)
     }
 
+    /// The sizes and style a title is set with on a canvas, in bitmap pixels.
+    private struct Metrics {
+        let maximumWidth: CGFloat
+        let maximumHeight: CGFloat
+        let fontSize: CGFloat
+        let shadowOpacity: Double
+        let shadow: (offset: CGSize, blur: CGFloat, alpha: CGFloat)
+        let strokeWidth: CGFloat
+        let strokeColor: OverlayColor?
+
+        init(_ overlay: TextOverlay, bounds: CGRect) {
+            let scale = OverlayGlyphs.rasterScale(for: bounds)
+            maximumWidth = max(1, floor(bounds.width * 0.9 / scale))
+            maximumHeight = max(1, floor(bounds.height * 0.95 / scale))
+            fontSize = max(1, (min(bounds.width, bounds.height) * min(0.45, max(0.005, overlay.fontScale)) / scale).rounded())
+            shadowOpacity = overlay.shadowOpacity.isFinite ? min(1.0, max(0.0, overlay.shadowOpacity)) : 0.0
+            shadow = OverlayGlyphs.shadowMetrics(fontSize: fontSize, explicitShadowOpacity: shadowOpacity)
+            strokeWidth = (overlay.strokeWidth.isFinite && overlay.strokeWidth > 0)
+                ? CGFloat(min(20.0, overlay.strokeWidth)) : 0.0
+            strokeColor = strokeWidth > 0
+                ? (overlay.strokeColor.flatMap(OverlayColor.init(hex:)) ?? .black)
+                : nil
+        }
+    }
+
+    /// A title's words set into lines. The bitmap is drawn from this, and so is the caret's place while typing.
+    struct Typesetting {
+        let frame: CTFrame
+        let lines: [CTLine]
+        /// Each line's baseline start, in the frame's bottom-left coordinates.
+        let origins: [CGPoint]
+        let frameSize: CGSize
+        /// The bitmap's area in the frame's coordinates, including the outline and shadow.
+        let raster: CGRect
+    }
+
+    /// Canvas pixels for each bitmap pixel. Above 1 only on a canvas with an edge longer than 4,096 pixels.
+    static func rasterScale(for bounds: CGRect) -> CGFloat {
+        max(1, max(bounds.width, bounds.height) / 4096)
+    }
+
+    static func drawnText(_ text: String) -> String { String(text.prefix(2000)) }
+
+    static func typesetting(_ overlay: TextOverlay, text: String, bounds: CGRect) -> Typesetting? {
+        typesetting(overlay, text: drawnText(text), metrics: Metrics(overlay, bounds: bounds), visibleCharacterCount: nil)
+    }
+
     static func image(
         _ overlay: TextOverlay,
         text rawText: String? = nil,
         bounds: CGRect,
         visibleCharacterCount: Int? = nil
     ) -> CGImage? {
-        let scale = max(1, max(bounds.width, bounds.height) / 4096)
-        let maximumWidth = max(1, floor(bounds.width * 0.9 / scale))
-        let maximumHeight = max(1, floor(bounds.height * 0.95 / scale))
-        let fontSize = max(1, (min(bounds.width, bounds.height) * min(0.45, max(0.005, overlay.fontScale)) / scale).rounded())
-        let shadowOpacity = overlay.shadowOpacity.isFinite ? min(1.0, max(0.0, overlay.shadowOpacity)) : 0.0
-        let shadow = shadowMetrics(fontSize: fontSize, explicitShadowOpacity: shadowOpacity)
-
-        // Rasterize glyphs without multiplying by `overlay.opacity`; opacity is applied on the GPU.
-        let color = overlay.color
-        let resolvedStrokeWidth: CGFloat = (overlay.strokeWidth.isFinite && overlay.strokeWidth > 0)
-            ? CGFloat(min(20.0, overlay.strokeWidth)) : 0.0
-        let resolvedStrokeColor: OverlayColor? = resolvedStrokeWidth > 0
-            ? (overlay.strokeColor.flatMap(OverlayColor.init(hex:)) ?? .black)
-            : nil
-
-        let text = String((rawText ?? overlay.content).prefix(2000))
+        let metrics = Metrics(overlay, bounds: bounds)
+        let text = drawnText(rawText ?? overlay.content)
         let clampedVisibleCount: Int? = visibleCharacterCount.flatMap { count in
             count < text.count ? max(0, count) : nil
         }
@@ -461,17 +494,42 @@ enum OverlayGlyphs {
             text: text,
             font: overlay.fontName,
             alignment: overlay.alignment,
-            color: color,
-            fontSize: fontSize,
-            width: maximumWidth,
-            height: maximumHeight,
-            strokeColor: resolvedStrokeColor,
-            strokeWidth: resolvedStrokeWidth,
-            shadowOpacity: CGFloat(shadowOpacity),
+            color: overlay.color,
+            fontSize: metrics.fontSize,
+            width: metrics.maximumWidth,
+            height: metrics.maximumHeight,
+            strokeColor: metrics.strokeColor,
+            strokeWidth: metrics.strokeWidth,
+            shadowOpacity: CGFloat(metrics.shadowOpacity),
             visibleCharacterCount: clampedVisibleCount
         ) as AnyObject
         if let image = cache.object(forKey: lookup) { return image }
 
+        guard let set = typesetting(overlay, text: text, metrics: metrics, visibleCharacterCount: clampedVisibleCount) else {
+            return nil
+        }
+        let width = Int(set.raster.width)
+        let height = Int(set.raster.height)
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: GradeEngine.sRGB,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.textMatrix = .identity
+        context.translateBy(x: -set.raster.minX, y: -set.raster.minY)
+        context.setShadow(offset: metrics.shadow.offset, blur: metrics.shadow.blur,
+                          color: CGColor(gray: 0, alpha: metrics.shadow.alpha))
+        CTFrameDraw(set.frame, context)
+        guard let image = context.makeImage() else { return nil }
+        cache.setObject(image, forKey: lookup, cost: image.bytesPerRow * image.height)
+        return image
+    }
+
+    private static func typesetting(
+        _ overlay: TextOverlay,
+        text: String,
+        metrics: Metrics,
+        visibleCharacterCount: Int?
+    ) -> Typesetting? {
+        let fontSize = metrics.fontSize
         let alignment: CTTextAlignment = switch overlay.alignment {
         case .left: .left
         case .center: .center
@@ -484,20 +542,21 @@ enum OverlayGlyphs {
         }
         var attributes: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): overlay.coreTextFont(size: fontSize),
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor,
+            // Set without `overlay.opacity`, which is applied on the GPU.
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): overlay.color.cgColor,
             NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph,
         ]
         var strokePadding: CGFloat = 0
-        if resolvedStrokeWidth > 0, let strokeColor = resolvedStrokeColor {
+        if metrics.strokeWidth > 0, let strokeColor = metrics.strokeColor {
             // Negative kCTStrokeWidthAttributeName draws fill + stroke in CoreText (% of point size).
-            let strokePercent = min(30.0, resolvedStrokeWidth * 2.5)
+            let strokePercent = min(30.0, metrics.strokeWidth * 2.5)
             attributes[NSAttributedString.Key(kCTStrokeWidthAttributeName as String)] = NSNumber(value: -Double(strokePercent))
             attributes[NSAttributedString.Key(kCTStrokeColorAttributeName as String)] = strokeColor.cgColor
             strokePadding = ceil(fontSize * (strokePercent / 100.0)) + 2
         }
 
         let attributed = NSMutableAttributedString(string: text, attributes: attributes)
-        if let visibleCount = clampedVisibleCount, visibleCount < text.count {
+        if let visibleCount = visibleCharacterCount, visibleCount < text.count {
             let splitIndex = text.index(text.startIndex, offsetBy: visibleCount)
             let utf16Offset = splitIndex.utf16Offset(in: text)
             let hiddenLength = attributed.length - utf16Offset
@@ -515,9 +574,9 @@ enum OverlayGlyphs {
 
         let framesetter = CTFramesetterCreateWithAttributedString(attributed)
         let measure = CTFramesetterSuggestFrameSizeWithConstraints(framesetter, CFRangeMake(0, 0), nil,
-            CGSize(width: maximumWidth, height: .greatestFiniteMagnitude), nil)
-        let frameWidth = max(1, min(maximumWidth, ceil(measure.width) + 2))
-        let frameHeight = max(1, min(maximumHeight, ceil(measure.height) + 2))
+            CGSize(width: metrics.maximumWidth, height: .greatestFiniteMagnitude), nil)
+        let frameWidth = max(1, min(metrics.maximumWidth, ceil(measure.width) + 2))
+        let frameHeight = max(1, min(metrics.maximumHeight, ceil(measure.height) + 2))
 
         let frameBounds = CGRect(x: 0, y: 0, width: frameWidth, height: frameHeight)
         let path = CGPath(rect: frameBounds, transform: nil)
@@ -535,21 +594,11 @@ enum OverlayGlyphs {
             }
         }
         guard !inkBounds.isEmpty else { return nil }
+        let shadow = metrics.shadow
         let shadowSpread = ceil(2 * shadow.blur) + 2 + strokePadding
         let shadowBounds = inkBounds.offsetBy(dx: shadow.offset.width, dy: shadow.offset.height)
             .insetBy(dx: -shadowSpread, dy: -shadowSpread)
         let raster = frameBounds.union(inkBounds.insetBy(dx: -(1 + strokePadding), dy: -(1 + strokePadding))).union(shadowBounds).integral
-        let width = Int(raster.width)
-        let height = Int(raster.height)
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                      bytesPerRow: 0, space: GradeEngine.sRGB,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.textMatrix = .identity
-        context.translateBy(x: -raster.minX, y: -raster.minY)
-        context.setShadow(offset: shadow.offset, blur: shadow.blur, color: CGColor(gray: 0, alpha: shadow.alpha))
-        CTFrameDraw(frame, context)
-        guard let image = context.makeImage() else { return nil }
-        cache.setObject(image, forKey: lookup, cost: image.bytesPerRow * image.height)
-        return image
+        return Typesetting(frame: frame, lines: lines, origins: origins, frameSize: frameBounds.size, raster: raster)
     }
 }

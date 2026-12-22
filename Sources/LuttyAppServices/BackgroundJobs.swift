@@ -318,6 +318,11 @@ package struct BackgroundJob: Identifiable, Equatable, Sendable {
     package var sourceDestination: SourceDestination? = nil
     package var deduplicationKey: String? = nil
     package var attachment: ActivityAttachment? = nil
+    /// The technical reason a job failed, shown behind Details. Never part of `detail`.
+    package var technicalDetail: String? = nil
+    /// A failure kept for its technical text, not work that ran. It has no place to open.
+    package var isProblem: Bool { deduplicationKey?.hasPrefix(Self.problemKeyPrefix) == true }
+    static let problemKeyPrefix = "problem:"
 
     package var resolvedSourceDestination: SourceDestination {
         sourceDestination ?? kind.defaultSourceDestination
@@ -973,9 +978,12 @@ package final class BackgroundJobs: ObservableObject {
         }
     }
 
+    /// With `namesReason` false a failed job's row only says that it failed, because the reason is on show beside the
+    /// button that started it. The row's Details keep the reason.
     package func finish(_ id: UUID, state: BackgroundJob.State = .completed, detail: String? = nil,
                 remaining: URL? = nil, outputURL: URL? = nil,
-                attachment: ActivityAttachment? = nil, actions: ActivityRowActions? = nil) {
+                attachment: ActivityAttachment? = nil, actions: ActivityRowActions? = nil,
+                technicalDetail: String? = nil, namesReason: Bool = true) {
         if state == .failed, let detail, let remaining {
             recordRemainingFile(message: detail, url: remaining)
         }
@@ -986,6 +994,12 @@ package final class BackgroundJobs: ObservableObject {
         job.state = state
         job.pauseReason = nil
         job.detail = detail
+        job.technicalDetail = state == .failed ? technicalDetail : nil
+        if state == .failed, !namesReason {
+            job.detail = nil
+            let reasons = [detail, technicalDetail].compactMap { $0 }.filter { !$0.isEmpty }
+            job.technicalDetail = reasons.isEmpty ? nil : reasons.joined(separator: "\n")
+        }
         job.fraction = nil
         job.cancellable = false
         job.resumable = false
@@ -1013,6 +1027,26 @@ package final class BackgroundJobs: ObservableObject {
             outputURL: effectiveOutputURL,
             remainingActiveCount: activeCount
         )
+    }
+
+    /// Ends a job as failed: its row says why in plain words, with the technical text behind Details.
+    package func fail(_ id: UUID, with failure: FailureText, remaining: URL? = nil,
+                      attachment: ActivityAttachment? = nil, actions: ActivityRowActions? = nil,
+                      namesReason: Bool = true) {
+        finish(id, state: .failed, detail: failure.message, remaining: remaining, attachment: attachment,
+               actions: actions, technicalDetail: failure.details, namesReason: namesReason)
+    }
+
+    /// Keeps the technical text of a failure that had no job of its own. The person has already been told, so this
+    /// neither badges the Dock nor notifies. The same action failing again replaces its row.
+    package func recordProblem(_ failure: FailureText, kind: BackgroundJob.Kind = .media,
+                               sourceDestination: BackgroundJob.SourceDestination? = nil) {
+        guard let details = failure.details else { return }
+        let key = BackgroundJob.problemKeyPrefix + failure.doing
+        var job = BackgroundJob(title: failure.title, kind: kind, state: .failed, detail: failure.message,
+                                sourceDestination: sourceDestination, deduplicationKey: key)
+        job.technicalDetail = details
+        entries = retained([job] + entries.filter { $0.deduplicationKey != key })
     }
 
     private func clearHandlers(for id: UUID) {
@@ -1163,7 +1197,8 @@ package final class DelayedBackgroundJob {
         state: BackgroundJob.State = .completed,
         detail: String? = nil,
         remaining: URL? = nil,
-        outputURL: URL? = nil
+        outputURL: URL? = nil,
+        technicalDetail: String? = nil
     ) {
         guard !isFinished else { return }
         isFinished = true
@@ -1174,9 +1209,15 @@ package final class DelayedBackgroundJob {
             jobs.clearDelayedSlot(slot, ifMatching: self)
         }
         if let registeredID {
-            jobs?.finish(registeredID, state: state, detail: detail, remaining: remaining, outputURL: outputURL)
+            jobs?.finish(registeredID, state: state, detail: detail, remaining: remaining, outputURL: outputURL,
+                         technicalDetail: technicalDetail)
         }
         onCleared?()
+    }
+
+    /// Ends the job as failed, with the technical text behind Details in Activity.
+    package func fail(with failure: FailureText) {
+        finish(state: .failed, detail: failure.message, technicalDetail: failure.details)
     }
 
     package func cancel(detail: String? = nil) {

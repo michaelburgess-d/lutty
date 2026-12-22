@@ -14,10 +14,11 @@ struct RetimedAudioExportInput: @unchecked Sendable {
     let duration: CMTime
 
     init(asset: AVAsset, track: AVAssetTrack, segments: [TimelineSegment],
-         trackRange: CMTimeRange, sampleRate: Double) throws {
+         trackRange: CMTimeRange, sampleRate: Double, transitions: [ResolvedTransitionSpan] = []) throws {
         self.asset = asset
         self.track = track
-        plan = try RetimedAudioPlan(segments: segments, trackRange: trackRange, sampleRate: sampleRate)
+        plan = try RetimedAudioPlan(segments: segments, trackRange: trackRange, sampleRate: sampleRate,
+                                    transitions: transitions)
         duration = segments.last?.endTime ?? .zero
     }
 
@@ -39,7 +40,7 @@ struct RetimedAudioExportInput: @unchecked Sendable {
 
 /// Edited PCM for the export chain. Its format is the delivery's decode format, before channel mapping.
 package final class RetimedAudioSampleSource: AudioSampleSource {
-    private let cursor: RetimedPCMCursor
+    private let cursor: RetimedCursor
     private let format: CMAudioFormatDescription
     private var started = false
     private var cancelled = false
@@ -60,7 +61,7 @@ package final class RetimedAudioSampleSource: AudioSampleSource {
         let configuration = try RetimedPCMConfiguration(plan: plan, delivery: delivery,
                                                         sourceURL: sourceURL, trackID: trackID,
                                                         makeReader: makeReader)
-        cursor = RetimedPCMCursor(configuration, at: 0)
+        cursor = configuration.cursor(at: 0)
         format = try configuration.formatDescription()
     }
 
@@ -101,7 +102,8 @@ package final class RetimedAudioSampleSource: AudioSampleSource {
         var sample: CMSampleBuffer?
         guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(
             allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format,
-            sampleCount: samples.count / cursor.channels, presentationTimeStamp: cursor.time(of: start),
+            sampleCount: samples.count / cursor.configuration.channels,
+            presentationTimeStamp: AudioEditing.time(ofFrame: start, rate: Double(cursor.configuration.plan.sampleRate)),
             packetDescriptions: nil, sampleBufferOut: &sample
         ) == noErr, let sample else {
             throw LuttyError.message("Could not package retimed audio.")
@@ -131,8 +133,13 @@ final class RetimedAudioPreviewFeed: AudioPreviewFeed {
 
     func start(at frame: Int64) throws -> AudioPreviewFeedReader {
         guard frame >= 0, frame <= configuration.plan.totalFrames else { throw AudioPreviewFeedError.pastEnd }
-        return RetimedPCMCursor(configuration, at: frame)
+        return configuration.cursor(at: frame)
     }
+}
+
+private protocol RetimedCursor: AudioPreviewFeedReader {
+    var configuration: RetimedPCMConfiguration { get }
+    var isAtEnd: Bool { get }
 }
 
 private struct RetimedPCMConfiguration {
@@ -170,6 +177,12 @@ private struct RetimedPCMConfiguration {
             while b != 0 { (a, b) = (b, a % b) }
             resamplePeriod = Int64(plan.sampleRate / a)
         }
+    }
+
+    /// One forward traversal of the timeline from `frame`.
+    func cursor(at frame: Int64) -> RetimedCursor {
+        if let voices = plan.voices { return RetimedVoiceCursor(self, voices: voices, at: frame) }
+        return RetimedPCMCursor(self, runs: plan.runs, at: frame, end: plan.totalFrames)
     }
 
     func decodeStart(for frame: Int64, runStart: Int64) -> Int64 {
@@ -214,9 +227,125 @@ private struct RetimedPCMConfiguration {
     }
 }
 
-/// One forward traversal of the edited frame grid. Owners cancel only after the last read returns.
-private final class RetimedPCMCursor: AudioPreviewFeedReader {
-    private let configuration: RetimedPCMConfiguration
+/// Mixes runs that overlap where a transition crosses their join. Each has its own decoder and pitch state, so a
+/// shot's sound continues past its cut without a seam.
+private final class RetimedVoiceCursor: RetimedCursor {
+    let configuration: RetimedPCMConfiguration
+    private let voices: [RetimedAudioPlan.Voice]
+    private var frame: Int64
+    /// The first voice that has not finished.
+    private var first = 0
+    private var active: [Int: Active] = [:]
+    private var mix: [Float]
+    private var stopped = false
+
+    /// A voice being read, and what is left of its last block.
+    private final class Active {
+        let cursor: RetimedPCMCursor
+        var samples: [Float] = []
+        var start: Int64 = 0
+
+        init(_ cursor: RetimedPCMCursor) { self.cursor = cursor }
+    }
+
+    var isAtEnd: Bool { frame == configuration.plan.totalFrames }
+
+    init(_ configuration: RetimedPCMConfiguration, voices: [RetimedAudioPlan.Voice], at frame: Int64) {
+        self.configuration = configuration
+        self.voices = voices
+        self.frame = frame
+        mix = [Float](repeating: 0, count: RetimedPCMConfiguration.blockFrames * configuration.channels)
+    }
+
+    func next(_ body: (UnsafeBufferPointer<Float>, Int64) throws -> Void) throws -> Bool {
+        guard !stopped, !isAtEnd else { return false }
+        do {
+            let channels = configuration.channels
+            let start = frame
+            let end = min(start + Int64(RetimedPCMConfiguration.blockFrames), configuration.plan.totalFrames)
+            mix.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+            while first < voices.count, voices[first].run.editedFrames.upperBound <= start {
+                retire(first)
+                first += 1
+            }
+            // Voices start in order, but one can end before the one ahead of it.
+            var index = first
+            while index < voices.count, voices[index].run.editedFrames.lowerBound < end {
+                defer { index += 1 }
+                let voice = voices[index]
+                guard voice.run.editedFrames.upperBound > start else {
+                    retire(index)
+                    continue
+                }
+                try add(voice, at: index, from: max(start, voice.run.editedFrames.lowerBound),
+                        to: min(end, voice.run.editedFrames.upperBound), blockStart: start)
+            }
+            frame = end
+            try mix.withUnsafeBufferPointer {
+                try body(UnsafeBufferPointer(rebasing: $0[..<(Int(end - start) * channels)]), start)
+            }
+            return true
+        } catch {
+            cancel()
+            throw error
+        }
+    }
+
+    private func add(_ voice: RetimedAudioPlan.Voice, at index: Int, from start: Int64, to end: Int64,
+                     blockStart: Int64) throws {
+        let reading: Active
+        if let current = active[index] {
+            reading = current
+        } else {
+            reading = Active(RetimedPCMCursor(configuration, runs: [voice.run], at: start,
+                                              end: voice.run.editedFrames.upperBound))
+            active[index] = reading
+        }
+        let channels = configuration.channels
+        var position = start
+        while position < end {
+            let held = reading.start + Int64(reading.samples.count / channels)
+            guard position < held else {
+                guard try reading.cursor.next({ samples, start in
+                    reading.samples = Array(samples)
+                    reading.start = start
+                }) else { return }
+                continue
+            }
+            let count = Int(min(end, held) - position)
+            let source = Int(position - reading.start) * channels
+            let target = Int(position - blockStart) * channels
+            for offset in 0..<count {
+                let gain = voice.gain(at: position + Int64(offset))
+                for sample in (offset * channels)..<((offset + 1) * channels) {
+                    mix[target + sample] += reading.samples[source + sample] * gain
+                }
+            }
+            position += Int64(count)
+        }
+    }
+
+    private func retire(_ index: Int) {
+        active.removeValue(forKey: index)?.cursor.cancel()
+    }
+
+    func prepareToRetire() {
+        for voice in active.values { voice.cursor.prepareToRetire() }
+    }
+
+    func cancel() {
+        stopped = true
+        for voice in active.values { voice.cursor.cancel() }
+        active.removeAll()
+    }
+}
+
+/// One forward traversal of `runs`, which follow one another on the edited frame grid. Owners cancel only after the
+/// last read returns.
+private final class RetimedPCMCursor: RetimedCursor {
+    let configuration: RetimedPCMConfiguration
+    private let runs: [RetimedAudioPlan.Run]
+    private let end: Int64
     private var frame: Int64
     private var runIndex: Int
     private var runOutputAnchor: Int64 = 0
@@ -227,13 +356,14 @@ private final class RetimedPCMCursor: AudioPreviewFeedReader {
     private var scratch: [Float]
     private var stopped = false
 
-    var channels: Int { configuration.channels }
-    var isAtEnd: Bool { frame == configuration.plan.totalFrames }
+    private var channels: Int { configuration.channels }
+    var isAtEnd: Bool { frame == end }
 
-    init(_ configuration: RetimedPCMConfiguration, at frame: Int64) {
+    init(_ configuration: RetimedPCMConfiguration, runs: [RetimedAudioPlan.Run], at frame: Int64, end: Int64) {
         self.configuration = configuration
+        self.runs = runs
+        self.end = end
         self.frame = frame
-        let runs = configuration.plan.runs
         var lower = 0
         var upper = runs.count
         while lower < upper {
@@ -244,14 +374,10 @@ private final class RetimedPCMCursor: AudioPreviewFeedReader {
         scratch = [Float](repeating: 0, count: RetimedPCMConfiguration.blockFrames * configuration.channels)
     }
 
-    func time(of frame: Int64) -> CMTime {
-        AudioEditing.time(ofFrame: frame, rate: Double(configuration.plan.sampleRate))
-    }
-
     func next(_ body: (UnsafeBufferPointer<Float>, Int64) throws -> Void) throws -> Bool {
         guard !stopped, !isAtEnd else { return false }
         do {
-            let run = configuration.plan.runs[runIndex]
+            let run = runs[runIndex]
             if input == nil && rampSamples == nil, let source = run.sourceFrames {
                 try begin(run: run, source: source)
             }

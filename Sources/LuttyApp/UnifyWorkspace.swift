@@ -12,9 +12,8 @@ import os
 /// Isolated high-frequency playback clock and draft-render progress for `UnifyWorkspace`
 /// (mirroring `Workspace`'s `PlaybackPosition`).
 ///
-/// Updates at 15 Hz during draft playback via `AVPlayer.addPeriodicTimeObserver` and on every
-/// draft-render progress callback. Keeping `inspectTime`, `draftDuration`, and `draftRenderFraction`
-/// on an `@Observable` store prevents `UnifyWorkspace.objectWillChange` from invalidating
+/// Updates at 15 Hz while the reel plays and on every draft-render progress callback. Keeping `inspectTime`,
+/// `draftDuration`, and `draftRenderFraction` on an `@Observable` store prevents `UnifyWorkspace.objectWillChange` from invalidating
 /// `UnifyPanel`, every `UnifyStoryboardTile`, and `MediaSelector.UnifyChanges` 15×/sec.
 @MainActor @Observable
 final class UnifyPlaybackClock {
@@ -24,7 +23,10 @@ final class UnifyPlaybackClock {
 }
 
 /// The Unify tab: an ordered selection of photos and videos, the options that shape the reel,
-/// the storyboard planned from them, preview stills, a draft movie and background exports.
+/// the storyboard planned from them, preview stills, live playback, a full-quality preview movie and background exports.
+///
+/// Play is live: `UnifyLivePlayer` draws the reel from its shots with the export's renderer. The "draft" is the
+/// full-quality preview, a movie made only when asked for. While it is current, Play plays that instead.
 @MainActor
 final class UnifyWorkspace: ObservableObject {
     enum Status: Equatable {
@@ -174,8 +176,16 @@ final class UnifyWorkspace: ObservableObject {
     /// The empty reel offers its shape. True for a new project until something is in it.
     @Published private(set) var offersCanvasChoice = false
     @Published private(set) var draft = Draft.none
-    /// The preview being rendered was not asked for: Lutty started it while nothing else was happening.
-    @Published private(set) var draftIsIdle = false
+    /// Live playback is on screen: playing, or paused until a sharp still replaces its last picture.
+    @Published private(set) var showsLive = false
+    /// Live playback is waiting for its first pictures or for sound.
+    @Published private(set) var liveIsPreparing = false
+    /// Drawing can't keep up, so live playback is leaving pictures out.
+    @Published private(set) var liveSkipsFrames = false
+    /// Play was pressed while the reel was still being worked out. It starts when that is done.
+    @Published private(set) var playsWhenPlanned = false
+    /// Why live playback stopped by itself.
+    @Published private(set) var playbackError: String?
     /// The Reel or its export preview is on screen.
     private(set) var isOnScreen = false {
         didSet {
@@ -190,16 +200,17 @@ final class UnifyWorkspace: ObservableObject {
             // Choosing Frame or Draft is deliberate navigation: the next Play starts from what is shown.
             playbackPosition.navigate()
             if showsDraft {
+                leaveLive()
                 seekPlayer(to: inspectTime)
             } else {
                 stopReverseShuttle()
                 player.pause()
-                playing = false
+                playing = livePlays
                 renderStill()
             }
         }
     }
-    /// Whether the draft is playing, as the player reports it.
+    /// Whether the reel is playing, live or from the draft, or about to.
     @Published private(set) var playing = false
     /// Active playback speed for draft playback (and shuttle). Positive forward speeds follow `PlaybackRates.forward`.
     @Published var playbackRate: Double = 1.0 {
@@ -209,13 +220,17 @@ final class UnifyWorkspace: ObservableObject {
                 playbackRate = 1.0
                 return
             }
-            if showsDraft, draftIsCurrent, playing {
+            if livePlays {
+                if playbackRate > 0 { liveIfLoaded?.rate = playbackRate } else { pausePlayback() }
+            } else if showsDraft, draftIsCurrent, playing {
                 applyActivePlaybackRate(playbackRate)
             }
         }
     }
-    /// When enabled, reaching the end of the draft seeks back to 0 and keeps playing.
-    @Published var loopEnabled = false
+    /// When enabled, playback starts again from 0 at the end.
+    @Published var loopEnabled = false {
+        didSet { liveIfLoaded?.loops = loopEnabled }
+    }
     /// Whether the draft last stopped by reaching its end, so the next Play starts from the beginning.
     private(set) var playbackPosition = UnifyPlaybackPosition()
     @Published private(set) var exports: [Export] = []
@@ -239,10 +254,16 @@ final class UnifyWorkspace: ObservableObject {
     /// recipes), so the active project can debounce-save `unify.json`. Never fired while loading or
     /// resetting project state (`loadFromProject(_:)`, `resetForProjectSwitch()`).
     var onStateChanged: (() -> Void)?
+    /// Told when an export fails or works, so the workspace can say so while the inspector is hidden.
+    var onFailure: ((FailureText) -> Void)?
+    var onSuccess: ((_ doing: String) -> Void)?
+    /// Whether the export's result is on screen, beside the button that starts it. A failure is told there, or in the
+    /// status bar when it isn't, never in both.
+    var showsExportResult: (() -> Bool)?
     private var screens = 0
     /// Whether the person allows previews to be prepared while idle, and whether anything else is exporting.
     var idlePreviewConditions: (() -> (isOn: Bool, isExporting: Bool))?
-    /// Notifies guided tutorials when draft playback or rendering begins from the unified transport.
+    /// Notifies guided tutorials when playback or a full-quality preview begins from the unified transport.
     var onDraftPlay: (() -> Void)?
 
     private let jobs: BackgroundJobs
@@ -290,15 +311,22 @@ final class UnifyWorkspace: ObservableObject {
     private var idlePreviewTask: Task<Void, Never>? {
         didSet { teardownBag.track("idlePreview", task: idlePreviewTask) }
     }
-    /// A reel whose idle preview failed or was cancelled. It waits for Play instead of being tried again.
-    private var idlePreviewSkip: Signature?
+    private var scrubResumeTask: Task<Void, Never>? {
+        didSet { teardownBag.track("scrubResume", task: scrubResumeTask) }
+    }
+    /// Plays the reel from its shots. Made when first needed, as it opens the sound output.
+    private(set) var liveIfLoaded: UnifyLivePlayer?
+    /// `prepared` as live playback renders it.
+    private var preparedLiveReel: UnifyLiveReel?
+    /// The last good storyboard, for keeping someone's place while the next one is made.
+    private var lastPlan: UnifyPlan?
     private var draftJob: UUID?
-    /// The preview's row in Activity. An idle preview has none until somebody waits for it.
-    private var draftRow: DraftRow?
-    /// Where playback starts once the preview being rendered is ready.
-    private var draftStart = 0.0
-
-    @MainActor private final class DraftRow { var id: UUID? }
+    /// The preview's row in Activity.
+    private var draftRow: UUID?
+    /// The storyboard the draft was rendered from.
+    private var draftPlan: UnifyPlan?
+    /// The reel changed while its draft was playing. The draft plays on until live playback takes over.
+    private var draftPlaysOut = false
     /// The draft job that plays when it finishes. Pausing or leaving Unify withdraws it.
     private var autoplay = PendingAutoplay()
     /// The draft on screen, confirmed by identity; only that exact file is ever deleted.
@@ -812,7 +840,7 @@ final class UnifyWorkspace: ObservableObject {
         let names: [String]
         var errorDescription: String? {
             let subject = names.count == 1 ? names[0] : "\(names.count) files"
-            return "Could not read \(subject). Retry, or remove \(names.count == 1 ? "it" : "them") from the reel."
+            return "Could not use \(subject). Retry, or remove \(names.count == 1 ? "it" : "them") from the reel."
         }
     }
 
@@ -822,10 +850,10 @@ final class UnifyWorkspace: ObservableObject {
         var errorDescription: String? { message }
     }
 
-    private func snapshot(draft: Bool = false) -> Snapshot {
+    private func snapshot() -> Snapshot {
         let resolved = grades?(selection) ?? selection.map { _ in (Grade(), Data()) }
         var options = options
-        options.draft = draft
+        options.draft = false
         return Snapshot(sources: zip(selection, resolved).map { UnifySource(url: $0, grade: $1.grade) },
                         keys: zip(selection, resolved).map { url, resolved in
                             Source(url: url, fingerprint: resolved.fingerprint + Self.fileStamp(url))
@@ -851,6 +879,7 @@ final class UnifyWorkspace: ObservableObject {
         if issues.keys.contains(where: { !selected.contains($0) }) { issues = issues.filter { selected.contains($0.key) } }
         guard !snapshot.sources.isEmpty else {
             pendingRefresh = false
+            forgetPlayback()
             publish(nil)
             still = nil
             stillError = nil
@@ -863,6 +892,7 @@ final class UnifyWorkspace: ObservableObject {
             pendingRefresh = false
             isStale = false
             if status != .ready { status = .ready }
+            playIfWaiting()
             scheduleIdlePreview()
             return
         }
@@ -879,19 +909,22 @@ final class UnifyWorkspace: ObservableObject {
             status = .ready
             pruneCaches(keeping: next)
             followMediaShape(next)
+            playIfWaiting()
             scheduleIdlePreview()
         } catch is CancellationError {
         } catch {
             guard !Task.isCancelled else { return }
             pendingRefresh = false
             soundtrackIssue = (error as? SoundtrackFailure)?.message
-            // Keep the last good storyboard visible but out of date. Its draft no longer matches what would be
-            // exported, so it goes, and playing or exporting waits for a plan that succeeds.
-            if prepared != nil {
-                isStale = true
+            // Keep the last good storyboard visible but out of date. It no longer matches what would be exported, so
+            // playback stops, and playing or exporting waits for a plan that succeeds.
+            playsWhenPlanned = false
+            stopLive()
+            if prepared != nil || draftPlaysOut {
+                isStale = prepared != nil
                 discardDraft()
             }
-            status = .failed(error.localizedDescription)
+            status = .failed(FailureText.plainReason(for: error))
         }
     }
 
@@ -998,7 +1031,7 @@ final class UnifyWorkspace: ObservableObject {
             } catch {
                 try Task.checkCancellation()
                 if error is CancellationError { throw error }
-                throw SoundtrackFailure(message: error.localizedDescription)
+                throw SoundtrackFailure(message: FailureText.plainReason(for: error))
             }
         }
         try Task.checkCancellation()
@@ -1064,11 +1097,32 @@ final class UnifyWorkspace: ObservableObject {
 
     private func publish(_ next: Prepared?) {
         clearHoverPreview()
+        // What is on screen now, and the storyboard that time belongs to.
+        let shown: (plan: UnifyPlan, time: Double)?
+        if livePlays, let live = liveIfLoaded, let reel = live.reel {
+            shown = (reel.plan, live.time)
+        } else if showsDraft, playing, playbackRate > 0, let draftPlan {
+            shown = (draftPlan, inspectTime)
+        } else {
+            shown = nil
+        }
+        let keepsPlace = playbackPosition.inPlace
+        let earlier = lastPlan
         prepared = next
-        playbackPosition.navigate()
+        preparedLiveReel = nil
+        if let next { lastPlan = next.plan }
+        playbackPosition.navigate(inPlace: keepsPlace)
         thumbnails = [:]
         thumbnailTask?.cancel()
-        if let draftSignature, draftSignature != next?.signature { discardDraft() }
+        if let draftSignature {
+            if draftSignature == next?.signature {
+                draftPlaysOut = false
+            } else if showsDraft, playing, draft == .ready, playbackRate > 0 {
+                draftPlaysOut = true
+            } else {
+                discardDraft()
+            }
+        }
         if case .failed = draft { draft = .none }
         guard let next else {
             inspectedSegment = nil
@@ -1079,6 +1133,22 @@ final class UnifyWorkspace: ObservableObject {
         // Frame problems are found again by rendering the new storyboard; isolated analysis issues stay visible.
         issues = next.failedIssues
         stillError = nil
+        if let shown, livePlays || !draftIsCurrent, let reel = liveReel(for: next) {
+            // Playback carries on, and shows the change as soon as its first pictures are ready.
+            let start = next.plan.time(following: shown.time + 0.3 * playbackRate, in: shown.plan)
+            startLive(reel, from: start)
+            inspectTime = start
+            inspectedSegment = next.plan.activeSegments(at: start).last?.index
+            renderThumbnails(next)
+            return
+        }
+        if keepsPlace, let earlier {
+            inspectTime = next.plan.time(following: inspectTime, in: earlier)
+            inspectedSegment = next.plan.activeSegments(at: inspectTime).last?.index
+            renderStill()
+            renderThumbnails(next)
+            return
+        }
         if let inspectedSegment, !next.plan.segments.indices.contains(inspectedSegment) { self.inspectedSegment = nil }
         // A new storyboard opens on its first photo or clip rather than a title card or fade-in, which are often black.
         if inspectedSegment == nil, let first = next.plan.segments.first(where: { $0.item != nil }) {
@@ -1095,7 +1165,7 @@ final class UnifyWorkspace: ObservableObject {
         if !FileManager.default.isReadableFile(atPath: url.path) {
             return "\(url.lastPathComponent) can no longer be found. It may have been moved, renamed or deleted."
         }
-        return error.localizedDescription
+        return FailureText.plainReason(for: error)
     }
 
     /// Attribute a frame that could not be rendered to the files it uses: those that are missing, or all of them.
@@ -1123,14 +1193,36 @@ final class UnifyWorkspace: ObservableObject {
             seekDraft(to: plan.segments[index].start)
             return
         }
+        if livePlays, let prepared, let reel = liveReel(for: prepared) {
+            inspectTime = plan.segments[index].start
+            startLive(reel, from: inspectTime)
+            return
+        }
         showsDraft = false
         inspect(time: plan.posterTime(for: index))
     }
 
     /// Move the storyboard time from the slider: the draft when it is on screen, the still otherwise.
     func scrub(to seconds: Double) {
-        playbackPosition.navigate()
-        if showsDraft, draftIsCurrent { seekDraft(to: seconds) } else { inspect(time: seconds) }
+        if showsDraft, draftIsCurrent {
+            playbackPosition.navigate(inPlace: true)
+            seekDraft(to: seconds)
+            return
+        }
+        let resumes = livePlays || scrubResumeTask != nil
+        if livePlays { pausePlayback() }
+        inspect(time: seconds)
+        playbackPosition.navigate(inPlace: true)
+        guard resumes else { return }
+        // Frames follow the playhead while it moves, and playback carries on once it rests.
+        playing = true
+        scrubResumeTask?.cancel()
+        scrubResumeTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            self.scrubResumeTask = nil
+            self.startPlayback(from: self.inspectTime)
+        }
     }
 
     func inspect(time seconds: Double) {
@@ -1144,11 +1236,17 @@ final class UnifyWorkspace: ObservableObject {
             inspectedSegment = plan.activeSegments(at: inspectTime).last?.index
         }
         renderStill()
+        scheduleIdlePreview()
     }
 
     private func renderStill() {
         stillTask?.cancel()
         guard let prepared else {
+            stillPending = false
+            return
+        }
+        // Live playback has the picture, and needs the time a still would take.
+        guard !livePlays || still == nil else {
             stillPending = false
             return
         }
@@ -1167,6 +1265,8 @@ final class UnifyWorkspace: ObservableObject {
             }
             guard !Task.isCancelled, let self, self.prepared?.plan == prepared.plan else { return }
             self.stillPending = false
+            // The sharp still takes over from the last live picture.
+            if !self.livePlays { self.showsLive = false }
             switch result {
             case let .success(image):
                 // An empty frame keeps the previous still rather than blanking the preview.
@@ -1177,7 +1277,7 @@ final class UnifyWorkspace: ObservableObject {
                 let active = prepared.plan.activeSegments(at: time)
                 self.stillError = active.compactMap(\.item).first.flatMap { item in
                     prepared.keys.indices.contains(item) ? Self.describe(error, for: prepared.keys[item].url) : nil
-                } ?? error.localizedDescription
+                } ?? FailureText.plainReason(for: error)
                 self.noteFrameFailure(error, items: Self.itemIndices(active), in: prepared)
             }
         }
@@ -1233,6 +1333,7 @@ final class UnifyWorkspace: ObservableObject {
     var isSettledForCapture: Bool {
         if pendingRefresh { return false }
         if case .rendering = draft { return false }
+        if liveIsPreparing || playsWhenPlanned { return false }
         switch status {
         case .analyzing, .planning: return false
         case .empty: return selection.isEmpty
@@ -1260,50 +1361,203 @@ final class UnifyWorkspace: ObservableObject {
         return engine.context.createCGImage(scaled, from: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB)
     }
 
-    // MARK: Draft playback
+    // MARK: Playback
 
     var draftIsCurrent: Bool {
         !isStale && draft == .ready && draftSignature != nil && draftSignature == prepared?.signature
     }
 
+    /// The full-quality preview is on screen, including one still playing after the reel changed.
+    var showsMovie: Bool { showsDraft && (draftIsCurrent || draftPlaysOut) }
+
+    /// Live playback is running, or starting.
+    private var livePlays: Bool { liveIfLoaded?.isActive == true }
+
     /// Whether the storyboard can be played or exported: a current plan exists and no update is pending.
     var canRender: Bool { plan != nil && !isStale && !isUpdating }
 
+    /// Play works while the reel is being worked out too: it starts as soon as that is done.
     var canTogglePlayback: Bool {
-        guard canRender else { return false }
-        // Pressing Play while Lutty is preparing a preview unasked waits for that one.
-        if case .rendering = draft { return draftIsIdle }
-        return true
+        if playing || playsWhenPlanned { return true }
+        return !selection.isEmpty && !isStale && (plan != nil || isUpdating)
     }
 
-    /// Someone is waiting for the preview now being rendered.
-    var isRenderingRequestedDraft: Bool {
-        if case .rendering = draft { return !draftIsIdle }
+    var isRenderingDraft: Bool {
+        if case .rendering = draft { return true }
         return false
     }
 
-    /// Play or pause, as Space and the preview's play button do. Paused, playback resumes where the draft stopped;
-    /// from the still, it starts at the selected segment. After the draft has played to its end, and before any
-    /// navigation, it starts from the beginning. Without a current draft, one is rendered first.
+    /// Play or pause, as Space and the preview's play button do. Paused, playback resumes where it stopped; from
+    /// the still, it starts at the selected segment. After the reel has played to its end, and before any
+    /// navigation, it starts from the beginning.
     func togglePlayback() {
-        guard canTogglePlayback, let plan else { return }
-        if showsDraft, draftIsCurrent, playing {
+        if playing || playsWhenPlanned {
             pausePlayback()
             return
         }
+        guard canTogglePlayback else { return }
         if playbackRate <= 0 {
             playbackRate = 1.0
         }
+        guard canRender else {
+            playsWhenPlanned = true
+            return
+        }
+        startPlayback(from: nextStart)
+    }
+
+    /// Where Play starts.
+    private var nextStart: Double {
+        guard let plan else { return 0 }
         var selectedStart: Double?
         if let index = inspectedSegment, plan.segments.indices.contains(index),
            plan.segments.first(where: { $0.item != nil })?.index != index {
             selectedStart = plan.segments[index].start
         }
-        let start = playbackPosition.start(showingDraft: showsDraft && draftIsCurrent, time: inspectTime,
-                                           duration: plan.duration, selectedStart: selectedStart)
-        playbackPosition.navigate()
-        playDraft(from: start)
+        return playbackPosition.start(showingDraft: showsDraft && draftIsCurrent, time: inspectTime,
+                                      duration: plan.duration, selectedStart: selectedStart)
     }
+
+    private func playIfWaiting() {
+        guard playsWhenPlanned, canRender else { return }
+        playsWhenPlanned = false
+        startPlayback(from: nextStart)
+    }
+
+    /// Play from `start`: the full-quality preview when it is current, and the shots themselves otherwise.
+    private func startPlayback(from start: Double) {
+        guard canRender, let prepared else {
+            playing = livePlays
+            return
+        }
+        onDraftPlay?()
+        playbackPosition.navigate()
+        playbackError = nil
+        let rate = playbackRate > 0 ? playbackRate : 1.0
+        if playbackRate != rate { playbackRate = rate }
+        if draftIsCurrent {
+            showsDraft = true
+            seekDraft(to: start)
+            player.rate = Float(rate)
+            playing = true
+            return
+        }
+        guard let reel = liveReel(for: prepared) else { return }
+        // Someone who presses Play while a full-quality preview is being made is no longer waiting for it.
+        autoplay.withdraw()
+        inspectTime = start
+        startLive(reel, from: start)
+    }
+
+    // MARK: Live playback
+
+    private var live: UnifyLivePlayer {
+        if let liveIfLoaded { return liveIfLoaded }
+        let live = UnifyLivePlayer()
+        live.loops = loopEnabled
+        live.onChange = { [weak self] in self?.liveDidChange() }
+        live.onTime = { [weak self] in self?.liveDidTick($0) }
+        live.onStart = { [weak self] in self?.liveDidStart() }
+        live.onEnd = { [weak self] in self?.playbackDidEnd() }
+        live.onFailure = { [weak self] message in
+            guard let self else { return }
+            self.playing = false
+            self.showsLive = false
+            self.playbackError = message
+            self.renderStill()
+        }
+        liveIfLoaded = live
+        return live
+    }
+
+    /// `prepared` for live playback, or nil, with `playbackError` set, when it can't be played.
+    private func liveReel(for prepared: Prepared) -> UnifyLiveReel? {
+        if let preparedLiveReel { return preparedLiveReel }
+        do {
+            let reel = try UnifyLiveReel(sources: prepared.sources, plan: prepared.plan, options: prepared.options,
+                                         revisions: prepared.keys.map(\.fingerprint), engine: engine)
+            preparedLiveReel = reel
+            return reel
+        } catch {
+            playbackError = FailureText.plainReason(for: error)
+            return nil
+        }
+    }
+
+    private func startLive(_ reel: UnifyLiveReel, from start: Double) {
+        idlePreviewTask?.cancel()
+        let live = live
+        if playbackRate > 0 { live.rate = playbackRate }
+        // Paused here, with the next pictures and sound still waiting.
+        if live.phase == .paused, live.reel?.id == reel.id, abs(live.time - start) < 1 / Double(reel.plan.fps) {
+            live.resume()
+            showsLive = true
+        } else {
+            live.play(reel, from: start)
+        }
+        playing = true
+        if still != nil {
+            stillTask?.cancel()
+            stillPending = false
+        }
+    }
+
+    private func liveDidChange() {
+        guard let live = liveIfLoaded else { return }
+        let preparing = live.phase == .preparing
+        if liveIsPreparing != preparing { liveIsPreparing = preparing }
+        if liveSkipsFrames != live.skipsFrames { liveSkipsFrames = live.skipsFrames }
+    }
+
+    /// Live playback has a picture. A draft that was playing on for it can go.
+    private func liveDidStart() {
+        if draftPlaysOut {
+            discardDraft()
+        } else if showsDraft {
+            showsDraft = false
+        }
+        showsLive = true
+        playing = true
+    }
+
+    private func liveDidTick(_ seconds: Double) {
+        guard showsLive, let live = liveIfLoaded, !live.isChanging, let shown = live.reel else { return }
+        let time = min(max(0, seconds), shown.plan.duration)
+        if abs(time - inspectTime) > 0.001 { inspectTime = time }
+        // While a changed reel is being planned, the segments on screen are not these.
+        guard shown.id == preparedLiveReel?.id else { return }
+        let segment = shown.plan.activeSegments(at: time).last?.index
+        if inspectedSegment != segment { inspectedSegment = segment }
+    }
+
+    /// Pause live playback and take its picture away, for something else to be shown.
+    private func leaveLive() {
+        liveIfLoaded?.pause()
+        if showsLive { showsLive = false }
+    }
+
+    /// Stop live playback and let go of what it has prepared.
+    private func stopLive() {
+        let wasLive = livePlays || showsLive || scrubResumeTask != nil
+        scrubResumeTask?.cancel()
+        scrubResumeTask = nil
+        liveIfLoaded?.stop()
+        if showsLive { showsLive = false }
+        if wasLive { playing = false }
+    }
+
+    /// Everything playback remembers about a reel that has gone.
+    private func forgetPlayback() {
+        playsWhenPlanned = false
+        stopLive()
+        liveIfLoaded?.removeCachedPhotos()
+        preparedLiveReel = nil
+        lastPlan = nil
+        playbackError = nil
+        playbackPosition.navigate()
+    }
+
+    // MARK: Transport
 
     /// Stops playback (cancelling any reverse shuttle) and resets playback speed to 1×.
     func stop() {
@@ -1320,12 +1574,8 @@ final class UnifyWorkspace: ObservableObject {
         let frameDuration = 1.0 / Double(max(1, plan.fps))
         let maxTime = max(0, plan.duration - frameDuration)
         let target = min(max(0, inspectTime + Double(delta) * frameDuration), maxTime)
-        playbackPosition.navigate()
-        if showsDraft, draftIsCurrent {
-            seekDraft(to: target)
-        } else {
-            inspect(time: target)
-        }
+        if showsDraft, draftIsCurrent { seekDraft(to: target) } else { inspect(time: target) }
+        playbackPosition.navigate(inPlace: true)
     }
 
     /// Steps playback speed slower or faster along `PlaybackRates.forward`.
@@ -1355,9 +1605,7 @@ final class UnifyWorkspace: ObservableObject {
                 playing = true
             } else {
                 playbackRate = signedRate
-                if canTogglePlayback {
-                    playDraft(from: inspectTime)
-                }
+                if !playing { startPlayback(from: inspectTime >= plan.duration - 0.05 ? 0 : inspectTime) }
             }
             return
         }
@@ -1373,10 +1621,12 @@ final class UnifyWorkspace: ObservableObject {
                 applyActivePlaybackRate(signedRate)
             }
         } else {
+            // Live playback only runs forwards, so going back steps through stills at a pace set by the shuttle speed.
+            if playing { pausePlayback() }
             playbackRate = signedRate
-            // Still-frame preview: step backward smoothly by a cadence proportional to shuttle speed.
             let step = max(1.0 / Double(max(1, plan.fps)), nextMagnitude * 0.25)
             inspect(time: max(0, inspectTime - step))
+            playbackPosition.navigate(inPlace: true)
         }
     }
 
@@ -1432,59 +1682,27 @@ final class UnifyWorkspace: ObservableObject {
         reverseShuttleTask = nil
     }
 
-    /// Render a half-size draft of the current storyboard to a private preview file and play it from `start`.
-    func playDraft(from start: Double = 0) {
-        guard canRender else { return }
+    /// Render the reel exactly as an export would, to a private file, and play it from where the reel is now.
+    /// Unlike live playback it has the export's size and compression, leaves out no pictures and plays backwards.
+    func renderFullQualityPreview() {
+        guard canRender, !draftIsCurrent, !isRenderingDraft, let prepared else { return }
         onDraftPlay?()
-        if draftIsCurrent {
-            showsDraft = true
-            seekDraft(to: start)
-            let rate = playbackRate > 0 ? playbackRate : 1.0
-            if playbackRate != rate { playbackRate = rate }
-            player.rate = Float(rate)
-            playing = true
-            return
-        }
-        if draftIsIdle, case .rendering = draft, let draftJob, let draftSignature,
-           draftSignature == prepared?.signature {
-            // Lutty is already rendering this preview. Show its progress and play it when it is ready.
-            draftIsIdle = false
-            draftStart = start
-            let row = startDraftRow()
-            jobs.run(row, detail: "Rendering preview")
-            autoplay.request(draftJob)
-            draftTasks[draftJob] = draftTask
-            return
-        }
-        renderDraft(from: start, idle: false)
+        pausePlayback()
+        renderDraft(prepared, from: nextStart)
     }
 
-    /// The Activity row for a preview somebody is waiting for.
-    private func startDraftRow() -> UUID {
-        let row = jobs.start("Reel preview · \(options.style.title)", kind: .unify, detail: "Preparing") { [weak self] in
+    private func renderDraft(_ prepared: Prepared, from start: Double) {
+        discardDraft()
+        idlePreviewTask?.cancel()
+        let job = UUID()
+        let row = jobs.start("Full-quality preview · \(options.style.title)", kind: .unify, detail: "Preparing") { [weak self] in
             self?.draftTask?.cancel()
         }
-        draftRow?.id = row
-        return row
-    }
-
-    /// Renders the half-size preview. An idle one stays quiet: no Activity row, no error, and the picture on screen
-    /// doesn't change when it is ready.
-    private func renderDraft(from start: Double, idle: Bool) {
-        discardDraft()
-        let full = snapshot()
-        let snapshot = snapshot(draft: true)
-        let job = UUID()
-        let row = DraftRow()
         draftJob = job
         draftRow = row
-        draftStart = start
-        draftIsIdle = idle
-        if !idle {
-            _ = startDraftRow()
-            autoplay.request(job)
-        }
-        draftSignature = full.signature
+        autoplay.request(job)
+        draftSignature = prepared.signature
+        draftPlan = prepared.plan
         playbackClock.draftRenderFraction = 0
         draft = .rendering(0)
         draftTask = Task { [weak self] in
@@ -1499,8 +1717,7 @@ final class UnifyWorkspace: ObservableObject {
                 let drafts = try self.openDraftStore()
                 store = drafts
                 let output = drafts.newDraftURL()
-                let prepared = try await self.prepare(snapshot, reporting: false)
-                if let row = row.id { self.jobs.run(row, detail: "Rendering preview") }
+                self.jobs.run(row, detail: "Rendering preview")
                 let rendered = try await Unify.renderVerified(sources: prepared.sources, plan: prepared.plan,
                                                               options: prepared.options, to: output) { [weak self] fraction in
                     await self?.reportDraft(fraction, job: job)
@@ -1514,13 +1731,12 @@ final class UnifyWorkspace: ObservableObject {
                 self.currentDraft = draft
                 self.playbackClock.draftRenderFraction = nil
                 self.draft = .ready
-                if let row = row.id { self.jobs.finish(row, detail: "Ready to play") }
+                self.jobs.finish(row, detail: "Ready to play")
                 self.player.replaceCurrentItem(with: AVPlayerItem(url: draft.url))
-                let quiet = self.draftIsIdle
-                self.draftIsIdle = false
-                if quiet { return }
+                // Someone watching the live reel keeps it. Play uses the finished preview from then on.
+                guard !self.playing else { return }
                 self.showsDraft = true
-                self.seekDraft(to: self.draftStart)
+                self.seekDraft(to: self.playbackPosition.inPlace ? self.inspectTime : start)
                 // Play only if the user is still waiting for it; after a pause or leaving Unify the draft stays
                 // ready and paused until Play.
                 if self.autoplay.consume(job) {
@@ -1546,25 +1762,19 @@ final class UnifyWorkspace: ObservableObject {
                         message = "The preview could not be saved completely. Render it again."
                     }
                 }
-                if let row = row.id {
-                    self.jobs.finish(row, state: message == nil ? .cancelled : .failed, detail: message)
-                }
+                self.jobs.finish(row, state: message == nil ? .cancelled : .failed, detail: message)
                 if self.draftJob == job {
-                    // Nobody asked for an idle preview, so nobody needs to hear that it failed. Play tries again.
-                    let quiet = self.draftIsIdle
-                    self.draftIsIdle = false
-                    self.idlePreviewSkip = self.draftSignature
                     self.draftSignature = nil
+                    self.draftPlan = nil
                     self.playbackClock.draftRenderFraction = nil
-                    if let message, !quiet { self.draft = .failed(message) } else { self.draft = .none }
+                    if let message { self.draft = .failed(message) } else { self.draft = .none }
                 }
             }
         }
-        // An idle preview never holds up quitting: only previews somebody waits for count as work.
-        if !idle { draftTasks[job] = draftTask }
+        draftTasks[job] = draftTask
     }
 
-    // MARK: Idle previews
+    // MARK: Preparing while idle
 
     private var idlePreviewIsAllowed: Bool {
         guard let conditions = idlePreviewConditions?() else { return false }
@@ -1580,8 +1790,9 @@ final class UnifyWorkspace: ObservableObject {
         isOnScreen = screens > 0
     }
 
-    /// Renders the preview once the reel has been left alone for a moment. While something rules it out, such as Low
-    /// Power Mode, it looks again now and then for as long as the reel is on screen.
+    /// Gets the reel ready to play once it has been left alone for a moment: sound levels, graded photos and the first
+    /// pictures. While something rules it out, such as Low Power Mode, it looks again now and then for as long as the
+    /// reel is on screen.
     func scheduleIdlePreview() {
         idlePreviewTask?.cancel()
         guard isOnScreen else { return }
@@ -1589,10 +1800,15 @@ final class UnifyWorkspace: ObservableObject {
             var wait = UnifyIdlePreview.delay
             while !Task.isCancelled {
                 try? await Task.sleep(for: wait)
-                guard !Task.isCancelled, let self, self.isOnScreen, self.canRender, self.draft == .none,
-                      let signature = self.prepared?.signature, signature != self.idlePreviewSkip else { return }
+                guard !Task.isCancelled, let self, self.isOnScreen, self.canRender, !self.playing, !self.draftIsCurrent,
+                      !self.isRenderingDraft, let prepared = self.prepared else { return }
                 if self.idlePreviewIsAllowed {
-                    self.renderDraft(from: 0, idle: true)
+                    guard let reel = self.liveReel(for: prepared) else { return }
+                    let live = self.live
+                    // Paused where Play will start, it is ready already.
+                    if live.phase == .paused, live.reel?.id == reel.id,
+                       abs(live.time - self.nextStart) < 1 / Double(reel.plan.fps) { return }
+                    live.prepare(reel, at: self.nextStart)
                     return
                 }
                 wait = .seconds(10)
@@ -1600,11 +1816,11 @@ final class UnifyWorkspace: ObservableObject {
         }
     }
 
-    /// Stops a preview nobody asked for. One somebody is waiting for carries on.
+    /// Lets go of what was prepared for playback. Playback itself, and a preview somebody is waiting for, carry on.
     private func stopIdlePreview() {
         idlePreviewTask?.cancel()
         idlePreviewTask = nil
-        if draftIsIdle { discardDraft() }
+        if !livePlays, !(isOnScreen && showsLive) { stopLive() }
     }
 
     /// This instance's draft folder, created and locked on first use.
@@ -1618,6 +1834,7 @@ final class UnifyWorkspace: ObservableObject {
     /// Delete the confirmed draft and release this instance's draft folder, as the app quits.
     /// Anything Lutty could not confirm stays where it is.
     func releaseDrafts() {
+        stopLive()
         player.replaceCurrentItem(with: nil)
         playing = false
         if let currentDraft { draftStore?.discard(currentDraft) }
@@ -1627,18 +1844,12 @@ final class UnifyWorkspace: ObservableObject {
     }
 
     func cancelDraft() {
-        if let row = draftRow?.id { jobs.cancel(row) }
+        if let row = draftRow { jobs.cancel(row) }
         draftTask?.cancel()
     }
 
     private func reportDraft(_ fraction: Double, job: UUID) {
         guard draftJob == job else { return }
-        if draftIsIdle, !idlePreviewIsAllowed {
-            // An export started, or the Mac got hot or low on power.
-            discardDraft()
-            scheduleIdlePreview()
-            return
-        }
         let clamped = min(max(0, fraction), 1)
         if let existing = playbackClock.draftRenderFraction {
             if abs(clamped - existing) >= 0.005 || clamped >= 1 {
@@ -1647,16 +1858,17 @@ final class UnifyWorkspace: ObservableObject {
         } else {
             playbackClock.draftRenderFraction = clamped
         }
-        if let row = draftRow?.id { jobs.updateFraction(row, fraction: clamped, detail: "Rendering preview") }
+        if let row = draftRow { jobs.updateFraction(row, fraction: clamped, detail: "Rendering preview") }
     }
 
     /// Stop and delete the draft; it no longer matches the storyboard.
     private func discardDraft() {
         stopReverseShuttle()
-        if let row = draftRow?.id { jobs.cancel(row) }
+        if let row = draftRow { jobs.cancel(row) }
         draftJob = nil
         draftRow = nil
-        draftIsIdle = false
+        draftPlan = nil
+        draftPlaysOut = false
         draftTask?.cancel()
         draftTask = nil
         player.pause()
@@ -1665,17 +1877,31 @@ final class UnifyWorkspace: ObservableObject {
         currentDraft = nil
         draftSignature = nil
         showsDraft = false
-        playing = false
+        playing = livePlays
         playbackClock.draftRenderFraction = nil
         draft = .none
     }
 
-    /// Pause the draft, including one still rendering: it will not start on its own when it is ready.
+    /// Pause the reel. A preview still being made will not start on its own when it is ready.
     func pausePlayback() {
+        let wasPlaying = playing
         autoplay.withdraw()
         stopReverseShuttle()
+        playsWhenPlanned = false
+        scrubResumeTask?.cancel()
+        scrubResumeTask = nil
         player.pause()
         playing = false
+        if draftPlaysOut { discardDraft() }
+        if wasPlaying { playbackPosition.navigate(inPlace: true) }
+        guard livePlays, let live = liveIfLoaded else { return }
+        if showsLive, let reel = live.reel {
+            // Stop on a whole frame, so the still that replaces the picture is the same one.
+            let fps = Double(reel.plan.fps)
+            inspectTime = min((live.time * fps + 1e-6).rounded(.down) / fps, max(0, reel.plan.duration - 1 / fps))
+        }
+        live.pause()
+        renderStill()
     }
 
     private func seekPlayer(to seconds: Double) {
@@ -1695,9 +1921,13 @@ final class UnifyWorkspace: ObservableObject {
 
     /// Follow the draft: the time readout, slider and selected segment track the player while it is on screen.
     private func playerDidTick(_ time: CMTime) {
-        let isPlaying = reverseShuttleTask != nil || player.timeControlStatus != .paused
+        guard showsDraft else { return }
+        let isPlaying = livePlays || reverseShuttleTask != nil || player.timeControlStatus != .paused
         if playing != isPlaying { playing = isPlaying }
-        guard showsDraft, draftIsCurrent, let plan, time.seconds.isFinite else { return }
+        if draftPlaysOut, prepared == nil, let draftPlan, time.seconds.isFinite {
+            inspectTime = min(max(0, time.seconds), draftPlan.duration)
+        }
+        guard draftIsCurrent, let plan, time.seconds.isFinite else { return }
         let seconds = min(max(0, time.seconds), plan.duration)
         if abs(seconds - inspectTime) > 0.001 { inspectTime = seconds }
         let segment = plan.activeSegments(at: seconds).last?.index
@@ -1708,8 +1938,12 @@ final class UnifyWorkspace: ObservableObject {
     /// and the next play starts from the beginning. When `loopEnabled` is on, seamlessly loops from 0 at `playbackRate`.
     private func draftDidPlayToEnd() {
         stopReverseShuttle()
-        guard let plan else {
-            playing = false
+        if draftPlaysOut {
+            // Live playback of the changed reel takes over if it is on its way. Otherwise this was the end.
+            if !livePlays {
+                discardDraft()
+                playbackPosition.reachEnd()
+            }
             return
         }
         if loopEnabled, showsDraft, draftIsCurrent {
@@ -1720,9 +1954,14 @@ final class UnifyWorkspace: ObservableObject {
             playing = true
             return
         }
+        playbackDidEnd()
+    }
+
+    private func playbackDidEnd() {
         playing = false
         showsDraft = false
         seekPlayer(to: 0)
+        guard let plan else { return }
         if let last = plan.segments.last(where: { $0.item != nil }) ?? plan.segments.last {
             inspect(segment: last.index)
         }
@@ -1808,6 +2047,7 @@ final class UnifyWorkspace: ObservableObject {
         let refused = Export(id: UUID(), job: UUID(), destination: destination.standardizedFileURL, state: .failed(message))
         exports.insert(refused, at: 0)
         trimExportHistory()
+        noteOutcome(refused)
         observer?(refused)
     }
 
@@ -1891,7 +2131,8 @@ final class UnifyWorkspace: ObservableObject {
                         state: .failed,
                         detail: message,
                         attachment: ActivityAttachment(),
-                        actions: ActivityRowActions(onDismiss: { [weak self] in self?.dismissExport(id) })
+                        actions: ActivityRowActions(onDismiss: { [weak self] in self?.dismissExport(id) }),
+                        namesReason: false
                     )
                 case let .needsAttention(message, url):
                     let remainingURL = url.standardizedFileURL
@@ -1982,7 +2223,7 @@ final class UnifyWorkspace: ObservableObject {
     /// Cancel every export and draft and await the final job notifications before releasing the drafts.
     func cancelAllWork() async {
         for export in exports where export.state.isActive { cancelExport(export.id) }
-        if let row = draftRow?.id { jobs.cancel(row) }
+        if let row = draftRow { jobs.cancel(row) }
         let running = Array(exportTasks.values) + Array(draftTasks.values)
         for task in running { task.cancel() }
         for task in running { await task.value }
@@ -2014,7 +2255,21 @@ final class UnifyWorkspace: ObservableObject {
         let export = exports[index]
         guard !export.state.isActive else { return }
         exportTimes[id] = nil
+        noteOutcome(export)
         if let observer = exportObservers.removeValue(forKey: id) { observer(export) }
+    }
+
+    /// The failure is now shown beside Export, so the status bar no longer needs to.
+    func exportFailureShown() { onSuccess?("export the reel") }
+
+    private func noteOutcome(_ export: Export) {
+        switch export.state {
+        case let .failed(message):
+            guard showsExportResult?() != true else { return }
+            onFailure?(FailureText(doing: "export the reel", unaffected: "Your reel is unchanged.", reason: message))
+        case .completed: onSuccess?("export the reel")
+        case .preparing, .rendering, .cancelled: break
+        }
     }
 
     private static func summary(_ result: UnifyResult) -> String {
@@ -2041,6 +2296,7 @@ extension UnifyWorkspace {
         options = state.commit.options
         issues = [:]
         soundtrackIssue = nil
+        forgetPlayback()
         inspectedSegment = nil
         inspectTime = 0
         scheduleRefresh(after: .zero)
@@ -2084,7 +2340,6 @@ extension UnifyWorkspace {
         stopReverseShuttle()
         idlePreviewTask?.cancel()
         idlePreviewTask = nil
-        idlePreviewSkip = nil
         discardDraft()
         canvasFollowsMedia = false
         offersCanvasChoice = false
@@ -2105,6 +2360,7 @@ extension UnifyWorkspace {
         soundtrackIssue = nil
         isStale = false
         exports = []
+        forgetPlayback()
         items = [:]
         itemUse = [:]
         soundtracks = [:]
@@ -2208,19 +2464,28 @@ extension UnifyOptions.Canvas {
 
 /// Where the next Play starts. Self-contained so its transitions can be checked outside the app.
 struct UnifyPlaybackPosition: Equatable {
-    /// The draft played to its end and nothing has been navigated since.
+    /// The reel played to its end and nothing has been navigated since.
     private(set) var atEnd = false
+    /// The playhead was put where it is, by pausing, scrubbing or stepping, rather than by choosing a segment.
+    private(set) var inPlace = false
 
-    mutating func reachEnd() { atEnd = true }
+    mutating func reachEnd() {
+        atEnd = true
+        inPlace = false
+    }
 
     /// A deliberate seek, segment choice, Frame/Draft switch, new plan or a start of playback.
-    mutating func navigate() { atEnd = false }
+    mutating func navigate(inPlace: Bool = false) {
+        atEnd = false
+        self.inPlace = inPlace
+    }
 
-    /// After the end: the beginning. On a paused draft: where it stopped, or the beginning within 0.05 s of the end.
+    /// After the end: the beginning. On a paused draft, or a playhead put in place: there, or the beginning within
+    /// 0.05 s of the end.
     /// From the still: the selected segment's start, or the beginning when none is given.
     func start(showingDraft: Bool, time: Double, duration: Double, selectedStart: Double?) -> Double {
         if atEnd { return 0 }
-        if showingDraft { return time >= duration - 0.05 ? 0 : time }
+        if showingDraft || inPlace { return time >= duration - 0.05 ? 0 : time }
         return selectedStart ?? 0
     }
 }

@@ -157,7 +157,7 @@ final class LuttySettingsFocusBus: ObservableObject {
     // Shared Settings pinned-header & search filter state between `WorkspacePane` and `LuttySettingsPanel`.
     @Published var settingsSearch: String = ""
     @Published var changedOnly: Bool = false
-    @Published var settingsBanner: String? = nil
+    @Published var settingsBanner: SettingsNotice?
     @Published var includeSettingsExporter: Bool = false
     @Published var includeSettingsImporter: Bool = false
     @Published var confirmingResetAllSettings: Bool = false
@@ -357,14 +357,14 @@ final class PaletteJumpModel: ObservableObject {
     func markReached(_ id: Int) {
         guard let request, request.id == id, !reached else { return }
         reached = true
-        AccessibilityNotification.Announcement(request.destination.title).post()
+        luttyAnnounce(request.destination.title)
         expire(id, after: Self.highlightDuration, found: true)
     }
 
     func markSettingReached(_ key: String) {
         guard let settingRequest, settingRequest.key == key, !settingReached else { return }
         settingReached = true
-        AccessibilityNotification.Announcement(settingRequest.title).post()
+        luttyAnnounce(settingRequest.title)
         expireSetting(settingRequest.id, after: Self.highlightDuration, found: true)
     }
 
@@ -401,7 +401,7 @@ final class PaletteJumpModel: ObservableObject {
             guard let self, let request = self.request, request.id == id else { return }
             if !found && !self.reached {
                 let message: String = "\(request.page.rawValue) is open. \(request.destination.title) could not be shown."
-                AccessibilityNotification.Announcement(message).post()
+                luttyAnnounce(message)
             }
             self.expiry = nil
             self.request = nil
@@ -416,7 +416,7 @@ final class PaletteJumpModel: ObservableObject {
             guard let self, let settingRequest = self.settingRequest, settingRequest.id == id else { return }
             if !found && !self.settingReached {
                 let message = "Settings is open. \(settingRequest.title) could not be shown."
-                AccessibilityNotification.Announcement(message).post()
+                luttyAnnounce(message)
             }
             self.expiry = nil
             self.settingRequest = nil
@@ -566,7 +566,7 @@ extension Workspace {
                 leavePreviewFullscreen()
             }
             showLayoutRegion(.lanes)
-            AccessibilityNotification.Announcement("Timeline").post()
+            luttyAnnounce("Timeline")
             return
         }
         if sectionID == "export.deliver" {
@@ -581,7 +581,7 @@ extension Workspace {
             if plan.shouldSwitchPage { page = .export }
             if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
             if !layout.isShown(.inspector) { showLayoutRegion(.inspector) }
-            AccessibilityNotification.Announcement("Export").post()
+            luttyAnnounce("Export")
             return
         }
         // Plan 116 / 117: backwards-compatible section aliases for retired Batch, Workflows, and Export sections.
@@ -605,7 +605,7 @@ extension Workspace {
             } else {
                 LuttySectionRegistry.open("export.presets")
             }
-            AccessibilityNotification.Announcement("Export").post()
+            luttyAnnounce("Export")
             return
         }
         if sectionID == "batch.selection" || sectionID == "batch.selection.arrange" {
@@ -613,7 +613,7 @@ extension Workspace {
             if page != .batch && page != .media {
                 openInspectorSection("media.selection")
             }
-            AccessibilityNotification.Announcement("Selection").post()
+            luttyAnnounce("Selection")
             return
         }
         if sectionID == "batch.match" || sectionID == "batch.audio" {
@@ -666,7 +666,7 @@ extension Workspace {
         } else {
             LuttySectionRegistry.open(sectionID)
             if sectionID == "picture.depth" {
-                AccessibilityNotification.Announcement("Depth Effects").post()
+                luttyAnnounce("Depth Effects")
             }
         }
     }

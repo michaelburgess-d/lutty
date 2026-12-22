@@ -299,9 +299,9 @@ struct ReelExportView: View {
         }
 
         // The guides mark Instagram’s buttons on an upright picture, so other shapes have no use for them.
-        if unify.options.canvas == .portrait1080 {
+        if ExportSafeZoneOverlay.applies(to: unify.options.canvas.size) {
             LuttyDivider()
-            ExportSafeZoneGuideControls(workspace: workspace)
+            ExportSafeZoneGuideControls(workspace: workspace, exportPreset: ExportSafeZoneOverlay.preset)
         }
     }
 
@@ -476,7 +476,8 @@ struct ReelExportView: View {
             LuttyBanner(
                 severity: .info,
                 message: "This reel is longer than 90 seconds (\(Self.formattedDuration(duration))). Instagram may show longer reels to fewer people.",
-                systemImage: "info.circle"
+                systemImage: "info.circle",
+                dismissal: .whileTrue("Clears when the reel is 90 seconds or shorter.")
             )
             .accessibilityIdentifier("lutty.export.reel.preflight.durationHint")
         }

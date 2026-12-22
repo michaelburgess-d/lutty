@@ -161,6 +161,19 @@ private struct RecordReviewAudioWaveformStage: View {
                         .padding(.vertical, 12)
                     }
 
+                    // The playhead for the keyboard and VoiceOver. It sits under the marks, which are buttons of their own.
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .luttyDragHandle(
+                            name: "Playhead",
+                            value: "\(LuttyTimeFormat.clock(controller.currentTime)) of \(LuttyTimeFormat.clock(dur))",
+                            step: 1,
+                            focusRadius: LuttyTheme.controlCornerRadius,
+                            onStep: { seconds in
+                                controller.seek(to: min(dur, max(0, controller.currentTime + seconds)))
+                            }
+                        )
+
                     // Recorded marks overlaid on the waveform
                     ForEach(marks) { mark in
                         let mx = CGFloat(min(1, max(0, mark.elapsed / dur))) * width
@@ -181,7 +194,7 @@ private struct RecordReviewAudioWaveformStage: View {
                         .buttonStyle(.plain)
                         .offset(x: min(max(0, mx - 12), max(0, width - 24)))
                         .accessibilityLabel("Jump to mark at \(LuttyTimeFormat.clock(mark.elapsed))")
-                        .help("Mark at \(LuttyTimeFormat.clock(mark.elapsed)) — click to seek.")
+                        .optionTooltip("Mark at \(LuttyTimeFormat.clock(mark.elapsed))", detail: "Click to go there.")
                     }
 
                     // Playhead line
@@ -496,8 +509,8 @@ extension RecordReviewCueStrip {
         }
         .buttonStyle(.plain)
         .offset(x: min(max(0, x - 12), max(0, width - 24)))
-        .help("\(time): \(detail) Click to go there.")
         .accessibilityLabel("Go to \(name) at \(time)")
+        .optionTooltip("\(name.prefix(1).uppercased() + name.dropFirst()) at \(time)", detail: "\(detail) Click to go there.")
     }
 }
 
@@ -512,7 +525,8 @@ struct RecordReviewSection: View {
             LuttyValueRow(review.title, value: "\(review.status) · \(LuttyTimeFormat.clock(review.duration))")
             if let problem = review.problem {
                 LuttyBanner(severity: .warning,
-                            message: String(problem.prefix(1)).uppercased() + String(problem.dropFirst()))
+                            message: String(problem.prefix(1)).uppercased() + String(problem.dropFirst()),
+                            dismissal: .whileTrue("Shown for every take with this problem."))
             }
             ForEach(review.files) { file in fileRow(file) }
             ForEach(review.faults) { fault in
@@ -538,7 +552,7 @@ struct RecordReviewSection: View {
             if let layout = review.layoutName { LuttyValueRow("Layout", value: layout) }
             ForEach(review.attachments) { attachment in attachmentRow(attachment) }
             if let error = record.reviewError {
-                LuttyBanner(severity: .error, message: error)
+                LuttyBanner(severity: .error, message: error, dismissal: .dismiss { record.dismissReviewError() })
             }
             actions
         }

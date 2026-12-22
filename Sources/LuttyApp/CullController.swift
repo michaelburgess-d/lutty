@@ -725,7 +725,7 @@ final class CullController: ObservableObject {
         analysisTask = nil
         let job = delayedJob
         delayedJob = nil
-        job?.finish(state: .failed, detail: error.localizedDescription)
+        workspace?.report(error, doing: "analyse the photos", unaffected: "Results so far are kept.", delayed: job)
     }
 
     /// Stops the current run. Results so far are kept.

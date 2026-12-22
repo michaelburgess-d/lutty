@@ -9,6 +9,33 @@ extension CompositeTitleCardBackground {
     public static let standardBottomHex = "#07090E"
 }
 
+/// One session of typing on a title card's picture: what the scene said when it began, and how many undo steps were
+/// added since. Every keystroke changes the project, so a session that ends where it began must take its step back.
+package struct TitleCardTypingUndo: Equatable, Sendable {
+    private let sceneID: String
+    private let sceneName: String?
+    private let card: CompositeTitleCard
+    package var steps = 0
+
+    /// Nil when the scene has no title card.
+    package init?(_ scene: CompositeScene) {
+        guard let card = scene.titleCard else { return nil }
+        sceneID = scene.id
+        sceneName = scene.name
+        self.card = card
+    }
+
+    /// `project` as if nobody had typed, or nil when the session left something to undo: other words, or a step that
+    /// may belong to another change. Typing also names the scene after its title, so the name goes back too.
+    package func restored(in project: CompositeProject) -> CompositeProject? {
+        guard steps == 1, let index = project.scenes.firstIndex(where: { $0.id == sceneID }),
+              project.scenes[index].titleCard == card else { return nil }
+        var restored = project
+        restored.scenes[index].name = sceneName
+        return restored
+    }
+}
+
 extension CompositeProject {
     /// How long a title card can last.
     public static let titleCardSeconds: ClosedRange<Double> = 0.5...30

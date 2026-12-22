@@ -825,6 +825,7 @@ extension Workspace {
         switch outcome {
         case .success(let resolved):
             attachResolvedDepthMap(resolved.map)
+            succeeded(doing: "estimate the depth")
             depthSession.lastResolvedTaskKey = depthTaskKey.signature
             if resolved.map.origin == .cameraAuxiliary {
                 depthSession.hasCameraAuxiliaryDepth = true
@@ -839,10 +840,9 @@ extension Workspace {
                 depthSession.showDownloadPrompt = true
                 depthSession.status = .idle
             } else {
-                let reason = error.localizedDescription
-                depthSession.status = .failed(reason)
-                status = reason
-                announceDepthStatus(reason)
+                let failure = FailureText(doing: "estimate the depth", unaffected: "Your edits are unchanged.", error: error)
+                depthSession.status = .failed(failure.text)
+                report(failure)
             }
         }
     }
@@ -1453,11 +1453,9 @@ extension Workspace {
                     run?.delayedJob?.finish(state: .cancelled)
                     return
                 }
-                let reason = error.localizedDescription
-                run?.delayedJob?.finish(state: .failed, detail: reason)
-                self.depthSession.status = .failed(reason)
-                self.status = reason
-                self.announceDepthStatus(reason)
+                let failure = FailureText(doing: "estimate the depth", unaffected: "Your edits are unchanged.", error: error)
+                self.depthSession.status = .failed(failure.text)
+                self.report(failure, delayed: run?.delayedJob)
 
             case .success(let report):
                 run?.delayedJob?.finish(state: .completed, detail: "Stabilised \(report.framesAnalyzed) frames")
@@ -1466,6 +1464,7 @@ extension Workspace {
                     return
                 }
                 self.attachResolvedDepthMap(report.map)
+                self.succeeded(doing: "estimate the depth")
                 self.depthSession.lastResolvedTaskKey = self.depthTaskKey.signature
                 self.announceDepthStatus("Depth stabilised across \(report.framesAnalyzed) frames.")
             }
@@ -1712,6 +1711,6 @@ extension Workspace {
         }
         depthSession.lastAnnouncementTime = now
         depthSession.lastAnnouncementText = trimmed
-        AccessibilityNotification.Announcement(trimmed).post()
+        luttyAnnounce(trimmed)
     }
 }

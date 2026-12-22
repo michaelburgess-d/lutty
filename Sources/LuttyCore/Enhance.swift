@@ -411,7 +411,7 @@ public enum Enhance {
             throw CancellationError()
         } catch {
             try Task.checkCancellation()
-            let message = error.localizedDescription
+            let message = FailureText.loggedReason(for: error, doing: "measure the picture for Enhance")
             return steps.map { Proposal(grade: grade, outcome: .init($0, .unavailable, message)) }
         }
         try Task.checkCancellation()
@@ -541,7 +541,8 @@ public enum Enhance {
             throw CancellationError()
         } catch {
             try Task.checkCancellation()
-            return Proposal(grade: grade, outcome: .init(step, .unavailable, error.localizedDescription, frameMode: mode))
+            return Proposal(grade: grade, outcome: .init(
+                step, .unavailable, FailureText.loggedReason(for: error, doing: "check a picture for Enhance"), frameMode: mode))
         }
     }
 

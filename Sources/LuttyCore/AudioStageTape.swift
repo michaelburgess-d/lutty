@@ -34,10 +34,12 @@ final class AudioStageTape: Sendable {
         enum Edit: Equatable {
             /// The track as its composition plays it. A nil range reads all of it.
             case track(range: CMTimeRange?, boundaries: AudioEditing.BoundaryPlan)
-            case retimed(sampleRate: Int32, totalFrames: Int64, runs: [RetimedAudioPlan.Run])
+            case retimed(sampleRate: Int32, totalFrames: Int64, runs: [RetimedAudioPlan.Run],
+                         voices: [RetimedAudioPlan.Voice]?)
 
             init(_ input: RetimedAudioExportInput) {
-                self = .retimed(sampleRate: input.plan.sampleRate, totalFrames: input.plan.totalFrames, runs: input.plan.runs)
+                self = .retimed(sampleRate: input.plan.sampleRate, totalFrames: input.plan.totalFrames, runs: input.plan.runs,
+                                 voices: input.plan.voices)
             }
         }
 

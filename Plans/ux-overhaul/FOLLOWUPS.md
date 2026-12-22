@@ -90,3 +90,39 @@ Work passed to a later wave. Delete a line when it is done.
 - For `Docs/OPEN_ISSUES.md`: the safe-zone guide isn't drawn on the Reel or Composite export preview though its control is there; Automation doesn't record Composite scene edits; Composite can't relink a missing file although an export message suggests it; exporting frames twice to one folder fails because `frames.json` exists.
 - Check on screen: E49 (open Export on a saved talk; no unsaved dot), the Find Frames button in a narrow window.
 
+
+## From the round-two captures and media tests (coordinator)
+
+- Lutty never drew `workspace.status`, on `main` either, so many failures showed nothing. 3B is fixing it.
+- Media tests on `c5b05b1`: 5 of 2,478 failed. My own new test wrote over its source (fixed). One needs `Sony-a7IV.ARW`, which this checkout doesn't have. Three are being compared with `main`: `loudnessNormalizationMeasuresAfterEQAndHandlesIsolatedPeak` (passed on an earlier run of the same code), `retimedSpeedAndFreezeMediaParityAcrossPreviewMultiCaptureAndExport`, `translatingSquareOcclusionMarksLostGapRejectsDistractorAndResumes`.
+- For `Docs/OPEN_ISSUES.md`: a Reel refuses a clip that has a speed change, hold or Silent shot, in the export too.
+
+## From 3A's wave 3 report (coordinator)
+
+- Doc updates: CHANGELOG (3A's nine lines); DESIGN-GUIDE (`luttyDragHandle`, handles grow inward to 24 pt, Escape and ⌘ during drags); README (hold B, arrow keys on handles, Escape while trimming).
+- For the review: Layout Studio's handles take the keyboard only after a click, because Tab cycles its parts; holding an arrow key on a shot edge reloads the timeline at each step; a lost key release could leave the cutting tool out until Escape.
+- Check on screen: trimming in and out with linked audio, Escape mid-drag, bringing trimmed footage back, B held across both lanes, a shot about 30 pt wide, a trim beside a dissolve.
+
+## From 3D's wave 3 report (coordinator)
+
+- Doc updates: CHANGELOG (3D's seven lines); README:88 (double-click types; Adjust Text is in the menu); DESIGN and DESIGN-GUIDE (typing mode and its bar).
+- For `Docs/OPEN_ISSUES.md`: typing on the picture doesn't cover mirrored cards or text parts placed on a Composite layout; automatic correction, text replacement and Writing Tools are off while typing on the picture.
+- Merging with 585f3de: only `PreviewOverlays.viewerZoomScale` conflicts. Keep our `shown = …` line and their `ignoringSliderTicks { grade }.normalizedCrop(for:)`.
+- Check on screen: a wrapped, outlined title at Fit and 200 %; `{date}` as one unit; Japanese input, emoji, spelling; Space, B and Delete while typing; each way to finish, then one ⌘Z; all four card fields; words don't move when typing starts.
+
+## From 3B's wave 3 report (coordinator)
+
+- Remove `centreStatusText` and `trayText` once the performance branch is merged.
+- Two elements with no spoken name (16×16 in `00-launch`, 17×11 in photo settings), and names listed twice for tiles: judge in the next capture.
+- Merging with 585f3de: 3B's report lists each conflict and how to resolve it. Afterwards run `Scripts/dev check --only raw_errors`.
+- Doc updates: AGENTS.md (7 static checkers); DESIGN-GUIDE (`report` and `succeeded`, one banner with a dismissal rule, when `.help` is allowed, `luttyAnnounce(group:)`).
+- Check on screen: failure line, its popover and a fading result at narrow and wide widths; read-only export folder; an unplayable file in Full Screen Preview; menu bar and timeline tooltips; scrolling a long timeline.
+
+## From 3C's wave 3 report (coordinator)
+
+- Fix, wrong output: Composite drops the dissolve sound of a retimed clip (`CompositionPCMMixer`, about line 680); Match Audio measures loudness without transitions.
+- Fix: saving a frame plan over an existing file fails after Replace is confirmed; exporting only a contact sheet twice fails the second time in the app.
+- Measure draft render speed against real time.
+- Merging with 585f3de: 3C's report lists each conflict and how to resolve it.
+- Doc updates: CLI.md:106 (numbered frame sets, `setNumber`); README:103 (numbered sets, Reel playback); OPEN_ISSUES (Reels refuse retimed clips).
+- Check on screen: Play on a new Reel, an edit while playing, scrubbing and looping, the Live chip when narrow, skipped-frames notice, Full-Quality Preview states, safe-zone guides, a retimed clip in a Reel, a second frame set, a Composite with a missing source.

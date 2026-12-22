@@ -359,7 +359,8 @@ struct PrivacySettingsView: View {
                         message: "After enabling Lutty in System Settings › Privacy & Security › Screen & System Audio Recording, restart Lutty so macOS applies Screen Recording access.",
                         systemImage: "arrow.clockwise.circle",
                         actionTitle: record.canRelaunchAppBundle ? "Restart Lutty to Apply" : nil,
-                        action: record.canRelaunchAppBundle ? { record.relaunchAppForPermissions() } : nil
+                        action: record.canRelaunchAppBundle ? { record.relaunchAppForPermissions() } : nil,
+                        dismissal: .whileTrue("Clears when Lutty restarts.")
                     )
                     .accessibilityIdentifier("lutty.settings.privacy.screenRecordingRestart")
                 }

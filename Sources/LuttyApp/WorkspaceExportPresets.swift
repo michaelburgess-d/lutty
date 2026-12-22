@@ -478,7 +478,7 @@ extension Workspace {
             selectUserExportPreset(restored)
             status = "Restored export preset \"\(restored.name)\"."
         } catch {
-            status = error.localizedDescription
+            report(error, doing: "restore the preset")
         }
     }
 
@@ -777,7 +777,7 @@ extension Workspace {
                     ))
                 }
             } catch {
-                skipped.append("\(source.lastPathComponent) · \(error.localizedDescription)")
+                skipped.append("\(source.lastPathComponent) · \(FailureText.plainReason(for: error))")
             }
         }
 

@@ -218,7 +218,7 @@ struct RetouchControls: View {
             LuttyBanner(
                 severity: .info,
                 message: "This edit applies to the whole clip. Change it in the edit's row.",
-                dismissAction: {
+                dismissal: .dismiss {
                     session.showVideoRangeHint = false
                     session.videoRangeHintDismissed = true
                 }
@@ -242,7 +242,8 @@ struct RetouchControls: View {
                 Spacer(minLength: 0)
             }
         } else if session.temporaryCompareActive {
-            LuttyBanner(severity: .info, message: "Comparing original before retouch (press \\ to return).")
+            LuttyBanner(severity: .info, message: "Comparing original before retouch (press \\ to return).",
+                        dismissal: .whileTrue("Clears when you stop comparing."))
         }
     }
 
@@ -768,9 +769,8 @@ struct RetouchControls: View {
                             .buttonStyle(LuttyLinkButtonStyle())
                             .accessibilityLabel("Heal Dust \(index + 1)")
                             .optionTooltip("Heal Dust \(index + 1)", detail: "Heal this dust candidate in one undoable step.")
-                            LuttyIconButton(
-                                title: "Dismiss Dust \(index + 1)",
-                                systemImage: "xmark",
+                            LuttyCloseButton(
+                                label: "Dismiss Dust \(index + 1)",
                                 detail: "Dismiss this dust candidate without healing it."
                             ) {
                                 workspace.dismissDustCandidate(candidate.id)

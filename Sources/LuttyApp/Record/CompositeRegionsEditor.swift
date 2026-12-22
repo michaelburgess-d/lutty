@@ -481,7 +481,18 @@ struct CompositeRegionsCanvasOverlay: View {
                     interaction.resetDragAndResize()
                 }
             },
-            onDragCancelled: { interaction.resetDragAndResize() }
+            onDragCancelled: { interaction.resetDragAndResize() },
+            sizeText: "\(Int((region.rect.width * 100).rounded()))% wide, \(Int((region.rect.height * 100).rounded()))% high",
+            onNudge: { handle, right, down in
+                // The region as it is now: a held key sends steps faster than this view redraws.
+                guard let current = composite.activeDraftStretch?.regions.first(where: { $0.id == region.id }) else { return }
+                composite.updateDraftRegion(id: region.id, rect: Self.resizedRect(
+                    start: current.rect,
+                    handle: handle,
+                    dx: Double(right) / max(1, Double(composite.regionDraftNaturalSize.width)),
+                    dy: Double(down) / max(1, Double(composite.regionDraftNaturalSize.height))
+                ))
+            }
         )
     }
 
@@ -535,6 +546,8 @@ struct CompositeRegionsCanvasOverlay: View {
                     .foregroundStyle(LuttyTheme.warning)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .optionTooltip("Region Detection", detail: error)
+                LuttyCloseButton(label: "Dismiss", detail: "Hide this notice.") { composite.dismissRegionDetectionError() }
             } else {
                 Text("Drag on empty frame to draw · Drag handles to resize · ⌫ to delete")
                     .font(LuttyTheme.secondaryFont)
@@ -592,7 +605,8 @@ struct CompositeRegionsCanvasOverlay: View {
         // Arrow / ⇧+Arrow nudges selected region by 1 px / 10 px
         guard let selectedID = composite.selectedRegionID,
               let region = composite.activeDraftStretch?.regions.first(where: { $0.id == selectedID }),
-              mods.isEmpty || mods == [.shift] else {
+              mods.isEmpty || mods == [.shift],
+              !ShortcutRouter.focusOwns(event) else { // A resize handle with focus moves by itself.
             return false
         }
         let pixels = mods.contains(.shift) ? 10.0 : 1.0
@@ -803,7 +817,8 @@ struct CompositeRegionsSectionContent: View {
             }
 
             if let error = composite.regionDetectionError {
-                LuttyBanner(severity: .warning, message: error)
+                LuttyBanner(severity: .warning, message: error,
+                            dismissal: .dismiss { composite.dismissRegionDetectionError() })
             }
 
             if hasRegions {
@@ -950,7 +965,8 @@ struct CompositeRegionsSectionContent: View {
                 LuttyBanner(
                     severity: .warning,
                     title: "Low-Resolution Enlargement (> 1.5×)",
-                    message: warning.message
+                    message: warning.message,
+                    dismissal: .whileTrue("Clears when the region is large enough.")
                 )
             }
         }
@@ -1248,7 +1264,8 @@ struct CompositeRegionsSectionContent: View {
                     message: "Ignored regions overlap an active source in this layout. Turn on Hide Others to blur or cover them.",
                     systemImage: "eye.slash.circle.fill",
                     actionTitle: "Turn On Hide Others",
-                    action: { composite.setHideIgnoredRegions(true) }
+                    action: { composite.setHideIgnoredRegions(true) },
+                    dismissal: .whileTrue("Clears when Hide Others is on or nothing overlaps.")
                 )
             }
 

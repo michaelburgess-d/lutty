@@ -31,8 +31,10 @@ package final class NLETimelineViewState: ObservableObject {
     @ObservationIgnored package var pointerTime: Double? = nil
     /// Item ID temporarily highlighted while hovering a targeted action button (`UX-082`).
     package var highlightedItemID: String? = nil
-    /// Live floating trim readout while dragging a clip/freeze edge or rolling a cut (`UX-080`).
-    package var activeTrimTooltip: String? = nil
+    /// The drag in progress. Only the small views that draw it observe it, so the lanes stay still while it moves.
+    package let drag = NLELiveDrag()
+    /// The cutting tool, shown while its key is held.
+    package let cutTool = NLECutTool()
     /// Active shot-detection sensitivity for re-thresholding pending suggestions (`UX-283`).
     package var shotSensitivity: NLEShotSensitivity = .balanced
     /// Per-size-class user override for timeline lane height (`UX-243`: `nil` = automatic).
@@ -338,7 +340,7 @@ package final class NLETimelineViewState: ObservableObject {
         viewportWidth: CGFloat,
         frameRate: Double = 30.0
     ) {
-        guard !isFitted, !isUserScrolling, duration.isFinite, duration > 0, playhead.isFinite else { return }
+        guard !isFitted, !isUserScrolling, !drag.isActive, duration.isFinite, duration > 0, playhead.isFinite else { return }
         let resolvedWidth = resolvedViewportWidth(viewportWidth)
         let pps = effectivePixelsPerSecond(
             duration: duration,

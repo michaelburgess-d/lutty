@@ -17,6 +17,8 @@ package struct NLEOverlayLaneView: View {
     package var compact: Bool = false
     package var snapTargets: [NLESnapTarget] = []
     package var snappingEnabled: Bool = true
+    /// How far one arrow key press moves a focused handle or keyframe.
+    package var nudgeSeconds: Double = 1.0 / 30.0
     package var state: NLETimelineViewState? = nil
     package let onSelectItem: (String) -> Void
     package var onMoveOverlay: ((String, Double) -> Void)? = nil
@@ -28,16 +30,37 @@ package struct NLEOverlayLaneView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @StateObject private var drag = OverlayDragState()
+    @GestureState private var isGestureDown = false
 
     @MainActor
     private final class OverlayDragState: ObservableObject {
         @Published var activeID: String?
         @Published var mode: Mode = .none
         @Published var previewDeltaSeconds: Double = 0
+        /// A gesture is under way, even after Escape has put its item back.
+        var isPressed = false
+        var token: Int?
+        var playhead: Double?
 
         enum Mode: Equatable {
             case none, move, trimLeading, trimTrailing, moveKeyframe
         }
+
+        func reset() {
+            activeID = nil
+            mode = .none
+            previewDeltaSeconds = 0
+        }
+    }
+
+    /// What a gesture drags: its item, the times it starts from, and the limits of its movement.
+    private struct DragSubject {
+        let id: String
+        let mode: OverlayDragState.Mode
+        /// The time that snaps.
+        let anchor: Double
+        /// The item's own edges, which it never snaps to.
+        let origins: [Double]
     }
 
     package var body: some View {
@@ -64,8 +87,9 @@ package struct NLEOverlayLaneView: View {
             }
 
             // Keyframe diamonds render above FX span bars so they remain visible and clickable.
-            ForEach(keyframeItems) { item in
-                keyframeMarker(item: item, scale: scale, emphasise: emphasise)
+            // Identified by place in their track, so a keyframe keeps the keyboard focus as arrow keys move it.
+            ForEach(Self.keyframeMarkers(keyframeItems)) { marker in
+                keyframeMarker(marker, scale: scale, emphasise: emphasise)
             }
 
             // Overflow cluster badge when more than 2 text overlays overlap at the same time (`UX-091`)
@@ -74,15 +98,48 @@ package struct NLEOverlayLaneView: View {
             }
         }
         .frame(width: contentWidth, height: height, alignment: .topLeading)
+        .onChange(of: isGestureDown) { _, down in
+            // Reached without `onEnded` when the gesture was taken away.
+            if !down, drag.isPressed { endDrag(cancelling: true) }
+        }
+        .onDisappear {
+            if drag.isPressed { endDrag(cancelling: true) }
+        }
     }
 
-    private func keyframeMarker(item: NLEOverlayItem, scale: Double, emphasise: Bool) -> some View {
+    private struct KeyframeMarker: Identifiable {
+        let id: String
+        let item: NLEOverlayItem
+        /// The keyframes on either side in the same track, which arrow keys stop short of.
+        let previous: Double?
+        let next: Double?
+    }
+
+    private static func keyframeMarkers(_ items: [NLEOverlayItem]) -> [KeyframeMarker] {
+        func time(_ item: NLEOverlayItem) -> Double { item.anchorTime ?? item.timeRange.start }
+        let tracks = Dictionary(grouping: items) { item in
+            // An effect's keyframes name their effect, and a motion keyframe only its place and time.
+            item.id.hasPrefix("vfxkf:") ? item.id.split(separator: ":").prefix(2).joined(separator: ":")
+                : String(item.id.prefix { $0 != ":" })
+        }
+        return tracks.sorted { $0.key < $1.key }.flatMap { track, items in
+            let ordered = items.sorted { time($0) < time($1) }
+            return ordered.enumerated().map { index, item in
+                KeyframeMarker(id: "\(track):\(index)", item: item,
+                               previous: index > 0 ? time(ordered[index - 1]) : nil,
+                               next: index + 1 < ordered.count ? time(ordered[index + 1]) : nil)
+            }
+        }
+    }
+
+    private func keyframeMarker(_ marker: KeyframeMarker, scale: Double, emphasise: Bool) -> some View {
+        let item = marker.item
         let baseTime = item.anchorTime ?? item.timeRange.start
         let isDraggingThis = drag.activeID == item.id && drag.mode == .moveKeyframe
         let t = isDraggingThis ? min(max(0, baseTime + drag.previewDeltaSeconds), duration) : baseTime
         let cx = CGFloat(NLETimelineGeometry.x(forTime: t, pixelsPerSecond: pixelsPerSecond, displayScale: scale))
         let diamondSize: CGFloat = compact ? 9 : 11
-        let hitSize: CGFloat = max(diamondSize + 6, 15)
+        let hitSize: CGFloat = 24
         let canDragKeyframe = item.category == .motionKeyframe && onMoveKeyframe != nil
         let fillTint: Color = if item.id.hasPrefix("vfxkf:") {
             LuttyTheme.warning
@@ -92,13 +149,7 @@ package struct NLEOverlayLaneView: View {
         let strokeColor: Color = (item.isSelected || isDraggingThis || emphasise)
             ? LuttyTheme.primary
             : LuttyTheme.canvas.opacity(0.85)
-        let helpText: String = {
-            let base = item.detail.map { "\(item.title) (\($0))" } ?? item.title
-            let timeText = LuttyTimeFormat.tenths(t)
-            return canDragKeyframe
-                ? "\(base) at \(timeText) — Click to seek, drag to retime, right-click for easing or delete."
-                : "\(base) at \(timeText)"
-        }()
+        let name = item.detail.map { "\(item.title) (\($0))" } ?? item.title
 
         return ZStack {
             NLEDiamondTransitionShape()
@@ -109,7 +160,7 @@ package struct NLEOverlayLaneView: View {
                 }
                 .frame(width: diamondSize, height: diamondSize)
         }
-        .frame(width: hitSize, height: hitSize)
+        .frame(width: hitSize, height: min(hitSize, height))
         .contentShape(Rectangle())
         .onTapGesture {
             onSelectItem(item.id)
@@ -118,47 +169,100 @@ package struct NLEOverlayLaneView: View {
         .nleContextMenu(
             native: itemNativeMenu.map { build in { @MainActor in build(item) } }
         )
+        .modifier(MovableKeyframe(isMovable: canDragKeyframe, name: "\(item.title) keyframe",
+                                  value: SingleClipShotNaming.formatSeconds(baseTime), nudge: nudgeSeconds,
+                                  onEditingChanged: { state?.drag.stepsEditing($0) }) { change in
+            nudgeKeyframe(marker, by: change)
+        })
         .offset(
             x: min(max(0, contentWidth - hitSize), max(0, cx - hitSize * 0.5)),
-            y: (height - hitSize) * 0.5
+            y: max(0, height - hitSize) * 0.5
         )
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(item.title) keyframe at \(LuttyTimeFormat.tenths(t))")
         .accessibilityAddTraits(item.isSelected ? [.isButton, .isSelected] : [.isButton])
         .accessibilityAction { onSelectItem(item.id) }
-        .help(helpText)
+        .optionTooltip("\(name) at \(LuttyTimeFormat.tenths(t))", detail: canDragKeyframe
+            ? "Click to go there. Drag or press the arrow keys to move it. Right-click for easing or delete."
+            : "Click to go there.")
+    }
+
+    /// Motion and effect keyframes can be moved. Focus keyframes only show where focus changes.
+    private struct MovableKeyframe: ViewModifier {
+        let isMovable: Bool
+        let name: String
+        let value: String
+        let nudge: Double
+        let onEditingChanged: (Bool) -> Void
+        let onStep: (Double) -> Void
+
+        func body(content: Content) -> some View {
+            if isMovable {
+                content.luttyDragHandle(name: name, value: value, step: nudge, focusRadius: 12,
+                                        onEditingChanged: onEditingChanged, onStep: onStep)
+            } else {
+                content
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(name)
+                    .accessibilityValue(value)
+            }
+        }
+    }
+
+    private func nudgeKeyframe(_ marker: KeyframeMarker, by change: Double) {
+        let from = marker.item.anchorTime ?? marker.item.timeRange.start
+        // Keyframes closer than the editing tolerance would be moved as one from then on.
+        let gap = max(nudgeSeconds, 0.05)
+        let lowest = min(from, marker.previous.map { $0 + gap } ?? 0)
+        let highest = max(from, marker.next.map { $0 - gap } ?? duration)
+        let target = min(highest, max(lowest, from + change))
+        if abs(target - from) > 1e-4 { onMoveKeyframe?(marker.item, target) }
     }
 
     private func keyframeMoveGesture(item: NLEOverlayItem, baseTime: Double, canDrag: Bool) -> some Gesture {
-        DragGesture(minimumDistance: 3)
+        dragGesture(minimumDistance: 3, isEnabled: canDrag,
+                    DragSubject(id: item.id, mode: .moveKeyframe, anchor: baseTime, origins: [baseTime])) { delta in
+            onMoveKeyframe?(item, min(max(0, baseTime + delta), duration))
+        }
+    }
+
+    /// Every drag in the lane: it follows the pointer with snapping, Escape puts it back, and letting go applies it.
+    /// Measured in the window, because the item moves under the pointer.
+    private func dragGesture(minimumDistance: CGFloat, isEnabled: Bool, _ subject: DragSubject,
+                             apply: @escaping (Double) -> Void) -> some Gesture {
+        DragGesture(minimumDistance: minimumDistance, coordinateSpace: .global)
+            .updating($isGestureDown) { _, down, _ in down = true }
             .onChanged { value in
-                guard canDrag, pixelsPerSecond > 0 else { return }
-                drag.activeID = item.id
-                drag.mode = .moveKeyframe
-                let raw = Double(value.translation.width) / pixelsPerSecond
-                drag.previewDeltaSeconds = snappedOverlayDelta(
-                    baseTime: baseTime,
-                    rawDelta: raw,
-                    updateGuide: true
-                )
+                guard isEnabled, pixelsPerSecond > 0 else { return }
+                if !drag.isPressed {
+                    drag.isPressed = true
+                    drag.playhead = state?.drag.playhead()
+                    drag.token = state?.drag.begin { [drag, state] in
+                        drag.reset()
+                        state?.activeSnapGuide = nil
+                    }
+                }
+                guard isDragLive else { return }
+                drag.activeID = subject.id
+                drag.mode = subject.mode
+                drag.previewDeltaSeconds = snappedDelta(subject, value: value, updateGuide: true)
             }
             .onEnded { value in
-                guard canDrag, pixelsPerSecond > 0 else { return }
-                let raw = Double(value.translation.width) / pixelsPerSecond
-                let delta = snappedOverlayDelta(
-                    baseTime: baseTime,
-                    rawDelta: raw,
-                    updateGuide: false
-                )
-                drag.activeID = nil
-                drag.mode = .none
-                drag.previewDeltaSeconds = 0
-                state?.activeSnapGuide = nil
-                if abs(delta) > 1e-4 {
-                    let target = min(max(0, baseTime + delta), duration)
-                    onMoveKeyframe?(item, target)
-                }
+                guard isEnabled, drag.isPressed else { return }
+                let delta = isDragLive && pixelsPerSecond > 0 ? snappedDelta(subject, value: value, updateGuide: false) : 0
+                endDrag(cancelling: false)
+                if abs(delta) > 1e-4 { apply(delta) }
             }
+    }
+
+    private var isDragLive: Bool { state.map { $0.drag.isLive(drag.token) } ?? true }
+
+    private func endDrag(cancelling: Bool) {
+        if isDragLive {
+            if cancelling { state?.drag.cancel() } else { state?.drag.finish() }
+            state?.activeSnapGuide = nil
+        }
+        drag.isPressed = false
+        drag.token = nil
+        drag.reset()
     }
 
     private func overlaySpanBar(
@@ -180,7 +284,11 @@ package struct NLEOverlayLaneView: View {
         let yPos = 1 + CGFloat(placement.row) * (rowHeight + 1)
         let isEditableSpan = item.category == .textOverlay || item.category == .chapterCard || item.category == .fxSpan
         let canDrag = isEditableSpan && onMoveOverlay != nil
-        let canTrim = isEditableSpan && onTrimOverlay != nil && itemW >= 24
+        // The handles grow inward, leaving the middle to click and drag. Sized from the bar at rest, so a handle can't
+        // vanish from under the pointer as its bar shrinks.
+        let handleWidth: CGFloat? = isEditableSpan && onTrimOverlay != nil
+            ? NLETimelineGeometry.trimHandleWidth(itemWidth: item.timeRange.duration * pixelsPerSecond).map { CGFloat($0) }
+            : nil
 
         return ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
@@ -206,17 +314,9 @@ package struct NLEOverlayLaneView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                .padding(.horizontal, canTrim ? 7 : 4)
+                .padding(.horizontal, handleWidth == nil ? 4 : 9)
             }
 
-            // Leading & trailing edge retime handles (`UX-091`)
-            if canTrim {
-                HStack(spacing: 0) {
-                    overlayEdgeHandle(item: item, edge: .leading, height: rowHeight)
-                    Spacer(minLength: 0)
-                    overlayEdgeHandle(item: item, edge: .trailing, height: rowHeight)
-                }
-            }
         }
         .frame(width: itemW, height: rowHeight)
         .contentShape(Rectangle())
@@ -227,43 +327,30 @@ package struct NLEOverlayLaneView: View {
         .nleContextMenu(
             native: itemNativeMenu.map { build in { @MainActor in build(item) } }
         )
-        .offset(x: rect.minX, y: yPos)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(item.title), \(item.category.rawValue)")
         .accessibilityAddTraits(item.isSelected ? [.isButton, .isSelected] : [.isButton])
         .accessibilityAction { onSelectItem(item.id) }
-        .help(item.detail.map { "\(item.title) · \($0)" } ?? item.title)
+        .optionTooltip(item.title, detail: item.detail ?? (canDrag ? "Click to select. Drag to move it." : "Click to select."))
+        // Leading & trailing edge retime handles (`UX-091`), beside the bar so each has its own name.
+        .overlay {
+            if let handleWidth {
+                HStack(spacing: 0) {
+                    overlayEdgeHandle(item: item, edge: .leading, width: handleWidth, height: rowHeight)
+                    Spacer(minLength: 0)
+                    overlayEdgeHandle(item: item, edge: .trailing, width: handleWidth, height: rowHeight)
+                }
+            }
+        }
+        .offset(x: rect.minX, y: yPos)
     }
 
     private func overlayMoveGesture(item: NLEOverlayItem, canDrag: Bool) -> some Gesture {
-        DragGesture(minimumDistance: 3)
-            .onChanged { value in
-                guard canDrag, pixelsPerSecond > 0 else { return }
-                drag.activeID = item.id
-                drag.mode = .move
-                let raw = Double(value.translation.width) / pixelsPerSecond
-                drag.previewDeltaSeconds = snappedOverlayDelta(
-                    baseTime: item.timeRange.start,
-                    rawDelta: raw,
-                    updateGuide: true
-                )
-            }
-            .onEnded { value in
-                guard canDrag, pixelsPerSecond > 0 else { return }
-                let raw = Double(value.translation.width) / pixelsPerSecond
-                let delta = snappedOverlayDelta(
-                    baseTime: item.timeRange.start,
-                    rawDelta: raw,
-                    updateGuide: false
-                )
-                drag.activeID = nil
-                drag.mode = .none
-                drag.previewDeltaSeconds = 0
-                state?.activeSnapGuide = nil
-                if abs(delta) > 1e-4 {
-                    onMoveOverlay?(item.id, delta)
-                }
-            }
+        dragGesture(minimumDistance: 3, isEnabled: canDrag,
+                    DragSubject(id: item.id, mode: .move, anchor: item.timeRange.start,
+                                origins: [item.timeRange.start, item.timeRange.end])) { delta in
+            onMoveOverlay?(item.id, delta)
+        }
     }
 
     private func overlayOverflowMenu(overflowItems: [NLEOverlayItem], scale: Double) -> some View {
@@ -295,35 +382,38 @@ package struct NLEOverlayLaneView: View {
         .offset(x: min(max(2, contentWidth - 88), max(2, x)), y: max(0, height - 15))
     }
 
-    private func overlayEdgeHandle(item: NLEOverlayItem, edge: NLETrimEdge, height: CGFloat) -> some View {
-        Color.clear
-            .frame(width: 6, height: height)
+    private func overlayEdgeHandle(item: NLEOverlayItem, edge: NLETrimEdge, width: CGFloat, height: CGFloat) -> some View {
+        let isStart = edge == .leading
+        let time = isStart ? item.timeRange.start : item.timeRange.end
+        return Color.clear
+            .frame(width: width, height: height)
             .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { value in
-                        guard pixelsPerSecond > 0 else { return }
-                        drag.activeID = item.id
-                        drag.mode = (edge == .leading) ? .trimLeading : .trimTrailing
-                        let raw = Double(value.translation.width) / pixelsPerSecond
-                        let base = (edge == .leading) ? item.timeRange.start : item.timeRange.end
-                        drag.previewDeltaSeconds = snappedOverlayDelta(baseTime: base, rawDelta: raw, updateGuide: true)
-                    }
-                    .onEnded { value in
-                        guard pixelsPerSecond > 0 else { return }
-                        let raw = Double(value.translation.width) / pixelsPerSecond
-                        let base = (edge == .leading) ? item.timeRange.start : item.timeRange.end
-                        let delta = snappedOverlayDelta(baseTime: base, rawDelta: raw, updateGuide: false)
-                        drag.activeID = nil
-                        drag.mode = .none
-                        drag.previewDeltaSeconds = 0
-                        state?.activeSnapGuide = nil
-                        if abs(delta) > 1e-4 {
-                            onTrimOverlay?(item.id, edge, delta)
-                        }
-                    }
+            .overlay(alignment: isStart ? .leading : .trailing) {
+                Capsule()
+                    .fill(LuttyTheme.primary.opacity(0.85))
+                    .frame(width: 3, height: max(6, height - 8))
+                    .padding(.horizontal, 2)
+                    .opacity(item.isSelected ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
+            .gesture(dragGesture(
+                minimumDistance: 2, isEnabled: true,
+                DragSubject(id: item.id, mode: isStart ? .trimLeading : .trimTrailing, anchor: time, origins: [time])
+            ) { delta in
+                onTrimOverlay?(item.id, edge, delta)
+            })
+            .luttyDragHandle(
+                name: isStart ? "Start of \(item.title)" : "End of \(item.title)",
+                value: SingleClipShotNaming.formatSeconds(time),
+                step: nudgeSeconds,
+                focusable: item.isSelected,
+                onEditingChanged: { state?.drag.stepsEditing($0) },
+                onStep: { change in
+                    onTrimOverlay?(item.id, edge, change)
+                }
             )
-            .help(edge == .leading ? "Drag to change when '\(item.title)' starts." : "Drag to change when '\(item.title)' ends.")
+            .optionTooltip(isStart ? "Start of \(item.title)" : "End of \(item.title)",
+                           detail: isStart ? "Drag to change when it starts." : "Drag to change when it ends.")
     }
 
     private func displayedRange(for item: NLEOverlayItem) -> NLETimeRange {
@@ -345,19 +435,14 @@ package struct NLEOverlayLaneView: View {
         }
     }
 
-    private func snappedOverlayDelta(baseTime: Double, rawDelta: Double, updateGuide: Bool) -> Double {
-        let proposed = min(max(0, baseTime + rawDelta), duration)
-        let snap = NLETimelineGeometry.snap(
-            time: proposed,
-            targets: snapTargets,
-            pixelsPerSecond: pixelsPerSecond,
-            enabled: snappingEnabled,
-            excludingKinds: []
+    private func snappedDelta(_ subject: DragSubject, value: DragGesture.Value, updateGuide: Bool) -> Double {
+        let proposed = min(max(0, subject.anchor + Double(value.translation.width) / pixelsPerSecond), duration)
+        let snap = NLETimelineGeometry.dragSnap(
+            time: proposed, from: subject.origins, targets: snapTargets, playhead: drag.playhead,
+            pixelsPerSecond: pixelsPerSecond, enabled: nleSnaps(snappingEnabled)
         )
-        if updateGuide {
-            state?.activeSnapGuide = snap
-        }
-        return (snap?.snappedTime ?? proposed) - baseTime
+        if updateGuide { state?.activeSnapGuide = snap }
+        return (snap?.snappedTime ?? proposed) - subject.anchor
     }
 
     private func overlayTint(for category: NLEOverlayItem.Category) -> Color {
@@ -373,6 +458,7 @@ package struct NLEOverlayLaneView: View {
         compact: Bool = false,
         snapTargets: [NLESnapTarget] = [],
         snappingEnabled: Bool = true,
+        nudgeSeconds: Double = 1.0 / 30.0,
         state: NLETimelineViewState? = nil,
         onSelectItem: @escaping (String) -> Void,
         onMoveOverlay: ((String, Double) -> Void)? = nil,
@@ -388,6 +474,7 @@ package struct NLEOverlayLaneView: View {
         self.compact = compact
         self.snapTargets = snapTargets
         self.snappingEnabled = snappingEnabled
+        self.nudgeSeconds = nudgeSeconds
         self.state = state
         self.onSelectItem = onSelectItem
         self.onMoveOverlay = onMoveOverlay
@@ -446,6 +533,13 @@ package struct NLEAudioLaneView: View {
                 windowStartX: window.startX,
                 windowEndX: window.startX + window.width,
                 scale: scale
+            )
+            .offset(y: verticalInset)
+
+            // The sound that a trim in progress would take away
+            NLETrimDragOverlay(
+                drag: state.drag, state: state, pixelsPerSecond: pixelsPerSecond, contentWidth: contentWidth,
+                viewportWidth: viewportWidth, height: drawHeight, isShotLane: false
             )
             .offset(y: verticalInset)
 
@@ -658,7 +752,7 @@ package struct NLEAudioLaneView: View {
                     time: rawTime,
                     targets: snapTargets,
                     pixelsPerSecond: pixelsPerSecond,
-                    enabled: snappingEnabled,
+                    enabled: nleSnaps(snappingEnabled),
                     excludingKinds: [.playhead]
                 )
                 state.activeSnapGuide = snap
@@ -682,7 +776,7 @@ package struct NLEAudioLaneView: View {
                     time: rawTime,
                     targets: snapTargets,
                     pixelsPerSecond: pixelsPerSecond,
-                    enabled: snappingEnabled,
+                    enabled: nleSnaps(snappingEnabled),
                     excludingKinds: [.playhead]
                 )
                 let resolved = snap?.snappedTime ?? rawTime
@@ -828,10 +922,10 @@ package struct NLEAudioLaneView: View {
             Color.clear
                 .frame(width: fadeWidth, height: height)
                 .contentShape(Rectangle())
-                .help("Fade In · \(durationText) — adjust in Audio › Loudness.")
                 .accessibilityElement()
                 .accessibilityLabel("Audio fade in")
                 .accessibilityValue(durationText)
+                .optionTooltip("Fade In, \(durationText)", detail: "Change it in Audio › Loudness.")
         }
         if item.fadeOut > 0 {
             let fadeWidth = min(width * 0.5, max(10, width * CGFloat(item.fadeOut / fadeDuration)))
@@ -840,10 +934,10 @@ package struct NLEAudioLaneView: View {
                 .frame(width: fadeWidth, height: height)
                 .contentShape(Rectangle())
                 .offset(x: max(0, width - fadeWidth))
-                .help("Fade Out · \(durationText) — adjust in Audio › Loudness.")
                 .accessibilityElement()
                 .accessibilityLabel("Audio fade out")
                 .accessibilityValue(durationText)
+                .optionTooltip("Fade Out, \(durationText)", detail: "Change it in Audio › Loudness.")
         }
     }
 

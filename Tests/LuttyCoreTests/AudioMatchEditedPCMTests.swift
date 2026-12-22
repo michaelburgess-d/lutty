@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import LuttyCore
 
-private enum AudioMatchEditedPCMTestSupport {
+enum AudioMatchEditedPCMTestSupport {
     static func time(_ frame: Int64, sampleRate: Double) -> CMTime {
         CMTime(value: frame, timescale: CMTimeScale(sampleRate))
     }

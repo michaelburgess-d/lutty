@@ -79,7 +79,15 @@ def frames_delivery(cli, root):
     plan.write_text(json.dumps(saved))
     result = cli.call("frames", "extract", video, out, "--plan", plan, without_workspace=True)
     assert result["count"] == 2 and len(list(out.glob("*.png"))) == 2
-    cli.call("frames", "extract", video, out, "--plan", plan, without_workspace=True, expected=("E_EXISTS", 1))
+    first = {path.name: path.read_bytes() for path in out.iterdir()}
+    again = cli.call("frames", "extract", video, out, "--plan", plan, "--contact-sheet", without_workspace=True)
+    assert again["setNumber"] == 2 and again["manifest"].endswith("frames-2.json"), again
+    assert again["sheet"].endswith("contact-sheet-2.jpg") and (out / "contact-sheet-2.jpg").stat().st_size > 0
+    assert all(pick["filename"].endswith("-2.png") for pick in again["picks"]), again
+    assert len(list(out.glob("*.png"))) == 4 and (out / "frames-2.json").exists()
+    assert all((out / name).read_bytes() == data for name, data in first.items())
+    cli.call("frames", "extract", video, out, "--plan", plan, "--sheet", sheet,
+             without_workspace=True, expected=("E_EXISTS", 1))
     cli.call("workspace", "init")
     cli.call("media", "add", video)
     cli.call("media", "moments", "add", "0.25")

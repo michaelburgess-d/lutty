@@ -102,4 +102,5 @@ Not settings, because they are fixes: contrast, text sizes, Compare keys, `,` an
 |---|---|
 | Criteria, audits | Done |
 | Wave 1 and settings (1A–1F) | Done: builds, fast tests, parity and CLI smoke tests pass; app opens |
-| Wave 2 | Written by 2A–2D; first build and tests running |
+| Wave 2 (2A–2D) | Done, `c5b05b1`: builds; fast tests, parity and CLI smoke pass. The media tests' five failures are in FOLLOWUPS |
+| Wave 3 (3A–3D) | Written and compiles; last sound and frame-plan fixes, then tests and an independent review |

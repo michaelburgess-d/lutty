@@ -75,6 +75,15 @@ extension CompositeResizeHandle {
         case .left: "Left resize handle"
         }
     }
+
+    /// The ways the handle can move: an edge only moves across itself.
+    var dragDirections: [LuttyDragDirection] {
+        switch self {
+        case .left, .right: [.left, .right]
+        case .top, .bottom: [.up, .down]
+        case .topLeft, .topRight, .bottomLeft, .bottomRight: LuttyDragDirection.allCases
+        }
+    }
 }
 
 /// Visual glyph for a single corner or edge resize handle inside an interactive hit box.
@@ -130,11 +139,17 @@ private final class LuttyResizeHandleDragTracker: ObservableObject {
 package struct LuttyResizeHandles: View {
     package let rect: CGRect
     package var tint: Color = LuttyTheme.accent
-    package var hitSize: CGFloat = 18
+    package var hitSize: CGFloat = 24
     package var onDragChanged: ((CompositeResizeHandle, DragGesture.Value) -> Void)? = nil
     package var onDragEnded: ((CompositeResizeHandle, DragGesture.Value) -> Void)? = nil
     package var onDragCancelled: (() -> Void)? = nil
     package var onDoubleTap: ((CompositeResizeHandle) -> Void)? = nil
+    /// The size, as VoiceOver reads it on every handle.
+    package var sizeText = ""
+    /// Arrow keys and VoiceOver's Move actions, in steps right and down.
+    package var onNudge: ((CompositeResizeHandle, _ right: Int, _ down: Int) -> Void)? = nil
+    /// Brackets a held arrow key or a run of steps, for one undo step.
+    package var onNudgeEditing: (Bool) -> Void = { _ in }
 
     @GestureState private var isDragging = false
     @StateObject private var dragTracker = LuttyResizeHandleDragTracker()
@@ -142,11 +157,14 @@ package struct LuttyResizeHandles: View {
     package init(
         rect: CGRect,
         tint: Color = LuttyTheme.accent,
-        hitSize: CGFloat = 18,
+        hitSize: CGFloat = 24,
         onDragChanged: ((CompositeResizeHandle, DragGesture.Value) -> Void)? = nil,
         onDragEnded: ((CompositeResizeHandle, DragGesture.Value) -> Void)? = nil,
         onDragCancelled: (() -> Void)? = nil,
-        onDoubleTap: ((CompositeResizeHandle) -> Void)? = nil
+        onDoubleTap: ((CompositeResizeHandle) -> Void)? = nil,
+        sizeText: String = "",
+        onNudgeEditing: @escaping (Bool) -> Void = { _ in },
+        onNudge: ((CompositeResizeHandle, _ right: Int, _ down: Int) -> Void)? = nil
     ) {
         self.rect = rect
         self.tint = tint
@@ -155,6 +173,14 @@ package struct LuttyResizeHandles: View {
         self.onDragEnded = onDragEnded
         self.onDragCancelled = onDragCancelled
         self.onDoubleTap = onDoubleTap
+        self.sizeText = sizeText
+        self.onNudgeEditing = onNudgeEditing
+        self.onNudge = onNudge
+    }
+
+    /// Smaller on a small rectangle, so a corner's area doesn't cover the edge handles beside it.
+    private var fittedHitSize: CGFloat {
+        min(hitSize, max(18, min(rect.width, rect.height) / 2))
     }
 
     package var body: some View {
@@ -181,17 +207,31 @@ package struct LuttyResizeHandles: View {
     }
 
     @ViewBuilder
+    private func glyph(for handle: CompositeResizeHandle) -> some View {
+        let glyph = LuttyResizeHandleGlyph(handle: handle, tint: tint, hitSize: fittedHitSize)
+        if let onNudge {
+            glyph.luttyDragHandle(
+                name: handle.accessibilityTitle,
+                value: sizeText,
+                directions: handle.dragDirections,
+                onEditingChanged: onNudgeEditing,
+                onMove: { right, down in onNudge(handle, right, down) }
+            )
+        } else {
+            glyph.accessibilityLabel(handle.accessibilityTitle)
+        }
+    }
+
+    @ViewBuilder
     private func handleView(for handle: CompositeResizeHandle) -> some View {
-        let positioned = LuttyResizeHandleGlyph(handle: handle, tint: tint, hitSize: hitSize)
+        let positioned = glyph(for: handle)
             .position(handle.point(in: rect))
         if onDragChanged != nil || onDragEnded != nil || onDoubleTap != nil {
             let withDoubleTap = Group {
                 if let onDoubleTap {
                     positioned
                         .onTapGesture(count: 2) { onDoubleTap(handle) }
-                        .accessibilityLabel(handle.accessibilityTitle)
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityAction(named: "Reset") { onDoubleTap(handle) }
+                        .accessibilityAction(named: "Corner Radius") { onDoubleTap(handle) }
                 } else {
                     positioned
                 }

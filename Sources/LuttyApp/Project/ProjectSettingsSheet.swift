@@ -41,7 +41,7 @@ struct ProjectSettingsSheet: View {
                                 severity: .error,
                                 title: "Project Notice",
                                 message: errorMessage,
-                                dismissAction: { workspace.projectSession.errorMessage = nil }
+                                dismissal: .dismiss { workspace.projectSession.errorMessage = nil }
                             )
                             .accessibilityIdentifier("lutty.project.settings.errorBanner")
                         }

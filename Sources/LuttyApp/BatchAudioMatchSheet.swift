@@ -127,6 +127,7 @@ enum AudioMatchText {
 struct AudioMatchBanner: View {
     let message: String
     let canRemeasure: Bool
+    let dismissal: LuttyBannerDismissal
     let remeasure: @MainActor () -> Void
 
     var body: some View {
@@ -134,7 +135,8 @@ struct AudioMatchBanner: View {
             severity: .warning,
             message: message,
             actionTitle: canRemeasure ? "Re-measure" : nil,
-            action: canRemeasure ? { remeasure() } : nil
+            action: canRemeasure ? { remeasure() } : nil,
+            dismissal: dismissal
         )
         .accessibilityIdentifier("lutty.audioMatch.banner")
     }
@@ -202,7 +204,7 @@ struct BatchAudioMatchSheet: View {
                 VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
                     primaryControls
                     if let message = bannerMessage {
-                        LuttyBanner(severity: .warning, message: message)
+                        LuttyBanner(severity: .warning, message: message, dismissal: bannerDismissal)
                             .accessibilityIdentifier("lutty.audioMatch.banner")
                     }
                     // Kept while a chosen track is measured, so the picker and VoiceOver focus stay put.
@@ -242,8 +244,8 @@ struct BatchAudioMatchSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            LuttyIconButton(title: "Close", systemImage: "xmark", detail: "Close without changing any clip.",
-                            action: controller.dismiss)
+            LuttyCloseButton(label: "Close", detail: "Close without changing any clip.",
+                             action: controller.dismiss)
         }
     }
 
@@ -346,10 +348,15 @@ struct BatchAudioMatchSheet: View {
 
     // MARK: Preview table
 
+    private var bannerDismissal: LuttyBannerDismissal {
+        controller.errorMessage == nil ? .whileTrue("Clears when the clips are measured again.")
+            : .dismiss { controller.dismissError() }
+    }
+
     private var bannerMessage: String? {
         if let message = controller.errorMessage { return message }
         if controller.isStale { return "The clips changed after they were measured. Re-measure to update the preview." }
-        return controller.previewOutcome?.failure?.localizedDescription
+        return controller.previewOutcome?.failure.map { FailureText.plainReason(for: $0) }
     }
 
     private enum Column {

@@ -198,10 +198,11 @@ extension View {
 
 /// Speaks a message through VoiceOver. Messages that arrive within 300 ms are joined and repeats are dropped, so one
 /// action that reports in two places is heard once. `urgent` interrupts current speech: use it for failures.
-/// Announce the start and end of progress, never each step.
+/// Announce the start and end of progress, never each step. `group` names something that changes quickly, such as the
+/// selected row: only its newest message is spoken.
 @MainActor
-package func luttyAnnounce(_ message: String, urgent: Bool = false) {
-    LuttyAnnouncer.shared.say(message, urgent: urgent)
+package func luttyAnnounce(_ message: String, urgent: Bool = false, group: String? = nil) {
+    LuttyAnnouncer.shared.say(message, urgent: urgent, group: group)
 }
 
 @MainActor
@@ -211,8 +212,8 @@ private final class LuttyAnnouncer {
     private var queue = AnnouncementQueue()
     private var pending: Task<Void, Never>?
 
-    func say(_ message: String, urgent: Bool) {
-        queue.add(message, urgent: urgent)
+    func say(_ message: String, urgent: Bool, group: String?) {
+        queue.add(message, urgent: urgent, group: group)
         guard pending == nil else { return }
         pending = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(300))

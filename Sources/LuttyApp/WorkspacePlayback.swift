@@ -165,6 +165,16 @@ extension Workspace {
         grade.audio.loudnessTarget ?? ProductionExport.defaultLoudnessTarget(forPreset: activeExportPresetID)
     }
 
+    /// The open clip's transitions as its export resolves them. They shape what is heard at each cut, and so the
+    /// loudness the preview measures.
+    var playbackTransitions: [ResolvedTransitionSpan] {
+        if sourceDurationTime.isNumeric, sourceDurationTime > .zero {
+            return grade.timeline.resolvedTransitions(segments: snappedShotSegments ?? timelineSegments,
+                                                      sourceDuration: sourceDurationTime)
+        }
+        return grade.timeline.resolvedTransitions(sourceDuration: sourceDuration)
+    }
+
     func refreshAudioMix() {
         updatePlayerMute()
         audioMixTask?.cancel()
@@ -179,18 +189,10 @@ extension Workspace {
             to: &audioEdits
         )
         let edits = audioEdits.resolvingLoudnessTarget(previewLoudnessTarget)
+        let resolvedTransitions = playbackTransitions
         let cachedAnalysis = edits.normalizeLoudness
-            ? loudnessAnalysis.flatMap { $0.matches(source, edits: edits) ? $0 : nil }
+            ? loudnessAnalysis.flatMap { $0.matches(source, edits: edits, transitions: resolvedTransitions) ? $0 : nil }
             : nil
-
-        let resolvedTransitions: [ResolvedTransitionSpan] = if sourceDurationTime.isNumeric, sourceDurationTime > .zero {
-            grade.timeline.resolvedTransitions(
-                segments: snappedShotSegments ?? timelineSegments,
-                sourceDuration: sourceDurationTime
-            )
-        } else {
-            grade.timeline.resolvedTransitions(sourceDuration: sourceDuration)
-        }
 
         // RNNoise and Apple Sound Isolation set the chain's latency, so turning one on for the
         // first time builds a new session instead of updating this one in place. Changing cut
@@ -235,13 +237,15 @@ extension Workspace {
                 measuringLoudness = true
                 defer { if player.currentItem === item { measuringLoudness = false } }
                 try await Task.sleep(for: .milliseconds(80))
-                let analysis = try await AudioEditing.measureLoudness(for: source, edits: edits)
+                let analysis = try await AudioEditing.measureLoudness(for: source, edits: edits,
+                                                                      transitions: resolvedTransitions)
                 guard !Task.isCancelled, player.currentItem === item else { return }
                 loudnessAnalysis = analysis
+                succeeded(doing: "measure this clip’s loudness")
                 session.update(edits: edits, analysis: analysis)
             } catch {
                 guard !Task.isCancelled, player.currentItem === item else { return }
-                status = "Audio preview: \(error.localizedDescription)"
+                report(error, doing: "measure this clip’s loudness", unaffected: "It still plays, without Normalise Loudness.")
             }
         }
     }
@@ -252,7 +256,8 @@ extension Workspace {
             try? await Task.sleep(for: .seconds(1))
             guard let self, let item, player.currentItem === item, audioPlaybackSession === session,
                   let issue = session.issue else { return }
-            status = "Audio preview: \(issue)"
+            report(FailureText(doing: "play this clip’s sound edits", unaffected: "The edits are kept.",
+                               reason: "This sound can’t be processed in the preview.", details: issue))
         }
     }
 
@@ -744,7 +749,9 @@ extension Workspace {
                 guard let self, !Task.isCancelled, !(error is CancellationError),
                       self.bufferedPlaybackActive, self.player.currentItem === item else { return }
                 // Fall back to timed seeks rather than stopping.
-                self.status = "Reverse play: \(error.localizedDescription)"
+                self.jobs.recordProblem(FailureText(doing: "play smoothly in reverse",
+                                                    unaffected: "Lutty steps through the frames instead.", error: error))
+                self.status = "Playing in reverse frame by frame, which can look less smooth."
                 self.publishReversePosition()
                 self.bufferedPlaybackActive = false
                 self.player.pause()
@@ -942,8 +949,7 @@ extension Workspace {
 
     /// Say why a split or frame step did nothing, so the user knows to try again.
     private func reportTimelineReadFailure(_ error: Error) {
-        guard !(error is CancellationError) else { return }
-        status = "Could not read this clip's frames: \(error.localizedDescription) Try again."
+        report(error, doing: "read this clip’s frames", unaffected: "The clip is unchanged.")
     }
 
     func step(_ count: Int) {

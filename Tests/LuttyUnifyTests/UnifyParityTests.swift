@@ -797,3 +797,229 @@ private func posterBytes(_ image: CGImage) throws -> Data {
     #expect(error.domain == NSPOSIXErrorDomain && error.code == Int(ENOSPC))
     #expect(!FileManager.default.fileExists(atPath: output.path))
 }
+
+// MARK: Live playback
+
+/// Three overlapping copies of a clip over a looping soundtrack, 2.8 seconds in all.
+private func soundReel(in folder: URL) async throws -> (sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions) {
+    let video = folder.appending(path: "clip.mov")
+    try await toneClip(video, seconds: 1, pcm: true) { Float(0.15 * sin($0 * 440 * 2 * .pi)) }
+    let music = folder.appending(path: "music.wav")
+    try wav(music, seconds: 1) { Float(0.08 * sin($0 * 200 * 2 * .pi)) }
+    var options = draft(.slideshow)
+    options.fps = 30
+    options.audio.soundtrack = music
+    options.audio.clipAudio = .keep
+    options.audio.noiseReduction = 0
+    let item = UnifyItem(url: video, kind: .clip, width: 160, height: 96, duration: 1, fps: 30, hasAudio: true)
+    var plan = try Unify.plan(items: [item, item, item], options: options)
+    for index in plan.segments.indices {
+        plan.segments[index].item = 0
+        plan.segments[index].start = [0, 0.8, 1.8][index]
+        plan.segments[index].duration = 1
+        plan.segments[index].sourceStart = 0
+        plan.segments[index].sourceDuration = 1
+    }
+    plan.segments[1].transition = .dissolve
+    plan.segments[1].transitionSeconds = 0.2
+    plan.segments[2].transition = .cut
+    plan.segments[2].transitionSeconds = 0
+    plan.frameCount = 84
+    plan.duration = 2.8
+    return ([UnifySource(url: video)], plan, options)
+}
+
+private func liveMix(_ reel: UnifyLiveReel, from seconds: Double) async throws -> (first: Int, samples: [Float]) {
+    let configuration = reel.configuration
+    let mixer = try await UnifyAudioMixer(live: configuration.sources, plan: configuration.plan,
+                                          options: configuration.options, from: seconds)
+    let levels = UnifyLiveLevels()
+    let first = mixer.position
+    var samples: [Float] = []
+    while true {
+        for segment in mixer.unopenedVoices(before: mixer.position + UnifyAudioMixer.chunkFrames) {
+            let source = configuration.sources[try #require(segment.item)]
+            let clip = try await UnifyClip(source.url, timeline: source.grade.timeline)
+            mixer.openVoice(segment, clip: clip, gain: try await levels.gain(of: segment, in: reel))
+        }
+        guard let chunk = try mixer.next() else { return (first, samples) }
+        samples += chunk
+    }
+}
+
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyLiveSoundIsTheExportsFromAnyStart() async throws {
+    let folder = try scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (sources, plan, options) = try await soundReel(in: folder)
+    let export = try await mixed(sources, plan: plan, options: options)
+    let reel = try UnifyLiveReel(sources: sources, plan: plan, options: options, revisions: [Data([1])],
+                                 engine: GradeEngine())
+    let whole = try await liveMix(reel, from: 0)
+    #expect(whole.first == 0 && whole.samples == export)
+
+    // From inside a dissolve, after it, and in the last shot.
+    for start in [0.9, 1.9, 2.5] {
+        let live = try await liveMix(reel, from: start)
+        let wanted = Int(start * UnifyAudioMixer.rate) * 2
+        try #require(live.first * 2 <= wanted && live.first * 2 + live.samples.count == export.count)
+        let played = live.samples[(wanted - live.first * 2)...]
+        let difference = zip(played, export[wanted...]).map { abs($0 - $1) }.max() ?? 1
+        #expect(difference < 2e-3, "from \(start) s the sound is off by \(difference)")
+        #expect(played.contains { abs($0) > 0.05 })
+    }
+}
+
+/// A reel of `count` one-second photos in different colours.
+private func photoReel(_ count: Int, in folder: URL) throws -> UnifyLiveReel {
+    var options = draft(.slideshow)
+    options.fps = 30
+    options.photoSeconds = 1
+    options.transition = .cut
+    var sources: [UnifySource] = []
+    for index in 0..<count {
+        let url = folder.appending(path: "photo-\(index).png")
+        try bandedStill(url, width: 64, height: 36, bands: [(Double(index % 2), 0.5, 0.2), (0.1, 0.4, 0.9)])
+        sources.append(UnifySource(url: url))
+    }
+    let items = sources.map { UnifyItem(url: $0.url, kind: .photo, width: 64, height: 36) }
+    return try UnifyLiveReel(sources: sources, plan: Unify.plan(items: items, options: options), options: options,
+                             revisions: (0..<count).map { Data([UInt8($0)]) }, engine: GradeEngine())
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyLivePicturesMatchTheRendererWithAndWithoutTheirCache() async throws {
+    let folder = try scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try await checkLivePictures(photoReel(2, in: folder), on: MediaReaderQueue("test.unify.live"))
+}
+
+private func checkLivePictures(_ reel: UnifyLiveReel, on queue: isolated MediaReaderQueue) async throws {
+    let plan = reel.plan
+    #expect(plan.width == 540 && plan.height == 540)
+    let pool = try UnifyLiveRun.pool(width: plan.width, height: plan.height)
+    func bytes(_ frame: Int, _ compositor: UnifyCompositor, on queue: isolated MediaReaderQueue) async throws -> Data {
+        try await compositor.prepare(at: Double(frame) / Double(plan.fps), on: queue)
+        let sample = try UnifyLiveRun.picture(compositor, frame: frame, from: pool)
+        #expect(sample.presentationTimeStamp == CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(plan.fps)))
+        let buffer = try #require(sample.imageBuffer)
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let base = try #require(CVPixelBufferGetBaseAddress(buffer))
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        var data = Data()
+        for row in 0..<plan.height { data.append(Data(bytes: base + row * stride, count: plan.width * 4)) }
+        return data
+    }
+    let store = UnifyPhotoCache.Store()
+    let plain = UnifyCompositor(configuration: reel.configuration)
+    let filling = UnifyCompositor(configuration: reel.configuration)
+    filling.photos = UnifyPhotoCache(store, for: reel)
+    let cached = UnifyCompositor(configuration: reel.configuration)
+    cached.photos = UnifyPhotoCache(store, for: reel)
+    let last = plan.frameCount - 5
+    for frame in [12, last] {
+        let expected = try await bytes(frame, plain, on: queue)
+        let first = try await bytes(frame, filling, on: queue)
+        let again = try await bytes(frame, cached, on: queue)
+        #expect(first == expected)
+        #expect(again == expected)
+    }
+    let photo = try #require(plan.segments.first)
+    let key = try #require(filling.photos?.key(for: photo, item: 0, in: filling))
+    #expect(cached.photos?.picture(for: key) != nil)
+}
+
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyLiveRunSkipsLatePicturesAndNeverSound() async throws {
+    let folder = try scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let reel = try photoReel(2, in: folder)
+    let middle = reel.plan.duration / 2
+    let run = UnifyLiveRun(reel, from: 0, rate: 1)
+    // A clock already halfway: pictures before it would be late.
+    run.follow { middle }
+    run.begin(photos: UnifyPhotoCache.Store(), levels: UnifyLiveLevels())
+    defer { run.cancel() }
+    var pictures: [Double] = []
+    var heard = 0.0
+    while !(run.pictures.hasEnded && run.pictures.count == 0 && run.sounds.hasEnded && run.sounds.count == 0) {
+        try Task.checkCancellation()
+        try #require(run.failure == nil)
+        while let picture = run.pictures.pop() { pictures.append(picture.time) }
+        while let sound = run.sounds.pop() {
+            #expect(abs(sound.start - heard) < 1e-9)
+            heard = sound.end
+        }
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    #expect(abs(heard - reel.plan.duration) < 1e-4)
+    let firstPicture = try #require(pictures.first)
+    #expect(firstPicture >= middle - 1e-6)
+    #expect(pictures == pictures.sorted() && Set(pictures).count == pictures.count)
+    let counts = run.takeCounts()
+    #expect(counts.drawn == pictures.count && counts.drawn + counts.skipped == reel.plan.frameCount)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyLiveQueueHoldsItsProducerUntilThereIsRoom() async {
+    let queue = UnifyLiveQueue<Int>(capacity: 2)
+    queue.append(1)
+    queue.append(2)
+    let waiting = Task {
+        await queue.waitForRoom()
+        return queue.count
+    }
+    #expect(queue.pop(if: { $0 > 1 }) == nil)
+    #expect(queue.pop() == 1)
+    let left = await waiting.value
+    #expect(left == 1)
+
+    queue.append(3)
+    let closing = Task { await queue.waitForRoom() }
+    queue.close()
+    await closing.value
+    queue.append(4)
+    #expect(queue.count == 0 && queue.pop() == nil)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyAnEditKeepsTheShotBeingWatched() throws {
+    var options = UnifyOptions(style: .slideshow)
+    options.fps = 30
+    options.photoSeconds = 1
+    options.transition = .cut
+    func plan(_ names: [String]) throws -> UnifyPlan {
+        try Unify.plan(items: names.map {
+            UnifyItem(url: URL(fileURLWithPath: "/\($0).jpg"), kind: .photo, width: 64, height: 36)
+        }, options: options)
+    }
+    let earlier = try plan(["a", "b", "a"])
+    let later = try plan(["c", "a", "b", "a"])
+    for (index, moved) in [(0, 1), (1, 2), (2, 3)] {
+        let time = earlier.segments[index].start + 0.4
+        #expect(abs(later.time(following: time, in: earlier) - later.segments[moved].start - 0.4) < 1e-6)
+    }
+    // The shot has gone: the time stays, inside the shorter reel.
+    let shorter = try plan(["c"])
+    let end = earlier.duration - 0.1
+    #expect(abs(shorter.time(following: end, in: earlier) - (shorter.duration - 1.0 / 30)) < 1e-6)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyNamesTheEditThatKeepsAClipOut() async throws {
+    let missing = URL(fileURLWithPath: "/missing.mov")
+    let duration = CMTime(value: 4, timescale: 1)
+    func refusal(_ timeline: TimelineEdits) async throws -> String {
+        let error = try await #require(throws: LuttyError.self) { _ = try await UnifyClip(missing, timeline: timeline) }
+        return error.localizedDescription
+    }
+    let double = try #require(RationalRate(numerator: 2, denominator: 1))
+    var faster = TimelineEdits()
+    _ = faster.split(at: 2, sourceDuration: 4)
+    let shot = try #require(faster.segments(sourceDuration: 4).first)
+    var silent = faster
+    let sped = faster.setSpeed(segmentID: shot.id, rate: double, sourceDuration: duration)
+    try #require(sped)
+    let speed = try await refusal(faster)
+    #expect(speed.contains("a speed change"))
+    let unit = try #require(RationalRate(numerator: 1, denominator: 1))
+    let muting = silent.setSpeed(segmentID: shot.id, rate: unit, audioMode: .mute, sourceDuration: duration)
+    try #require(muting)
+    let muted = try await refusal(silent)
+    #expect(muted.contains("a shot set to Silent"))
+}

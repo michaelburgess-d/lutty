@@ -1250,7 +1250,7 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
         do {
             try pngData.write(to: tempURL, options: .atomic)
         } catch {
-            workspace.status = "Could not import clipboard image: \(error.localizedDescription)"
+            workspace.report(error, doing: "add the picture from the clipboard")
             return
         }
         closePopover()

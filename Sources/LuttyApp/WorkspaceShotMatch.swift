@@ -296,9 +296,10 @@ extension Workspace {
             targetShotID: targetShotID,
             prefetchIfUnloaded: false
         ) else {
-            let message = "Could not read reference frame."
-            shotMatchState.singleErrorMessage = message
-            status = message
+            let failure = FailureText(doing: "match the frame", unaffected: "Nothing was changed.",
+                                      reason: "The reference file can’t be read. Choose another one.")
+            shotMatchState.singleErrorMessage = failure.text
+            report(failure)
             return
         }
 
@@ -436,9 +437,10 @@ extension Workspace {
             targetShotID: nil,
             prefetchIfUnloaded: false
         ) else {
-            let message = "Could not read reference frame."
-            shotMatchState.batchErrorMessage = message
-            status = message
+            let failure = FailureText(doing: "match these files", unaffected: "Nothing was changed.",
+                                      reason: "The reference file can’t be read. Choose another one.")
+            shotMatchState.batchErrorMessage = failure.text
+            report(failure)
             return
         }
         let refURL = initialRef.input.url.standardizedFileURL
@@ -1019,7 +1021,7 @@ extension Workspace {
                 current.thumbnailImage = rendered.thumbnail
                 current.loadError = nil
             case .failure(let error):
-                current.loadError = error.localizedDescription
+                current.loadError = FailureText.plainReason(for: error)
             }
             self.matchReferenceSession = current
         }
@@ -1207,10 +1209,9 @@ extension Workspace {
                 syncMatchReferenceSession()
                 return
             }
-            let message = "Could not match frame: \(error.localizedDescription)"
-            shotMatchState.singleErrorMessage = message
-            status = message
-            delayedJob?.finish(state: .failed, detail: error.localizedDescription)
+            let failure = FailureText(doing: "match the frame", unaffected: "Nothing was changed.", error: error)
+            shotMatchState.singleErrorMessage = failure.text
+            report(failure, delayed: delayedJob)
             syncMatchReferenceSession()
             return
         case .success(let value):
@@ -1248,6 +1249,7 @@ extension Workspace {
         LuttySectionRegistry.open("styles.controls")
         tutorials.perform(.selectMatchReference)
         shotMatchState.singleErrorMessage = nil
+        succeeded(doing: "match the frame")
         let summary = "Matched to \(reference.displayName)."
         shotMatchState.singleLastSummary = summary
         status = summary
@@ -1279,10 +1281,9 @@ extension Workspace {
                 status = "Batch Shot Match cancelled."
                 return
             }
-            let message = "Batch Shot Match failed: \(error.localizedDescription)"
-            shotMatchState.batchErrorMessage = message
-            status = message
-            jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
+            let failure = FailureText(doing: "match these files", unaffected: "Nothing was changed.", error: error)
+            shotMatchState.batchErrorMessage = failure.text
+            report(failure, job: jobID)
             return
         case .success(let value):
             items = value
@@ -1297,7 +1298,7 @@ extension Workspace {
         for item in items {
             switch item.result {
             case .failure(let error):
-                failures.append((item.url, error.localizedDescription))
+                failures.append((item.url, FailureText.plainReason(for: error)))
             case .success(var layer):
                 guard currentLibrary.contains(item.url), let original = originalsByURL[item.url] else {
                     failures.append((item.url, "The file is no longer in the library."))
@@ -1317,15 +1318,12 @@ extension Workspace {
         }
 
         guard failures.isEmpty, !changes.isEmpty else {
-            let message: String
-            if let first = failures.first {
-                message = "Nothing was changed: \(failures.count) of \(originals.count) failed (\(first.0.lastPathComponent): \(first.1))."
-            } else {
-                message = "Nothing was changed."
-            }
-            shotMatchState.batchErrorMessage = message
-            status = message
-            jobs.finish(jobID, state: .failed, detail: message)
+            let reason = failures.first.map {
+                "\(failures.count) of \(originals.count) failed. \($0.0.lastPathComponent): \($0.1)"
+            } ?? "No file could be matched."
+            let failure = FailureText(doing: "match these files", unaffected: "Nothing was changed.", reason: reason)
+            shotMatchState.batchErrorMessage = failure.text
+            report(failure, job: jobID)
             return
         }
 
@@ -1335,10 +1333,11 @@ extension Workspace {
         syncMatchReferenceSession()
         let summary = "Matched \(count) \(count == 1 ? "item" : "items") to \(referenceName). Undo restores them all."
         shotMatchState.batchErrorMessage = nil
+        succeeded(doing: "match these files")
         shotMatchState.batchLastSummary = summary
         status = summary
         jobs.finish(jobID, detail: summary)
-        AccessibilityNotification.Announcement(summary).post()
+        luttyAnnounce(summary)
     }
 
     private nonisolated static func renderReferencePreviewOffMain(

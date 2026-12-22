@@ -251,6 +251,13 @@ final class CompositeWorkspace: ObservableObject {
     private var redoLabelStack: [String] = []
     /// The edit that just went into history, while more of the same can still join it.
     private var lastJoinedEdit: (key: String, at: TimeInterval)?
+    /// The title card words being typed on the picture.
+    @Published private(set) var titleTyping: TitleTyping?
+    /// Those words as they are drawn while they are typed, once they have changed.
+    private var typedTitleWords: String?
+    /// What typing began with, so that a session which changes nothing leaves nothing to undo.
+    private var titleTypingStart: (undo: TitleCardTypingUndo, history: BoundedSnapshotHistory<HistorySnapshot>,
+                                   undoLabels: [String], redoLabels: [String])?
     private var studioDragBaselineProject: CompositeProject?
 
     private var playbackCancellables: Set<AnyCancellable> = []
@@ -287,6 +294,12 @@ final class CompositeWorkspace: ObservableObject {
     var onSourceFactsRead: ((CompositeProject) -> Void)?
     /// Synchronizes layout selection back to `RecordWorkspace` (Capture/Composite share one project).
     var onLayoutSynced: ((String) -> Void)?
+    /// Shows a failure in the status bar. The flag is true when Activity already has a row for it.
+    var onFailure: ((FailureText, Bool) -> Void)?
+    var onSuccess: ((String) -> Void)?
+    /// Whether the export's result is on screen, beside the button that starts it. A failure is told there, or in the
+    /// status bar when it isn't, never in both.
+    var showsExportResult: (() -> Bool)?
     /// Reports committed Composite mutations as Automation steps when workflow recording is active.
     var onAutomationStep: ((AutomationCompositeStep) -> Void)?
     /// Persists camera `ClipMoments` extracted from Capture marks onto the camera file in `Workspace`.
@@ -491,6 +504,7 @@ final class CompositeWorkspace: ObservableObject {
     }
 
     private func recordHistorySnapshot(_ snapshot: HistorySnapshot, title: String) {
+        titleTypingStart?.undo.steps += 1
         history.record(snapshot, title: title)
         undoLabelStack.append(title)
         if undoLabelStack.count > history.maxDepth {
@@ -500,14 +514,15 @@ final class CompositeWorkspace: ObservableObject {
     }
 
     /// Edits that share a `joining` key within a second of each other become one undo step, so typing a word or
-    /// dragging a slider doesn't fill the history.
+    /// dragging a slider doesn't fill the history. Typing on a title card is one step however long it takes.
     private func commit(_ label: String, joining key: String? = nil, _ mutate: (inout CompositeProject) -> Void) {
         var next = project
         mutate(&next)
         guard next != project else { return }
 
         let now = ProcessInfo.processInfo.systemUptime
-        let joins = key != nil && lastJoinedEdit?.key == key && now - (lastJoinedEdit?.at ?? 0) < 1 && history.canUndo
+        let isRecent = titleTyping != nil || now - (lastJoinedEdit?.at ?? 0) < 1
+        let joins = key != nil && lastJoinedEdit?.key == key && isRecent && history.canUndo
         if !joins { recordHistorySnapshot(currentHistorySnapshot, title: label) }
         lastJoinedEdit = key.map { ($0, now) }
         project = next
@@ -534,6 +549,7 @@ final class CompositeWorkspace: ObservableObject {
         exportJobID = nil
         cancelRegionEditing()
         if isEditingFocusRegion { cancelFocusRegionEditing() }
+        endTitleTyping()
         pause()
         lastExportURL = nil
         exportError = nil
@@ -553,12 +569,17 @@ final class CompositeWorkspace: ObservableObject {
         syncHistoryFlags()
     }
 
+    /// The failure is now shown beside Export, so the status bar no longer needs to.
+    func exportFailureShown() { onSuccess?("export the video") }
+
     /// Dismisses the finished or failed Composite export status row from the unified export queue (`HCI-B12`).
     func dismissLastExportStatus() {
         lastExportURL = nil
         exportError = nil
         retryLastExport = nil
     }
+
+    func dismissRegionDetectionError() { regionDetectionError = nil }
 
     func dismissNotice() {
         notice = nil
@@ -995,10 +1016,11 @@ final class CompositeWorkspace: ObservableObject {
             if let firstLayout = loaded.scenes.first?.layoutID {
                 onLayoutSynced?(firstLayout)
             }
+            onSuccess?("open the take in Composite")
             notice = "Loaded \(loaded.name) (\(loaded.sources.count) sources, \(loaded.scenes.count) \(loaded.scenes.count == 1 ? "scene" : "scenes"))."
         } catch {
-            planError = error.localizedDescription
-            notice = "Could not open take in Composite: \(error.localizedDescription)"
+            planError = FailureText.plainReason(for: error)
+            onFailure?(FailureText(doing: "open the take in Composite", unaffected: "The take is unchanged.", error: error), false)
         }
     }
 
@@ -1186,9 +1208,11 @@ final class CompositeWorkspace: ObservableObject {
         seek(to: time)
     }
 
+    private static let titleCardEditKey = "titleCard"
+
     func updateSelectedTitleCard(_ mutate: (inout CompositeTitleCard) -> Void) {
         guard let scene = selectedScene, scene.layoutID == "title-card" || scene.titleCard != nil else { return }
-        updateSelectedScene("Edit Title Card", joining: "titleCard") { scene in
+        updateSelectedScene("Edit Title Card", joining: Self.titleCardEditKey) { scene in
             var card = scene.titleCard ?? CompositeTitleCard(title: self.project.name)
             mutate(&card)
             scene.titleCard = card
@@ -1196,6 +1220,76 @@ final class CompositeWorkspace: ObservableObject {
                 scene.name = card.title.isEmpty ? "Title Card" : card.title
             }
         }
+    }
+
+    /// Typing one field of a title card on the picture.
+    struct TitleTyping: Equatable, Identifiable {
+        let id = UUID()
+        let sceneID: String
+        let slotID: String
+        let field: CompositeTitleCardField
+        /// Where the caret goes, in the project's pixels from the bottom left.
+        let point: CGPoint
+    }
+
+    /// Where the selected title card's words are drawn, and the slot they are in, in the project's pixels from the
+    /// bottom left. Nil when the picture isn't showing that card, or shows it mirrored.
+    func titleCardOnPicture(slotID: String) -> (layout: CompositeTitleCardLayout, slot: CGRect)? {
+        let canvas = project.output.canvasSize
+        guard !isPlaying, let scene = selectedScene, let card = scene.titleCard, scene.id == activeSceneAtPlayhead?.id,
+              let slot = activeEditableLayout.slots(for: Double(canvas.width), canvasHeight: Double(canvas.height))
+                  .first(where: { $0.id == slotID }),
+              slot.role == .card, !slot.isHidden, !slot.isMirrored else { return nil }
+        let rect = CompositeLayout.resolveRect(
+            slot.frame, shape: slot.shape, canvasWidth: Double(canvas.width), canvasHeight: Double(canvas.height),
+            origin: .bottomLeft, snapToPixels: true)
+        guard rect.width > 0, rect.height > 0 else { return nil }
+        return (CompositeTitleCardLayout(card, size: rect.size, tokenContext: tokenContext), rect)
+    }
+
+    /// Starts typing the words drawn at `point`, or the title of a card with no words. False when there are none there.
+    func typeOnTitleCard(slotID: String, at point: CGPoint) -> Bool {
+        guard titleTyping == nil, let sceneID = selectedScene?.id,
+              let (layout, slot) = titleCardOnPicture(slotID: slotID) else { return false }
+        let isBlank = layout.lines.allSatisfy { $0.overlay.content.isEmpty }
+        guard let field = layout.field(at: CGPoint(x: point.x - slot.minX, y: point.y - slot.minY))
+            ?? (isBlank ? .title : nil) else { return false }
+        lastJoinedEdit = nil
+        titleTypingStart = selectedScene.flatMap(TitleCardTypingUndo.init).map { ($0, history, undoLabelStack, redoLabelStack) }
+        titleTyping = TitleTyping(sceneID: sceneID, slotID: slotID, field: field, point: point)
+        return true
+    }
+
+    /// Stores `content` in the field being typed, and draws `shown` in its place until the typing ends.
+    func typeTitleWords(_ content: String, shown: String) {
+        guard let titleTyping, selectedScene?.id == titleTyping.sceneID, let card = selectedScene?.titleCard else { return }
+        typedTitleWords = shown
+        if card[titleTyping.field] == content {
+            replan()
+        } else {
+            updateSelectedTitleCard { $0[titleTyping.field] = content }
+        }
+    }
+
+    func endTitleTyping() {
+        guard let typing = titleTyping else { return }
+        let start = titleTypingStart
+        let typedLast = lastJoinedEdit?.key == Self.titleCardEditKey + ".\(typing.sceneID)"
+        titleTyping = nil
+        titleTypingStart = nil
+        lastJoinedEdit = nil
+        guard typedTitleWords != nil else { return }
+        typedTitleWords = nil
+        var changed = false
+        if typedLast, let start, let untouched = start.undo.restored(in: project) {
+            changed = untouched != project
+            project = untouched
+            history = start.history
+            undoLabelStack = start.undoLabels
+            redoLabelStack = start.redoLabels
+            syncHistoryFlags()
+        }
+        replan(notifyPersistence: changed)
     }
 
     /// How long the selected title card shows, or nil when the selected scene isn't one.
@@ -1661,6 +1755,14 @@ final class CompositeWorkspace: ObservableObject {
         let rounded = (offsetSeconds * 1000.0).rounded() / 1000.0
         guard abs(project.sources[idx].offsetSeconds - rounded) > 0.0004 else { return }
         project.sources[idx].offsetSeconds = rounded
+        replan(notifyPersistence: false)
+    }
+
+    /// Escape during a waveform drag: the recording goes back to where it was.
+    func cancelPreviewedSourceOffset() {
+        guard let baseline = offsetDragBaselineProject else { return }
+        offsetDragBaselineProject = nil
+        project = baseline
         replan(notifyPersistence: false)
     }
 
@@ -2274,9 +2376,10 @@ final class CompositeWorkspace: ObservableObject {
         ) else { return }
         do {
             try project.save(to: url)
+            onSuccess?("save the project file")
             notice = "Saved project to \(url.lastPathComponent)."
         } catch {
-            notice = "Could not save project: \(error.localizedDescription)"
+            onFailure?(FailureText(doing: "save the project file", unaffected: "The project is still open.", error: error), false)
         }
     }
 
@@ -2295,9 +2398,10 @@ final class CompositeWorkspace: ObservableObject {
             selectedSourceID = loaded.sources.first?.id
             seek(to: 0)
             probeAllSources()
+            onSuccess?("open the project file")
             notice = "Opened \(url.lastPathComponent)."
         } catch {
-            notice = "Could not open project: \(error.localizedDescription)"
+            onFailure?(FailureText(doing: "open the project file", unaffected: "This project is unchanged.", error: error), false)
         }
     }
 
@@ -2431,6 +2535,7 @@ final class CompositeWorkspace: ObservableObject {
                 )
                 self.exportProgress = 1.0
                 self.lastExportURL = outputURL
+                self.onSuccess?("export the video")
                 self.notice = nil
                 self.jobs.finish(
                     jobID,
@@ -2451,7 +2556,8 @@ final class CompositeWorkspace: ObservableObject {
                         actions: ActivityRowActions(onDismiss: { [weak self] in self?.dismissLastExportStatus() })
                     )
                 } else {
-                    self.exportError = error.localizedDescription
+                    let failure = FailureText(doing: "export the video", unaffected: "Your project is unchanged.", error: error)
+                    self.exportError = FailureText.plainReason(for: error)
                     let retryDestination = destination
                     let retryPlan = planOverride
                     let retryTitle = titleOverride
@@ -2465,16 +2571,17 @@ final class CompositeWorkspace: ObservableObject {
                         )
                     }
                     self.retryLastExport = retry
-                    self.jobs.finish(
+                    self.jobs.fail(
                         jobID,
-                        state: .failed,
-                        detail: error.localizedDescription,
+                        with: failure,
                         attachment: ActivityAttachment(canRetry: true),
                         actions: ActivityRowActions(
                             onRetry: retry,
                             onDismiss: { [weak self] in self?.dismissLastExportStatus() }
-                        )
+                        ),
+                        namesReason: false
                     )
+                    if self.showsExportResult?() != true { self.onFailure?(failure, true) }
                 }
             }
         }
@@ -2503,6 +2610,11 @@ final class CompositeWorkspace: ObservableObject {
            let idx = planProject.scenes.firstIndex(where: { $0.id == selectedID }) {
             planProject.scenes[idx].focusRegion = nil
         }
+        // A half-typed token stays as typed until the typing ends.
+        if let titleTyping, let typedTitleWords,
+           let idx = planProject.scenes.firstIndex(where: { $0.id == titleTyping.sceneID }) {
+            planProject.scenes[idx].titleCard?[titleTyping.field] = typedTitleWords
+        }
         do {
             let compiled = try CompositePlanner.plan(
                 planProject,
@@ -2519,7 +2631,7 @@ final class CompositeWorkspace: ObservableObject {
             )
         } catch {
             plan = nil
-            planError = error.localizedDescription
+            planError = FailureText.plainReason(for: error)
             playback.update(plan: nil)
         }
         let currentDimensionsAndRate = NotifiedOutputDimensions(
@@ -2581,7 +2693,8 @@ final class CompositeWorkspace: ObservableObject {
             }
             if !result.failures.isEmpty {
                 let names = result.failures.map(\.sourceID).joined(separator: ", ")
-                self.notice = "Could not inspect source media: \(names)."
+                self.onFailure?(FailureText(doing: "read some sources", unaffected: "The other sources still play.",
+                                            reason: "Check these files: \(names)."), false)
             }
             self.sourceDurations = durations
             self.sourceSizes = sizes
@@ -3551,7 +3664,7 @@ final class CompositeWorkspace: ObservableObject {
 
             case let .failure(error):
                 if error is CancellationError { return }
-                self.regionDetectionError = "Detection failed (\(error.localizedDescription)). Draw regions manually."
+                self.regionDetectionError = FailureText(doing: "find the regions", unaffected: "You can draw them yourself.", error: error).text
                 self.ensureAtLeastOneDraftStretch()
             }
         }

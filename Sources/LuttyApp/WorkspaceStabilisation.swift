@@ -953,11 +953,10 @@ extension Workspace {
                     self.restoreStabilisationStateAfterCancellation()
                     return
                 }
-                let message = Self.stabilisationFailureMessage(for: error)
-                delayedJob?.finish(state: .failed, detail: message)
+                let failure = FailureText(doing: "stabilise this clip", unaffected: "The clip is unchanged.", error: error)
                 self.stabilisationSession.failedRollingShutterLevel = self.grade.stabilisation.rollingShutter
-                self.stabilisationSession.state = .failed(message: message)
-                self.status = message
+                self.stabilisationSession.state = .failed(message: failure.text)
+                self.report(failure, delayed: delayedJob)
             }
         }
     }
@@ -981,6 +980,7 @@ extension Workspace {
         stabilisationSession.failedRollingShutterLevel = nil
         stabilisationSession.exportPreviewSolutionCache = nil
         stabilisationSession.state = .ready(cached: result.cached)
+        succeeded(doing: "stabilise this clip")
 
         if enableOnCompletion && !grade.stabilisation.enabled {
             var next = grade
@@ -1025,15 +1025,4 @@ extension Workspace {
         tutorials.perform(.stabilise)
     }
 
-    private static func stabilisationFailureMessage(for error: Error) -> String {
-        if let stabError = error as? StabilisationError {
-            switch stabError {
-            case .unreliableMotion:
-                return "Could not track camera motion reliably"
-            default:
-                return stabError.localizedDescription
-            }
-        }
-        return error.localizedDescription
-    }
 }

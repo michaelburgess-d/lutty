@@ -701,16 +701,8 @@ private struct WorkflowPredicateRow: View {
                 fieldPickerMenu
                 Spacer(minLength: 0)
                 if let onDelete, editable {
-                    Button(action: onDelete) {
-                        Image(systemName: "xmark")
-                            .font(LuttyTheme.microFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .frame(minWidth: 24, minHeight: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Remove rule")
-                    .optionTooltip("Remove Rule", detail: "Delete this condition rule from the group.")
+                    LuttyCloseButton(label: "Remove Rule", detail: "Delete this condition rule from the group.",
+                                     action: onDelete)
                 }
             }
             predicateValueEditor

@@ -80,6 +80,11 @@ struct TextOverlayMenu {
     var entries: [Entry] {
         guard let overlay = workspace.grade.textOverlays.first(where: { $0.id == overlayID }) else { return [] }
         var entries: [Entry] = []
+        let id = overlayID
+        let target = self.workspace
+        entries.append(.action("Edit Words", symbol: "character.cursor.ibeam", enabled: !target.multiPreviewEffective) {
+            target.typeOnPicture(id)
+        })
         entries.append(.action("Adjust Text…", symbol: "slider.horizontal.3", perform: adjust))
         entries.append(.divider)
         entries.append(.menu("Font", symbol: "textformat", fontEntries(overlay)))
@@ -100,8 +105,6 @@ struct TextOverlayMenu {
             entries.append(.menu("Timing", symbol: "clock", timingEntries(overlay)))
         }
         entries.append(.divider)
-        let id = overlayID
-        let target = self.workspace
         entries.append(.action("Delete Text", symbol: "trash", destructive: true) { target.deleteTextOverlay(id) })
         return entries
     }

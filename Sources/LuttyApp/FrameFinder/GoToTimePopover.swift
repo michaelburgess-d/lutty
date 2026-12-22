@@ -101,7 +101,7 @@ struct GoToTimePopover: View {
                 workspace.openFrameFinder(initialMode: .time, initialTime: clamped)
             }
         } catch {
-            errorMessage.value = error.localizedDescription
+            errorMessage.value = FailureText.plainReason(for: error)
         }
     }
 }

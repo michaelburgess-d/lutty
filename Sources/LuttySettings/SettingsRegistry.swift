@@ -198,8 +198,8 @@ public enum SettingsRegistry {
             key: "timeline.reelPreviewsWhileIdle",
             section: .editing,
             order: 75,
-            title: "Prepare Reel previews while idle",
-            summary: "Renders a small preview about a second after you stop changing a Reel, so Play starts at once. Waits during exports, in Low Power Mode and when the Mac is hot. Off, Play renders it when you press it.",
+            title: "Get Reels ready to play while idle",
+            summary: "Draws the first frames and measures the sound about a second after you stop changing a Reel, so Play starts at once. Waits during exports, in Low Power Mode and when the Mac is hot. Off, Play takes a moment to start.",
             searchTerms: ["reel", "preview", "idle", "background", "play", "render", "draft", "battery", "low power"],
             kind: .bool,
             defaultValue: .bool(true)

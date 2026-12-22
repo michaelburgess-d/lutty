@@ -162,7 +162,9 @@ public enum AudioMatchProfiler {
             measured = try await AudioMatchEditedPCM.measure(
                 asset: original,
                 track: selectedTrack,
-                segments: segments
+                segments: segments,
+                transitions: normalized.resolvedTransitions(
+                    segments: segments, sourceDuration: try await original.load(.duration))
             )
         } else {
             let composition = try await normalized.asset(from: original)
@@ -171,7 +173,11 @@ public enum AudioMatchProfiler {
                 original: original,
                 selectedTrackID: selectedTrack.trackID
             )
-            measured = try await AudioMatchEditedPCM.measure(asset: composition, track: matchedCompTrack)
+            measured = try await AudioMatchEditedPCM.measure(
+                asset: composition,
+                track: matchedCompTrack,
+                transitions: try await resolvedTransitions(of: normalized, in: original)
+            )
         }
 
         if let cache, let key = cacheKey,
@@ -192,6 +198,17 @@ public enum AudioMatchProfiler {
     }
 
     // MARK: - Private helpers
+
+    /// The transitions on the cuts `TimelineEdits.asset(from:)` makes, as the export resolves them.
+    private static func resolvedTransitions(
+        of timeline: TimelineEdits,
+        in original: AVURLAsset
+    ) async throws -> [ResolvedTransitionSpan] {
+        guard timeline.hasTransitions, let video = try await original.loadTracks(withMediaType: .video).first else { return [] }
+        let duration = try await original.load(.duration)
+        let segments = try await timeline.snappedSegments(sourceDuration: duration, track: video)
+        return timeline.resolvedTransitions(segments: segments, sourceDuration: duration)
+    }
 
     private static func resolveCompositionAudioTrack(
         in composition: AVAsset,
@@ -229,10 +246,13 @@ public enum AudioMatchProfiler {
     package struct CacheParameters: Encodable, Sendable {
         package let trackID: CMPersistentTrackID
         package let canonicalSections: [TimelineEdits.CanonicalCacheSection]
+        /// Nil, and so absent from the key, unless the clip's frame rate was changed.
+        package let conformedFrameRate: FrameRate?
 
         package init(trackID: CMPersistentTrackID, timeline: TimelineEdits) {
             self.trackID = trackID
             self.canonicalSections = timeline.canonicalCacheProjection
+            self.conformedFrameRate = timeline.conformedFrameRate
         }
     }
 }

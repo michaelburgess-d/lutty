@@ -44,6 +44,7 @@ public final class ProjectSidecarWriter: @unchecked Sendable {
 
     private struct Pending {
         var sidecars: ProjectSidecars
+        var onSuccess: @Sendable () -> Void
         var onFailure: @Sendable (any Error) -> Void
     }
 
@@ -61,14 +62,17 @@ public final class ProjectSidecarWriter: @unchecked Sendable {
         self.queue = queue
     }
 
-    /// Queues a save. Does nothing when the package is closed. `onFailure` runs on the writer's queue.
+    /// Queues a save. Does nothing when the package is closed. `onSuccess` and `onFailure` run on the writer's queue.
+    /// A save merged into a newer one reports only through the newer one.
     public func enqueue(_ sidecars: ProjectSidecars, to packageURL: URL,
+                        onSuccess: @escaping @Sendable () -> Void = {},
                         onFailure: @escaping @Sendable (any Error) -> Void) {
         let key = Self.key(for: packageURL)
         let isFirst = lock.withLock { () -> Bool in
             guard !closedPackages.contains(key) else { return false }
             let older = pending[key]
-            pending[key] = Pending(sidecars: sidecars.replacing(older?.sidecars), onFailure: onFailure)
+            pending[key] = Pending(sidecars: sidecars.replacing(older?.sidecars),
+                                   onSuccess: onSuccess, onFailure: onFailure)
             return older == nil
         }
         if isFirst { queue.async { self.writePending(key, to: packageURL) } }
@@ -122,7 +126,9 @@ public final class ProjectSidecarWriter: @unchecked Sendable {
             try next.sidecars.write(to: packageURL)
         } catch {
             next.onFailure(error)
+            return
         }
+        next.onSuccess()
     }
 
     private func requireOpen(_ key: String) throws {

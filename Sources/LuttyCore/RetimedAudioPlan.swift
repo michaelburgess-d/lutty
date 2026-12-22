@@ -64,11 +64,47 @@ package struct RetimedAudioPlan: Sendable {
         }
     }
 
+    /// A run that plays past its join and overlaps its neighbour, for a transition's sound.
+    package struct Voice: Equatable, Sendable {
+        /// An equal-power fade over exact edited frames.
+        package struct Fade: Equatable, Sendable {
+            package let start: Int64
+            package let end: Int64
+
+            /// 0 before the window, 1 after it.
+            package func progress(at frame: Int64) -> Double {
+                if frame < start { return 0 }
+                if frame >= end { return 1 }
+                return (Double(frame - start) + 0.5) / Double(end - start)
+            }
+        }
+
+        package fileprivate(set) var run: Run
+        package fileprivate(set) var fadeIn: Fade?
+        package fileprivate(set) var fadeOut: Fade?
+
+        package func gain(at frame: Int64) -> Float {
+            var gain: Float = 1
+            if let fadeIn { gain *= Float(sin(fadeIn.progress(at: frame) * .pi / 2)) }
+            if let fadeOut {
+                let progress = fadeOut.progress(at: frame)
+                gain *= progress >= 1 ? 0 : Float(cos(progress * .pi / 2))
+            }
+            return gain
+        }
+    }
+
     package let sampleRate: Int32
     package let totalFrames: Int64
     package let runs: [Run]
+    /// The runs as they sound with the timeline's transitions: overlapping, and mixed together. Nil when no
+    /// transition reaches the sound, so `runs` play one after another.
+    package let voices: [Voice]?
 
-    package init(segments: [TimelineSegment], trackRange: CMTimeRange, sampleRate: Double) throws {
+    /// `transitions` carry each dissolve's crossfade, and sound that starts early or ends late. A silent shot, a hold
+    /// or a gap has no sound of its own, but the shot beside it still fades across the join.
+    package init(segments: [TimelineSegment], trackRange: CMTimeRange, sampleRate: Double,
+                 transitions: [ResolvedTransitionSpan] = []) throws {
         guard let scale = Int32(exactly: sampleRate), scale > 0 else {
             throw LuttyError.message("Retimed audio requires a positive integer sample rate.")
         }
@@ -82,7 +118,14 @@ package struct RetimedAudioPlan: Sendable {
         let spans = try Self.spans(from: segments)
         let total = try Self.frame(spans.last?.edited.upperBound ?? .zero, at: scale)
         var runs: [Run] = []
+        var shots: [Shot] = []
         for span in spans {
+            let firstRun = runs.count
+            defer {
+                if runs.count > firstRun {
+                    shots.append(Shot(span: span, run: runs[firstRun...].firstIndex { $0.sourceFrames != nil }))
+                }
+            }
             let start = try Self.frame(span.edited.lowerBound, at: scale)
             let end = try Self.frame(span.edited.upperBound, at: scale)
             guard start < end else { continue }
@@ -102,6 +145,111 @@ package struct RetimedAudioPlan: Sendable {
         self.sampleRate = scale
         self.totalFrames = total
         self.runs = runs
+        let first = try Self.frame(trackStart, at: scale, rounding: .roundTowardPositiveInfinity)
+        let last = try Self.frame(trackEnd, at: scale, rounding: .roundTowardNegativeInfinity)
+        voices = try Self.voices(of: shots, runs: runs, track: first..<max(first, last), scale: scale,
+                                 transitions: transitions)
+    }
+
+    /// Where the plan can be heard, in order: whole runs, and with transitions the parts of silent runs that a
+    /// neighbour's fade reaches. `source` is audio of the same track.
+    package var audible: [(edited: Range<Int64>, source: Range<Int64>)] {
+        let sounding = runs.compactMap { run in run.sourceFrames.map { (edited: run.editedFrames, source: $0) } }
+        guard let voices else { return sounding }
+        var result: [(edited: Range<Int64>, source: Range<Int64>)] = []
+        for run in runs {
+            if let source = run.sourceFrames {
+                result.append((run.editedFrames, source))
+                continue
+            }
+            var position = run.editedFrames.lowerBound
+            for voice in voices {
+                guard let source = voice.run.sourceFrames else { continue }
+                let start = max(position, voice.run.editedFrames.lowerBound)
+                let end = min(run.editedFrames.upperBound, voice.run.editedFrames.upperBound)
+                guard start < end else { continue }
+                result.append((start..<end, source))
+                position = end
+            }
+        }
+        return result
+    }
+
+    /// One span of the timeline and the run that carries its sound, if it has any.
+    private struct Shot {
+        let span: Span
+        let run: Int?
+    }
+
+    /// The sound of every transition at a join, limited as `AudioEditing.boundaryPlan` limits it for clips without
+    /// speed changes: to the shots' lengths, and to the audio the source has past each cut.
+    private static func voices(of shots: [Shot], runs: [Run], track: Range<Int64>, scale: Int32,
+                               transitions: [ResolvedTransitionSpan]) throws -> [Voice]? {
+        guard !transitions.isEmpty, shots.count > 1 else { return nil }
+        var voices: [Voice?] = runs.map { $0.sourceFrames == nil ? nil : Voice(run: $0) }
+        var crosses = false
+        for index in 1..<shots.count {
+            let (outgoing, incoming) = (shots[index - 1], shots[index])
+            guard !outgoing.span.isGap, !incoming.span.isGap, outgoing.run != nil || incoming.run != nil else { continue }
+            let joinTime = incoming.span.edited.lowerBound
+            guard let transition = transitions
+                .filter({ abs($0.joinEditedTime - joinTime.seconds) < 0.02 })
+                .min(by: { abs($0.joinEditedTime - joinTime.seconds) < abs($1.joinEditedTime - joinTime.seconds) })
+            else { continue }
+            let join = try frame(joinTime, at: scale)
+            func length(_ span: Span) -> Double { (span.edited.upperBound - span.edited.lowerBound).seconds }
+            let wanted = AudioEditing.resolvedAudioJoinParameters(
+                for: transition, outgoingDuration: length(outgoing.span), incomingDuration: length(incoming.span),
+                hasAdjacentLeft: index > 1 && !shots[index - 2].span.isGap,
+                hasAdjacentRight: index + 1 < shots.count && !shots[index + 1].span.isGap)
+
+            let before = outgoing.run.map { runs[$0] }
+            let after = incoming.run.map { runs[$0] }
+            // A silent side has nothing to run out of. A speed ramp is rendered as one piece and can't go past its
+            // cut, so it fades inside its own shot instead.
+            func spare(_ frames: Int64, _ run: Run) -> Int64 {
+                max(0, run.rate.map { Int64((Double(frames) / $0.value).rounded(.down)) - 1 } ?? frames)
+            }
+            let unlimited = Int64(Int32.max)
+            var spareAfterOutgoing = unlimited
+            if let before, before.ramp == nil, before.editedFrames.upperBound == join, let source = before.sourceFrames {
+                spareAfterOutgoing = min(unlimited, spare(track.upperBound - source.upperBound, before))
+            }
+            var spareBeforeIncoming = unlimited
+            if let after, after.ramp == nil, after.editedFrames.lowerBound == join, let source = after.sourceFrames {
+                spareBeforeIncoming = min(unlimited, spare(source.lowerBound - track.lowerBound, after), join)
+            }
+            let wantedOffset = Int64((wanted.splitOffsetSeconds * Double(scale)).rounded())
+            let offset = min(max(wantedOffset, -spareBeforeIncoming), spareAfterOutgoing)
+            let half = min(Int64((wanted.halfSeconds * Double(scale)).rounded(.down)),
+                           max(0, min(spareBeforeIncoming + offset, spareAfterOutgoing - offset)))
+            guard half > 0 || offset != 0 else { continue }
+            let window = Voice.Fade(start: join + offset - half, end: join + offset + half)
+            let dip = Int64(Double(scale) * AudioEditing.boundaryFadeSeconds)
+
+            if let index = outgoing.run, let run = voices[index]?.run {
+                let isRamp = run.ramp != nil
+                voices[index]?.fadeOut = isRamp && window.end > join
+                    ? Voice.Fade(start: max(0, min(window.start, join - dip)), end: join) : window
+                if !isRamp, run.editedFrames.upperBound == join {
+                    voices[index]?.run = try run.extended(to: max(join, window.end), track: track, scale: scale)
+                } else if run.editedFrames.upperBound == join {
+                    voices[index]?.run = run.fading(in: run.fadeInFrames, out: 0)
+                }
+            }
+            if let index = incoming.run, let run = voices[index]?.run {
+                let isRamp = run.ramp != nil
+                voices[index]?.fadeIn = isRamp && window.start < join
+                    ? Voice.Fade(start: join, end: max(window.end, join + dip)) : window
+                if !isRamp, run.editedFrames.lowerBound == join {
+                    voices[index]?.run = try run.extended(from: min(join, window.start), track: track, scale: scale)
+                } else if run.editedFrames.lowerBound == join {
+                    voices[index]?.run = run.fading(in: 0, out: run.fadeOutFrames)
+                }
+            }
+            crosses = true
+        }
+        return crosses ? voices.compactMap(\.self) : nil
     }
 
     private struct Span {
@@ -110,6 +258,7 @@ package struct RetimedAudioPlan: Sendable {
         let rate: RationalRate?
         let ramp: SpeedRamp?
         let audioMode: SegmentAudioSpeedMode
+        var isGap = false
 
         func appendRuns(to runs: inout [Run], edited frames: Range<Int64>, source: Range<CMTime>,
                         available: Range<CMTime>, scale: Int32) throws {
@@ -200,7 +349,7 @@ package struct RetimedAudioPlan: Sendable {
             }
             guard sourceStart < sourceEnd else { throw invalidTimeline }
             if segment.kind == .gap {
-                spans.append(Span(edited: start..<end, source: nil, rate: nil, ramp: nil, audioMode: .mute))
+                spans.append(Span(edited: start..<end, source: nil, rate: nil, ramp: nil, audioMode: .mute, isGap: true))
                 continue
             }
             if segment.audioMode == .mute {
@@ -250,13 +399,13 @@ package struct RetimedAudioPlan: Sendable {
         return CMTime(value: time.value, timescale: time.timescale)
     }
 
-    private static func exact(_ time: CMTime) throws -> CMTime {
+    fileprivate static func exact(_ time: CMTime) throws -> CMTime {
         guard TimelineTimeMath.isTimelineTime(time), !time.hasBeenRounded else { throw invalidTimeline }
         return time
     }
 
     /// The usual half-away-from-zero grid, with checked arithmetic even at Int64 extremes.
-    private static func frame(_ time: CMTime, at sampleRate: Int32,
+    fileprivate static func frame(_ time: CMTime, at sampleRate: Int32,
                               rounding: CMTimeRoundingMethod = .roundHalfAwayFromZero) throws -> Int64 {
         let scale = Int64(time.timescale)
         let (whole, overflow) = (time.value / scale).multipliedReportingOverflow(by: Int64(sampleRate))
@@ -277,5 +426,47 @@ package struct RetimedAudioPlan: Sendable {
         let (sum, overflow) = lhs.addingReportingOverflow(rhs)
         guard !overflow else { throw invalidTimeline }
         return sum
+    }
+}
+
+private extension RetimedAudioPlan.Run {
+    /// The same sound, starting at an earlier edited frame, with no fade of its own there.
+    func extended(from start: Int64, track: Range<Int64>, scale: Int32) throws -> Self {
+        guard let sourceFrames, start < editedFrames.lowerBound else { return fading(in: 0, out: fadeOutFrames) }
+        let source = try sourceFrame(outside: start, scale: scale, rounding: .roundTowardNegativeInfinity)
+            ?? sourceFrames.lowerBound - (editedFrames.lowerBound - start)
+        return with(edited: start..<editedFrames.upperBound,
+                    source: min(max(track.lowerBound, source), sourceFrames.lowerBound)..<sourceFrames.upperBound,
+                    fadeIn: 0, fadeOut: fadeOutFrames)
+    }
+
+    /// The same sound, ending at a later edited frame, with no fade of its own there.
+    func extended(to end: Int64, track: Range<Int64>, scale: Int32) throws -> Self {
+        guard let sourceFrames, end > editedFrames.upperBound else { return fading(in: fadeInFrames, out: 0) }
+        let source = try sourceFrame(outside: end, scale: scale, rounding: .roundTowardPositiveInfinity)
+            ?? sourceFrames.upperBound + (end - editedFrames.upperBound)
+        return with(edited: editedFrames.lowerBound..<end,
+                    source: sourceFrames.lowerBound..<max(min(track.upperBound, source), sourceFrames.upperBound),
+                    fadeIn: fadeInFrames, fadeOut: 0)
+    }
+
+    func fading(in fadeIn: Int, out fadeOut: Int) -> Self {
+        with(edited: editedFrames, source: sourceFrames, fadeIn: fadeIn, fadeOut: fadeOut)
+    }
+
+    /// The source frame at an edited frame past either end, or nil when the run copies its source frame for frame.
+    private func sourceFrame(outside edited: Int64, scale: Int32, rounding: CMTimeRoundingMethod) throws -> Int64? {
+        guard let rate, let anchor else { return nil }
+        let mapped = rate.sourceTime(at: CMTime(value: edited, timescale: scale), editedStart: anchor.edited,
+                                     sourceStart: anchor.source)
+        // A time this fine can be rounded. That moves the sound past a cut by less than a sample.
+        guard TimelineTimeMath.isTimelineTime(mapped) else { return nil }
+        return try RetimedAudioPlan.frame(mapped, at: scale, rounding: rounding)
+    }
+
+    private func with(edited: Range<Int64>, source: Range<Int64>?, fadeIn: Int, fadeOut: Int) -> Self {
+        Self(editedFrames: edited, sourceFrames: source, rate: rate, ramp: ramp,
+             rampEditedFractionRange: rampEditedFractionRange, audioMode: audioMode, anchor: anchor,
+             fadeInFrames: fadeIn, fadeOutFrames: fadeOut)
     }
 }

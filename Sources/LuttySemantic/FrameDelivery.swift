@@ -35,6 +35,7 @@ extension FrameFinder {
         try validate(input.options)
         try input.options.credit?.validate()
         var plan = input
+        plan.setNumber = nil
         let stem = String(source.deletingPathExtension().lastPathComponent.prefix(48).map {
             $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_"
         })
@@ -64,18 +65,51 @@ extension FrameFinder {
         return try session.thumbnail(image, longEdge: longEdge)
     }
 
+    /// The name a file takes in a numbered set: `frames.json` becomes `frames-2.json`.
+    public static func numbered(_ file: URL, _ number: Int?) -> URL {
+        guard let number else { return file }
+        let name = "\(file.deletingPathExtension().lastPathComponent)-\(number)"
+        return file.deletingLastPathComponent().appendingPathComponent(name).appendingPathExtension(file.pathExtension)
+    }
+
+    private static func exists(_ file: URL) -> Bool {
+        var info = stat()
+        return lstat(file.path, &info) == 0
+    }
+
+    /// Writes the frames, never over a file. When `directory` already holds a set, every name in this one ends with
+    /// the first number that is free, and the returned plan's `setNumber` gives it. `numbersSheet` numbers the
+    /// contact sheet with the set, or by itself without a `directory`. Otherwise a sheet or plan that exists is an
+    /// error, unless it is `replacing`: the one file the person agreed to replace, which keeps its name and is
+    /// swapped in one step once its successor is ready.
     public static func export(source: URL, grade: Grade?, plan input: FramePlan, directory: URL?,
-                              sheet: URL? = nil, savePlan: URL? = nil, dryRun: Bool = false,
+                              sheet requestedSheet: URL? = nil, numbersSheet: Bool = false,
+                              savePlan: URL? = nil, replacing: URL? = nil, dryRun: Bool = false,
                               progress: (@Sendable (_ done: Int, _ total: Int) async -> Void)? = nil) async throws -> FramePlan {
         var plan = try named(input, source: source)
         let decision = try await resolveGrade(source, grade, edited: plan.options.edited)
         guard try identity(source, grade: decision) == plan.identity else {
             throw LuttyError.message("Source or edits changed. Generate a fresh frame plan.")
         }
-        if let sheet, !["jpg", "jpeg", "png"].contains(sheet.pathExtension.lowercased()) {
+        if let requestedSheet, !["jpg", "jpeg", "png"].contains(requestedSheet.pathExtension.lowercased()) {
             throw LuttyError.message("Choose PNG or JPEG for the contact sheet.")
         }
-        let manifest = directory?.appendingPathComponent("frames.json")
+        let replaced = replacing?.standardizedFileURL
+        let numbersSheet = numbersSheet && requestedSheet != nil && requestedSheet?.standardizedFileURL != replaced
+        let names = (directory.map { folder in
+            [folder.appendingPathComponent("frames.json")] + plan.picks.map { folder.appendingPathComponent($0.filename) }
+        } ?? []) + (numbersSheet ? [requestedSheet].compactMap { $0 } : [])
+        var number: Int?
+        while names.contains(where: { exists(numbered($0, number)) }) { number = (number ?? 1) + 1 }
+        plan.setNumber = number
+        if let directory {
+            for i in plan.picks.indices {
+                plan.picks[i].filename = numbered(directory.appendingPathComponent(plan.picks[i].filename), number)
+                    .lastPathComponent
+            }
+        }
+        let sheet = numbersSheet ? requestedSheet.map { numbered($0, plan.setNumber) } : requestedSheet
+        let manifest = directory.map { numbered($0.appendingPathComponent("frames.json"), plan.setNumber) }
         let outputs = directory.map { folder in plan.picks.map { folder.appendingPathComponent($0.filename) } } ?? []
         let files = outputs + [manifest, sheet, savePlan].compactMap { $0 }
         var seen = Set<String>()
@@ -83,8 +117,7 @@ extension FrameFinder {
             guard file.isFileURL, seen.insert(file.standardizedFileURL.path.lowercased()).inserted else {
                 throw LuttyError.message("Output paths must be distinct.")
             }
-            var info = stat()
-            if lstat(file.path, &info) == 0 {
+            if exists(file), file.standardizedFileURL != replaced || UnifyObservedFile.regularFile(at: file) == nil {
                 if dryRun { plan.warnings.append("Already exists: \(file.path)") }
                 else { throw ExportPublication.error(EEXIST, at: file) }
             }
@@ -162,6 +195,12 @@ extension FrameFinder {
         try Task.checkCancellation()
         for file in pending {
             let verified = try file.folder.verifiedFile(file.staged)
+            if file.output.standardizedFileURL == replaced, UnifyObservedFile.regularFile(at: file.output) != nil {
+                guard rename(file.staged.path, file.output.path) == 0 else {
+                    throw ExportPublication.error(errno, at: file.output)
+                }
+                continue
+            }
             _ = try ExportPublication.publish(file.staged, expected: verified.identity, to: file.output)
         }
         return plan

@@ -22,6 +22,10 @@ struct UnifyClip {
     let audioFades: [[AudioEditing.BoundaryFade]]
 
     init(_ url: URL, timeline: TimelineEdits) async throws {
+        if let cause = timeline.retimeCause {
+            throw LuttyError.message("This clip has \(cause), which a reel can’t play. Undo that in Edit, "
+                + "or export the clip and add the exported file instead.")
+        }
         let original = try await MediaFormats.prepareVideoAsset(url)
         guard let originalTrack = try await original.loadTracks(withMediaType: .video).first else {
             throw LuttyError.message("This file has no video track.")

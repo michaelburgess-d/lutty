@@ -749,6 +749,10 @@ package final class ModelStoreController: ObservableObject {
         update(id) { $0.failure = nil }
     }
 
+    package func dismissRemoveError(_ id: String) {
+        update(id) { $0.removeError = nil }
+    }
+
     /// Queues every supported model that is not installed, one download at a time, each with its own Jobs row.
     package func downloadAll() {
         let ids = downloadAllCandidates.map(\.id)
@@ -1192,15 +1196,15 @@ package final class ModelStoreController: ObservableObject {
                 if isOffline { return .offline }
                 let done = rows[model.id]?.activity?.bytesDownloaded ?? 0
                 return .failed(done > 0 ? "Download interrupted at \(ModelFormat.bytes(done))."
-                               : error.localizedDescription)
-            default: return .failed(error.localizedDescription)
+                               : FailureText.plainReason(for: error))
+            default: return .failed(FailureText.plainReason(for: error))
             }
         }
         if let error = error as? URLError,
            [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed].contains(error.code) || isOffline {
             return .offline
         }
-        return .failed(error.localizedDescription)
+        return .failed(FailureText.plainReason(for: error))
     }
 
     /// The Jobs tray's and Settings' one-line text for a failure.
@@ -1240,7 +1244,7 @@ package final class ModelStoreController: ObservableObject {
             }
         } catch {
             // The model may still be installed and usable, so the error shows beside its status, not as a state.
-            update(id) { $0.removeError = "Couldn’t remove: \(error.localizedDescription)" }
+            update(id) { $0.removeError = FailureText(doing: "remove the model", error: error).text }
         }
         await refresh(id)
     }
@@ -1270,11 +1274,11 @@ package final class ModelStoreController: ObservableObject {
             var reason: String?
             do {
                 let result = try await store.verify(id)
-                if !result.valid { reason = result.reason ?? "Verification failed." }
+                if !result.valid { reason = result.reason.map(FailureText.plain) ?? "The model’s files are incomplete or changed." }
             } catch let error as ModelStoreError {
-                if case .verificationFailed(_, let why) = error { reason = why } else { reason = error.localizedDescription }
+                if case .verificationFailed(_, let why) = error { reason = FailureText.plain(why) } else { reason = FailureText.plainReason(for: error) }
             } catch {
-                reason = error.localizedDescription
+                reason = FailureText.plainReason(for: error)
             }
             // A download that started meanwhile replaces whatever is on disk, so its row is left alone.
             guard active[id] == nil else { continue }

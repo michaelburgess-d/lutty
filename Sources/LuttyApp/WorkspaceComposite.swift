@@ -72,6 +72,14 @@ extension Workspace {
             self.status = notice
             self.lastCommandNotice = notice
         }
+        recordWorkspace.onFailure = { [weak self] in self?.report($0) }
+        recordWorkspace.onSuccess = { [weak self] in self?.succeeded(doing: $0) }
+        composite.onFailure = { [weak self] in self?.report($0, isRecorded: $1) }
+        composite.onSuccess = { [weak self] in self?.succeeded(doing: $0) }
+        composite.showsExportResult = { [weak self] in
+            guard let self else { return false }
+            return self.columnRegions.showsInspector && (self.isCompositeActive || self.isCompositeExportActive)
+        }
         var previousRecordSection = recordWorkspace.section
         recordSectionObserver = Publishers.CombineLatest3(
             recordWorkspace.$section,
@@ -171,10 +179,13 @@ extension Workspace {
         do {
             result = try workflow.applyingComposite(to: composite.project)
         } catch {
-            automation.note(error.localizedDescription)
-            reportWorkflowStatus(error.localizedDescription)
+            let failure = FailureText(doing: "apply the workflow to Composite", unaffected: "The project is unchanged.",
+                                      error: error)
+            automation.note(failure.text)
+            report(failure)
             return
         }
+        succeeded(doing: "apply the workflow to Composite")
         let stepCount = workflow.composite.count
         let summary = "\(result.scenes.count) \(result.scenes.count == 1 ? "scene" : "scenes"), \(result.output.width)×\(result.output.height)"
         guard purpose == .apply else {

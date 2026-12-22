@@ -226,8 +226,9 @@ extension Workspace {
         }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            succeeded(doing: "create the export folder")
         } catch {
-            status = error.localizedDescription
+            report(error, doing: "create the export folder", unaffected: "Nothing was exported.")
             return false
         }
 
@@ -319,8 +320,9 @@ extension Workspace {
         }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            succeeded(doing: "create the export folder")
         } catch {
-            status = error.localizedDescription
+            report(error, doing: "create the export folder", unaffected: "Nothing was exported.")
             return false
         }
 

@@ -323,6 +323,7 @@ struct BatchPrimaryActionHeader: View {
                 )
                 .disabled(disabled)
                 .accessibilityLabel("Target Scope")
+                .optionTooltip("Target Scope", detail: "The files that Batch’s actions change.")
                 .accessibilityIdentifier("lutty.batch.targetScope")
 
                 LuttyTitleMenu(
@@ -911,10 +912,9 @@ struct BatchPanel: View {
             }
 
             if let error = state.batchErrorMessage, !state.isRunning {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.warning)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyBanner(severity: .warning, message: error, dismissal: .dismiss {
+                    workspace.shotMatchState.batchErrorMessage = nil
+                })
             } else if let summary = state.batchLastSummary, !state.isRunning {
                 Text(summary)
                     .font(LuttyTheme.secondaryFont)

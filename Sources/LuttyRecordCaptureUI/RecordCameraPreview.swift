@@ -138,7 +138,7 @@ package final class RecordCameraPreview: ObservableObject {
                         problem = "The camera is in use by another app."
                     }
                 } catch {
-                    problem = "The camera preview couldn’t start: \(error.localizedDescription)"
+                    problem = "The camera preview couldn’t start. \(FailureText.plainReason(for: error))"
                 }
             } else {
                 problem = "The camera isn’t connected."

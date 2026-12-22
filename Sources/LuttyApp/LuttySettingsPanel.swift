@@ -75,6 +75,20 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     }
 }
 
+/// A result or a failure shown at the top of Settings.
+struct SettingsNotice: Equatable {
+    let text: String
+    let severity: LuttyNoticeSeverity
+
+    static func done(_ text: String) -> SettingsNotice { SettingsNotice(text: text, severity: .info) }
+
+    /// Nil when the person cancelled.
+    static func failed(_ doing: String, unaffected: String? = nil, _ error: any Error) -> SettingsNotice? {
+        guard !FailureText.isCancellation(error) else { return nil }
+        return SettingsNotice(text: FailureText(doing: doing, unaffected: unaffected, error: error).text, severity: .error)
+    }
+}
+
 /// Pinned Settings header hoisted above `inspectorScroll` in `WorkspacePane` so the search bar, `Changed only`
 /// toggle, backup/reset menu, and wrapping 2-row section switcher stay fixed while scrolling long sections (`B-M3`).
 struct LuttySettingsPinnedHeader: View {
@@ -180,9 +194,9 @@ struct LuttySettingsPinnedHeader: View {
 
             if let banner = focusBus.settingsBanner {
                 LuttyBanner(
-                    severity: .info,
-                    message: banner,
-                    dismissAction: { focusBus.settingsBanner = nil }
+                    severity: banner.severity,
+                    message: banner.text,
+                    dismissal: .dismiss { focusBus.settingsBanner = nil }
                 )
             }
         }
@@ -389,7 +403,7 @@ struct LuttySettingsPanel: View {
         @Published var recording: ShortcutAction?
         @Published var recordingCue: RecordCueAction?
         @Published var physical = false
-        @Published var message: String?
+        @Published var message: SettingsNotice?
         @Published var cueMessage: String?
         @Published var includeImporter = false
         @Published var includeExporter = false
@@ -623,7 +637,9 @@ struct LuttySettingsPanel: View {
         }
         .fileExporter(isPresented: $model.includeExporter, document: ShortcutProfileFile(profile: settings.shortcuts),
                       contentType: .json, defaultFilename: "lutty-shortcuts") { result in
-            if case let .failure(error) = result { model.message = error.localizedDescription }
+            if case let .failure(error) = result {
+                model.message = SettingsNotice.failed("export the shortcuts", unaffected: "Your shortcuts are unchanged.", error)
+            }
         }
         .fileExporter(isPresented: $model.includeCheatSheetExporter,
                       document: ShortcutCheatSheetDocument(profile: settings.shortcuts,
@@ -632,9 +648,9 @@ struct LuttySettingsPanel: View {
                       contentType: .html, defaultFilename: "lutty-shortcuts") { result in
             switch result {
             case .success:
-                model.message = "Shortcut cheat sheet exported (open in Safari or Preview to print or save as PDF)."
+                model.message = .done("Shortcut cheat sheet exported (open in Safari or Preview to print or save as PDF).")
             case .failure(let error):
-                model.message = error.localizedDescription
+                model.message = SettingsNotice.failed("export the cheat sheet", error)
             }
         }
         // App settings JSON export & dry-run import (`UX-125`)
@@ -643,9 +659,9 @@ struct LuttySettingsPanel: View {
                       contentType: .json, defaultFilename: "lutty-settings") { result in
             switch result {
             case .success:
-                focusBus.settingsBanner = "Settings exported (shortcuts are exported separately)."
+                focusBus.settingsBanner = .done("Settings exported (shortcuts are exported separately).")
             case .failure(let error):
-                focusBus.settingsBanner = error.localizedDescription
+                focusBus.settingsBanner = SettingsNotice.failed("export the settings", unaffected: "Your settings are unchanged.", error)
             }
         }
         .fileImporter(isPresented: $focusBus.includeSettingsImporter, allowedContentTypes: [.json]) { result in
@@ -694,11 +710,11 @@ struct LuttySettingsPanel: View {
             Button("Reset All", role: .destructive) {
                 do {
                     let cleared = try settings.resetAll()
-                    focusBus.settingsBanner = cleared.isEmpty
+                    focusBus.settingsBanner = .done(cleared.isEmpty
                         ? "All settings are already at their defaults."
-                        : "Reset \(cleared.count) overridden setting\(cleared.count == 1 ? "" : "s") to defaults."
+                        : "Reset \(cleared.count) overridden setting\(cleared.count == 1 ? "" : "s") to defaults.")
                 } catch {
-                    focusBus.settingsBanner = error.localizedDescription
+                    focusBus.settingsBanner = SettingsNotice.failed("reset the settings", error)
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -716,7 +732,7 @@ struct LuttySettingsPanel: View {
                 cancelRecording()
                 model.pendingConflict = nil
                 settings.shortcuts = ShortcutProfile()
-                model.message = "Shortcuts reset to factory defaults (Scheme \(ShortcutProfile.currentSchemeVersion))."
+                model.message = .done("Shortcuts reset to factory defaults (Scheme \(ShortcutProfile.currentSchemeVersion)).")
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -795,11 +811,11 @@ struct LuttySettingsPanel: View {
                     model.pendingSettingsImport = preview
                 } catch {
                     guard model.settingsImportRevision == revision else { return }
-                    focusBus.settingsBanner = error.localizedDescription
+                    focusBus.settingsBanner = SettingsNotice.failed("import the settings", error)
                 }
             }
         } catch {
-            focusBus.settingsBanner = error.localizedDescription
+            focusBus.settingsBanner = SettingsNotice.failed("import the settings", error)
         }
     }
 
@@ -808,12 +824,12 @@ struct LuttySettingsPanel: View {
         do {
             try settings.applySettingsImport(preview)
             if preview.changes.isEmpty {
-                focusBus.settingsBanner = "Imported settings matched your current values."
+                focusBus.settingsBanner = .done("Imported settings matched your current values.")
             } else {
-                focusBus.settingsBanner = "Applied \(preview.changes.count) imported setting\(preview.changes.count == 1 ? "" : "s")."
+                focusBus.settingsBanner = .done("Applied \(preview.changes.count) imported setting\(preview.changes.count == 1 ? "" : "s").")
             }
         } catch {
-            focusBus.settingsBanner = error.localizedDescription
+            focusBus.settingsBanner = SettingsNotice.failed("import the settings", error)
         }
     }
 
@@ -1071,7 +1087,7 @@ struct LuttySettingsPanel: View {
                 LuttyRowNote("Using legacy Scheme \(settings.shortcuts.schemeVersion) defaults to preserve your custom shortcuts. Choose Reset All from the ⋯ menu to switch to Scheme \(ShortcutProfile.currentSchemeVersion).")
             }
             if let message = model.message {
-                LuttyBanner(severity: .info, message: message)
+                LuttyBanner(severity: message.severity, message: message.text, dismissal: .dismiss { model.message = nil })
             } else if settings.shortcuts.usesCurrentScheme {
                 LuttyRowNote("Import, export, print a cheat sheet, or reset all shortcuts from the ⋯ menu above. Use a row’s ⋯ menu to bind a fixed physical key.")
             }
@@ -1492,7 +1508,7 @@ struct LuttySettingsPanel: View {
         let result = profile.assign(chord, to: action)
         switch result {
         case .assigned: settings.shortcuts = profile
-        case .reserved: model.message = result.message(for: chord)
+        case .reserved: model.message = result.message(for: chord).map { SettingsNotice(text: $0, severity: .warning) }
         case .overlaps(let conflicts):
             model.pendingConflict = Assignment(action: action, chord: chord, display: chord.display, conflicts: conflicts)
         }
@@ -1531,14 +1547,14 @@ struct LuttySettingsPanel: View {
                     guard model.profileImportRevision == revision else { return }
                     cancelRecording()
                     settings.shortcuts = profile
-                    model.message = "Shortcut profile imported."
+                    model.message = .done("Shortcut profile imported.")
                 } catch {
                     guard model.profileImportRevision == revision else { return }
-                    model.message = error.localizedDescription
+                    model.message = SettingsNotice.failed("import the shortcuts", unaffected: "Your shortcuts are unchanged.", error)
                 }
             }
         } catch {
-            model.message = error.localizedDescription
+            model.message = SettingsNotice.failed("import the shortcuts", unaffected: "Your shortcuts are unchanged.", error)
         }
     }
 

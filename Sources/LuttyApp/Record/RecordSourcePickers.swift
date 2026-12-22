@@ -90,7 +90,7 @@ struct RecordScreenPicker: View {
             }
             if let error = record.pickerScreenError {
                 LuttyBanner(severity: .warning, message: error, systemImage: "display.trianglebadge.exclamationmark",
-                            dismissAction: record.dismissPickerScreenError)
+                            dismissal: .dismiss(record.dismissPickerScreenError))
             }
         }
     }

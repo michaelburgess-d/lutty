@@ -478,7 +478,7 @@ struct FolderAnalyzeToggle: View {
         if workspace.currentFolder != nil, workspace.saveEnabled {
             Toggle("Analyse on Open", isOn: Binding(get: { workspace.folderAnalyzeEnabled },
                                                     set: { workspace.setFolderAnalyze($0) }))
-                .help("Queue capture metadata, cull scores and moments in the background when this folder opens, "
+                .optionTooltip("Analyse on Open", detail: "Queue capture metadata, cull scores and moments in the background when this folder opens, "
                     + "and watch for newly arriving files. Pauses during playback and export. Never runs network "
                     + "lookups or model downloads without opt-in. Saved for this folder only.")
         }

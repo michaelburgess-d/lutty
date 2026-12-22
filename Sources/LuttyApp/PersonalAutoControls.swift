@@ -236,7 +236,7 @@ struct PersonalAutoSettings: View {
                     self.strengths = Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0.strength) })
                     self.message = nil
                 case .failure(let error):
-                    self.message = "Remembered tweaks could not be read: " + error.localizedDescription
+                    self.message = FailureText(doing: "read your remembered tweaks", error: error).text
                 }
             }
         }
@@ -277,10 +277,11 @@ struct PersonalAutoSettings: View {
                         try AutoBiasStore.shared.exportPreferences(to: file)
                         return nil
                     } catch {
-                        return error.localizedDescription
+                        return FailureText(doing: "export your remembered tweaks",
+                                           unaffected: "They are still saved in Lutty.", error: error).text
                     }
                 }.value
-                self?.message = error.map { "Could not export remembered tweaks. " + $0 }
+                self?.message = error
             }
         }
 
@@ -290,12 +291,12 @@ struct PersonalAutoSettings: View {
                     try change(AutoBiasStore.shared)
                     return nil
                 } catch {
-                    return error.localizedDescription
+                    return FailureText(doing: "change your remembered tweaks", error: error).text
                 }
             }.value
             if let failure {
                 strengths = Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0.strength) })
-                message = "Remembered tweaks could not be changed. " + failure
+                message = failure
             } else {
                 NotificationCenter.default.post(name: .luttyAutoBiasStoreDidChange, object: nil)
                 load()
@@ -319,9 +320,7 @@ struct PersonalAutoSettings: View {
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let message = model.message {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.warning)
+                LuttyBanner(severity: .warning, message: message, dismissal: .dismiss { model.message = nil })
             }
             if model.entries.isEmpty {
                 Text("No remembered tweaks saved. Choose Remember My Tweaks beside Auto Adjust or Normalise Source in Styles.")

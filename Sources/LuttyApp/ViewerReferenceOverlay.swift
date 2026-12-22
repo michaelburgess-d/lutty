@@ -403,7 +403,7 @@ struct ViewerReferenceOverlay: View {
             }
         }
         .accessibilityFocused($handleFocused)
-        .help("Drag to move the split between the reference (left) and the live picture (right).")
+        .optionTooltip("Compare Split", detail: "Drag to move the split between the reference (left) and the live picture (right).")
     }
 
     private func moveWipe(_ position: Double, by delta: Double) {

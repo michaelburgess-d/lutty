@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// Plan 65 UX-204 / UXP-14 & Plan 100: shared empty, error, stale, notice banner and status pill forms.
+// Plan 65 UX-204 / UXP-14 & Plan 100: shared empty, notice banner and status pill forms.
 // Every section that can be empty, fail, warn, or go out of date renders one of these instead of bespoke copy,
 // so wording, semantic tint and remedy placement match everywhere.
 
@@ -108,7 +108,15 @@ package enum LuttyNoticeSeverity: Sendable {
     }
 }
 
-/// Shared inline notice banner with semantic tint, optional action button, and optional dismiss button (Plan 100).
+/// How a banner goes away. Every banner says, so none can be left on screen for good by accident.
+package enum LuttyBannerDismissal {
+    /// Something that happened. The person can hide it.
+    case dismiss(() -> Void)
+    /// Something that is still so, and why it stays: "Clears when every file fits the preset." VoiceOver reads it.
+    case whileTrue(String)
+}
+
+/// The one inline banner: a tint for its severity, one optional action, and a rule for how it goes away (Plan 100).
 package struct LuttyBanner: View {
     package let severity: LuttyNoticeSeverity
     package var title: String? = nil
@@ -116,7 +124,9 @@ package struct LuttyBanner: View {
     package var systemImage: String? = nil
     package var actionTitle: String? = nil
     package var action: (() -> Void)? = nil
-    package var dismissAction: (() -> Void)? = nil
+    package let dismissal: LuttyBannerDismissal
+    /// Speaks a warning or failure when it appears. Turn it off when something else already spoke it.
+    package var announces = true
 
     package init(
         severity: LuttyNoticeSeverity = .info,
@@ -125,7 +135,8 @@ package struct LuttyBanner: View {
         systemImage: String? = nil,
         actionTitle: String? = nil,
         action: (() -> Void)? = nil,
-        dismissAction: (() -> Void)? = nil
+        dismissal: LuttyBannerDismissal,
+        announces: Bool = true
     ) {
         self.severity = severity
         self.title = title
@@ -133,7 +144,12 @@ package struct LuttyBanner: View {
         self.systemImage = systemImage
         self.actionTitle = actionTitle
         self.action = action
-        self.dismissAction = dismissAction
+        self.dismissal = dismissal
+        self.announces = announces
+    }
+
+    private var staysBecause: String {
+        if case let .whileTrue(reason) = dismissal { reason } else { "" }
     }
 
     package var body: some View {
@@ -157,6 +173,7 @@ package struct LuttyBanner: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
+            .accessibilityHint(staysBecause)
 
             Spacer(minLength: 6)
 
@@ -167,12 +184,13 @@ package struct LuttyBanner: View {
                     .fixedSize()
             }
 
-            if let dismissAction {
-                LuttyCloseButton(label: "Dismiss", detail: "Hide this notice.", action: dismissAction)
+            if case let .dismiss(dismiss) = dismissal {
+                LuttyCloseButton(label: "Dismiss", detail: "Hide this notice.", action: dismiss)
             }
         }
         .modifier(LuttyBannerSurface(tint: tint))
         .modifier(LuttyBannerAnnouncement(
+            isOn: announces,
             message: [title, message].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". "),
             severity: severity
         ))
@@ -206,11 +224,13 @@ private struct LuttyBannerSurface: ViewModifier {
 /// Speaks a warning or failure when its banner appears. Later changes to its words stay quiet, because some banners
 /// count progress in them. Information is never announced: it would talk over the person.
 private struct LuttyBannerAnnouncement: ViewModifier {
+    let isOn: Bool
     let message: String
     let severity: LuttyNoticeSeverity
 
     func body(content: Content) -> some View {
         content.onAppear {
+            guard isOn else { return }
             switch severity {
             case .info: break
             case .warning: luttyAnnounce("Warning: \(message)")
@@ -270,162 +290,7 @@ extension LuttyEmptyState where Actions == EmptyView {
     }
 }
 
-/// One consistent failure form: warning glyph, plain-language cause, and at least one remedy button.
-/// Pass the remedies as `actions`; the `EmptyView` form exists only where the remedy is a neighbouring
-/// control named in the message (for example an adjacent slider), never as a dead end.
-package struct LuttyErrorBanner<Actions: View>: View {
-    package let message: String
-    package var systemImage: String = "exclamationmark.triangle.fill"
-    /// Shows a dismiss button. Leave it out only while the problem still blocks the person and clears itself.
-    package var dismissAction: (() -> Void)? = nil
-    @ViewBuilder package var actions: () -> Actions
-
-    package init(_ message: String, systemImage: String = "exclamationmark.triangle.fill",
-         dismissAction: (() -> Void)? = nil,
-         @ViewBuilder actions: @escaping () -> Actions) {
-        self.message = message
-        self.systemImage = systemImage
-        self.dismissAction = dismissAction
-        self.actions = actions
-    }
-
-    package var body: some View {
-        let tint = LuttyTheme.error
-        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            HStack(alignment: .top, spacing: LuttyTheme.rowSpacing) {
-                Image(systemName: systemImage)
-                    .foregroundStyle(tint)
-                    .accessibilityHidden(true)
-                Text(message)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(message)
-            .luttyBannerDismiss(dismissAction)
-
-            HStack(spacing: LuttyTheme.rowSpacing) {
-                actions()
-                Spacer(minLength: 0)
-            }
-        }
-        .modifier(LuttyBannerSurface(tint: tint))
-        .modifier(LuttyBannerAnnouncement(message: message, severity: .error))
-    }
-}
-
-extension LuttyErrorBanner where Actions == EmptyView {
-    package init(_ message: String, systemImage: String = "exclamationmark.triangle.fill",
-                 dismissAction: (() -> Void)? = nil) {
-        self.init(message, systemImage: systemImage, dismissAction: dismissAction) { EmptyView() }
-    }
-}
-
-/// The stale form: amber dot and glyph (so colour never carries the meaning alone), "Needs update",
-/// what changed, and one explicit refresh action. Nothing refreshes until the person asks.
-package struct LuttyStaleBanner: View {
-    package let message: String
-    package let actionTitle: String
-    package var actionDetail: String?
-    package let action: () -> Void
-    package var secondaryTitle: String?
-    package var secondaryDetail: String?
-    package var secondaryAction: (() -> Void)?
-    /// Shows a dismiss button, which hides the notice without updating anything.
-    package var dismissAction: (() -> Void)?
-
-    package var body: some View {
-        let tint = LuttyTheme.warning
-        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(tint)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(tint)
-                        .accessibilityHidden(true)
-                    Text("Needs update")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.primary)
-                }
-                Text(message)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Needs update: \(message)")
-            .luttyBannerDismiss(dismissAction)
-
-            HStack(spacing: LuttyTheme.rowSpacing) {
-                Button {
-                    action()
-                } label: {
-                    Label(actionTitle, systemImage: "arrow.clockwise")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                }
-                .buttonStyle(LuttyButtonStyle())
-                .accessibilityLabel(actionTitle)
-                .luttyBannerTooltip(actionTitle, detail: actionDetail)
-
-                if let secondaryTitle, let secondaryAction {
-                    Button {
-                        secondaryAction()
-                    } label: {
-                        Text(secondaryTitle)
-                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                    }
-                    .buttonStyle(LuttyButtonStyle())
-                    .accessibilityLabel(secondaryTitle)
-                    .luttyBannerTooltip(secondaryTitle, detail: secondaryDetail)
-                }
-                Spacer(minLength: 0)
-            }
-        }
-        .modifier(LuttyBannerSurface(tint: tint))
-        .modifier(LuttyBannerAnnouncement(message: "Needs update. \(message)", severity: .warning))
-    }
-
-    package init(
-        message: String,
-        actionTitle: String,
-        actionDetail: String? = nil,
-        action: @escaping () -> Void,
-        secondaryTitle: String? = nil,
-        secondaryDetail: String? = nil,
-        secondaryAction: (() -> Void)? = nil,
-        dismissAction: (() -> Void)? = nil
-    ) {
-        self.message = message
-        self.actionTitle = actionTitle
-        self.actionDetail = actionDetail
-        self.action = action
-        self.secondaryTitle = secondaryTitle
-        self.secondaryDetail = secondaryDetail
-        self.secondaryAction = secondaryAction
-        self.dismissAction = dismissAction
-    }
-}
-
 extension View {
-    /// Puts a dismiss button after a banner's words, when it can be dismissed.
-    @ViewBuilder
-    fileprivate func luttyBannerDismiss(_ action: (() -> Void)?) -> some View {
-        if let action {
-            HStack(alignment: .top, spacing: LuttyTheme.rowSpacing) {
-                self
-                Spacer(minLength: 0)
-                LuttyCloseButton(label: "Dismiss", detail: "Hide this notice.", action: action)
-            }
-        } else {
-            self
-        }
-    }
-
     /// An `optionTooltip` only when the caller has a detail worth showing.
     @ViewBuilder
     package func luttyBannerTooltip(_ title: String, detail: String?) -> some View {

@@ -68,10 +68,10 @@ private func profileAudioMatchClips(
         } catch let error as AudioTrackSelection.SelectionError {
             switch error {
             case .ambiguous(_, let candidates): outcomes[request.url] = .ambiguous(candidates)
-            case .invalidPreferredTrack: outcomes[request.url] = .failed(error.localizedDescription)
+            case .invalidPreferredTrack: outcomes[request.url] = .failed(FailureText.plainReason(for: error))
             }
         } catch {
-            outcomes[request.url] = .failed(error.localizedDescription)
+            outcomes[request.url] = .failed(FailureText.plainReason(for: error))
         }
         await progress(index + 1)
     }
@@ -233,7 +233,7 @@ final class BatchAudioMatchController: ObservableObject {
         if isStale { return "Re-measure to update the preview." }
         if options.mode == .off { return "Match is Off. Choose Levels or Levels and Tone to change clips." }
         guard let outcome = previewOutcome else { return "Measure the clips first." }
-        if let failure = outcome.failure { return failure.localizedDescription }
+        if let failure = outcome.failure { return FailureText.plainReason(for: failure) }
         return nil
     }
 
@@ -317,15 +317,15 @@ final class BatchAudioMatchController: ObservableObject {
             lastSummarySelection = workspace.batchSelection
             workspace.status = summary
             isPresented = false
-            AccessibilityNotification.Announcement(summary).post()
+            luttyAnnounce(summary)
         case .failure(let failure):
             if failure.isStaleState {
                 isStale = true
-                errorMessage = failure.localizedDescription + " Nothing was changed. Re-measure to update the preview."
+                errorMessage = FailureText.plainReason(for: failure) + " Nothing was changed. Re-measure to update the preview."
             } else {
-                errorMessage = failure.localizedDescription + " Nothing was changed."
+                errorMessage = FailureText.plainReason(for: failure) + " Nothing was changed."
             }
-            AccessibilityNotification.Announcement(errorMessage ?? "").post()
+            luttyAnnounce(errorMessage ?? "", urgent: true)
         }
     }
 
@@ -333,6 +333,8 @@ final class BatchAudioMatchController: ObservableObject {
         cancelProfiling()
         isPresented = false
     }
+
+    func dismissError() { errorMessage = nil }
 
     private func cancelProfiling() {
         profileTask?.cancel()
@@ -372,7 +374,7 @@ final class BatchAudioMatchController: ObservableObject {
         if !failures.isEmpty {
             let failedURLs = failures.keys.sorted { $0.path < $1.path }
             let names = failedURLs.map { workspace.mediaTitle($0) }
-            errorMessage = "Couldn’t measure \(names.joined(separator: ", ")): \(failures[failedURLs[0]] ?? ""). "
+            errorMessage = "Couldn’t measure \(names.joined(separator: ", ")): \(failures[failedURLs[0]] ?? "") "
                 + "Cancel, deselect \(names.count == 1 ? "it" : "them"), and try again."
         } else if !ambiguous.isEmpty {
             errorMessage = "\(ambiguous.count) \(ambiguous.count == 1 ? "clip has" : "clips have") more than one "
@@ -398,9 +400,9 @@ final class BatchAudioMatchController: ObservableObject {
 
     /// Tells VoiceOver what measuring found.
     private func announceMeasured() {
-        let message = errorMessage ?? previewOutcome?.failure?.localizedDescription
+        let message = errorMessage ?? previewOutcome?.failure.map { FailureText.plainReason(for: $0) }
             ?? previewSummary.map { "Measured. " + $0 + "." }
-        if let message { AccessibilityNotification.Announcement(message).post() }
+        if let message { luttyAnnounce(message) }
     }
 
     private func failProfiling(_ error: any Error, generation: Int) {
@@ -408,8 +410,8 @@ final class BatchAudioMatchController: ObservableObject {
         profiling = false
         profileTask = nil
         if error is CancellationError { return }
-        errorMessage = "Couldn’t measure the clips: \(error.localizedDescription)"
-        AccessibilityNotification.Announcement(errorMessage ?? "").post()
+        errorMessage = FailureText(doing: "measure the clips", unaffected: "Nothing was changed.", error: error).text
+        luttyAnnounce(errorMessage ?? "", urgent: true)
     }
 }
 
@@ -486,7 +488,7 @@ final class AudioMatchToController: ObservableObject {
         if !failedClips.isEmpty { return "A clip could not be measured." }
         if isStale { return "Re-measure to update the preview." }
         guard let outcome = previewOutcome else { return "Measure the clips first." }
-        if let failure = outcome.failure { return failure.localizedDescription }
+        if let failure = outcome.failure { return FailureText.plainReason(for: failure) }
         return nil
     }
 
@@ -581,15 +583,15 @@ final class AudioMatchToController: ObservableObject {
         case .success(let summary):
             workspace.status = summary
             isPresented = false
-            AccessibilityNotification.Announcement(summary).post()
+            luttyAnnounce(summary)
         case .failure(let failure):
             if failure.isStaleState {
                 isStale = true
-                errorMessage = failure.localizedDescription + " Nothing was changed. Re-measure to update the preview."
+                errorMessage = FailureText.plainReason(for: failure) + " Nothing was changed. Re-measure to update the preview."
             } else {
-                errorMessage = failure.localizedDescription + " Nothing was changed."
+                errorMessage = FailureText.plainReason(for: failure) + " Nothing was changed."
             }
-            AccessibilityNotification.Announcement(errorMessage ?? "").post()
+            luttyAnnounce(errorMessage ?? "", urgent: true)
         }
     }
 
@@ -597,6 +599,8 @@ final class AudioMatchToController: ObservableObject {
         cancelProfiling()
         isPresented = false
     }
+
+    func dismissError() { errorMessage = nil }
 
     private func cancelProfiling() {
         profileTask?.cancel()
@@ -639,9 +643,9 @@ final class AudioMatchToController: ObservableObject {
             ? captureAudioMatchInput(scope: scope, timelines: measuredTimelines, results: results, workspace: workspace)
             : nil
         recomputePreview()
-        let message = errorMessage ?? previewOutcome?.failure?.localizedDescription
+        let message = errorMessage ?? previewOutcome?.failure.map { FailureText.plainReason(for: $0) }
             ?? previewSummary.map { "Measured. " + $0 + "." }
-        if let message { AccessibilityNotification.Announcement(message).post() }
+        if let message { luttyAnnounce(message) }
     }
 
     private func failProfiling(_ error: any Error, generation: Int) {
@@ -649,8 +653,8 @@ final class AudioMatchToController: ObservableObject {
         profiling = false
         profileTask = nil
         if error is CancellationError { return }
-        errorMessage = "Couldn’t measure the clips: \(error.localizedDescription)"
-        AccessibilityNotification.Announcement(errorMessage ?? "").post()
+        errorMessage = FailureText(doing: "measure the clips", unaffected: "Nothing was changed.", error: error).text
+        luttyAnnounce(errorMessage ?? "", urgent: true)
     }
 }
 
@@ -751,7 +755,7 @@ extension Workspace {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            let message = error.localizedDescription
+            let message = FailureText.plainReason(for: error)
             let failed = Set(targets)
             for index in assessments.indices where failed.contains(assessments[index].id) && assessments[index].error == nil {
                 assessments[index] = AutomationRunItem(id: assessments[index].id, error: message)

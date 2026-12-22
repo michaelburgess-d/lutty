@@ -56,6 +56,30 @@ struct CompositeTitleCardEditingTests {
         #expect(longest.scenes.first { $0.id == "b" }?.startSeconds == 10)
     }
 
+    @Test func typingThatEndsWhereItBeganLeavesNothingToUndo() throws {
+        var opened = talk.insertingTitleCard(card, at: 0, durationSeconds: 3, sceneID: "card", shiftTimeline: true)
+        let index = try #require(opened.scenes.firstIndex { $0.id == "card" })
+        opened.scenes[index].name = "Opening"
+        var typing = try #require(TitleCardTypingUndo(opened.scenes[index]))
+        #expect(typing.restored(in: opened) == nil, "Nothing was typed, so there is no step to take back")
+
+        // Typing renames the scene after its title.
+        var typed = opened
+        typed.scenes[index].titleCard?.title = "Hello!"
+        typed.scenes[index].name = "Hello!"
+        typing.steps += 1
+        #expect(typing.restored(in: typed) == nil)
+        typed.scenes[index].titleCard?.title = "Hello"
+        typed.scenes[index].name = "Hello"
+        #expect(typing.restored(in: typed) == opened)
+
+        // Another change made meanwhile keeps its place in the history.
+        typing.steps += 1
+        #expect(typing.restored(in: typed) == nil)
+        let recording = try #require(opened.scenes.first { $0.id == "a" })
+        #expect(TitleCardTypingUndo(recording) == nil)
+    }
+
     @Test func otherScenesAndBadLengthsChangeNothing() {
         let opened = talk.insertingTitleCard(card, at: 0, durationSeconds: 3, sceneID: "card", shiftTimeline: true)
         #expect(opened.settingTitleCardSeconds(5, sceneID: "a") == opened)

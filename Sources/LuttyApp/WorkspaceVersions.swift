@@ -99,7 +99,8 @@ extension Workspace {
         let keeperURL = stack.keeperURL
         Task { [weak self] in
             guard let self, let keeperDuration = await self.resolvedKeeperDuration(for: keeperURL) else {
-                self?.reportWorkflowStatus("Couldn't read keeper duration for trim moment.")
+                self?.report(FailureText(doing: "add the trim moment", unaffected: "The clip’s moments are unchanged.",
+                                         reason: "Lutty couldn’t read how long the kept clip is.", details: nil))
                 return
             }
             guard self.media.contains(keeperURL) else { return }
@@ -115,9 +116,10 @@ extension Workspace {
                 }
                 try moments.upsert(candidate)
                 self.commitMoments(moments, for: keeperURL, label: "Add Trim Moment")
+                self.succeeded(doing: "add the trim moment")
                 self.reportWorkflowStatus("Added trim moment to \(self.mediaTitle(keeperURL)).")
             } catch {
-                self.reportWorkflowStatus(error.localizedDescription)
+                self.report(error, doing: "add the trim moment", unaffected: "The clip’s moments are unchanged.")
             }
         }
     }
@@ -132,7 +134,8 @@ extension Workspace {
         let keeperURL = stack.keeperURL
         Task { [weak self] in
             guard let self, let keeperDuration = await self.resolvedKeeperDuration(for: keeperURL) else {
-                self?.reportWorkflowStatus("Couldn't read keeper duration for trim moments.")
+                self?.report(FailureText(doing: "add the trim moment", unaffected: "The clip’s moments are unchanged.",
+                                         reason: "Lutty couldn’t read how long the kept clip is.", details: nil))
                 return
             }
             guard self.media.contains(keeperURL) else { return }
@@ -151,9 +154,10 @@ extension Workspace {
                 }
                 let label = added == 1 ? "Add Trim Moment" : "Add Confirmed Trim Moments"
                 self.commitMoments(moments, for: keeperURL, label: label)
+                self.succeeded(doing: "add the trim moment")
                 self.reportWorkflowStatus("Added \(added) trim moment\(added == 1 ? "" : "s") to \(self.mediaTitle(keeperURL)).")
             } catch {
-                self.reportWorkflowStatus(error.localizedDescription)
+                self.report(error, doing: "add the trim moment", unaffected: "The clip’s moments are unchanged.")
             }
         }
     }

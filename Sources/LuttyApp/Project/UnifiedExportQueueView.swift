@@ -426,7 +426,8 @@ private struct ReelLatestExportStrip: View {
                     .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(2)
                 if let notice = export.notice {
-                    LuttyBanner(severity: .warning, message: notice, systemImage: "arrow.turn.down.right")
+                    LuttyBanner(severity: .warning, message: notice, systemImage: "arrow.turn.down.right",
+                                dismissal: .whileTrue("Goes when the export leaves the list."))
                 }
                 HStack(spacing: 6) {
                     LuttyIconButton(
@@ -451,15 +452,11 @@ private struct ReelLatestExportStrip: View {
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
 
-            case .failed(let message):
-                LuttyBanner(
-                    severity: .warning,
-                    message: message,
-                    actionTitle: export.remaining != nil ? "Show in Finder" : nil,
-                    action: export.remaining.map { remaining in
-                        { NSWorkspace.shared.activateFileViewerSelecting([remaining]) }
-                    }
-                )
+            case .failed:
+                // The banner beside Export says why and what to do.
+                Text("Reel · Failed")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
             }
         }
         .padding(LuttyTheme.rowSpacing)
@@ -546,7 +543,7 @@ private struct CompositeLatestExportStrip: View {
                     composite.cancelExport()
                 }
                 .accessibilityIdentifier("lutty.export.queue.composite.cancel")
-            } else if let error = composite.exportError {
+            } else if composite.exportError != nil {
                 HStack(spacing: 6) {
                     Image(systemName: "rectangle.split.2x1")
                         .font(LuttyTheme.captionFont)
@@ -558,18 +555,11 @@ private struct CompositeLatestExportStrip: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                LuttyBanner(severity: .warning, message: error)
+                // The banner beside Export says why and what to do.
+                Text("Composite · Failed")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
                     .accessibilityIdentifier("lutty.export.queue.composite.error")
-                LuttyIconButton(
-                    title: "Retry",
-                    systemImage: "arrow.clockwise",
-                    detail: "Run the Composite video export again.",
-                    prominent: true,
-                    showsTitle: true
-                ) {
-                    workspace.exportCurrentProject()
-                }
-                .accessibilityIdentifier("lutty.export.queue.composite.retry")
             } else if let url = composite.lastExportURL {
                 let shareable = ShareButton.shareableOutputs(finished: true, outputs: [url])
                 let hasOutput = !shareable.isEmpty

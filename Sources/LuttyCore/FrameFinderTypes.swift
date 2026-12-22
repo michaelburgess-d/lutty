@@ -213,6 +213,8 @@ public struct FramePlan: Codable, Equatable, Sendable {
     public var picks: [FramePick]
     public var warnings: [String]
     public var track: String?
+    /// The number ending every name in this set, when its folder already held one.
+    public var setNumber: Int?
 
     public init(
         version: Int = 1,

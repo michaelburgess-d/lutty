@@ -45,7 +45,7 @@ struct GenerationNoticeBanner: View {
                     message: notice.message.isEmpty ? notice.title : notice.message,
                     actionTitle: action?.title,
                     action: { run(action) },
-                    dismissAction: { model.clearNotice() }
+                    dismissal: .dismiss { model.clearNotice() }
                 )
                 // A new notice is read out even when it replaces one that was still showing.
                 .id(notice.text)

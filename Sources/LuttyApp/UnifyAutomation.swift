@@ -18,10 +18,12 @@ extension Workspace {
         do {
             result = try workflow.applyingUnify(to: reel.commit)
         } catch {
-            automation.note(error.localizedDescription)
-            reportWorkflowStatus(error.localizedDescription)
+            let failure = FailureText(doing: "apply the workflow to the reel", unaffected: "The reel is unchanged.", error: error)
+            automation.note(failure.text)
+            report(failure)
             return
         }
+        succeeded(doing: "apply the workflow to the reel")
         let items = "\(result.files.count) \(result.files.count == 1 ? "item" : "items")"
         let summary = "\(items) in \(result.options.style.title)"
         guard purpose == .apply else {
@@ -111,10 +113,12 @@ struct UnifyWorkflowControls: View {
             unify.replay(settings, label: "Open Reel Settings")
             let message = "Opened Reel Settings from \(folder.lastPathComponent)."
             status.text = message
+            workspace.succeeded(doing: "open the Reel Settings")
             workspace.status = message
         } catch {
-            status.text = error.localizedDescription
-            workspace.status = error.localizedDescription
+            let failure = FailureText(doing: "open the Reel Settings", unaffected: "The reel is unchanged.", error: error)
+            status.text = failure.text
+            workspace.report(failure)
         }
     }
 
@@ -145,10 +149,12 @@ struct UnifyWorkflowControls: View {
                 "\(folder.appending(path: UnifyCommit.optionsName).path)"
             let message = "Saved Reel Settings to \(folder.lastPathComponent)."
             status.text = message
+            workspace.succeeded(doing: "save the Reel Settings")
             workspace.status = message
         } catch {
-            status.text = error.localizedDescription
-            workspace.status = error.localizedDescription
+            let failure = FailureText(doing: "save the Reel Settings", unaffected: "The reel is unchanged.", error: error)
+            status.text = failure.text
+            workspace.report(failure)
         }
     }
 }

@@ -57,7 +57,7 @@ final class StylesBrushConflictNotice: ObservableObject {
             self.message = nil
             self.clearTask = nil
         }
-        AccessibilityNotification.Announcement(text).post()
+        luttyAnnounce(text)
     }
 
     func clear() {
@@ -676,8 +676,9 @@ extension Workspace {
             guard self.selection == asset else { return }
             switch outcome {
             case .failure(let error):
-                self.status = error.localizedDescription
+                self.report(error, doing: "adjust the picture automatically", unaffected: "The picture is unchanged.")
             case .success(let (estimate, autoBias)):
+                self.succeeded(doing: "adjust the picture automatically")
                 guard self.grade.picture == settings.picture else {
                     self.status = "Kept your newer Adjustments edit."
                     return

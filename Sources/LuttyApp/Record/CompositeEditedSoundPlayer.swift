@@ -1,0 +1,143 @@
+@preconcurrency import AVFoundation
+import Foundation
+import LuttyComposite
+import LuttyCore
+
+/// Plays the sound of Composite sources whose cuts have a transition.
+///
+/// The picture players read the original files and jump at each cut, so they can only play one shot's sound at a time.
+/// A transition overlaps two. Here each such source has a sound-only player on its edited clock, with the mix its
+/// export uses, and its picture player stays silent.
+@MainActor
+final class CompositeEditedSoundPlayer {
+    /// What the sound is made from. Any change, including to a transition, makes it again.
+    private struct Request: Equatable {
+        let url: URL
+        let timeMap: TimelineTimeMap
+        let audioEdits: AudioEdits
+    }
+
+    @MainActor
+    private final class Voice {
+        let request: Request
+        var loading: Task<Void, Never>?
+        var sound: CompositeEditedSound?
+        var player: AVPlayer?
+        /// Counts seeks, so only the newest one ends the wait.
+        var seeks = 0
+        var isSeeking = false
+
+        init(_ request: Request) { self.request = request }
+
+        func tearDown() {
+            loading?.cancel()
+            loading = nil
+            player?.pause()
+            player?.replaceCurrentItem(with: nil)
+            player = nil
+            sound = nil
+        }
+    }
+
+    /// Called when a source's sound is ready.
+    var onReady: (() -> Void)?
+    /// Called with the words to show when a source's sound can't be made.
+    var onFailure: ((String) -> Void)?
+    /// The last failure among the sources playing now.
+    private(set) var failure: String?
+    private var voices: [String: Voice] = [:]
+
+    func update(voices planned: [CompositePlannedAudioVoice], urls: [String: URL]) {
+        var requests: [String: Request] = [:]
+        for voice in planned {
+            guard let timeMap = voice.timeMap, !timeMap.transitions.isEmpty, let url = urls[voice.sourceID] else { continue }
+            requests[voice.sourceID] = Request(url: url, timeMap: timeMap, audioEdits: voice.audioEdits)
+        }
+        for (id, voice) in voices where requests[id] != voice.request {
+            voice.tearDown()
+            voices[id] = nil
+        }
+        if voices.isEmpty { failure = nil }
+        for (id, request) in requests where voices[id] == nil {
+            let voice = Voice(request)
+            voices[id] = voice
+            voice.loading = Task { [weak self, weak voice] in
+                do {
+                    let sound = try await CompositeEditedSound.load(
+                        url: request.url, timeMap: request.timeMap, audioEdits: request.audioEdits)
+                    guard !Task.isCancelled, let self, let voice, let sound else { return }
+                    let item = AVPlayerItem(asset: sound.composition)
+                    item.audioTimePitchAlgorithm = .spectral
+                    item.audioMix = sound.mix
+                    let player = AVPlayer(playerItem: item)
+                    player.actionAtItemEnd = .pause
+                    player.automaticallyWaitsToMinimizeStalling = false
+                    voice.sound = sound
+                    voice.player = player
+                    self.onReady?()
+                } catch {
+                    guard !Task.isCancelled, let self else { return }
+                    let text = FailureText(
+                        doing: "play the transitions in the sound of \(request.url.lastPathComponent)", error: error).text
+                    self.failure = text
+                    self.onFailure?(text)
+                }
+            }
+        }
+    }
+
+    /// Whether this source is heard here, so its picture player must be silent.
+    func carries(_ sourceID: String) -> Bool { voices[sourceID]?.player != nil }
+
+    func play(_ planned: [CompositePlannedAudioVoice], at masterSeconds: Double, rate: Double, forceSeek: Bool) {
+        guard !voices.isEmpty else { return }
+        for plan in planned {
+            guard let voice = voices[plan.sourceID], let player = voice.player, let sound = voice.sound else { continue }
+            let target = masterSeconds - plan.masterOffset.seconds
+            guard target >= 0, target < min(sound.end, plan.editedDuration).seconds else {
+                if player.rate != 0 { player.pause() }
+                continue
+            }
+            player.volume = plan.previewVolume(atMasterTime: masterSeconds)
+            let position = player.currentTime().seconds
+            if forceSeek || !voice.isSeeking && !(abs(position - target) <= 0.14) {
+                voice.isSeeking = true
+                voice.seeks += 1
+                let seek = voice.seeks
+                player.seek(to: TimelineEdits.roundedTime(target), toleranceBefore: .zero, toleranceAfter: .zero) { [weak voice] _ in
+                    Task { @MainActor [weak voice] in
+                        guard let voice, voice.seeks == seek else { return }
+                        voice.isSeeking = false
+                    }
+                }
+            }
+            let playerRate = Float(rate.isFinite && rate > 0 ? rate : 1)
+            if player.rate != playerRate { player.rate = playerRate }
+        }
+    }
+
+    func pause() {
+        for voice in voices.values where voice.player?.rate != 0 { voice.player?.pause() }
+    }
+
+    func tearDown() {
+        for voice in voices.values { voice.tearDown() }
+        voices = [:]
+        failure = nil
+    }
+}
+
+extension CompositePlannedAudioVoice {
+    /// The composition's level for this voice. A player can't go above the file's own level.
+    func previewVolume(atMasterTime masterSeconds: Double) -> Float {
+        Float(min(1, max(0, CompositionAudioVoice.evaluateEffectiveGain(
+            atMasterTime: masterSeconds,
+            voiceStartSeconds: masterOffset.seconds,
+            editedDurationSeconds: editedDuration.seconds,
+            baseGain: baseGain,
+            gainEnvelope: gainEnvelope,
+            fadeInDuration: fadeInDuration,
+            fadeOutDuration: fadeOutDuration
+        ))))
+    }
+}

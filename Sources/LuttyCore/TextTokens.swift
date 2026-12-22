@@ -192,42 +192,67 @@ public enum TextTokens {
         guard template.contains("{") || template.contains("}") else {
             return Resolution(text: template, issues: [])
         }
-        var output = ""
-        output.reserveCapacity(template.count)
-        var issues: [Issue] = []
+        let parts = pieces(of: template, in: context)
+        return Resolution(text: parts.map(\.text).joined(), issues: parts.compactMap(\.issue))
+    }
+
+    /// A stretch of a template: plain words, or one token.
+    struct Piece: Equatable {
+        /// As written in the template, with any doubled braces.
+        let source: String
+        /// As drawn. A token with nothing to show, or one that isn't known, draws nothing.
+        let text: String
+        let isToken: Bool
+        let issue: Issue?
+    }
+
+    /// Splits `template` into plain words and tokens, in order. The sources joined together are the template.
+    static func pieces(of template: String, in context: TextTokenContext?) -> [Piece] {
+        var pieces: [Piece] = []
+        var source = ""
+        var words = ""
+        func endWords() {
+            guard !source.isEmpty else { return }
+            pieces.append(Piece(source: source, text: words, isToken: false, issue: nil))
+            source = ""
+            words = ""
+        }
         var index = template.startIndex
         while index < template.endIndex {
             let ch = template[index]
             let next = template.index(after: index)
-            if ch == "{" {
-                if next < template.endIndex, template[next] == "{" {
-                    output.append("{")
-                    index = template.index(after: next)
-                    continue
-                }
-                if let close = findClosingBrace(in: template, from: next) {
-                    let raw = String(template[index...close])
-                    let inner = template[next..<close]
-                    evaluateToken(inner: inner, raw: raw, in: context, into: &output, issues: &issues)
-                    index = template.index(after: close)
-                } else {
-                    output.append("{")
-                    index = next
-                }
-            } else if ch == "}" {
-                if next < template.endIndex, template[next] == "}" {
-                    output.append("}")
-                    index = template.index(after: next)
-                } else {
-                    output.append("}")
-                    index = next
-                }
+            if ch == "{" || ch == "}", next < template.endIndex, template[next] == ch {
+                source.append(ch)
+                source.append(ch)
+                words.append(ch)
+                index = template.index(after: next)
+            } else if ch == "{", let close = findClosingBrace(in: template, from: next) {
+                endWords()
+                let raw = String(template[index...close])
+                var text = ""
+                var issues: [Issue] = []
+                evaluateToken(inner: template[next..<close], raw: raw, in: context, into: &text, issues: &issues)
+                pieces.append(Piece(source: raw, text: text, isToken: true, issue: issues.first))
+                index = template.index(after: close)
             } else {
-                output.append(ch)
+                source.append(ch)
+                words.append(ch)
                 index = next
             }
         }
-        return Resolution(text: output, issues: issues)
+        endWords()
+        return pieces
+    }
+
+    /// `text` as a template that draws exactly `text`, with its braces doubled.
+    public static func escaped(_ text: String) -> String {
+        guard text.contains("{") || text.contains("}") else { return text }
+        var template = ""
+        for ch in text {
+            template.append(ch)
+            if ch == "{" || ch == "}" { template.append(ch) }
+        }
+        return template
     }
 
     /// Finds the closing `}` for a token starting after `{`, stopping on a newline or another `{`.

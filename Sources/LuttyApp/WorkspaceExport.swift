@@ -79,11 +79,12 @@ extension Workspace {
             if !Task.isCancelled, self.selection == selection, self.page == .export {
                 exportPreviewPlan = plan
                 exportPreviewSource = key.source
+                succeeded(doing: "preview this export")
             }
         } catch where !Task.isCancelled {
             exportPreviewPlan = nil
             exportPreviewSource = nil
-            status = error.localizedDescription
+            report(error, doing: "preview this export", unaffected: "Your edits are unchanged.")
         } catch {}
     }
 
@@ -106,6 +107,12 @@ extension Workspace {
             } else {
                 persistExportConfigurationChange()
             }
+        }
+    }
+
+    var chooseExportFolderRemedy: LuttyRemedy {
+        LuttyRemedy("Choose Folder…", detail: "Pick another folder for exports, then export again.") { [weak self] in
+            self?.chooseExportFolder()
         }
     }
 
@@ -557,7 +564,7 @@ extension Workspace {
                     ))
                 }
             } catch {
-                skipped.append("\(source.lastPathComponent) · \(error.localizedDescription)")
+                skipped.append("\(source.lastPathComponent) · \(FailureText.plainReason(for: error))")
             }
         }
 
@@ -592,8 +599,10 @@ extension Workspace {
         }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            succeeded(doing: "create the export folder")
         } catch {
-            status = error.localizedDescription
+            report(error, doing: "create the export folder", unaffected: "Nothing was exported.",
+                   next: chooseExportFolderRemedy)
             return
         }
         let filename = plan.exampleFilename ?? "\(Self.sanitisedExportStem(reelSettings.filenameStem, fallback: activeProject?.displayName ?? "Reel")).mp4"
@@ -634,8 +643,10 @@ extension Workspace {
         } else {
             do {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                succeeded(doing: "create the export folder")
             } catch {
-                status = error.localizedDescription
+                report(error, doing: "create the export folder", unaffected: "Nothing was exported.",
+                       next: chooseExportFolderRemedy)
                 return
             }
             var names = ExportNames(reserving: reservedExportDestinations)
@@ -1026,7 +1037,7 @@ extension Workspace {
                                                 userPresetID: userPreset?.id, userPresetTitle: userPreset?.name))
                 }
             } catch {
-                skipped.append("\(source.lastPathComponent) · \(error.localizedDescription)")
+                skipped.append("\(source.lastPathComponent) · \(FailureText.plainReason(for: error))")
             }
         }
         guard let firstJob = pending.first else {
@@ -1352,7 +1363,7 @@ extension Workspace {
                                     coverOutput = cover.destination
                                     warnings.append(contentsOf: cover.warnings)
                                 } catch {
-                                    warnings.append("Cover export failed: \(error.localizedDescription)")
+                                    warnings.append(FailureText(doing: "export the cover", unaffected: "The video was exported.", error: error).text)
                                 }
                             }
                         }
@@ -1464,8 +1475,9 @@ extension Workspace {
             let folder = names.allocateDirectory(previousFolder)
             do {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                succeeded(doing: "create the export folder")
             } catch {
-                status = error.localizedDescription
+                report(error, doing: "create the export folder", unaffected: "Nothing was exported.")
                 return
             }
             let total = exportJobs[index].carouselSplitOutputs.count
@@ -1607,7 +1619,8 @@ extension Workspace {
                     detail: outcome.detail,
                     remaining: outcome.remaining,
                     attachment: attachment,
-                    actions: actions
+                    actions: actions,
+                    technicalDetail: outcome.technicalDetail
                 )
             case .cancelled:
                 jobs.finish(

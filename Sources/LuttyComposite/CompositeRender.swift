@@ -196,8 +196,9 @@ public enum CompositeRender {
             } catch is CancellationError {
                 break
             } catch {
-                failedByCanonicalPath[key] = error.localizedDescription
-                failures.append((source.id, error.localizedDescription))
+                let reason = FailureText.loggedReason(for: error, doing: "read a Composite source")
+                failedByCanonicalPath[key] = reason
+                failures.append((source.id, reason))
             }
         }
 

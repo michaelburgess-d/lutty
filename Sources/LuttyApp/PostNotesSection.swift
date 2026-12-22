@@ -99,6 +99,7 @@ struct PostNotesSection: View {
                             .frame(minHeight: 74, maxHeight: 140)
                             .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
                             .accessibilityLabel(isSocialPreset ? "Instagram caption" : "Caption")
+                            .optionTooltip("Caption", detail: "The words to post with this file. Exporting can copy them for you.")
                     }
 
                     LuttyDisclosure(
@@ -128,6 +129,7 @@ struct PostNotesSection: View {
                                 .frame(minHeight: 48, maxHeight: 96)
                                 .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
                                 .accessibilityLabel(isSocialPreset ? "Instagram alt text" : "Alt text")
+                                .optionTooltip("Alt Text", detail: "Describes the picture for people who can’t see it.")
                         }
                     }
 

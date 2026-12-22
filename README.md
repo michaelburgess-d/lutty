@@ -37,7 +37,7 @@ Common developer workflows (configured in [`Scripts/lutty-dev.toml`](Scripts/lut
 
 ```sh
 ./Scripts/dev build --profile complete   # Lutty.app + lutty-cli + bundled Core ML models
-./Scripts/dev check                      # All 6 static checks in one pass (~1 s)
+./Scripts/dev check                      # All 7 static checks in one pass (~1 s)
 ./Scripts/dev test                       # Default Swift fast test tier
 ./Scripts/dev test cli                   # CLI smoke tier (builds lutty-cli on demand)
 ./Scripts/dev doctor                     # Inspect host toolchain and dependencies

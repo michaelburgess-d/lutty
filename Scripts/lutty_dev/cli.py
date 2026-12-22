@@ -37,6 +37,7 @@ CHECK_ALIASES: dict[str, str] = {
     "sections": "section_inventory",
     "inventory": "section_inventory",
     "hygiene": "code_hygiene",
+    "errors": "raw_errors",
 }
 
 

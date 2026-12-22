@@ -30,6 +30,40 @@ struct SafeZoneOverlayView: View {
     }
 }
 
+/// The safe-zone guide on a Reel or Composite export preview, over the picture fitted in the stage. The guides mark
+/// Instagram's buttons on an upright picture, so other shapes have neither the guide nor its control.
+struct ExportSafeZoneOverlay: View {
+    /// What "Follow Export Preset" follows here: an upright project is posted as a Reel, whatever the Photo and Video
+    /// export is set to.
+    static let preset = ExportTarget.instagramReel.rawValue
+
+    static func applies(to canvas: CGSize) -> Bool { canvas.width > 0 && canvas.width * 16 == canvas.height * 9 }
+
+    @ObservedObject var workspace: Workspace
+    /// The export's size in pixels.
+    let canvas: CGSize
+
+    var body: some View {
+        if Self.applies(to: canvas) {
+            GeometryReader { proxy in
+                let scale = min(proxy.size.width / canvas.width, proxy.size.height / canvas.height)
+                let size = CGSize(width: canvas.width * scale, height: canvas.height * scale)
+                let frame = CGRect(x: (proxy.size.width - size.width) / 2, y: (proxy.size.height - size.height) / 2,
+                                   width: size.width, height: size.height)
+                SafeZoneOverlayView(geometry: SafeZoneLayout.regions(
+                    for: workspace.layout.safeZoneGuide,
+                    in: frame,
+                    exportPreset: Self.preset,
+                    showGridCrop: workspace.layout.showReelGridCrop,
+                    topLeftOrigin: true
+                ))
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 private struct WorkspaceSafeZoneOverlay: View {
     @ObservedObject var workspace: Workspace
     @Environment(\.displayScale) private var displayScale

@@ -95,6 +95,9 @@ final class UnifyCompositor {
         let task: Task<UncheckedBox<any UnifyLayer>, any Error>
     }
 
+    /// Graded photos kept between live runs. nil for exports, posters and stills, which grade every photo afresh.
+    var photos: UnifyPhotoCache?
+
     /// The validated inputs are immutable and can be used by independent frame decoders.
     struct Configuration: Sendable {
         let plan: UnifyPlan
@@ -227,6 +230,11 @@ final class UnifyCompositor {
         var frame = max(0, Int(segment.start * fps) - 1)
         while Double(frame) / fps + 1e-9 < segment.start { frame += 1 }
         return frame < plan.frameCount ? max(0, Double(frame) / fps - segment.start) : nil
+    }
+
+    /// Grade a photo into `photos` ahead of the live run that will show it.
+    func warmPhoto(_ segment: UnifyPlan.Segment, on queue: isolated MediaReaderQueue) async throws {
+        _ = try await PhotoLayer(segment, compositor: self, on: queue)
     }
 
     func removeLayers() {
@@ -580,6 +588,15 @@ private final class PhotoLayer: UnifyLayer {
 
     init(_ segment: UnifyPlan.Segment, compositor: UnifyCompositor, on queue: isolated MediaReaderQueue) async throws {
         guard let index = segment.item else { throw LuttyError.message("A photo segment has no source.") }
+        self.segment = segment
+        self.compositor = compositor
+        caption = compositor.caption(for: segment)
+        let key = compositor.photos?.key(for: segment, item: index, in: compositor)
+        if let key, let known = compositor.photos?.picture(for: key) {
+            (after, afterFill) = (known.after, known.afterFill)
+            (before, beforeFill) = (known.before, known.beforeFill)
+            return
+        }
         let source = compositor.sources[index]
         let (afterGrade, beforeGrade) = try await compositor.grades(for: segment, on: queue)
         let engine = compositor.engine
@@ -602,9 +619,9 @@ private final class PhotoLayer: UnifyLayer {
         }
         (after, afterFill) = try prepare(afterGrade)
         if let beforeGrade { (before, beforeFill) = try prepare(beforeGrade) } else { (before, beforeFill) = (nil, nil) }
-        self.segment = segment
-        self.compositor = compositor
-        caption = compositor.caption(for: segment)
+        if let key {
+            compositor.photos?.insert(.init(after: after, afterFill: afterFill, before: before, beforeFill: beforeFill), for: key)
+        }
     }
 
     func image(at local: Double) throws -> CIImage {

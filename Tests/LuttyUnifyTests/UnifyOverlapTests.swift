@@ -56,7 +56,7 @@ struct UnifyOverlapTests {
                 _ = try await Unify.analyze(sources)
                 Issue.record("Broken photos were accepted.")
             } catch {
-                #expect(error.localizedDescription.hasPrefix("Could not read 1.png."))
+                #expect(error.localizedDescription.hasPrefix("Could not use 1.png in the reel."))
             }
             let project = try await Unify.prepareCollectingIssues(sources, options: Self.options())
             #expect(project.plan.itemIssues.map(\.file) == ["1.png", "3.png"])
